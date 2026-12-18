@@ -1,0 +1,105 @@
+# Pinned check: main's own copy of the gates, run on a pull request's tree.
+# GitHub reads a pull_request_target workflow from the default branch, so a PR cannot edit the check that admits it.
+# It executes PR code. That is acceptable only because the token is read-only, no secret or cache is used, and
+# actions/checkout refuses fork code here (never set allow-unsafe-pr-checkout).
+# Needs an Actions policy allowing pull_request_target for this file (GitHub blocks it by default on public repos).
+name: Pinned check
+
+on:
+  pull_request_target:
+    branches: [main, "integration/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pinned-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pinned:
+    name: pinned-check
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out main's gates
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          persist-credentials: false
+      - name: Check out the PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.10"
+      - name: List base tests this PR changes or deletes
+        shell: bash
+        working-directory: pr
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          changed=$(git diff --no-renames --diff-filter=MD --name-status "$BASE_SHA...HEAD" -- 'tests/*' '*/tests/*' 'docs/baseline/*')
+          { echo "### Existing test and baseline files changed (M) or deleted (D)"; echo '```'; echo "${changed:-none}"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Changes to this check itself
+        shell: bash
+        working-directory: pr
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          hit=$(git diff --no-renames --name-only "$BASE_SHA...HEAD" -- .github/workflows/pinned-check.yml scripts/check_baseline.py scripts/scope_gate.sh)
+          { echo "### Files of the pinned check changed"; echo '```'; echo "${hit:-none}"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # On main the owner merges and reads this list; a step PR may not carry such a change.
+          if [ -n "$hit" ] && [ "$BASE_REF" != main ]; then echo "pinned files changed: $hit"; exit 1; fi
+      - name: Scope gate (main's copy)
+        shell: bash
+        working-directory: pr
+        run: bash ../trusted/scripts/scope_gate.sh
+      - name: Suites on main's list, then main's baseline floor
+        shell: pwsh
+        working-directory: pr
+        run: |
+          # main's baseline names main's suites, so a suite joins this list when the owner admits it.
+          $suites = (Get-Content ../trusted/docs/baseline/baseline.json -Raw | ConvertFrom-Json).PSObject.Properties.Name
+          if (-not $suites) { Write-Host "no suites in main's baseline"; exit 1 }
+          $failed = 0
+          $current = [ordered]@{}
+          foreach ($s in $suites) {
+            Write-Host "=== $s ==="
+            python -m unittest discover -s $s 2>&1 | Tee-Object -Variable out
+            $code = $LASTEXITCODE
+            $text = $out | Out-String
+            $ran = [regex]::Match($text, '(?m)^Ran (\d+) tests? in')
+            $skip = [regex]::Match($text, 'skipped=(\d+)')
+            $current[$s] = [ordered]@{
+              ran = $(if ($ran.Success) { [int]$ran.Groups[1].Value } else { 0 })
+              skipped = $(if ($skip.Success) { [int]$skip.Groups[1].Value } else { 0 })
+              failed = [int]($code -ne 0)
+            }
+            if ($code -ne 0) { $failed = 1; Write-Host "SUITE FAILED: $s" }
+          }
+          $counts = Join-Path $env:RUNNER_TEMP "pinned-counts.json"
+          $current | ConvertTo-Json | Set-Content $counts -Encoding utf8
+          python ../trusted/scripts/check_baseline.py --baseline ../trusted/docs/baseline/baseline.json --current $counts
+          if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          if ($failed -eq 1) { exit 1 }
+      - name: Real install into temp dirs, then main's list of required files
+        shell: pwsh
+        working-directory: pr
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP "tools"
+          $skills = Join-Path $env:RUNNER_TEMP "skills"
+          python scripts/install.py --tool-dir $tools --skills-dir $skills
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Each file main requires must be installed and be a byte copy of a file in the PR's tree (not a stub).
+          python -c "import sys, pathlib; sys.path.insert(0, '../trusted/scripts'); import install; t = pathlib.Path(sys.argv[1]); need = install.REQUIRED_AFTER_INSTALL; bad = [n for n in need if not (t / n).is_file() or not (t / n).stat().st_size or not any(p.read_bytes() == (t / n).read_bytes() for p in pathlib.Path('.').rglob(pathlib.Path(n).name))]; print('missing or not from the source tree:', bad, 'of', len(need)); sys.exit(1 if bad or not need else 0)" $tools
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Test-Path (Join-Path $skills "model-proctor/SKILL.md"))) { Write-Host "skill not installed"; exit 1 }

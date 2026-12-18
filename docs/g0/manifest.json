@@ -1,0 +1,83 @@
+{
+  "what": "Receipt of the owner approval at G0. The sha256 values are of the committed bytes (LF line ends).",
+  "plan": {
+    "revision": 24,
+    "sha256": "75958360f46cb2da980bb587ba1d0ed1078e3d3ae5fbc8a66d4c1ca1a7187c11"
+  },
+  "scopes": [
+    {
+      "id": "S-IMP",
+      "file": "docs/g0/scopes/S-IMP.md",
+      "sha256": "ad5c21dfc19a6d273b4a672112093249fe31056ac8c1dcf77751e2c49e158a4b"
+    },
+    {
+      "id": "S1a",
+      "file": "docs/g0/scopes/S1a.md",
+      "sha256": "3ba3dceb1c785715005865c7a27cb0d85d2789c3e8bbff7cdff741ae6191fb6d"
+    },
+    {
+      "id": "S1b",
+      "file": "docs/g0/scopes/S1b.md",
+      "sha256": "719bf687fffb4f1e5ec25bcded46cab9cf00115a3b30bbef3f707b413a3e668c"
+    },
+    {
+      "id": "S2",
+      "file": "docs/g0/scopes/S2.md",
+      "sha256": "e9c351df7b0947723c1950b683f8b2475a5a4f27385f3a904b2f667131117f8b"
+    },
+    {
+      "id": "S4",
+      "file": "docs/g0/scopes/S4.md",
+      "sha256": "5afcb601a211b12932db3dc34e8b34d18b417bcd929aee56e4543f6ad29686ae"
+    },
+    {
+      "id": "S-PLN",
+      "file": "docs/g0/scopes/S-PLN.md",
+      "sha256": "c11224117b1ed839c0258e5a2b8667ec575c9d283db219f004f75d355ae6512a"
+    },
+    {
+      "id": "S5",
+      "file": "docs/g0/scopes/S5.md",
+      "sha256": "11259037f2526e93d165111c26dcd4f14489ff2370f4ed30da6a24aec2b06e31"
+    },
+    {
+      "id": "S6",
+      "file": "docs/g0/scopes/S6.md",
+      "sha256": "dea33fdaff369c686cedfd5be49039914831515bb55a90dcef7af7c65973d870"
+    },
+    {
+      "id": "S7a",
+      "file": "docs/g0/scopes/S7a.md",
+      "sha256": "2ddb049194b0f74cb8db0b7c5763c03c94add9ce7bcb76c0f36fedf920c4cae1"
+    },
+    {
+      "id": "S7b",
+      "file": "docs/g0/scopes/S7b.md",
+      "sha256": "48454eb6a7cecb92e02bef088bc83000c22fcc1c3e9b6f6a9311fe66abb9d7fc"
+    },
+    {
+      "id": "S8",
+      "file": "docs/g0/scopes/S8.md",
+      "sha256": "5adbacb92925439ad9fbbbb8b3adc50538ecfba67b621a22a1774994a0097037"
+    },
+    {
+      "id": "S10",
+      "file": "docs/g0/scopes/S10.md",
+      "sha256": "80d67eb99d565afe95f5f8c0ae4c817e6ce3d0e28c844c349d7df88f9b155f7b"
+    }
+  ],
+  "python": "3.10",
+  "rulings": {
+    "D-1": "plan approved with the changes since Rev 22",
+    "D-9": "code repository stays public",
+    "D-13": "no live trial before done",
+    "D-14": "governor smoke tests, no soak",
+    "D-15": "two reviewers per sensitive step"
+  },
+  "defaults": {
+    "D-7": "evidence kept 90 days",
+    "D-11": "two items of the original contract stay not built",
+    "D-12": "first slice built first",
+    "D-16": "two test approvals by the owner"
+  }
+}
