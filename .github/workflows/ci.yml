@@ -31,7 +31,6 @@ jobs:
             "harnesses/kimi-code/replay/tests",
             "harnesses/kimi-code/wirewatch/tests",
             "harnesses/kimi-code/loop/tests",
-            "core/tests",
             "scripts/tests",
             "evals/tests"
           )

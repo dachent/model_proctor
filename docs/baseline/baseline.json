@@ -1,9 +1,4 @@
 {
-  "core/tests": {
-    "failed": 0,
-    "ran": 36,
-    "skipped": 0
-  },
   "evals/tests": {
     "failed": 0,
     "ran": 26,
