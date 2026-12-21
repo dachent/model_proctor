@@ -26,7 +26,10 @@ never through the harness root.
   `install.py` (flat install to `C:\Tools\model-proctor`; writes
   `install-manifest.json` there and refuses — exit 3, `--force` to override — to
   overwrite any installed file that differs from both the repo source and its
-  recorded hash, so uncommitted local work is never destroyed silently).
+  recorded hash, so uncommitted local work is never destroyed silently), and
+  `lock_release.py` (the release lock: a deny ACE for the login on the
+  governor's release files and their directory, set only when a write attempt
+  has been refused; the governor's installer runs it in S7a).
 - `harnesses/kimi-code/runner/` — the MVP-001 thin control plane (`runner.py`): frozen task-start lane
   selection, delegate-wrapper dispatch, leader-side verification with tree-bound
   receipts and a config-surface manifest, stagnation switching, append-only task
@@ -141,6 +144,13 @@ never through the harness root.
   (`.github/workflows/ci.yml`, HARNESS-004 #70) — the control plane is
   Windows-native; green on ubuntu would lie
 
+- `core/paths.py` — the one write-path source (STO-1) and the agent-file
+  allowlist (CTL-8). `resolve(op, target, role)` refuses every write outside a
+  declared root, an agent write into `state\`/`custody\`/`gov\`, a global install,
+  and any agent rule file other than this repo's root `AGENTS.md`;
+  `probe_roots()`/`probe_channels()` record what a direct write actually does
+  (refused or possible) rather than assuming it. `core/outbound_scan.py` is the
+  scanner call interface, fail-closed until S1b wires the engine.
 - `core/decisions.py` — the shared decision core: lane table, failure fingerprints,
   stagnation thresholds, scope matching, verification-affecting set. Every harness
   calls it rather than reimplementing. Contract v1, spec in
@@ -164,6 +174,14 @@ never through the harness root.
 
 ## Conventions
 
+- **Agent rules live only in this root `AGENTS.md` (CTL-8).** A harness write to
+  any other agent rule file — a global `~/.claude` or `~/.kimi-code` file, a
+  target repository's `AGENTS.md`/`CLAUDE.md`, or a nested one in this tree — is
+  refused by `core/paths.py::resolve`, for every role. Owner and governor may
+  write this file; a worker may not. CI enforces the same rule:
+  `core/tests/test_agent_files.py` scans the tree and fails when a step adds an
+  `AGENTS.md`/`CLAUDE.md` anywhere else, so the rule arrives as a red suite, not
+  a review note. Onboarding leaves every target agent file unchanged.
 - **Durability doctrine (owner directive 2026-08-25):** everything on `C:\` is ephemeral. Only
   content stored on GitHub is durable or referenceable; anything else must be
   cloneable/reproducible/derivable from the repo. Session scratch, run envelopes, and local configs
