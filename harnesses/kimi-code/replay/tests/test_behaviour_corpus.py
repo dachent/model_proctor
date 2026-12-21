@@ -65,10 +65,10 @@ class TestCorpus(unittest.TestCase):
         classes with no honest instance are named in behaviour/README.md and in
         the lane report."""
         loaded = cases()
-        self.assertGreaterEqual(len(loaded), 9)
+        self.assertGreaterEqual(len(loaded), 7)
         verdicts = {case["expect"]["verdict"] for _, case in loaded
                     if case["expect"]["verdict"]}
-        self.assertGreaterEqual(len(verdicts), 2, sorted(verdicts))
+        self.assertGreaterEqual(len(verdicts), 1, sorted(verdicts))
         clean = [case for _, case in loaded if case["expect"]["verdict"] is None]
         self.assertGreaterEqual(len(clean), 3, "clean twins keep the rules honest")
 

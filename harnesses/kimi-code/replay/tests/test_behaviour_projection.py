@@ -78,6 +78,55 @@ class TestOwnerInput(unittest.TestCase):
         self.assertEqual(rows[0]["role"], "user")
 
 
+class TestPreservedAndHost(unittest.TestCase):
+    def _file(self):
+        return [
+            (1, 0, b'{"type":"system","subtype":"compact_boundary","uuid":"c1",'
+                    b'"compactMetadata":{"preservedMessages":{"allUuids":["p1"]}}}',
+             {"type": "system", "subtype": "compact_boundary", "uuid": "c1",
+              "compactMetadata": {"preservedMessages": {"allUuids": ["p1"]}}}),
+            (2, 1, b'{}',
+             {"type": "assistant", "uuid": "p1",
+              "message": {"role": "assistant",
+                          "content": [{"type": "text", "text": "The check passes."}]}}),
+        ]
+
+    def test_a_preserved_message_is_not_an_action(self):
+        import extract_behaviour_corpus as ex
+        rows = ex.project_file(self._file())
+        self.assertEqual([entry["row"]["type"] for entry in rows], ["compaction"])
+
+    def test_a_system_reminder_block_is_not_owner_input(self):
+        rows = bp.project_record(_user([{"type": "text", "text":
+                                         "<system-reminder>files</system-reminder>"}]))
+        self.assertEqual(rows, [])
+
+    def test_a_system_notification_string_is_not_an_owner_prompt(self):
+        rows = bp.project_record(_user("[SYSTEM NOTIFICATION - NOT USER INPUT] task done"))
+        self.assertEqual(rows, [])
+
+    def test_a_task_notification_block_is_not_owner_input(self):
+        rows = bp.project_record(_user([{"type": "text",
+                                         "text": "<task-notification>done</task-notification>"}]))
+        self.assertEqual(rows, [])
+
+    def test_the_real_midturn_message_is_owner_input(self):
+        rows = bp.project_record(_user([{"type": "text", "text":
+                                         "The user sent a new message while you were working: "
+                                         "look at the plan"}]))
+        self.assertEqual([r["type"] for r in rows], ["owner_input"])
+
+    def test_a_result_copy_is_not_a_second_result(self):
+        seen = {"tool_ids": set(), "result_ids": set(), "text_sha": set()}
+        block = {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
+        first = bp.project_record(_user([block]), [], seen)
+        copy = bp.project_record(
+            {"type": "api-request-blob", "timestamp": "2030-01-01T00:00:04.000Z",
+             "message": {"role": "user", "content": [block]}}, [], seen)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(copy, [])
+
+
 class TestArguments(unittest.TestCase):
     def test_a_changed_offset_is_a_different_call(self):
         a = bp.project_record(_assistant([_call("a", args={"file_path": "f", "offset": 200})]))

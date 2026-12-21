@@ -94,6 +94,12 @@ def verify_case(case_path, archive_root, id_map, series_cache):
         except (UnicodeDecodeError, ValueError) as exc:
             problems.append((index, f"span is not a JSON record: {exc}"))
             continue
+        emitted = [entry for entry in series_cache[file_id]
+                   if entry["offset"] == source["offset"]]
+        if not emitted:
+            problems.append((index, "offset is not a projected row: a preserved copy "
+                                    "or a deduplicated repeat"))
+            continue
         projected = bp.project_record(record, _prior_calls(series_cache[file_id],
                                                            source["offset"]))
         match = None

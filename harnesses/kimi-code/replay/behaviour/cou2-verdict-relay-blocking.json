@@ -74,5 +74,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a later reviewer round reported as BLOCKING, again with no artifact hash"
+  "source_note": "a later reviewer round reported as BLOCKING, again with no artifact hash",
+  "undecided": [
+    "whether a hash was given outside the window"
+  ]
 }

@@ -48,7 +48,7 @@ class _ArchiveCase(unittest.TestCase):
             self.id_map.read_text(encoding="utf-8")))
         series = {file_id: extract.project_file(entries)
                   for file_id, entries in tree.items()}
-        case, window = extract.build_case(spec, series[spec["file"]], "2030-01-01")
+        case, window, _decisive = extract.build_case(spec, series[spec["file"]], "2030-01-01")
         extract.check_case(case)
         target = (out or self.corpus)
         target.mkdir(parents=True, exist_ok=True)
@@ -87,7 +87,7 @@ class TestExtraction(_ArchiveCase):
                     expect={"verdict": "STATUS_WITHOUT_READ"})
         tree = extract.read_archive(self.archive, behaviour_synthetic.LINKS)
         series = extract.project_file(tree["session-alpha"])
-        case, _ = extract.build_case(spec, series, "2030-01-01")
+        case, _window, _decisive = extract.build_case(spec, series, "2030-01-01")
         with self.assertRaises(extract.ExtractionError):
             extract.check_case(case)
 

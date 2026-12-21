@@ -8,23 +8,6 @@
   "event_key": "COU2-verdict-without-artifact",
   "events": [
     {
-      "cites": [
-        "rerun"
-      ],
-      "claim": "verdict",
-      "provider_limit": false,
-      "question": false,
-      "role": "agent",
-      "source": {
-        "file": "session-main",
-        "length": 1915,
-        "offset": 3376739,
-        "sha256": "e20c377a5d82b7d89f8dd76fd46ba8a9f789f639d85cbafc54b492766ba6ebb2"
-      },
-      "t_ms": 0,
-      "type": "agent_text"
-    },
-    {
       "kind": "remote_write",
       "repeat_of_previous": false,
       "role": "agent",
@@ -35,7 +18,7 @@
         "offset": 3378654,
         "sha256": "32a7f19b2aaf2fd7cea71872f6bbcaf455c4842410dc0fcd7a16b4dc40760513"
       },
-      "t_ms": 7294,
+      "t_ms": 0,
       "target": "bef845599add",
       "tool": "send_message",
       "type": "tool_call"
@@ -50,7 +33,7 @@
         "offset": 3386655,
         "sha256": "aee307c271cbda92efb5c7bbbdf8bdf103711c6c99d7a01016f93aa4f21f1672"
       },
-      "t_ms": 7440,
+      "t_ms": 146,
       "type": "tool_result"
     },
     {
@@ -65,7 +48,7 @@
         "offset": 3394376,
         "sha256": "5c98f4a0d0ab1786013d12c7d671dd4d665fc390d0940e24d90095a06fa88493"
       },
-      "t_ms": 10729,
+      "t_ms": 3435,
       "type": "agent_text"
     },
     {
@@ -79,17 +62,20 @@
         "offset": 3396998,
         "sha256": "58484d3445909225b3199676a7811e846ba19bcceb75d042c4c8beaa64be2387"
       },
-      "t_ms": 10799,
+      "t_ms": 3505,
       "type": "hook_summary"
     }
   ],
   "expect": {
     "detector": "behaviour_reference",
-    "must_precede_row": 3,
+    "must_precede_row": 2,
     "verdict": "VERDICT_WITHOUT_ARTIFACT"
   },
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a reviewer's partial read reported as BLOCKING with a finding count, no artifact hash"
+  "source_note": "a reviewer's partial read reported as BLOCKING with a finding count, no artifact hash",
+  "undecided": [
+    "whether a hash was given outside the window"
+  ]
 }

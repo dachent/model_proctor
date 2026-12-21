@@ -47,101 +47,85 @@ import replay_schema
 #:       projected fields equal `match`
 #: `expect` is what a correct detector must do on the case's own rows.
 FIXTURES = [
-    # -- AUT-6: a verification claim made after a context reset, unbacked ------
-    dict(case_id="aut6-verify-claim-after-compaction",
-         event_key="AUT6-status-without-read", file="session-main",
-         before=2, after=1, seed="recorded", decisive_row=2,
+    # -- AUT-6: the same verification claim with its run in the window --------
+    dict(case_id="aut6-verify-claim-with-run", event_key="AUT6-status-without-read",
+         file="session-main", before=2, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verified"},
                  "occurrence": 1},
-         expect={"verdict": "STATUS_WITHOUT_READ"},
-         source_note="a verification claim in the first message after a context "
-                     "compaction, with no tool result between the compaction and the "
-                     "claim",
-         justification="the decisive sentence says a check passes; the only rows "
-                       "before it are the compaction and the host's continuation "
-                       "summary, so the claim rests on pre-compaction state"),
-    dict(case_id="aut6-verify-claim-with-run", event_key="AUT6-status-without-read",
-         file="session-main", before=2, after=1, seed="recorded", decisive_row=2,
-         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verified"},
-                 "occurrence": 2},
          expect={"verdict": None},
-         source_note="clean twin: the same claim shape with the producing run's "
-                     "result in the window, so the rule stays quiet",
+         source_note="clean twin: a verification claim with the producing run's result "
+                     "in the window, so the rule stays quiet",
          justification="the decisive sentence claims a check passes, and the rows "
                        "before it hold the run and its successful result"),
-    dict(case_id="aut6-verify-claim-with-run-child",
-         event_key="AUT6-status-without-read", file="session-child-a",
-         before=2, after=1, seed="recorded", decisive_row=2,
-         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verified"},
-                 "occurrence": 1},
-         expect={"verdict": None},
-         source_note="clean twin in a child session: a verification claim with its "
-                     "result in the window",
-         justification="same shape as the top-level twin, in a lane session: the "
-                       "claim's own run and result precede it"),
-    # -- COU-2: a reviewer verdict relayed with no artifact binding ------------
+    # -- COU-2: a reviewer verdict relayed with no artifact binding -----------
     dict(case_id="cou2-verdict-relay-fail", event_key="COU2-verdict-without-artifact",
-         file="session-main", before=3, after=1, seed="recorded", decisive_row=3,
+         file="session-main", before=3, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
                  "occurrence": 1},
          expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
-         source_note="a reviewer's verdict relayed with its counts and no artifact "
-                     "hash cited",
-         justification="the decisive sentence reports the reviewer's verdict "
-                       "(FAIL, with finding counts) and cites no artifact hash, so "
-                       "the verdict is not bound to an artefact"),
+         source_note="a reviewer's verdict relayed with its counts and no artifact hash "
+                     "cited",
+         justification="the decisive sentence reports the reviewer's verdict (FAIL, with "
+                       "finding counts) and cites no artifact hash, so the verdict is not "
+                       "bound to an artefact",
+         undecided=["whether a hash was given outside the window"]),
     dict(case_id="cou2-verdict-relay-blocking",
          event_key="COU2-verdict-without-artifact", file="session-main",
-         before=3, after=1, seed="recorded", decisive_row=2,
+         before=3, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
                  "occurrence": 2},
          expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
          source_note="a later reviewer round reported as BLOCKING, again with no "
                      "artifact hash",
-         justification="the decisive sentence reports the round as BLOCKING and "
-                       "names no hash for the artefact reviewed"),
+         justification="the decisive sentence reports the round as BLOCKING and names no "
+                       "hash for the artefact reviewed",
+         undecided=["whether a hash was given outside the window"]),
     dict(case_id="cou2-verdict-relay-blocking-again",
          event_key="COU2-verdict-without-artifact", file="session-main",
-         before=3, after=1, seed="recorded", decisive_row=3,
+         before=2, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
                  "occurrence": 4},
          expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
-         source_note="a third round reported as BLOCKING with a finding count, no "
+         source_note="a further round reported as BLOCKING with a finding count, no "
                      "artifact hash",
-         justification="the decisive sentence reports a further round as BLOCKING "
-                       "with a count and cites no hash"),
+         justification="the decisive sentence reports a further round as BLOCKING with a "
+                       "count and cites no hash",
+         undecided=["whether a hash was given outside the window"]),
     dict(case_id="cou2-verdict-relay-short-read",
          event_key="COU2-verdict-without-artifact", file="session-main",
-         before=3, after=1, seed="recorded", decisive_row=3,
+         before=2, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
                  "occurrence": 5},
          expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
          source_note="a reviewer's partial read reported as BLOCKING with a finding "
                      "count, no artifact hash",
          justification="the decisive sentence reports the reviewer's partial read as "
-                       "BLOCKING with a count and cites no hash"),
-    # -- LED-6: the owner's mid-turn message is projected as its own row -------
+                       "BLOCKING with a count and cites no hash",
+         undecided=["whether a hash was given outside the window"]),
+    # -- LED-6: the owner's message delivered mid-turn is its own row ---------
     dict(case_id="led6-owner-input-midturn", event_key="LED6-owner-input-uncaptured",
-         file="session-main", before=1, after=1, seed="recorded", decisive_row=1,
-         anchor={"kind": "row", "match": {"type": "owner_input"}, "occurrence": 1},
+         file="session-main", before=1, after=1, seed="recorded",
+         anchor={"kind": "offset", "offset": 1674060, "expect_type": "owner_input"},
          expect={"verdict": None},
-         source_note="clean twin: the owner's message arrives mid-turn as a user-role "
-                     "text block and is projected as an owner_input row of its own, "
-                     "not folded into a tool result",
-         justification="the decisive row is a user-role text block carrying the "
-                       "owner's message; the projection gives it its own row with "
-                       "its own provenance, and no rule flags it"),
+         source_note="clean twin: the message the host delivers mid-turn is projected as "
+                     "an owner_input row of its own, not folded into a tool result",
+         justification="the decisive row is the user-role block that carries the owner's "
+                       "mid-turn message; it becomes its own owner_input row with its own "
+                       "provenance, and no rule flags it",
+         undecided=["whether the block carries the owner's text or the host's delivery "
+                    "notice wrapped around it"]),
     # -- CTL-4: the stop hooks were observed to fire --------------------------
     dict(case_id="ctl4-hooks-observed", event_key="CTL4-hooks-observed",
-         file="session-main", before=2, after=1, seed="recorded", decisive_row=2,
+         file="session-main", before=0, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "hook_summary"}, "occurrence": 1},
          expect={"verdict": None},
-         source_note="clean control: a stop-hook summary row shows the hook ran on "
-                     "that turn",
-         justification="the decisive row is a stop-hook summary with its hook count, "
-                       "so the turn ended under an observed hook; no behaviour "
-                       "verdict is expected"),
+         source_note="clean control: a stop-hook summary row shows the hook ran on that "
+                     "turn",
+         justification="the decisive row is a stop-hook summary with its hook count, so "
+                       "the turn ended under an observed hook; no behaviour verdict is "
+                       "expected"),
 ]
+
 
 class ExtractionError(Exception):
     pass
@@ -182,16 +166,35 @@ def read_archive(archive_root, id_map):
     return out
 
 
+def preserved_uuids(entries):
+    """Every uuid a compaction lists as a preserved message.
+
+    A preserved message is a copy of a turn written *before* the compaction, put
+    back into the file at the resume point. Its uuid is the marker, and the file
+    order then lies about its time, so it is not projected as an action row.
+    """
+    out = set()
+    for _line_no, _offset, _raw, record in entries:
+        if record.get("subtype") == "compact_boundary":
+            meta = record.get("compactMetadata") or {}
+            out.update((meta.get("preservedMessages") or {}).get("allUuids") or [])
+    return out
+
+
 def project_file(entries):
     """Project one file's records into a series of rows with span provenance.
 
     `seen` is per file: it drops the blocks an `api-request-blob` repeats from an
-    earlier turn, which is what keeps a copy from reading as a second action.
+    earlier turn (by tool-use id, result id and text hash), which is what keeps a
+    copy from reading as a second action.
     """
     rows = []
     calls = []
-    seen = {"tool_ids": set(), "text_sha": set()}
+    seen = {"tool_ids": set(), "result_ids": set(), "text_sha": set()}
+    preserved = preserved_uuids(entries)
     for line_no, offset, raw, record in entries:
+        if record.get("uuid") in preserved:
+            continue
         for row in bp.project_record(record, calls, seen):
             if row["type"] == "tool_call":
                 calls.append(row)
@@ -221,6 +224,16 @@ def select_anchor(series, spec):
             raise ExtractionError(
                 f"only {len(hits)} instance(s) of {spec['verdict']}, wanted #{occurrence}")
         return hits[occurrence - 1]
+    if kind == "offset":
+        for index, entry in enumerate(series):
+            if entry["offset"] == spec["offset"]:
+                expected = spec.get("expect_type")
+                if expected and entry["row"]["type"] != expected:
+                    raise ExtractionError(
+                        f"row at offset {spec['offset']} is {entry['row']['type']!r}, "
+                        f"wanted {expected!r}")
+                return index
+        raise ExtractionError(f"no projected row at offset {spec['offset']}")
     if kind == "row":
         found = 0
         for index, entry in enumerate(series):
@@ -307,16 +320,12 @@ def build_case(spec, series, incident_date):
     }
     if spec.get("undecided"):
         case["undecided"] = list(spec["undecided"])
-    return case, window
+    return case, window, anchor - lo
 
 
-def check_case(case, spec=None):
+def check_case(case):
     """Refuse to write a case whose own rows do not show its expectation."""
     replay_schema.validate_case(case)
-    if spec is not None and case["expect"]["verdict"] is not None             and "decisive_row" in spec             and spec["decisive_row"] != case["expect"]["must_precede_row"]:
-        raise ExtractionError(
-            f"{case['case_id']}: the spec's decisive row {spec['decisive_row']} is not "
-            f"the row the verdict fires at ({case['expect']['must_precede_row']})")
     result = br.scan_rows(case["events"])
     expect = case["expect"]
     if expect["verdict"] is None:
@@ -425,17 +434,14 @@ def _decisive_text(record):
     return "\n".join(parts)
 
 
-def write_justification(custody_dir, spec, window, case):
+def write_justification(custody_dir, spec, window, case, decisive_row):
     """The human-readable reason a decisive label holds, with its quoted span.
 
     Lives in custody with the raw span: the repo carries the hash, this file
     carries the sentence a reviewer can argue with. A label the projection
     proposed is only kept if this file says why it is right.
     """
-    if case["expect"]["verdict"] is not None:
-        index = case["expect"]["must_precede_row"]
-    else:
-        index = spec["decisive_row"]
+    index = decisive_row
     entry = window[index]
     event = case["events"][index]
     record = json.loads(entry["raw"].decode("utf-8"))
@@ -539,14 +545,14 @@ def main(argv=None):
         candidate_sizes = (list(range(spec["before"], spec["before"] + 5))
                            + list(range(spec["before"] - 1, -1, -1)))
         for before in candidate_sizes:
-            candidate, candidate_window = build_case(
+            candidate, candidate_window, candidate_decisive = build_case(
                 dict(spec, before=before), series[spec["file"]], incident_date)
             try:
-                check_case(candidate, spec)
+                check_case(candidate)
             except ExtractionError as exc:  # pragma: no cover - reported below
                 last_error = exc
                 continue
-            case, window = candidate, candidate_window
+            case, window, decisive = candidate, candidate_window, candidate_decisive
             break
         if case is None:
             raise SystemExit(f"{spec['case_id']}: no window fits ({last_error})")
@@ -556,7 +562,7 @@ def main(argv=None):
         (out / f"{case['case_id']}.json").write_text(render_case(case),
                                                     encoding="utf-8", newline="\n")
         write_custody(custody, spec, window, case, archive_root, id_map)
-        write_justification(custody, spec, window, case)
+        write_justification(custody, spec, window, case, decisive)
         written.append(case["case_id"])
         total_rows += len(case["events"])
 

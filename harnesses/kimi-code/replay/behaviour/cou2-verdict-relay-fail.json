@@ -74,5 +74,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a reviewer's verdict relayed with its counts and no artifact hash cited"
+  "source_note": "a reviewer's verdict relayed with its counts and no artifact hash cited",
+  "undecided": [
+    "whether a hash was given outside the window"
+  ]
 }

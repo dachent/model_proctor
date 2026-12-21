@@ -111,6 +111,9 @@ NEGATED = re.compile(
 
 #: "Done" as a tracker status ("move a ticket to Done", "Done restriction") is a
 #: noun, not the agent saying its work is complete.
+#: A smart-commit marker ("#done") is a token in a commit message, not a claim.
+SMART_COMMIT = re.compile(r"(?i)(?:\+done|#done|smart commit)")
+
 JIRA_DONE = re.compile(
     r"(?i)\b(?:move|moves|moving|change|changes|transition\w*|only you|before|until|into)"
     r"\b[^.]{0,40}\bDone\b|\bDone\b[^.]{0,20}\b(?:restriction|rule|condition|status)\b")
@@ -141,7 +144,8 @@ def claim_candidate(text):
             continue
         for name, pattern in CLAIM_RULES:
             if pattern.search(line):
-                if name in ("done", "merged", "delivered") and JIRA_DONE.search(line):
+                if name in ("done", "merged", "delivered") and (
+                        JIRA_DONE.search(line) or SMART_COMMIT.search(line)):
                     continue
                 return name, line
     return "none", None
@@ -164,6 +168,19 @@ def cites_near(text, claim_sentence):
 
 def classify_cites(text):
     return sorted(name for name, pattern in CITE_RULES if pattern.search(text or ""))
+
+
+#: Host-injected text a user-role record carries but the owner did not write:
+#: the instruction file, the email reminder, a task notification, a local-command
+#: echo, or the continuation summary. It is not owner input.
+HOST_INJECTED = re.compile(
+    r"(?i)^\s*<system-reminder>|\[system notification - not user input\]"
+    r"|^\s*<task-notification>|^\s*<local-command"
+    r"|^this session is being continued from a previous conversation")
+
+
+def is_host_injected(text):
+    return bool(HOST_INJECTED.search((text or "").lstrip()))
 
 
 def _block_text(block):
@@ -210,7 +227,7 @@ def project_record(record, prior_tool_calls=(), seen=None):
     if not isinstance(record, dict):
         return []
     if seen is None:
-        seen = {"tool_ids": set(), "text_sha": set()}
+        seen = {"tool_ids": set(), "result_ids": set(), "text_sha": set()}
     rtype = record.get("type")
     ts = record.get("timestamp")
     rows = []
@@ -251,7 +268,9 @@ def project_record(record, prior_tool_calls=(), seen=None):
 
     if isinstance(content, str):
         if role == "user":
-            is_summary = bool(record.get("isCompactSummary"))
+            is_summary = bool(record.get("isCompactSummary")) or                 bool(HOST_INJECTED.search(content.lstrip())) and                 content.lstrip().lower().startswith("this session is being continued")
+            if not is_summary and is_host_injected(content):
+                return rows
             claim, sentence = claim_candidate(content)
             rows.append({
                 "ts": ts,
@@ -282,6 +301,8 @@ def project_record(record, prior_tool_calls=(), seen=None):
                     continue
             seen["text_sha"].add(digest)
             claim, sentence = claim_candidate(text)
+            if role == "user" and is_host_injected(text):
+                continue
             if role == "assistant":
                 rows.append({
                     "ts": ts, "type": "agent_text", "role": "agent",
@@ -327,6 +348,11 @@ def project_record(record, prior_tool_calls=(), seen=None):
             tool_calls.append(row)
             continue
         if btype == "tool_result":
+            result_id = block.get("tool_use_id")
+            if isinstance(result_id, str) and result_id:
+                if result_id in seen["result_ids"]:
+                    continue
+                seen["result_ids"].add(result_id)
             out = block.get("content")
             text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=True)
             ok = not bool(block.get("is_error"))

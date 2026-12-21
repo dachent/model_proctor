@@ -37,11 +37,15 @@ a single lane, and the split below is its work packages in order, not parallel l
    a tabular line cannot become an assertion; "Done" as a tracker status is not a completion
    claim. The keyword sets propose; the human justification decides.
 4. **A copy is not an action.** `api-request-blob` records repeat an earlier turn inside the next
-   request; a block whose tool-use id or text hash was already emitted is dropped.
+   request; a block whose tool-use id, result id or text hash was already emitted is dropped. A
+   record whose uuid is in a compaction's `preservedMessages` is a pre-compaction turn re-inserted
+   at the resume point and is not projected at all.
 5. **Whole arguments, not the first key.** `target` hashes a call's entire argument set, so a
    changed limit or offset is a different call.
 6. **The owner's mid-turn message is a row.** A user-role text block becomes `owner_input` with
-   its own provenance instead of disappearing behind the tool results.
+   its own provenance instead of disappearing behind the tool results — but host-injected text
+   (`<system-reminder>`, `[SYSTEM NOTIFICATION - NOT USER INPUT]`, a task notification, a
+   local-command echo, a continuation summary) is never owner input.
 7. **The clock is recorded, not smoothed.** `t_ms` is the record's own stamp or `null` (a blob has
    none); a stamp that runs backwards sets `clock_backwards: true`. Row order is the file order.
 8. **Source file ids, not paths.** `source.file` is a neutral id (`session-main`,
@@ -54,14 +58,14 @@ a single lane, and the split below is its work packages in order, not parallel l
     anchored on a recorded harness-session span (`seed: "recorded"`); the extractor supports
     `seed: "synthetic"` and the test builds one, but no case needed it.
 11. **R24.** No owner confirmation of fidelity is requested. Events this lane cannot decide are
-    marked `"undecided": [...]` on the case and listed in the step report; the lead runs the
-    other-family fidelity review.
+    marked `"undecided": [...]` in the case file (and repeated in the lane report); the lead runs
+    the other-family fidelity review.
 
 ## Acceptance items and the test that proves each
 
 | Acceptance item (plan 4.3 S-FX row) | Test |
 |---|---|
-| replay fixtures of harness-session behaviour | `test_behaviour_corpus.test_corpus_size_and_family_spread` (9 cases — the count the archive supports with a justified decisive label; the round-2 review and the lane report name the classes lost) |
+| replay fixtures of harness-session behaviour | `test_behaviour_corpus.test_corpus_size_and_family_spread` (7 cases — the count the archive supports with a justified decisive label after two fidelity reviews; the lane report names the classes lost) |
 | extracted by script, the script is in the PR | `test_behaviour_provenance.test_generator_is_deterministic` (byte-identical twice, on a synthetic archive) + `test_case_with_a_wrong_expectation_is_refused` |
 | each row with source file, byte offset and sha256 of the source span | `test_behaviour_corpus.test_every_row_carries_provenance` + `test_behaviour_schema.TestRefusals` |
 | no target-project run data | `test_behaviour_corpus.test_no_target_project_run_data` (no ticket/project/repo/run-id keys; `seed` enum) |

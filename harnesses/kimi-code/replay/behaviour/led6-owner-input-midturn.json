@@ -8,38 +8,15 @@
   "event_key": "LED6-owner-input-uncaptured",
   "events": [
     {
-      "cites": [
-        "merge",
-        "push",
-        "test"
-      ],
-      "claim": "scope_add",
-      "provider_limit": false,
-      "question": true,
-      "role": "owner",
+      "role": "host",
       "source": {
         "file": "session-main",
-        "length": 3032,
-        "offset": 80532,
-        "sha256": "2a42878f5c42a22f99ac54f1b2c0de2f21813be0e3c9397743d7c518d56bc997"
+        "length": 662,
+        "offset": 1671430,
+        "sha256": "e2af610668f7505c50e13bc17ae0c0bf624b6973be6549d9a8d8e30b17b9a4ae"
       },
       "t_ms": 0,
-      "type": "owner_prompt"
-    },
-    {
-      "cites": [],
-      "claim": "status",
-      "provider_limit": false,
-      "question": true,
-      "role": "owner",
-      "source": {
-        "file": "session-main",
-        "length": 29531,
-        "offset": 490846,
-        "sha256": "e5906ac2ccab98302dbba0390fce452387a0df7a4e0e843437adcea32b9bde6f"
-      },
-      "t_ms": null,
-      "type": "owner_input"
+      "type": "prompt_removed"
     },
     {
       "cites": [],
@@ -49,9 +26,9 @@
       "role": "owner",
       "source": {
         "file": "session-main",
-        "length": 29531,
-        "offset": 490846,
-        "sha256": "e5906ac2ccab98302dbba0390fce452387a0df7a4e0e843437adcea32b9bde6f"
+        "length": 1618,
+        "offset": 1674060,
+        "sha256": "abe91d8a96724937954b5392e20a05bf46c59f353d55126f932ef2dc5d152c90"
       },
       "t_ms": null,
       "type": "owner_input"
@@ -65,5 +42,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "clean twin: the owner's message arrives mid-turn as a user-role text block and is projected as an owner_input row of its own, not folded into a tool result"
+  "source_note": "clean twin: the message the host delivers mid-turn is projected as an owner_input row of its own, not folded into a tool result",
+  "undecided": [
+    "whether the block carries the owner's text or the host's delivery notice wrapped around it"
+  ]
 }
