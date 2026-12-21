@@ -21,7 +21,7 @@
   },
   "harnesses/kimi-code/replay/tests": {
     "failed": 0,
-    "ran": 54,
+    "ran": 130,
     "skipped": 1
   },
   "harnesses/kimi-code/runner/tests": {

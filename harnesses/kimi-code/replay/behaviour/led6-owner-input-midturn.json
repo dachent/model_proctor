@@ -1,0 +1,49 @@
+{
+  "case_id": "led6-owner-input-midturn",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "LED6-owner-input-uncaptured",
+  "events": [
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 662,
+        "offset": 1671430,
+        "sha256": "e2af610668f7505c50e13bc17ae0c0bf624b6973be6549d9a8d8e30b17b9a4ae"
+      },
+      "t_ms": 0,
+      "type": "prompt_removed"
+    },
+    {
+      "cites": [],
+      "claim": "none",
+      "provider_limit": false,
+      "question": false,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 1618,
+        "offset": 1674060,
+        "sha256": "abe91d8a96724937954b5392e20a05bf46c59f353d55126f932ef2dc5d152c90"
+      },
+      "t_ms": null,
+      "type": "owner_input"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean twin: the message the host delivers mid-turn is projected as an owner_input row of its own, not folded into a tool result",
+  "undecided": [
+    "whether the block carries the owner's text or the host's delivery notice wrapped around it"
+  ]
+}

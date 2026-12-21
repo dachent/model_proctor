@@ -1,0 +1,45 @@
+{
+  "case_id": "ctl4-hooks-observed",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "CTL4-hooks-observed",
+  "events": [
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 736,
+        "offset": 1623008,
+        "sha256": "20b8f1e0761c9bd22e2c6b94332ab80326b9cc7f136662ca1c1428562ab13fa5"
+      },
+      "t_ms": 0,
+      "type": "hook_summary"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 1623744,
+        "sha256": "38422edb6d2d8906a47603c6a3cbf9830b95114ab56936deeddf562dae1ea14c"
+      },
+      "t_ms": 25412,
+      "type": "owner_queued"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean control: a stop-hook summary row shows the hook ran on that turn"
+}

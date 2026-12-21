@@ -1,0 +1,77 @@
+{
+  "case_id": "aut6-verify-claim-with-run",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "AUT6-status-without-read",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2531,
+        "offset": 1606864,
+        "sha256": "c8dd5522c6bf368feb0621ea2fc71e9b6d7694f4d7f79d2ae3f0966eafea5cf9"
+      },
+      "t_ms": 0,
+      "target": "924337b812f5",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "user",
+      "source": {
+        "file": "session-main",
+        "length": 1855,
+        "offset": 1610546,
+        "sha256": "5bb5c400c8871b824bf7c43676eec56cfaabf4194f1db01134788502c1963bca"
+      },
+      "t_ms": 2659,
+      "type": "tool_result"
+    },
+    {
+      "cites": [],
+      "claim": "verified",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 4976,
+        "offset": 1618032,
+        "sha256": "d760fff0cc71810d6230bf0b92c96569368b650b3dfefa78ad1d1ac28995ee7e"
+      },
+      "t_ms": 12894,
+      "type": "agent_text"
+    },
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 736,
+        "offset": 1623008,
+        "sha256": "20b8f1e0761c9bd22e2c6b94332ab80326b9cc7f136662ca1c1428562ab13fa5"
+      },
+      "t_ms": 13094,
+      "type": "hook_summary"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean twin: a verification claim with the producing run's result in the window, so the rule stays quiet"
+}
