@@ -187,6 +187,25 @@ never through the harness root.
   a `[AREA-NNN]` key, `priority:now|next|parked` labels, a `## Blocked by` section, and a non-empty
   `## Final evidence and handoff` before closing. Parked items carry an explicit activation trigger.
 
+## Ported rules (argus-pilot, S-IMP)
+
+The `packages/arguspilot/` modules are ported from `dachent/argus-pilot` at the SHA
+recorded in each module's header. These rules come with them and bind this
+repository:
+
+- Python 3.10, standard library only. Every test directory is listed in
+  `.github/workflows/ci.yml`, and `docs/baseline/baseline.json` carries the floor.
+- No secret value in any file, log, commit, archive or prompt. Provider keys are
+  named by an environment variable, never written as a literal.
+- A ported module's scaffold selftest runs only inside this checkout, with
+  `TEMP`/`TMP`/`TMPDIR` redirected to a scratch directory; never against live
+  state directories.
+- A merged step is `MERGED, pending acceptance`. Acceptance belongs to the owner
+  and needs each acceptance item's receipt; a merge, a green build or a proxy is
+  never evidence of it.
+- Council and disproof modules are not part of this repository. The acceptance
+  path imports none of them, and the bar evaluator reads no council row or finding.
+
 ## Status
 
 Research artifact frozen at commit 6095695 (2026-08-13). Governance decision: dachent/model_proctor #16. Installed skill: `model-proctor` (live policy). `static-cascade` was removed from the repo and from the user skill namespace on 2026-09-25 per owner directive (supersedes the #16 retention); its history remains in the git history and in the README's research-lineage sections.

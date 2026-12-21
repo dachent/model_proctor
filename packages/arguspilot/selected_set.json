@@ -1,0 +1,15 @@
+{
+  "count": 4,
+  "digest": "985a4f3b36528a3e64e2c09c9ffcd767da17171713d916cbca107492b6815d95",
+  "keys": [
+    "PROJ-9101",
+    "PROJ-9102",
+    "PROJ-9103",
+    "PROJ-9104"
+  ],
+  "origin": "synthetic-fixture",
+  "resolved_at": "2026-01-01T00:00:00Z",
+  "schema_version": 1,
+  "source": "jira_status",
+  "status": "Selected for Development"
+}

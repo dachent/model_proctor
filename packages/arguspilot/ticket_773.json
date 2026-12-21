@@ -1,0 +1,26 @@
+{
+  "fields": {
+    "description": {
+      "content": [
+        {
+          "content": [
+            {
+              "text": "Synthetic ticket description with no plan heading.",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "type": "doc",
+      "version": 1
+    },
+    "issuelinks": [],
+    "status": {
+      "name": "To Do"
+    },
+    "summary": "Synthetic ticket 773"
+  },
+  "id": "773",
+  "key": "PROJ-773"
+}
