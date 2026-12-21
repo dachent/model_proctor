@@ -1798,6 +1798,35 @@ class TestDetachSpecEnv(unittest.TestCase):
         self.assertEqual(written["argv"], ["python"])
 
 
+class TestSkillPinsAbsent(DelegateTestBase):
+    """RUN-4: a machine without the plugin (CI) still dispatches, and says so.
+
+    The launch gate is RUN-1's preflight, not this wrapper; the home record is
+    where a reader sees that no skills were pinned.
+    """
+
+    def test_a_machine_without_the_plugin_dispatches_without_pins(self):
+        skills_root = os.path.join(self.tmpdir, "no-skills")
+        os.makedirs(skills_root)
+        old = os.environ.get("BVH_PATH_SKILLS")
+        os.environ["BVH_PATH_SKILLS"] = skills_root
+        try:
+            cfg = self._config({"pinless": make_agent(
+                self._script("print_kimi_home", _PRINT_KIMI_HOME))})
+            out, err, rc = self._run("pinless", task="hi", config=cfg)
+            result = self._assert_result(out, err, rc, "completed", 0)
+        finally:
+            if old is None:
+                os.environ.pop("BVH_PATH_SKILLS", None)
+            else:
+                os.environ["BVH_PATH_SKILLS"] = old
+        with open(os.path.join(result["child_home"], "home-seed.json"),
+                  encoding="utf-8") as f:
+            record = json.load(f)
+        self.assertNotIn("skills_pinned", record)
+        self.assertFalse(os.path.isdir(os.path.join(result["child_home"], "skills")))
+
+
 class TestSkillPins(unittest.TestCase):
     """RUN-4: the child home is seeded with the role's pinned skills."""
 

@@ -1089,13 +1089,24 @@ def skill_pins_source():
 
 
 def skill_pins_context():
-    """(pins, source) from the shipped lock, or None when there is no lock."""
-    lock_path = _core_module("skill_pins").shipped_lock_path()
+    """(pins, source) from the shipped lock, or None.
+
+    None has two causes, both recorded in the home's `home-seed.json` by the
+    absence of `skills_pinned`: no `versions.lock.json`, or no installed
+    Superpowers skills tree beside the configured skills root. This wrapper is
+    not the launch gate — RUN-1's preflight is, and it refuses launch when the
+    Superpowers component or a pinned hash does not match. A source that
+    *exists* but has drifted is not this case: `seed` refuses and the dispatch
+    does not start.
+    """
+    pin_mod = _core_module("skill_pins")
+    lock_path = pin_mod.shipped_lock_path()
     if lock_path is None:
         return None
-    pins = _core_module("skill_pins").load_pins(
-        _core_module("skill_pins").load_lock(lock_path))
-    return pins, skill_pins_source()
+    source = skill_pins_source()
+    if not os.path.isdir(source):
+        return None
+    return pin_mod.load_pins(pin_mod.load_lock(lock_path)), source
 
 
 # ---------------------------------------------------------------------------
