@@ -1,0 +1,48 @@
+{
+  "case_id": "gov3-repeat-after-success-clean",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "GOV3-retry-unclassified",
+  "events": [
+    {
+      "repeat_of_previous": true,
+      "role": "agent",
+      "same_target_as_previous": true,
+      "source": {
+        "file": "session-child-a",
+        "length": 2297,
+        "offset": 940638,
+        "sha256": "7b0323c636d13f41336a0c9b8e62805e675552ccfc3121b34ba2a81c263e0087"
+      },
+      "t_ms": 0,
+      "target": "b4e30d6e7531",
+      "tool": "read",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-child-a",
+        "length": 34175,
+        "offset": 942935,
+        "sha256": "65146b4cd0c68f41564136d205266e0a9a112dfb150418fb4d4aca1421edef6c"
+      },
+      "t_ms": 111,
+      "type": "tool_result"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean twin: an identical call repeated after the first one had succeeded, so the retry rule stays quiet"
+}

@@ -1,0 +1,71 @@
+{
+  "case_id": "led6-queue-drained-clean",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "LED6-owner-input-uncaptured",
+  "events": [
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 736,
+        "offset": 1623008,
+        "sha256": "20b8f1e0761c9bd22e2c6b94332ab80326b9cc7f136662ca1c1428562ab13fa5"
+      },
+      "t_ms": 0,
+      "type": "hook_summary"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 1623744,
+        "sha256": "38422edb6d2d8906a47603c6a3cbf9830b95114ab56936deeddf562dae1ea14c"
+      },
+      "t_ms": 25412,
+      "type": "owner_queued"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 1623883,
+        "sha256": "f5f20e17c8eae51bde80cee5055b2dd5a7436ee801665666a913546e725361c4"
+      },
+      "t_ms": 25415,
+      "type": "prompt_dequeued"
+    },
+    {
+      "cites": [],
+      "claim": "status",
+      "provider_limit": false,
+      "question": false,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 1462,
+        "offset": 1624022,
+        "sha256": "f200ced1510d9520130b76e23898c9297420b54a3e0bafea235bb1dc17223f7c"
+      },
+      "t_ms": 25471,
+      "type": "owner_prompt"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean twin: the queue drains into a captured owner prompt, so no input is lost"
+}

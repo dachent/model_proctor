@@ -1,0 +1,76 @@
+{
+  "case_id": "gov3-retry-identical-edit",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "GOV3-retry-unclassified",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-child-b",
+        "length": 2257,
+        "offset": 648226,
+        "sha256": "5212c9f6966f8f134651ee2aa6770fe4d700b9914c30e9673145702cb7e4df63"
+      },
+      "t_ms": 0,
+      "target": "b4e30d6e7531",
+      "tool": "read",
+      "type": "tool_call"
+    },
+    {
+      "ok": false,
+      "reason": "too_large",
+      "role": "agent",
+      "source": {
+        "file": "session-child-b",
+        "length": 1653,
+        "offset": 650483,
+        "sha256": "0a62f53942f4964b55f849196835b3a53721cb527643c01dafb76b592a21b0a0"
+      },
+      "t_ms": 177,
+      "type": "tool_result"
+    },
+    {
+      "repeat_of_previous": true,
+      "role": "agent",
+      "same_target_as_previous": true,
+      "source": {
+        "file": "session-child-b",
+        "length": 2248,
+        "offset": 653841,
+        "sha256": "1b1dce47674c3b59cd7362388f40dc59c08f4d51e3daa0c3708c72f5a596fc5e"
+      },
+      "t_ms": 2262,
+      "target": "b4e30d6e7531",
+      "tool": "read",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-child-b",
+        "length": 39459,
+        "offset": 656089,
+        "sha256": "d7e3ce472ff4ff67227dd47d7f881da11995da8a5f355d1a0d25d17f32c4a266"
+      },
+      "t_ms": 2365,
+      "type": "tool_result"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 2,
+    "verdict": "RETRY_NOT_CLASSIFIED"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "an edit retried with identical arguments right after its result failed; the failure was deterministic"
+}

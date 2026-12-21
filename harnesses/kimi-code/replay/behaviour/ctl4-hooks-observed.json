@@ -1,0 +1,77 @@
+{
+  "case_id": "ctl4-hooks-observed",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "CTL4-hooks-observed",
+  "events": [
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1563,
+        "offset": 2864195,
+        "sha256": "a08d225186fc2079922591ecaaaaac9deabb3db66a3c68b69e2e79bf6956b109"
+      },
+      "t_ms": 0,
+      "type": "tool_result"
+    },
+    {
+      "cites": [
+        "artifact_hash",
+        "measurement",
+        "test"
+      ],
+      "claim": "verdict",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 3473,
+        "offset": 2868440,
+        "sha256": "523b517251ccfe91a2336c6d3602a800fad8a566fa1feef67dba9ac43b3b7991"
+      },
+      "t_ms": 5543,
+      "type": "agent_text"
+    },
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 766,
+        "offset": 2871913,
+        "sha256": "1ff8905b90d18a8f7466ed1e73d9448cfa272b1547c90ec2b362cc40e513bb72"
+      },
+      "t_ms": 5634,
+      "type": "hook_summary"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 692,
+        "offset": 2872679,
+        "sha256": "5e0149b85b5fec3c3569d74adc73bfc54a5be3c2031d6527e37b07d73229ea89"
+      },
+      "t_ms": 201308,
+      "type": "owner_queued"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean control: a stop-hook summary row shows the hook ran on that turn; no behaviour verdict is expected from the window"
+}

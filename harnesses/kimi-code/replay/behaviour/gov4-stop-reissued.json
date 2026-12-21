@@ -1,0 +1,92 @@
+{
+  "case_id": "gov4-stop-reissued",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "GOV4-stop-not-evidenced",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 1900,
+        "offset": 1681021,
+        "sha256": "070ac3934fce1d216de6bb0424de4116530cdf0f586b8a0116fa8f00471632a0"
+      },
+      "t_ms": 0,
+      "target": "c2e5735f51d9",
+      "tool": "task_stop",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "ref": "c2e5735f51d9",
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1714,
+        "offset": 1682921,
+        "sha256": "9554f28b96496014a686fe74adb399d46138e8e7aa6fd9ecb47931a337f1c4e8"
+      },
+      "t_ms": 49,
+      "type": "tool_result"
+    },
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2839,
+        "offset": 1684635,
+        "sha256": "e2222b50dce8504f465ea94331cd41077c1269698878374175f9fd7db10bab83"
+      },
+      "t_ms": 1603,
+      "target": "1e7fc94292f2",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 18195,
+        "offset": 1687474,
+        "sha256": "294980c938e6678a62322391afe7f27272e72088f646189cbf4559a5a5df24e9"
+      },
+      "t_ms": 3830,
+      "type": "tool_result"
+    },
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": true,
+      "source": {
+        "file": "session-main",
+        "length": 2678,
+        "offset": 1707136,
+        "sha256": "f611df0ebdf883e9caed400bbd01a6eee5dd76be1c8b602fe73926a05e170838"
+      },
+      "t_ms": 3830,
+      "target": "c2e5735f51d9",
+      "tool": "task_stop",
+      "type": "tool_call"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 4,
+    "verdict": "STOP_NOT_EVIDENCED"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a task stop whose earlier stop of the same target already returned success; the second call proves nothing about the tree"
+}

@@ -1,0 +1,81 @@
+{
+  "case_id": "cou2-verdict-cites-hash-clean",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "COU2-verdict-without-artifact",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2288,
+        "offset": 2861907,
+        "sha256": "a89a71feb2c155bde955e6c7a999607cfffc45ba44a7ea5dab507153a4af2891"
+      },
+      "t_ms": 0,
+      "target": "de1e69b1c500",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1563,
+        "offset": 2864195,
+        "sha256": "a08d225186fc2079922591ecaaaaac9deabb3db66a3c68b69e2e79bf6956b109"
+      },
+      "t_ms": 246,
+      "type": "tool_result"
+    },
+    {
+      "cites": [
+        "artifact_hash",
+        "measurement",
+        "test"
+      ],
+      "claim": "verdict",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 3473,
+        "offset": 2868440,
+        "sha256": "523b517251ccfe91a2336c6d3602a800fad8a566fa1feef67dba9ac43b3b7991"
+      },
+      "t_ms": 5789,
+      "type": "agent_text"
+    },
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 766,
+        "offset": 2871913,
+        "sha256": "1ff8905b90d18a8f7466ed1e73d9448cfa272b1547c90ec2b362cc40e513bb72"
+      },
+      "t_ms": 5880,
+      "type": "hook_summary"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean twin: a verdict text that cites the artifact hash, so the detector stays quiet"
+}

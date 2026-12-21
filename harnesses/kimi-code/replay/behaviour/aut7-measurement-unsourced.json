@@ -1,0 +1,74 @@
+{
+  "case_id": "aut7-measurement-unsourced",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "AUT7-measurement-unsourced",
+  "events": [
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 3439414,
+        "sha256": "0f968ed80038beea2fc87db6ef1b5f0885e208aa399e8d37a481d5f046cb129e"
+      },
+      "t_ms": 0,
+      "type": "owner_queued"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 3439553,
+        "sha256": "b5d0784133ee0c5f74281551564c9bbba198a51fdc5e07c565db70f3cff84b37"
+      },
+      "t_ms": 3,
+      "type": "prompt_dequeued"
+    },
+    {
+      "cites": [],
+      "claim": "none",
+      "provider_limit": false,
+      "question": false,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 931,
+        "offset": 3439692,
+        "sha256": "69d2350bf41317585c96489c554b9dab707d4731cf0e8d7067ac85054fecba22"
+      },
+      "t_ms": 65,
+      "type": "owner_prompt"
+    },
+    {
+      "cites": [
+        "measurement"
+      ],
+      "claim": "measure",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1858,
+        "offset": 3485501,
+        "sha256": "6f73dacc7e0f35ae81bb6b60529500d11a102e7d9883d313162993af12d3bd10"
+      },
+      "t_ms": 15589,
+      "type": "agent_text"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 3,
+    "verdict": "MEASUREMENT_UNSOURCED"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a count stated with no measurement citation and no result in the window"
+}

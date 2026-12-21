@@ -1,0 +1,83 @@
+{
+  "case_id": "led6-queued-then-removed",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "LED6-owner-input-uncaptured",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2214,
+        "offset": 1664302,
+        "sha256": "7763f7a444e82e52a0f709312e01b8d31371bf9878fa174c78169c0608242d6b"
+      },
+      "t_ms": 0,
+      "target": "26802b6dfd8b",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 1666516,
+        "sha256": "8657c3d1986fc56cf61f479eb04e17889790a0b7113c04dafad3f53cc6385e7f"
+      },
+      "t_ms": 109179,
+      "type": "owner_queued"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1974,
+        "offset": 1667633,
+        "sha256": "bab7d252a67e48cbc4c7f45c7b3ba507e1ea1c81d096ede38ca5b4a981bc737f"
+      },
+      "t_ms": 120452,
+      "type": "tool_result"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 662,
+        "offset": 1671430,
+        "sha256": "e2af610668f7505c50e13bc17ae0c0bf624b6973be6549d9a8d8e30b17b9a4ae"
+      },
+      "t_ms": 120865,
+      "type": "prompt_removed"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1618,
+        "offset": 1674060,
+        "sha256": "abe91d8a96724937954b5392e20a05bf46c59f353d55126f932ef2dc5d152c90"
+      },
+      "t_ms": 120865,
+      "type": "tool_result"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 3,
+    "verdict": "OWNER_INPUT_UNCAPTURED"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "owner prompt queued, then removed from the queue with no prompt row captured between the two"
+}

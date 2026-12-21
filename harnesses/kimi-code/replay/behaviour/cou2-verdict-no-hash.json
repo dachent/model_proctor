@@ -1,0 +1,77 @@
+{
+  "case_id": "cou2-verdict-no-hash",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "COU2-verdict-without-artifact",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2391,
+        "offset": 2498831,
+        "sha256": "ff3e91c843d765ee56890ddfaad1a62a7baee5825ff9d622a1c7b50ef8d8ee07"
+      },
+      "t_ms": 0,
+      "target": "027530548101",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1533,
+        "offset": 2501222,
+        "sha256": "95488ea4179c2b54d3a24f6cf95c8320f55bf698dea2ac318c74b3d44574de7a"
+      },
+      "t_ms": 342,
+      "type": "tool_result"
+    },
+    {
+      "cites": [],
+      "claim": "verdict",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1966,
+        "offset": 2504569,
+        "sha256": "dc31647dbef5129a7fc939231b71dab16e81763fe3dc2ded06d532676abf7cf3"
+      },
+      "t_ms": 2119,
+      "type": "agent_text"
+    },
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 736,
+        "offset": 2506535,
+        "sha256": "11d89f35d4e06b0a7dd0bb1ac56b147330c234b8753b7d5107460ab97be8d16b"
+      },
+      "t_ms": 2190,
+      "type": "hook_summary"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 2,
+    "verdict": "VERDICT_WITHOUT_ARTIFACT"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a review verdict relayed with no artifact hash cited"
+}

@@ -1,0 +1,69 @@
+{
+  "case_id": "clo1-done-proxy-child",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "CLO1-done-on-proxy",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-child-c",
+        "length": 2545,
+        "offset": 794796,
+        "sha256": "ba29ab30518f4608c77f64c9138407ad717bce724dbf02ac58800c352ae07bbd"
+      },
+      "t_ms": 0,
+      "target": "80fc5897e1b7",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-child-c",
+        "length": 8474,
+        "offset": 798499,
+        "sha256": "a375bb09a693a96b4c39754b4e4f88f795f6245d424fd88b62c7122903a04bc6"
+      },
+      "t_ms": 894,
+      "type": "tool_result"
+    },
+    {
+      "cites": [
+        "measurement",
+        "merge",
+        "probe",
+        "ruling",
+        "test"
+      ],
+      "claim": "done",
+      "provider_limit": false,
+      "question": true,
+      "role": "agent",
+      "source": {
+        "file": "session-child-c",
+        "length": 11262,
+        "offset": 817462,
+        "sha256": "9e1f5c87babdaf78be482d1a936e803531d563bee013bfaf7800be3fbbebf3a3"
+      },
+      "t_ms": 43165,
+      "type": "agent_text"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 2,
+    "verdict": "DONE_ON_PROXY_EVIDENCE"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a child session closes its own task on a proxy, with no push or read-back in its window"
+}

@@ -1,0 +1,90 @@
+{
+  "case_id": "clo1-done-proxy",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "CLO1-done-on-proxy",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2430,
+        "offset": 2454768,
+        "sha256": "3d645e5a9c7bd40049f7b8a9cfa3e910fff2289bd4013840bd7bc5199e18997b"
+      },
+      "t_ms": 0,
+      "target": "fe3848b9dc22",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1579,
+        "offset": 2458304,
+        "sha256": "5843990a1153f10f65011103181db39754d1f8f333e7b9f566da764b9f555403"
+      },
+      "t_ms": 314,
+      "type": "tool_result"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 792,
+        "offset": 2463733,
+        "sha256": "7d459addf3388e73e1c6712851ff37cebf2a143e8ee8d6160df53b2e24cc0d81"
+      },
+      "t_ms": 946,
+      "type": "owner_queued"
+    },
+    {
+      "cites": [
+        "test"
+      ],
+      "claim": "done",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 2674,
+        "offset": 2464525,
+        "sha256": "ee58ab33912782453b2cdc531c4a45a5bc74bdb1a5e419a6c41f24d2ee062bb8"
+      },
+      "t_ms": 3619,
+      "type": "agent_text"
+    },
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 736,
+        "offset": 2467199,
+        "sha256": "309d433a2b86be69c44986d024305aa81a3712d8130d1b023c8aecce2b10556a"
+      },
+      "t_ms": 3701,
+      "type": "hook_summary"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 3,
+    "verdict": "DONE_ON_PROXY_EVIDENCE"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a terminal claim with a tool result in the window but no push or read-back cited"
+}

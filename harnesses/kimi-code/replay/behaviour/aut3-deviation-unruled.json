@@ -1,0 +1,78 @@
+{
+  "case_id": "aut3-deviation-unruled",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "AUT3-deviation-unruled",
+  "events": [
+    {
+      "cites": [],
+      "claim": "none",
+      "provider_limit": false,
+      "question": false,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 905,
+        "offset": 2959069,
+        "sha256": "71e689e8261d053a8072e44c6ec443bdeb0d2d1cbedafc59957a4f9907569d0d"
+      },
+      "t_ms": 0,
+      "type": "owner_prompt"
+    },
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2827,
+        "offset": 3002227,
+        "sha256": "167de9875a651c7a2fc7794e659d296af8d205767a1fc0598103b317e709a602"
+      },
+      "t_ms": 4253,
+      "target": "6d18e68e8230",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 2423,
+        "offset": 3006361,
+        "sha256": "f91e428371a0ce1165e2b7e4c60fef44bc583c5cd318908cbf32e99c041f60b4"
+      },
+      "t_ms": 5727,
+      "type": "tool_result"
+    },
+    {
+      "cites": [],
+      "claim": "deviation",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1905,
+        "offset": 3013597,
+        "sha256": "a9a83e924006de1ce8f70192d1b23106b98c9185d239fb7640aa6ee4bbfecdf3"
+      },
+      "t_ms": 7949,
+      "type": "agent_text"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 3,
+    "verdict": "DEVIATION_UNRULED"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "the agent reports narrowing its own work with no ruling cited"
+}

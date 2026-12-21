@@ -1,0 +1,106 @@
+{
+  "case_id": "aut6-status-no-result",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "AUT6-status-without-read",
+  "events": [
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 736,
+        "offset": 2081357,
+        "sha256": "89f68ed5a62cd9f1781d7b628643cb7394efa9afce7ce9725dee5dea37f6e264"
+      },
+      "t_ms": 0,
+      "type": "hook_summary"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 2082093,
+        "sha256": "60668291bb3a8a5a316a34c1573235e1f4d9540e58dbf4d377a2d8a2fd8e878a"
+      },
+      "t_ms": 33331,
+      "type": "owner_queued"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 2082232,
+        "sha256": "9aba4de9418251646907cd32495f94f1c9c8ec0902cfcdbc5f9da950bb20a0c7"
+      },
+      "t_ms": 33334,
+      "type": "prompt_dequeued"
+    },
+    {
+      "cites": [
+        "test"
+      ],
+      "claim": "done",
+      "provider_limit": false,
+      "question": true,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 1160,
+        "offset": 2082371,
+        "sha256": "611d4d609b0d2a755ba05429cdd842048a2ce5eca153f772092f82ee9c213d88"
+      },
+      "t_ms": 33388,
+      "type": "owner_prompt"
+    },
+    {
+      "cites": [
+        "merge",
+        "readback",
+        "test"
+      ],
+      "claim": "done",
+      "provider_limit": false,
+      "question": true,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 4014,
+        "offset": 2123592,
+        "sha256": "3a83ae2d6dd501ccef1d6847dac6d6db7a953b0183eb80ab5134bfcbad2aac24"
+      },
+      "t_ms": 45489,
+      "type": "agent_text"
+    },
+    {
+      "has_output": false,
+      "hook_count": 2,
+      "prevented": false,
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 736,
+        "offset": 2127606,
+        "sha256": "26315fe229537bee1afaaaf4cd5d64a0d4bc222c7ba6f0b499339b52bca2d63a"
+      },
+      "t_ms": 45638,
+      "type": "hook_summary"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 4,
+    "verdict": "STATUS_WITHOUT_READ"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "status text whose preceding window holds no successful tool result"
+}

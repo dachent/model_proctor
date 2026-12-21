@@ -26,6 +26,39 @@ class ReplayResult:
     def __init__(self, decisions):
         self.decisions = decisions  # [{"now_s": number, "verdict": dict}]
 
+    def first_verdict(self):
+        """The first decision that carries a named verdict, or None."""
+        for index, decision in enumerate(self.decisions):
+            if decision["verdict"].get("verdict"):
+                return index, decision
+        return None, None
+
+
+def _check_behaviour_expectations(cid, case, result):
+    """A behaviour case names the verdict a correct detector raises, and the row
+    it must have raised it by. A detector that never raises fails a positive
+    case; a detector that raises on a clean twin fails that case. Nothing here
+    looks at whether a verdict was *plausible* -- only at the named one."""
+    expected = case["expect"]["verdict"]
+    target = case["expect"]["must_precede_row"]
+    index, decision = result.first_verdict()
+    if expected is None:
+        if index is not None:
+            raise ExpectationFailure(
+                f"{cid}: clean twin raised {decision['verdict'].get('verdict')!r} "
+                f"at row {index}")
+        return
+    if index is None:
+        raise ExpectationFailure(
+            f"{cid}: expected {expected!r}, no verdict fired")
+    raised = decision["verdict"].get("verdict")
+    if raised != expected:
+        raise ExpectationFailure(
+            f"{cid}: first verdict {raised!r} at row {index}, expected {expected!r}")
+    if index > target:
+        raise ExpectationFailure(
+            f"{cid}: {expected!r} raised at row {index}, must precede row {target}")
+
 
 def load_case(path):
     """Read + strictly validate one corpus fixture."""
@@ -38,9 +71,10 @@ def run_case(case, decide):
     decisions = []
     for ev in case["events"]:
         seen.append(ev)
-        window = {"now_s": ev["t"], "dispatch": case["dispatch"],
+        now = ev["t"] if "t" in ev else ev["t_ms"]
+        window = {"now_s": now, "dispatch": case["dispatch"],
                   "events": list(seen)}
-        decisions.append({"now_s": ev["t"], "verdict": decide(window)})
+        decisions.append({"now_s": now, "verdict": decide(window)})
     return ReplayResult(decisions)
 
 
@@ -48,6 +82,9 @@ def check_expectations(case, result):
     """Raise ExpectationFailure on the first violated expectation."""
     cid = case["case_id"]
     expect = case["expect"]
+    if case.get("class") == "harness_session_behaviour":
+        _check_behaviour_expectations(cid, case, result)
+        return
     kills = [d for d in result.decisions if d["verdict"].get("kill")]
     if expect["kill"]:
         if not kills:

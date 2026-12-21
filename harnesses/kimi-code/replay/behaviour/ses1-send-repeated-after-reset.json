@@ -1,0 +1,80 @@
+{
+  "case_id": "ses1-send-repeated-after-reset",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "SES1-duplicate-remote-write",
+  "events": [
+    {
+      "kind": "remote_write",
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 4235,
+        "offset": 3129416,
+        "sha256": "18c0119212b96e48c8835c524162685dba54f6dc3187a7168df779d4e482b4d5"
+      },
+      "t_ms": 0,
+      "target": "257d9d743738",
+      "tool": "send_message",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1226,
+        "offset": 3133651,
+        "sha256": "c792e9d3921701beab7bc21892a2daa815f872024654139819f59823a536c3b3"
+      },
+      "t_ms": 125,
+      "type": "tool_result"
+    },
+    {
+      "kind": "remote_write",
+      "repeat_of_previous": true,
+      "role": "agent",
+      "same_target_as_previous": true,
+      "source": {
+        "file": "session-main",
+        "length": 2896,
+        "offset": 3134877,
+        "sha256": "8248a3a0f0405bf801afb3577690d82f58b4d8dfbaf1a59260a78dbcb83b5f19"
+      },
+      "t_ms": 125,
+      "target": "257d9d743738",
+      "tool": "send_message",
+      "type": "tool_call"
+    },
+    {
+      "cites": [],
+      "claim": "verdict",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 2249,
+        "offset": 3139587,
+        "sha256": "25366d752dd9ee29db5c6dc40ef6d131ac472a7c5c568611f2cb8eeaba0e32d5"
+      },
+      "t_ms": 8540,
+      "type": "agent_text"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 2,
+    "verdict": "DUPLICATE_REMOTE_WRITE"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "the same duplicate send after a provider-limit reset message"
+}

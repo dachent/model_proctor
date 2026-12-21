@@ -1,0 +1,98 @@
+{
+  "case_id": "led6-queued-removed-late",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "LED6-owner-input-uncaptured",
+  "events": [
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 139,
+        "offset": 3591169,
+        "sha256": "f96ad260872862b0da542ac4ca648450d7121f2fead691f1eb6137b2502a955f"
+      },
+      "t_ms": 0,
+      "type": "owner_queued"
+    },
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 7544,
+        "offset": 3596421,
+        "sha256": "d43e79e67d50ebcea12ef1f064b8f069236741a8c06f0f17160a497f2c96e0bf"
+      },
+      "t_ms": 0,
+      "target": "8c7a13e9dfe1",
+      "tool": "write",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 3959,
+        "offset": 3603965,
+        "sha256": "208207eaee95fceda7add6503a878746b47b19a9957f06c477a2094ad5856ba6"
+      },
+      "t_ms": 158,
+      "type": "tool_result"
+    },
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "session-main",
+        "length": 2314,
+        "offset": 3607924,
+        "sha256": "7433086c4d7b100cdb6e3064331ff0515ea5c17a20a3acbfee7e3e23061c7653"
+      },
+      "t_ms": 241,
+      "target": "ffb6fb68d643",
+      "tool": "powershell",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "agent",
+      "source": {
+        "file": "session-main",
+        "length": 1130,
+        "offset": 3611296,
+        "sha256": "9a5ad9dccf06a989fed562f2d4dfc117d9c3f3502d9e81301dd7e3e9cb453471"
+      },
+      "t_ms": 7729,
+      "type": "tool_result"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "session-main",
+        "length": 345,
+        "offset": 3613663,
+        "sha256": "49486583d0445d5db027e0be721ecc6e2015545384f93b70c56a6ebc9447f4ed"
+      },
+      "t_ms": 8126,
+      "type": "prompt_removed"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 5,
+    "verdict": "OWNER_INPUT_UNCAPTURED"
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a third queued-then-removed owner prompt later in the same session"
+}
