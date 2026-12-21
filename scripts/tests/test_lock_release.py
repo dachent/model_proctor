@@ -80,7 +80,11 @@ class ReleaseLockTest(unittest.TestCase):
         self.assertTrue(result["acl_applied"])
         self.assertIn(result["probe"]["outcome"], ("refused", "possible"))
         if self.elevated:
-            self.skipTest("elevated runner: the refusal is recorded as possible (plan 5.1 STO-1 row)")
+            # Plan 5.1 STO-1 row: the CI runner is elevated; a different result
+            # there is recorded, not failed (S7a's run on the real release
+            # files decides).
+            self.assertEqual(result["set"], result["probe"]["outcome"] == "refused", result)
+            return
         self.assertEqual(result["probe"]["outcome"], "refused", result)
         with self.assertRaises(PermissionError):
             (self.release / "new.txt").write_text("x", encoding="utf-8")
@@ -94,18 +98,19 @@ class ReleaseLockTest(unittest.TestCase):
     def test_locked_file_with_owner_rights_full_control_is_refused(self):
         result = self._lock()
         self.assertTrue(result["acl_applied"])
+        self.assertIn(result["owner_probe"]["outcome"], ("possible", "refused"), result)
         if self.elevated:
-            self.skipTest("elevated runner: the refusal is recorded as possible (plan 5.1 STO-1 row)")
+            return
         self.assertEqual(result["owner_probe"]["outcome"], "refused", result)
         with self.assertRaises(PermissionError):
             self.owner_file.write_text("after\n", encoding="utf-8")
 
     def test_set_only_counts_when_a_write_was_refused(self):
         result = self._lock()
-        self.assertEqual(result["set"], not self.elevated)
+        self.assertEqual(result["set"], result["probe"]["outcome"] == "refused", result)
         if not self.elevated:
             self.assertEqual(result["probe"]["outcome"], "refused")
-        else:
+        elif not result["set"]:
             self.assertTrue(result["reason"])
 
     def test_deny_ace_is_read_back(self):
