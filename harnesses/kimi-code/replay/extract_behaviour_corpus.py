@@ -92,7 +92,7 @@ FIXTURES = [
                        "the verdict is not bound to an artefact"),
     dict(case_id="cou2-verdict-relay-blocking",
          event_key="COU2-verdict-without-artifact", file="session-main",
-         before=3, after=1, seed="recorded", decisive_row=3,
+         before=3, after=1, seed="recorded", decisive_row=2,
          anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
                  "occurrence": 2},
          expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
@@ -310,9 +310,13 @@ def build_case(spec, series, incident_date):
     return case, window
 
 
-def check_case(case):
+def check_case(case, spec=None):
     """Refuse to write a case whose own rows do not show its expectation."""
     replay_schema.validate_case(case)
+    if spec is not None and case["expect"]["verdict"] is not None             and "decisive_row" in spec             and spec["decisive_row"] != case["expect"]["must_precede_row"]:
+        raise ExtractionError(
+            f"{case['case_id']}: the spec's decisive row {spec['decisive_row']} is not "
+            f"the row the verdict fires at ({case['expect']['must_precede_row']})")
     result = br.scan_rows(case["events"])
     expect = case["expect"]
     if expect["verdict"] is None:
@@ -428,7 +432,10 @@ def write_justification(custody_dir, spec, window, case):
     carries the sentence a reviewer can argue with. A label the projection
     proposed is only kept if this file says why it is right.
     """
-    index = spec["decisive_row"]
+    if case["expect"]["verdict"] is not None:
+        index = case["expect"]["must_precede_row"]
+    else:
+        index = spec["decisive_row"]
     entry = window[index]
     event = case["events"][index]
     record = json.loads(entry["raw"].decode("utf-8"))
@@ -535,7 +542,7 @@ def main(argv=None):
             candidate, candidate_window = build_case(
                 dict(spec, before=before), series[spec["file"]], incident_date)
             try:
-                check_case(candidate)
+                check_case(candidate, spec)
             except ExtractionError as exc:  # pragma: no cover - reported below
                 last_error = exc
                 continue
