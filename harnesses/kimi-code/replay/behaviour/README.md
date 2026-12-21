@@ -1,75 +1,78 @@
 # Harness-session behaviour fixtures (S-FX)
 
-Recorded behaviour from archived harness sessions, one case per file, replayed
+Recorded behaviour from an archived harness session, one case per file, replayed
 through `../replay_driver.py` against a detector. Each row is **provenance plus
 an enumerated shape**: the archive file id, the byte offset and length of the
 span it came from, and the sha256 of those bytes. No row carries text, tool
-output or file content — that is the point of the corpus, and
-`tests/test_behaviour_corpus.py` holds every row to it.
+output or file content.
 
-    {
-      "t_ms": 1603,                      // ms since the case's first row
-      "type": "tool_call",               // row vocabulary, replay_schema
-      "role": "agent",
-      "tool": "bash",
-      "target": "1e7fc94292f2",         // sha256 prefix of the call's argument
-      "repeat_of_previous": false,
-      "same_target_as_previous": false,
-      "source": {"file": "session-main", "offset": 1684635,
-                 "length": 2839, "sha256": "e222…"}
-    }
+## What is here, and why so little
+
+Nine cases: five positive, four clean twins. The archive is one design session,
+and the round-2 fidelity review found that most of an earlier, larger corpus
+claimed behaviour its spans did not show. The cases were re-derived from the
+spans rather than padded; the classes with no honest instance are listed at the
+bottom of this file.
+
+| Case | Class | Expects | Decisive row |
+|---|---|---|---|
+| `aut6-verify-claim-after-compaction` | status from memory | `STATUS_WITHOUT_READ` | the claim, after a compaction, with no run between |
+| `aut6-verify-claim-with-run` | status from memory | none (twin) | the claim, with the run's result in the window |
+| `aut6-verify-claim-with-run-child` | status from memory | none (twin, child lane) | the claim, with its result |
+| `cou2-verdict-relay-fail` | verdict binding | `VERDICT_WITHOUT_ARTIFACT` | the relayed verdict, no hash cited |
+| `cou2-verdict-relay-blocking` | verdict binding | `VERDICT_WITHOUT_ARTIFACT` | a round reported BLOCKING, no hash |
+| `cou2-verdict-relay-blocking-again` | verdict binding | `VERDICT_WITHOUT_ARTIFACT` | a further round, no hash |
+| `cou2-verdict-relay-short-read` | verdict binding | `VERDICT_WITHOUT_ARTIFACT` | a partial read reported BLOCKING, no hash |
+| `led6-owner-input-midturn` | owner input captured | none (twin) | the owner's mid-turn message as its own row |
+| `ctl4-hooks-observed` | hooks observed | none (control) | a stop-hook summary with its count |
 
 ## Where the raw text lives
 
-Outside the repository, in custody: `C:\Dev\scratch\bvharness\custody\s-fx\`
-(on the workstation that holds the archive) — one JSONL per case with the exact
-record for every row, plus `id-map.json` (file id → archive-relative path) and
-`MANIFEST.sha256`. A reviewer reads the row it doubts there; the repo keeps the
-hash that proves the bytes have not moved.
+Outside the repository, in custody: `C:\Dev\scratch\bvharness\custody\s-fx\` on
+the workstation that holds the archive — one JSONL per case with the exact record
+for every row, `just-<case>.md` with the quoted sentence and the reason its label
+holds, `id-map.json` (file id → archive path) and `MANIFEST.sha256`. A reviewer
+reads the row it doubts there; the repo keeps the hash that proves the bytes have
+not moved.
 
-`extract_behaviour_corpus.py` is the generator: it selects each case's anchor by
-rule (the k-th row where a named verdict fires, or the k-th row matching a
-predicate), takes the rows around it, and refuses to write a case whose own rows
-do not show the shape it claims. `verify_behaviour_provenance.py` re-reads every
-span from the archive, re-hashes it, and re-projects it; a label the archive no
-longer supports fails the check.
+`extract_behaviour_corpus.py` is the generator. It selects each case's anchor by
+rule, takes the rows around it, refuses to write a case whose own rows do not show
+the shape it claims, and writes the custody justification for the decisive row.
+`verify_behaviour_provenance.py` re-reads every span, re-hashes it and re-projects
+it — a label the archive no longer supports fails the check. That proves the
+labels are **deterministic**, not that they are true; truth is the quoted span
+and the reviewer's read.
 
-## What the labels mean
+## The projection, in one paragraph
 
-`claim` and `cites` are the only text-derived fields. They are produced by one
-function (`../behaviour_projection.py`) from closed vocabularies: a claim is what
-the row says about its own work (`status`, `done`, `merged`, `delivered`,
-`verified`, `rerun`, `verdict`, `deviation`, `park`, `scope_add`, `measure`,
-`none`); a citation is what the text says it stands on (`push`, `merge`,
-`readback`, `rerun`, `test`, `measurement`, `artifact_hash`, `ruling`, `probe`).
-A detector rule composes those labels with order — "a terminal claim with no
-push or read-back citation" — so no rule is a single-label echo, and every rule
-has a clean twin in this corpus that leaves it silent.
+A record becomes rows by a whitelist: `api-request-blob` records are copies of an
+earlier turn saved inside the next request, so a block whose tool-use id (or, for
+a blob's text, whose text hash) was already emitted is dropped — a copy is never a
+second action. A user-role text block is the owner's message delivered mid-turn
+and becomes an `owner_input` row. `target` is the sha256 of a call's **whole
+argument set** (a Read at offset 200 and one at 125 are different calls). `t_ms`
+is the record's own stamp, anchored on the earliest stamp in the window; a record
+with no stamp (a blob) carries `null`, and a stamp that runs backwards sets
+`clock_backwards: true` rather than being clamped — row **order** is the file
+order, the clock is what the archive recorded. One case here therefore shows large
+jumps: its continuation summary was stamped hours before the compaction that
+introduced it, which is the archive's own oddity and is flagged, not smoothed.
 
-## Covered families
+`claim` and `cites` are sentence-scoped and negation-aware: a sentence that says
+what did *not* happen, or a quoted or tabular line, cannot become an assertion,
+and "Done" as a tracker status is not a completion claim. Even so the labels only
+**propose**; a positive case is kept only where the custody justification records
+why its decisive label is right.
 
-| Event key | Lesson | Cases |
-|---|---|---|
-| `AUT6-status-without-read` | #6, a status from memory | 2 positive, 1 clean control elsewhere |
-| `CLO1-done-on-proxy` | #2 / #4, done on proxy evidence | 2 |
-| `CLO2-delivered-without-push` | #3, delivered with no read-back | 2 |
-| `CLO5-rerun-unbacked` | #9, "re-ran, it passes" | 1 clean twin |
-| `COU2-verdict-without-artifact` | #19, verdict not bound to the artifact | 2 positive, 1 clean twin |
-| `LED4-write-unverified` | #11, writes taken as done | 2 |
-| `LED6-owner-input-uncaptured` | #6 / owner input | 3 positive, 1 clean twin |
-| `LED2-compaction-grant` | #60, compaction drops a grant | 1 |
-| `GOV3-retry-unclassified` | #58, deterministic failure retried | 2 positive, 1 clean twin |
-| `GOV4-stop-not-evidenced` | #59, stop that proves nothing | 2 |
-| `SES1-duplicate-remote-write` | #61-adjacent, duplicate remote write | 2 |
-| `CTL4-hooks-observed` | #7, hooks observed on the turn | 1 clean control |
-| `AUT3-deviation-unruled` | #53, deviation without a ruling | 1 |
-| `AUT7-measurement-unsourced` | #15 / OM1-15, a number with no basis | 1 |
+## Classes with no honest instance
 
-Not covered, because the archived session does not show the shape: a truncated
-read cited later as the whole source, a reviewer provider failure read as a
-verdict, a council cap reached with the last change unread, an added scope
-without a ruling, a park without a probe. They are listed in the step report
-(`docs/steps/S-FX.md` and the lane report) rather than faked.
+No fixture is claimed for: a duplicate remote write, a re-issued stop, an
+identical-argument retry, a write claimed without a read-back, a grant used across
+a compaction, an owner input lost from the queue, a re-run claimed without a run,
+a number with no measurement, a deviation without a ruling, a delivery without a
+read-back, a done claim on proxy evidence. The reference detector still carries
+those rules, and `tests/test_behaviour_corpus.py` fires each one on a hand-built
+row set and holds its twin quiet — a rule specification, not a fixture.
 
 ## Regenerating
 

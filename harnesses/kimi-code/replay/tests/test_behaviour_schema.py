@@ -162,20 +162,47 @@ class TestRefusals(unittest.TestCase):
             case["expect"]["must_precede_row"] = 0
         self.assert_refused(mutate, "expect.must_precede_row")
 
-    def test_decreasing_clock_is_refused(self):
+    def test_backwards_clock_is_allowed_only_with_its_flag(self):
         def mutate(case):
-            case["events"].append({"t_ms": 1, "type": "hook_summary", "role": "host",
+            case["events"].append({"t_ms": 10, "type": "hook_summary", "role": "host",
                                    "prevented": False, "has_output": False,
                                    "hook_count": 1, "source": _source(offset=10)})
-            case["events"].append({"t_ms": 0, "type": "hook_summary", "role": "host",
+            case["events"].append({"t_ms": 4, "type": "hook_summary", "role": "host",
                                    "prevented": False, "has_output": False,
-                                   "hook_count": 1, "source": _source(offset=20)})
-        self.assert_refused(mutate, "events[2].t_ms")
+                                   "hook_count": 1, "clock_backwards": True,
+                                   "source": _source(offset=20)})
+        case = minimal_case()
+        mutate(case)
+        self.assertIs(validate_case(case), case)
 
-    def test_case_must_start_at_zero(self):
+    def test_null_clock_is_allowed(self):
+        def mutate(case):
+            case["events"][0]["t_ms"] = None
+        case = minimal_case()
+        mutate(case)
+        self.assertIs(validate_case(case), case)
+
+    def test_string_clock_is_refused(self):
+        def mutate(case):
+            case["events"][0]["t_ms"] = "0"
+        self.assert_refused(mutate, "events[0].t_ms")
+
+    def test_non_boolean_backwards_flag_is_refused(self):
+        def mutate(case):
+            case["events"][0]["clock_backwards"] = 1
+        self.assert_refused(mutate, "events[0].clock_backwards")
+
+    def test_clock_must_be_anchored_at_zero(self):
         def mutate(case):
             case["events"][0]["t_ms"] = 5
-        self.assert_refused(mutate, "events[0]")
+        self.assert_refused(mutate, "events")
+
+    def test_owner_input_row_is_a_known_type(self):
+        case = minimal_case()
+        case["events"].append({"t_ms": 10, "type": "owner_input", "role": "owner",
+                               "claim": "none", "cites": [], "question": False,
+                               "source": _source(offset=10)})
+        self.assertIs(validate_case(case), case)
 
     def test_behaviour_fields_on_an_incident_case_are_refused(self):
         case = {

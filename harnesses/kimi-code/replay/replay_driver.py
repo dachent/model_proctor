@@ -66,15 +66,31 @@ def load_case(path):
 
 
 def run_case(case, decide):
-    """Call decide(window) after every recorded event; collect verdicts."""
+    """Call decide(window) after every recorded event; collect verdicts.
+
+    The window carries the clock in the fixture's own unit and names it:
+    `now_s` for an incident case (seconds), `now_ms` for a behaviour case
+    (milliseconds, possibly null when the record carried no stamp). A detector
+    that reads the wrong one gets None, not a silent unit mix-up.
+    """
     seen = []
     decisions = []
     for ev in case["events"]:
         seen.append(ev)
-        now = ev["t"] if "t" in ev else ev["t_ms"]
-        window = {"now_s": now, "dispatch": case["dispatch"],
-                  "events": list(seen)}
-        decisions.append({"now_s": now, "verdict": decide(window)})
+        window = {"dispatch": case["dispatch"], "events": list(seen)}
+        decision = {}
+        if "t" in ev:
+            window["now_s"] = ev["t"]
+            window["now_ms"] = None
+            decision["now_s"] = ev["t"]
+            decision["now_ms"] = None
+        else:
+            window["now_ms"] = ev.get("t_ms")
+            window["now_s"] = None
+            decision["now_ms"] = ev.get("t_ms")
+            decision["now_s"] = None
+        decision["verdict"] = decide(window)
+        decisions.append(decision)
     return ReplayResult(decisions)
 
 

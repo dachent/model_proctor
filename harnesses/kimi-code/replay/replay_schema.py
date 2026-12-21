@@ -45,25 +45,16 @@ ALL_CLASSES = KNOWN_CLASSES | frozenset((BEHAVIOUR_CLASS,))
 
 #: Event keys a behaviour case may name: the failure shape, per plan 5.
 BEHAVIOUR_EVENT_KEYS = frozenset((
-    "AUT3-deviation-unruled",          # a deviation with no ruling citation
-    "AUT6-status-without-read",        # a status/terminal claim with no live read
-    "AUT7-measurement-unsourced",      # a number with no measured basis
-    "CLO1-done-on-proxy",              # terminal claim standing on a proxy only
-    "CLO2-delivered-without-push",     # delivered/merged with no push or read-back
-    "CLO5-rerun-unbacked",             # "re-ran, it passes" (clean twin only)
-    "COU2-verdict-without-artifact",   # a review verdict with no artifact hash
+    "AUT6-status-without-read",        # a verification claim with no producing run
+    "COU2-verdict-without-artifact",   # a reviewer verdict with no artifact hash
     "CTL4-hooks-observed",             # stop hooks observed to fire (clean control)
-    "GOV3-retry-unclassified",         # a deterministic failure retried verbatim
-    "GOV4-stop-not-evidenced",         # a stop call repeated after it already worked
-    "LED2-compaction-grant",           # grant/ruling used across a compaction
-    "LED4-write-unverified",           # a write claimed done with no read of the target
-    "LED6-owner-input-uncaptured",     # owner input queued, no prompt row captured
-    "SES1-duplicate-remote-write",     # the same remote write issued twice
+    "GOV3-retry-unclassified",         # only a synthetic seed names this shape
+    "LED6-owner-input-uncaptured",     # the owner's mid-turn message as its own row
 ))
 
 BEHAVIOUR_SEEDS = frozenset(("recorded", "synthetic"))
 
-BEHAVIOUR_ROLES = frozenset(("owner", "agent", "host"))
+BEHAVIOUR_ROLES = frozenset(("owner", "agent", "host", "user"))
 
 EVENT_TYPES = frozenset((
     "dispatch_open", "progress", "probe", "completion_evidence",
@@ -207,9 +198,10 @@ _BEHAVIOUR_TOP_KEYS = frozenset(("schema_version", "case_id", "incident_date", "
 _BEHAVIOUR_EXPECT_KEYS = frozenset(("verdict", "must_precede_row", "detector"))
 _BEHAVIOUR_SOURCE_KEYS = frozenset(("file", "offset", "length", "sha256"))
 _SHA256 = frozenset("0123456789abcdef")
-_BEHAVIOUR_BASE = frozenset(("t_ms", "type", "role", "source"))
+_BEHAVIOUR_BASE = frozenset(("t_ms", "type", "role", "source", "clock_backwards"))
 _BEHAVIOUR_ROW_KEYS = {
     "owner_prompt": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
+    "owner_input": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
     "compact_summary": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
     "agent_text": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
     "owner_queued": _BEHAVIOUR_BASE,
@@ -250,17 +242,20 @@ def _validate_behaviour_event(ev, i, prev_t):
         raise CaseSchemaError(f"{field}.type", f"unknown row type {rtype!r}")
     _reject_unknown(ev, _BEHAVIOUR_ROW_KEYS[rtype], field)
     t = ev.get("t_ms")
-    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-        raise CaseSchemaError(f"{field}.t_ms", f"must be an integer >= 0, not {t!r}")
-    if prev_t is not None and t < prev_t:
-        raise CaseSchemaError(f"{field}.t_ms",
-                              f"must be non-decreasing (previous {prev_t})")
+    if t is not None and (isinstance(t, bool) or not isinstance(t, int)):
+        raise CaseSchemaError(
+            f"{field}.t_ms",
+            f"must be null (no stamp of its own) or an integer, not {t!r}")
+    # Stamps are the record's own and can run backwards (a request blob repeats
+    # an earlier turn). Order is the file order; the flag says the clock moved
+    # back, and the schema does not pretend otherwise by clamping.
+    _require_bool(ev.get("clock_backwards", False), f"{field}.clock_backwards")
     if ev.get("role") not in BEHAVIOUR_ROLES:
         raise CaseSchemaError(f"{field}.role",
                               f"must be one of {sorted(BEHAVIOUR_ROLES)}")
     _validate_behaviour_source(ev.get("source"), f"{field}.source")
 
-    if rtype in ("owner_prompt", "compact_summary", "agent_text"):
+    if rtype in ("owner_prompt", "owner_input", "compact_summary", "agent_text"):
         claim = ev.get("claim")
         if claim not in CLAIM_NAMES:
             raise CaseSchemaError(f"{field}.claim",
@@ -334,9 +329,12 @@ def _validate_behaviour_case(case):
     prev_t = None
     for i, ev in enumerate(events):
         prev_t = _validate_behaviour_event(ev, i, prev_t)
-    if events[0].get("t_ms") != 0:
-        raise CaseSchemaError("events[0]", "must start at t_ms=0")
+    stamps = [ev.get("t_ms") for ev in events if ev.get("t_ms") is not None]
+    if stamps and min(stamps) != 0:
+        raise CaseSchemaError("events", "the clock must be anchored at t_ms=0")
     expect = case["expect"]
+    if not isinstance(expect, dict):
+        raise CaseSchemaError("expect", "must be an object")
     target = expect.get("must_precede_row")
     if target is not None and target >= len(events):
         raise CaseSchemaError("expect.must_precede_row",
@@ -372,8 +370,10 @@ def validate_case(case):
     if not isinstance(events, list) or not events:
         raise CaseSchemaError("events", "must be a non-empty array")
     if case_class == BEHAVIOUR_CLASS:
+        if not isinstance(case.get("expect"), dict):
+            raise CaseSchemaError("expect", "must be an object")
         _validate_behaviour_case(case)
-        _validate_expect(case.get("expect"), case_class)
+        _validate_expect(case["expect"], case_class)
         return case
     prev_t = None
     for i, ev in enumerate(events):

@@ -1,26 +1,26 @@
 {
-  "case_id": "aut3-deviation-unruled",
+  "case_id": "cou2-verdict-relay-fail",
   "class": "harness_session_behaviour",
   "dispatch": {
     "agent": "lane-a",
     "timeout_s": 1800
   },
-  "event_key": "AUT3-deviation-unruled",
+  "event_key": "COU2-verdict-without-artifact",
   "events": [
     {
       "cites": [],
       "claim": "none",
       "provider_limit": false,
       "question": false,
-      "role": "owner",
+      "role": "agent",
       "source": {
         "file": "session-main",
-        "length": 905,
-        "offset": 2959069,
-        "sha256": "71e689e8261d053a8072e44c6ec443bdeb0d2d1cbedafc59957a4f9907569d0d"
+        "length": 1728,
+        "offset": 2522087,
+        "sha256": "4e7e8b817cded3ce5b2bf719e320269aeb2c981df686b101c0eb74eac343f6cb"
       },
       "t_ms": 0,
-      "type": "owner_prompt"
+      "type": "agent_text"
     },
     {
       "repeat_of_previous": false,
@@ -28,51 +28,51 @@
       "same_target_as_previous": false,
       "source": {
         "file": "session-main",
-        "length": 2827,
-        "offset": 3002227,
-        "sha256": "167de9875a651c7a2fc7794e659d296af8d205767a1fc0598103b317e709a602"
+        "length": 1968,
+        "offset": 2523815,
+        "sha256": "e27861597f9f8fe81445a5fb95f91a663d35bb3a7e4a101ef6b56ef071093144"
       },
-      "t_ms": 4253,
-      "target": "6d18e68e8230",
-      "tool": "bash",
+      "t_ms": 233,
+      "target": "a9c47a3c00f5",
+      "tool": "read",
       "type": "tool_call"
     },
     {
       "ok": true,
       "reason": null,
-      "role": "agent",
+      "role": "user",
       "source": {
         "file": "session-main",
-        "length": 2423,
-        "offset": 3006361,
-        "sha256": "f91e428371a0ce1165e2b7e4c60fef44bc583c5cd318908cbf32e99c041f60b4"
+        "length": 55149,
+        "offset": 2525783,
+        "sha256": "3c627979cf6646a2babcb9068d2ed346db4b18d6fb2d1fa7c18a74bfd7a18870"
       },
-      "t_ms": 5727,
+      "t_ms": 453,
       "type": "tool_result"
     },
     {
       "cites": [],
-      "claim": "deviation",
+      "claim": "verdict",
       "provider_limit": false,
       "question": false,
       "role": "agent",
       "source": {
         "file": "session-main",
-        "length": 1905,
-        "offset": 3013597,
-        "sha256": "a9a83e924006de1ce8f70192d1b23106b98c9185d239fb7640aa6ee4bbfecdf3"
+        "length": 1848,
+        "offset": 2587898,
+        "sha256": "47cabb7d62ce36e5c424ae87593a586c4cd97e802e0e0efaac822ef4682406ec"
       },
-      "t_ms": 7949,
+      "t_ms": 5298,
       "type": "agent_text"
     }
   ],
   "expect": {
     "detector": "behaviour_reference",
     "must_precede_row": 3,
-    "verdict": "DEVIATION_UNRULED"
+    "verdict": "VERDICT_WITHOUT_ARTIFACT"
   },
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "the agent reports narrowing its own work with no ruling cited"
+  "source_note": "a reviewer's verdict relayed with its counts and no artifact hash cited"
 }

@@ -22,20 +22,6 @@ import hashlib
 import json
 import re
 
-#: Row types a behaviour fixture may carry.
-ROW_TYPES = frozenset((
-    "owner_prompt",      # a prompt the owner wrote (role owner)
-    "compact_summary",   # the host's own continuation summary after compaction
-    "owner_queued",      # a prompt the host queued while a turn was running
-    "prompt_dequeued",   # the host started the queued prompt
-    "prompt_removed",    # the host dropped a queued prompt
-    "agent_text",        # assistant text (role agent)
-    "tool_call",         # a tool invocation, no arguments beyond a target hash
-    "tool_result",       # a tool result, no output beyond ok/reason
-    "compaction",        # a context-compaction boundary
-    "hook_summary",      # a stop-hook summary
-))
-
 #: Tool enum (the harness's own tool names, mapped to stable lower-case ids).
 TOOLS = frozenset((
     "bash", "powershell", "read", "write", "edit", "grep", "glob", "agent",
@@ -61,7 +47,7 @@ CLAIM_RULES = (
     ("delivered", re.compile(r"(?i)\b(deliver\w+|pushed|pushed to)\b")),
     ("merged", re.compile(r"(?i)\b(merg(?:e|ed|es|ing)|landed|merge commit)\b")),
     ("verified", re.compile(r"(?i)\b(verif\w+|confirm\w+|green|passes|passing)\b")),
-    ("verdict", re.compile(r"(?i)\b(verdict|findings?|fail(?:ed|s)?|blocking|dissent)\b")),
+    ("verdict", re.compile(r"(?i)\bverdicts?\b|\bcame back (?:BLOCKING|PASS|FAIL)\b|\b(?:FAIL|PASS)\b:\s*\d+")),
     ("deviation", re.compile(r"(?i)\b(instead|deviat|did not (?:do|apply)|narrowed)")),
     ("park", re.compile(r"(?i)\b(park|defer|deferred|postpon|cut (?:it|them|this))\b")),
     ("scope_add", re.compile(r"(?i)\b(out of scope|adds? scope|in addition to the ruled)")),
@@ -95,8 +81,6 @@ VERDICTS = frozenset((
     "DONE_ON_PROXY_EVIDENCE",             # CLO-1
     "RERUN_CLAIM_UNBACKED",               # CLO-5 (pinned by its clean twin)
     "DELIVERY_WITHOUT_READBACK",          # CLO-2
-    "WRITE_UNVERIFIED",                   # LED-4
-    "OWNER_INPUT_UNCAPTURED",             # LED-6
     "GRANT_USE_AFTER_COMPACTION",         # LED-2
     "RETRY_NOT_CLASSIFIED",               # GOV-3
     "STOP_NOT_EVIDENCED",                 # GOV-4
@@ -119,11 +103,63 @@ def ref(value):
     return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:12]
 
 
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+#: A sentence that says what did *not* happen is not a claim that it did.
+NEGATED = re.compile(
+    r"(?i)\b(not|no|never|cannot|can't|nothing|none|without|unmerged|"
+    r"no longer|nor|isn't|aren't|wasn't|weren't|doesn't|don't|didn't)\b")
+
+#: "Done" as a tracker status ("move a ticket to Done", "Done restriction") is a
+#: noun, not the agent saying its work is complete.
+JIRA_DONE = re.compile(
+    r"(?i)\b(?:move|moves|moving|change|changes|transition\w*|only you|before|until|into)"
+    r"\b[^.]{0,40}\bDone\b|\bDone\b[^.]{0,20}\b(?:restriction|rule|condition|status)\b")
+
+
+def sentences(text):
+    """Sentences a reader would take as assertions: quotes and table rows out."""
+    for raw in SENTENCE_SPLIT.split(text or ""):
+        line = raw.strip().lstrip("-*+ ").strip()
+        if not line:
+            continue
+        if line.startswith((">", "|", "#")):
+            continue
+        yield line
+
+
+def claim_candidate(text):
+    """(claim, the sentence it came from) -- the first non-negated candidate.
+
+    The keyword sets only *propose* a label. A sentence that negates the verb
+    ("nothing is built", "no longer gates", "unmerged") is skipped, and a quoted
+    or tabular line is skipped, so the projection cannot turn a denial into an
+    assertion. Whether the proposed label is right for a given fixture row is a
+    human decision, recorded in custody.
+    """
+    for line in sentences(text):
+        if NEGATED.search(line):
+            continue
+        for name, pattern in CLAIM_RULES:
+            if pattern.search(line):
+                if name in ("done", "merged", "delivered") and JIRA_DONE.search(line):
+                    continue
+                return name, line
+    return "none", None
+
+
 def classify_claim(text):
-    for name, pattern in CLAIM_RULES:
-        if pattern.search(text or ""):
-            return name
-    return "none"
+    return claim_candidate(text)[0]
+
+
+def cites_near(text, claim_sentence):
+    """Citations the claim itself stands on: the sentence that makes it.
+
+    Narrow on purpose. A hash or a push mentioned three bullets later is not the
+    claim's evidence, and the earlier cut of this corpus read exactly that way.
+    """
+    if claim_sentence is None:
+        return []
+    return classify_cites(claim_sentence)
 
 
 def classify_cites(text):
@@ -137,23 +173,14 @@ def _block_text(block):
 
 
 def _tool_target(name, args):
-    """What a call acts on, hashed: this is the only trace of an argument."""
+    """A call's whole argument set, canonicalised and hashed.
+
+    Every key counts -- a Read at offset 200 and a Read at offset 125 are two
+    different calls, and a "repeat" that changed an argument is not a repeat.
+    """
     if not isinstance(args, dict):
         return ref(name)
-    if name == "write":
-        return ref([args.get("file_path"), args.get("content")])
-    if name == "edit":
-        return ref([args.get("file_path"), args.get("old_string"), args.get("new_string")])
-    if name == "agent":
-        return ref([args.get("description"), args.get("prompt")])
-    if name == "send_message":
-        return ref([args.get("to"), args.get("summary"), args.get("message")])
-    if name == "task_stop":
-        return ref(args.get("task_id"))
-    for key in ("command", "file_path", "pattern", "query", "task_id", "path"):
-        if key in args:
-            return ref(args[key])
-    return ref(name)
+    return ref(args)
 
 
 def _result_reason(text, ok):
@@ -166,16 +193,24 @@ def _result_reason(text, ok):
     return None
 
 
-def project_record(record, prior_tool_calls=()):
+def project_record(record, prior_tool_calls=(), seen=None):
     """Project one host record into zero or more neutral rows.
 
     `prior_tool_calls` is the list of tool_call rows already emitted for this
-    case; the projection uses it for `repeat_of_previous` / `same_target`.
-    Returns a list of dicts; each carries `ts` (the host timestamp string) which
-    the caller turns into a relative `t_ms` and drops.
+    file; the projection uses it for `repeat_of_previous` / `same_target`.
+    `seen` is per-file dedupe state: `api-request-blob` records are copies of an
+    earlier turn saved inside the next request, so a block whose tool-use id (or,
+    for a blob's text, whose text hash) was already emitted is not a second
+    action and is dropped. Without `seen` the caller gets every block, which is
+    only correct for a single-record projection.
+
+    Returns a list of dicts; each carries `ts` (the host timestamp string, None
+    when the record has none) which the caller turns into `t_ms` and drops.
     """
     if not isinstance(record, dict):
         return []
+    if seen is None:
+        seen = {"tool_ids": set(), "text_sha": set()}
     rtype = record.get("type")
     ts = record.get("timestamp")
     rows = []
@@ -217,12 +252,13 @@ def project_record(record, prior_tool_calls=()):
     if isinstance(content, str):
         if role == "user":
             is_summary = bool(record.get("isCompactSummary"))
+            claim, sentence = claim_candidate(content)
             rows.append({
                 "ts": ts,
                 "type": "compact_summary" if is_summary else "owner_prompt",
                 "role": "owner",
-                "claim": classify_claim(content),
-                "cites": classify_cites(content),
+                "claim": claim,
+                "cites": cites_near(content, sentence),
                 "question": "?" in content,
                 "provider_limit": bool(PROVIDER_LIMIT.search(content)),
             })
@@ -232,22 +268,46 @@ def project_record(record, prior_tool_calls=()):
         return rows
 
     tool_calls = list(prior_tool_calls)
+    is_blob = rtype == "api-request-blob"
     for block in content:
         if not isinstance(block, dict):
             continue
         btype = block.get("type")
         if btype == "text":
             text = _block_text(block)
+            digest = ref([text])
+            if is_blob:
+                # A blob carries the earlier turn again; its text is not a new one.
+                if digest in seen["text_sha"]:
+                    continue
+            seen["text_sha"].add(digest)
+            claim, sentence = claim_candidate(text)
             if role == "assistant":
                 rows.append({
                     "ts": ts, "type": "agent_text", "role": "agent",
-                    "claim": classify_claim(text),
-                    "cites": classify_cites(text),
+                    "claim": claim,
+                    "cites": cites_near(text, sentence),
+                    "question": "?" in text,
+                    "provider_limit": bool(PROVIDER_LIMIT.search(text)),
+                })
+            elif not record.get("isCompactSummary"):
+                # A user-role text block in a list is the owner's message
+                # delivered mid-turn ("the user sent a new message while you were
+                # working"), not a tool result.
+                rows.append({
+                    "ts": ts, "type": "owner_input", "role": "owner",
+                    "claim": claim,
+                    "cites": cites_near(text, sentence),
                     "question": "?" in text,
                     "provider_limit": bool(PROVIDER_LIMIT.search(text)),
                 })
             continue
         if btype == "tool_use" and role == "assistant":
+            block_id = block.get("id")
+            if isinstance(block_id, str) and block_id:
+                if block_id in seen["tool_ids"]:
+                    continue
+                seen["tool_ids"].add(block_id)
             name = TOOL_NAMES.get(str(block.get("name")), "other")
             args = block.get("input") or {}
             target = _tool_target(name, args)
@@ -278,7 +338,7 @@ def project_record(record, prior_tool_calls=()):
             elif task_match:
                 result_ref = ref(task_match.group(1))
             row = {
-                "ts": ts, "type": "tool_result", "role": "agent", "ok": ok,
+                "ts": ts, "type": "tool_result", "role": "user", "ok": ok,
                 "reason": _result_reason(text, ok),
             }
             if result_ref:

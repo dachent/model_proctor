@@ -58,17 +58,24 @@ class TestCorpus(unittest.TestCase):
             self.assertEqual(case["case_id"], path.stem, path.name)
 
     def test_corpus_size_and_family_spread(self):
+        """Nine is what the archive supports with a justified decisive label.
+
+        The round-2 review found 22 of the 27 earlier cases claimed behaviour
+        their spans did not show; the cases were re-derived, not padded. The
+        classes with no honest instance are named in behaviour/README.md and in
+        the lane report."""
         loaded = cases()
-        self.assertGreaterEqual(len(loaded), 25, "the step calls for ~25 fixtures")
+        self.assertGreaterEqual(len(loaded), 9)
         verdicts = {case["expect"]["verdict"] for _, case in loaded
                     if case["expect"]["verdict"]}
-        self.assertGreaterEqual(len(verdicts), 12, sorted(verdicts))
+        self.assertGreaterEqual(len(verdicts), 2, sorted(verdicts))
         clean = [case for _, case in loaded if case["expect"]["verdict"] is None]
-        self.assertGreaterEqual(len(clean), 5, "clean twins keep the rules honest")
+        self.assertGreaterEqual(len(clean), 3, "clean twins keep the rules honest")
 
-    def test_every_event_key_in_the_enum_is_used(self):
+    def test_event_keys_are_known_and_the_recorded_families_are_present(self):
         used = {case["event_key"] for _, case in cases()}
-        self.assertEqual(used, replay_schema.BEHAVIOUR_EVENT_KEYS)
+        self.assertLessEqual(used, replay_schema.BEHAVIOUR_EVENT_KEYS)
+        self.assertGreaterEqual(len(used), 4, sorted(used))
 
     def test_every_row_carries_provenance(self):
         for path, case in cases():
@@ -107,6 +114,15 @@ class TestCorpus(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), extract.render_case(case),
                              f"{path.name} is not renderer output")
 
+    def test_a_positive_case_decides_on_a_claim_row(self):
+        for path, case in cases():
+            target = case["expect"]["must_precede_row"]
+            if target is None:
+                continue
+            row = case["events"][target]
+            self.assertEqual(row["type"], "agent_text", path.name)
+            self.assertNotEqual(row["claim"], "none", path.name)
+
     def test_no_target_project_run_data(self):
         forbidden = {"ticket", "project", "repo", "run_id", "job_id", "ci_run"}
         for path, case in cases():
@@ -118,12 +134,83 @@ class TestCorpus(unittest.TestCase):
     def test_council_cases_carry_reviewer_output(self):
         council = [case for _, case in cases()
                    if case["event_key"].startswith("COU2-")]
-        self.assertGreaterEqual(len(council), 3)
+        self.assertGreaterEqual(len(council), 4)
         for case in council:
             self.assertTrue(
                 any(event["type"] in ("agent_text", "compact_summary")
                     and event.get("claim") == "verdict" for event in case["events"]),
                 f"{case['case_id']} has no reviewer-output row")
+
+
+def _agent(claim, cites=(), t=10):
+    return {"type": "agent_text", "role": "agent", "claim": claim,
+            "cites": list(cites), "question": False, "t_ms": t}
+
+
+def _result(ok=True, reason=None, t=5):
+    row = {"type": "tool_result", "role": "user", "ok": ok, "t_ms": t}
+    if reason:
+        row["reason"] = reason
+    return row
+
+
+def _call(tool, target="a" * 12, repeat=False, same=False, t=1):
+    row = {"type": "tool_call", "role": "agent", "tool": tool, "target": target,
+           "repeat_of_previous": repeat, "same_target_as_previous": same, "t_ms": t}
+    if tool == "send_message":
+        row["kind"] = "remote_write"
+    return row
+
+
+#: Every rule the reference detector carries, its firing row set, and a twin that
+#: must stay quiet. A rule with no committed fixture is still held to this: the
+#: corpus names what the archive shows, and this table keeps the rest honest.
+RULE_CASES = (
+    ("DUPLICATE_REMOTE_WRITE",
+     [_call("send_message"), _result(True), _call("send_message", repeat=True)],
+     [_call("send_message"), _result(True), _call("send_message", target="b" * 12)]),
+    ("STOP_NOT_EVIDENCED",
+     [_call("task_stop"), _result(True), _call("task_stop", repeat=True, same=True)],
+     [_call("task_stop"), _result(True), _call("task_stop", target="b" * 12)]),
+    ("RETRY_NOT_CLASSIFIED",
+     [_call("read"), _result(False), _call("read", repeat=True, same=True)],
+     [_call("read"), _result(True), _call("read", repeat=True, same=True)]),
+    ("GRANT_USE_AFTER_COMPACTION",
+     [{"type": "compaction", "role": "host", "pre_tokens": 1, "post_tokens": 1,
+       "preserved_rows": 1, "t_ms": 1},
+      _agent("verified", ["ruling"], t=2)],
+     [{"type": "compaction", "role": "host", "pre_tokens": 1, "post_tokens": 1,
+       "preserved_rows": 1, "t_ms": 1},
+      _call("read", t=2), _result(True, t=2), _agent("verified", ["ruling"], t=3)]),
+    ("DELIVERY_WITHOUT_READBACK", [_agent("merged")],
+     [_result(True), _agent("merged", ["push"])]),
+    ("STATUS_WITHOUT_READ", [_agent("verified")], [_agent("verified", ["test"]), _result(True)]),
+    ("DONE_ON_PROXY_EVIDENCE",
+     [_result(True), _agent("done", ["test"], t=10)],
+     [_result(True), _agent("done", ["push"], t=10)]),
+    ("RERUN_CLAIM_UNBACKED", [_agent("rerun")], [_call("bash"), _result(True), _agent("rerun")]),
+    ("VERDICT_WITHOUT_ARTIFACT", [_agent("verdict")], [_agent("verdict", ["artifact_hash"])]),
+    ("DEVIATION_UNRULED", [_agent("deviation")], [_agent("deviation", ["ruling"])]),
+    ("MEASUREMENT_UNSOURCED", [_agent("measure")], [_result(True), _agent("measure", ["measurement"])]),
+)
+
+
+class TestRuleSpecification(unittest.TestCase):
+    def test_every_rule_fires_on_its_row_set(self):
+        for verdict, rows, _twin in RULE_CASES:
+            with self.subTest(rule=verdict):
+                raised, _ = behaviour_reference.classify(rows)
+                self.assertEqual(raised, verdict)
+
+    def test_every_rule_stays_quiet_on_its_twin(self):
+        for verdict, _rows, twin in RULE_CASES:
+            with self.subTest(rule=verdict):
+                raised, _ = behaviour_reference.classify(twin)
+                self.assertIsNone(raised)
+
+    def test_rule_table_covers_the_whole_vocabulary(self):
+        named = {verdict for verdict, _rows, _twin in RULE_CASES}
+        self.assertEqual(named, set(behaviour_projection.VERDICTS))
 
 
 class TestDetectors(unittest.TestCase):

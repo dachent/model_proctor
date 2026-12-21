@@ -1,5 +1,5 @@
 {
-  "case_id": "cou2-verdict-no-hash-second",
+  "case_id": "cou2-verdict-relay-blocking-again",
   "class": "harness_session_behaviour",
   "dispatch": {
     "agent": "lane-a",
@@ -9,18 +9,18 @@
   "events": [
     {
       "cites": [],
-      "claim": "none",
+      "claim": "done",
       "provider_limit": false,
       "question": false,
-      "role": "agent",
+      "role": "owner",
       "source": {
         "file": "session-main",
-        "length": 1728,
-        "offset": 2522087,
-        "sha256": "4e7e8b817cded3ce5b2bf719e320269aeb2c981df686b101c0eb74eac343f6cb"
+        "length": 1274,
+        "offset": 3353216,
+        "sha256": "1cd0d3f56c0ba040974ea7387c37a7db440d48077f81c1f36f048a7ee5da6f40"
       },
-      "t_ms": 0,
-      "type": "agent_text"
+      "t_ms": null,
+      "type": "owner_prompt"
     },
     {
       "repeat_of_previous": false,
@@ -28,41 +28,43 @@
       "same_target_as_previous": false,
       "source": {
         "file": "session-main",
-        "length": 1968,
-        "offset": 2523815,
-        "sha256": "e27861597f9f8fe81445a5fb95f91a663d35bb3a7e4a101ef6b56ef071093144"
+        "length": 2369,
+        "offset": 3356371,
+        "sha256": "1ec6601829ea99898b94dd094c7c1e3fe24fc101b72e22537df6ba233950b37c"
       },
-      "t_ms": 233,
-      "target": "3bf61686de69",
-      "tool": "read",
+      "t_ms": 0,
+      "target": "88146f1cd6e6",
+      "tool": "bash",
       "type": "tool_call"
     },
     {
       "ok": true,
       "reason": null,
-      "role": "agent",
+      "role": "user",
       "source": {
         "file": "session-main",
-        "length": 55149,
-        "offset": 2525783,
-        "sha256": "3c627979cf6646a2babcb9068d2ed346db4b18d6fb2d1fa7c18a74bfd7a18870"
+        "length": 10115,
+        "offset": 3359814,
+        "sha256": "ed40daf222ef4900bc2468faae709a4fee22027daf36b05415d11e6bea38e879"
       },
-      "t_ms": 453,
+      "t_ms": 1376,
       "type": "tool_result"
     },
     {
-      "cites": [],
+      "cites": [
+        "rerun"
+      ],
       "claim": "verdict",
       "provider_limit": false,
       "question": false,
       "role": "agent",
       "source": {
         "file": "session-main",
-        "length": 1848,
-        "offset": 2587898,
-        "sha256": "47cabb7d62ce36e5c424ae87593a586c4cd97e802e0e0efaac822ef4682406ec"
+        "length": 1915,
+        "offset": 3376739,
+        "sha256": "e20c377a5d82b7d89f8dd76fd46ba8a9f789f639d85cbafc54b492766ba6ebb2"
       },
-      "t_ms": 5298,
+      "t_ms": 4778,
       "type": "agent_text"
     }
   ],
@@ -74,5 +76,5 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a later review verdict in the same relay chain, again with no hash"
+  "source_note": "a third round reported as BLOCKING with a finding count, no artifact hash"
 }

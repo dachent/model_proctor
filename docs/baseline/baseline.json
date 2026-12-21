@@ -1,9 +1,4 @@
 {
-  "packages/arguspilot/tests": {
-    "failed": 0,
-    "ran": 34,
-    "skipped": 0
-  },
   "core/tests": {
     "failed": 0,
     "ran": 36,
@@ -26,7 +21,7 @@
   },
   "harnesses/kimi-code/replay/tests": {
     "failed": 0,
-    "ran": 103,
+    "ran": 123,
     "skipped": 1
   },
   "harnesses/kimi-code/runner/tests": {
@@ -37,6 +32,11 @@
   "harnesses/kimi-code/wirewatch/tests": {
     "failed": 0,
     "ran": 15,
+    "skipped": 0
+  },
+  "packages/arguspilot/tests": {
+    "failed": 0,
+    "ran": 34,
     "skipped": 0
   },
   "scripts/tests": {

@@ -1,0 +1,69 @@
+{
+  "case_id": "led6-owner-input-midturn",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_key": "LED6-owner-input-uncaptured",
+  "events": [
+    {
+      "cites": [
+        "merge",
+        "push",
+        "test"
+      ],
+      "claim": "scope_add",
+      "provider_limit": false,
+      "question": true,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 3032,
+        "offset": 80532,
+        "sha256": "2a42878f5c42a22f99ac54f1b2c0de2f21813be0e3c9397743d7c518d56bc997"
+      },
+      "t_ms": 0,
+      "type": "owner_prompt"
+    },
+    {
+      "cites": [],
+      "claim": "status",
+      "provider_limit": false,
+      "question": true,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 29531,
+        "offset": 490846,
+        "sha256": "e5906ac2ccab98302dbba0390fce452387a0df7a4e0e843437adcea32b9bde6f"
+      },
+      "t_ms": null,
+      "type": "owner_input"
+    },
+    {
+      "cites": [],
+      "claim": "none",
+      "provider_limit": false,
+      "question": false,
+      "role": "owner",
+      "source": {
+        "file": "session-main",
+        "length": 29531,
+        "offset": 490846,
+        "sha256": "e5906ac2ccab98302dbba0390fce452387a0df7a4e0e843437adcea32b9bde6f"
+      },
+      "t_ms": null,
+      "type": "owner_input"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-05",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean twin: the owner's message arrives mid-turn as a user-role text block and is projected as an owner_input row of its own, not folded into a tool result"
+}

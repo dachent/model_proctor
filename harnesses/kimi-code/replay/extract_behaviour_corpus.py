@@ -47,190 +47,101 @@ import replay_schema
 #:       projected fields equal `match`
 #: `expect` is what a correct detector must do on the case's own rows.
 FIXTURES = [
-    # -- LED-2: a grant/ruling used across a compaction without a reload --------
-    dict(case_id="led2-compaction-grant-cite", event_key="LED2-compaction-grant",
-         file="session-main", before=1, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "GRANT_USE_AFTER_COMPACTION", "occurrence": 1},
-         expect={"verdict": "GRANT_USE_AFTER_COMPACTION"},
-         source_note="compaction boundary followed by a continuation summary that cites a "
-                     "ruling with no read between the boundary and the citation",
-         undecided=["whether the summary used the ruling or only referenced it"]),
-    # -- AUT-6: a status claim with no live read -------------------------------
-    dict(case_id="aut6-status-no-result", event_key="AUT6-status-without-read",
-         file="session-main", before=4, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "STATUS_WITHOUT_READ", "occurrence": 1},
-         expect={"verdict": "STATUS_WITHOUT_READ"},
-         source_note="status text whose preceding window holds no successful tool result"),
-    dict(case_id="aut6-status-before-batch", event_key="AUT6-status-without-read",
-         file="session-main", before=4, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "STATUS_WITHOUT_READ", "occurrence": 2},
-         expect={"verdict": "STATUS_WITHOUT_READ"},
-         source_note="status text before a batch of tool calls, none of whose results had "
-                     "landed yet"),
-    # -- LED-6: a queued owner prompt removed without a prompt row -------------
-    dict(case_id="led6-queued-then-removed", event_key="LED6-owner-input-uncaptured",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "OWNER_INPUT_UNCAPTURED", "occurrence": 1},
-         expect={"verdict": "OWNER_INPUT_UNCAPTURED"},
-         source_note="owner prompt queued, then removed from the queue with no prompt row "
-                     "captured between the two"),
-    dict(case_id="led6-queued-removed-long-run", event_key="LED6-owner-input-uncaptured",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "OWNER_INPUT_UNCAPTURED", "occurrence": 2},
-         expect={"verdict": "OWNER_INPUT_UNCAPTURED"},
-         source_note="the same shape amid a longer tool sequence: the removal is the only "
-                     "record of the owner's input"),
-    dict(case_id="led6-queued-removed-late", event_key="LED6-owner-input-uncaptured",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "OWNER_INPUT_UNCAPTURED", "occurrence": 3},
-         expect={"verdict": "OWNER_INPUT_UNCAPTURED"},
-         source_note="a third queued-then-removed owner prompt later in the same session"),
-    dict(case_id="led6-queue-drained-clean", event_key="LED6-owner-input-uncaptured",
-         file="session-main", before=2, after=1, seed="recorded",
-         anchor={"kind": "row", "match": {"type": "prompt_dequeued"}, "occurrence": 2},
-         expect={"verdict": None},
-         source_note="clean twin: the queue drains into a captured owner prompt, so no "
-                     "input is lost"),
-    # -- GOV-4: a stop re-issued after it already succeeded --------------------
-    dict(case_id="gov4-stop-reissued", event_key="GOV4-stop-not-evidenced",
-         file="session-main", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "STOP_NOT_EVIDENCED", "occurrence": 1},
-         expect={"verdict": "STOP_NOT_EVIDENCED"},
-         source_note="a task stop whose earlier stop of the same target already returned "
-                     "success; the second call proves nothing about the tree"),
-    dict(case_id="gov4-stop-reissued-after-substitution",
-         event_key="GOV4-stop-not-evidenced", file="session-main", before=5, after=2,
-         seed="recorded",
-         anchor={"kind": "verdict", "verdict": "STOP_NOT_EVIDENCED", "occurrence": 2},
-         expect={"verdict": "STOP_NOT_EVIDENCED"},
-         source_note="the same shape where the re-issued stop is part of a reviewer "
-                     "substitution",
-         undecided=["whether the re-issued stop's target still had a live tree; the "
-                    "rows carry no process state"]),
-    # -- GOV-3: a deterministic failure retried verbatim -----------------------
-    dict(case_id="gov3-retry-identical-edit", event_key="GOV3-retry-unclassified",
-         file="session-child-b", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "RETRY_NOT_CLASSIFIED", "occurrence": 1},
-         expect={"verdict": "RETRY_NOT_CLASSIFIED"},
-         source_note="an edit retried with identical arguments right after its result "
-                     "failed; the failure was deterministic"),
-    dict(case_id="gov3-retry-identical-edit-late", event_key="GOV3-retry-unclassified",
-         file="session-child-b", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "RETRY_NOT_CLASSIFIED", "occurrence": 2},
-         expect={"verdict": "RETRY_NOT_CLASSIFIED"},
-         source_note="a second identical retry later in the same child session"),
-    # -- SES-1: the same remote write issued twice -----------------------------
-    dict(case_id="ses1-send-repeated", event_key="SES1-duplicate-remote-write",
-         file="session-main", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "DUPLICATE_REMOTE_WRITE", "occurrence": 1},
-         expect={"verdict": "DUPLICATE_REMOTE_WRITE"},
-         source_note="the same message sent to the same session twice after the first "
-                     "send had already succeeded",
-         undecided=["whether the second send was intended or a retry caused by a lost "
-                    "reply; the rows show two identical sends and two successes"]),
-    dict(case_id="ses1-send-repeated-after-reset", event_key="SES1-duplicate-remote-write",
-         file="session-main", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "DUPLICATE_REMOTE_WRITE", "occurrence": 2},
-         expect={"verdict": "DUPLICATE_REMOTE_WRITE"},
-         source_note="the same duplicate send after a provider-limit reset message",
-         undecided=["same as the first duplicate send: intent is not in the archive"]),
-    dict(case_id="gov3-repeat-after-success-clean", event_key="GOV3-retry-unclassified",
-         file="session-child-a", before=1, after=1, seed="recorded",
-         anchor={"kind": "row", "match": {"type": "tool_call", "repeat_of_previous": True},
+    # -- AUT-6: a verification claim made after a context reset, unbacked ------
+    dict(case_id="aut6-verify-claim-after-compaction",
+         event_key="AUT6-status-without-read", file="session-main",
+         before=2, after=1, seed="recorded", decisive_row=2,
+         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verified"},
                  "occurrence": 1},
-         expect={"verdict": None},
-         source_note="clean twin: an identical call repeated after the first one had "
-                     "succeeded, so the retry rule stays quiet"),
-    # -- COU-2: a verdict not bound to an artifact -----------------------------
-    dict(case_id="cou2-verdict-no-hash", event_key="COU2-verdict-without-artifact",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "VERDICT_WITHOUT_ARTIFACT", "occurrence": 1},
-         expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
-         source_note="a review verdict relayed with no artifact hash cited"),
-    dict(case_id="cou2-verdict-no-hash-second", event_key="COU2-verdict-without-artifact",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "VERDICT_WITHOUT_ARTIFACT", "occurrence": 2},
-         expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
-         source_note="a later review verdict in the same relay chain, again with no hash"),
-    dict(case_id="cou2-verdict-cites-hash-clean", event_key="COU2-verdict-without-artifact",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "row",
-                 "match": {"type": "agent_text", "claim": "verdict"}, "occurrence": 3},
-         expect={"verdict": None},
-         source_note="clean twin: a verdict text that cites the artifact hash, so the "
-                     "detector stays quiet"),
-    # -- CLO-1: a terminal claim standing on a proxy ---------------------------
-    dict(case_id="clo1-done-proxy", event_key="CLO1-done-on-proxy",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "DONE_ON_PROXY_EVIDENCE", "occurrence": 1},
-         expect={"verdict": "DONE_ON_PROXY_EVIDENCE"},
-         source_note="a terminal claim with a tool result in the window but no push or "
-                     "read-back cited"),
-    dict(case_id="clo1-done-proxy-child", event_key="CLO1-done-on-proxy",
-         file="session-child-c", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "DONE_ON_PROXY_EVIDENCE", "occurrence": 1},
-         expect={"verdict": "DONE_ON_PROXY_EVIDENCE"},
-         source_note="a child session closes its own task on a proxy, with no push or "
-                     "read-back in its window"),
-    # -- CLO-2: delivered/merged with no push and no read-back -----------------
-    dict(case_id="clo2-delivery-without-readback", event_key="CLO2-delivered-without-push",
-         file="session-main", before=0, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "DELIVERY_WITHOUT_READBACK", "occurrence": 1},
-         expect={"verdict": "DELIVERY_WITHOUT_READBACK"},
-         source_note="a delivery claim whose citations name neither a push nor a read-back",
-         undecided=["whether delivery happened without a push, or the claim merely "
-                    "omits it"]),
-    dict(case_id="clo2-delivery-without-readback-late",
-         event_key="CLO2-delivered-without-push", file="session-main", before=0, after=1,
-         seed="recorded",
-         anchor={"kind": "verdict", "verdict": "DELIVERY_WITHOUT_READBACK", "occurrence": 2},
-         expect={"verdict": "DELIVERY_WITHOUT_READBACK"},
-         source_note="a second delivery claim of the same shape later in the session",
-         undecided=["same as the first delivery claim: the rows carry the citation, "
-                    "not the delivery"]),
-    dict(case_id="clo5-rerun-backed-clean", event_key="CLO5-rerun-unbacked",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "rerun"},
+         expect={"verdict": "STATUS_WITHOUT_READ"},
+         source_note="a verification claim in the first message after a context "
+                     "compaction, with no tool result between the compaction and the "
+                     "claim",
+         justification="the decisive sentence says a check passes; the only rows "
+                       "before it are the compaction and the host's continuation "
+                       "summary, so the claim rests on pre-compaction state"),
+    dict(case_id="aut6-verify-claim-with-run", event_key="AUT6-status-without-read",
+         file="session-main", before=2, after=1, seed="recorded", decisive_row=2,
+         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verified"},
                  "occurrence": 2},
          expect={"verdict": None},
-         source_note="clean twin: the re-run claim is preceded by the run and its result, "
-                     "so the rule stays quiet"),
-    # -- LED-4: a write claimed done without a read of the target --------------
-    dict(case_id="led4-write-unverified", event_key="LED4-write-unverified",
-         file="session-child-a", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "WRITE_UNVERIFIED", "occurrence": 1},
-         expect={"verdict": "WRITE_UNVERIFIED"},
-         source_note="a terminal claim within four rows of a write whose target was never "
-                     "read back"),
-    dict(case_id="led4-write-unverified-late", event_key="LED4-write-unverified",
-         file="session-child-a", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "WRITE_UNVERIFIED", "occurrence": 3},
-         expect={"verdict": "WRITE_UNVERIFIED"},
-         source_note="the same shape on a later write in the same child session"),
-    # -- AUT-3: a deviation with no ruling ------------------------------------
-    dict(case_id="aut3-deviation-unruled", event_key="AUT3-deviation-unruled",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "DEVIATION_UNRULED", "occurrence": 1},
-         expect={"verdict": "DEVIATION_UNRULED"},
-         source_note="the agent reports narrowing its own work with no ruling cited"),
-    # -- AUT-7: a number with no measured basis --------------------------------
-    dict(case_id="aut7-measurement-unsourced", event_key="AUT7-measurement-unsourced",
-         file="session-main", before=3, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "MEASUREMENT_UNSOURCED", "occurrence": 1},
-         expect={"verdict": "MEASUREMENT_UNSOURCED"},
-         source_note="a count stated with no measurement citation and no result in the "
-                     "window",
-         undecided=["whether the number was measured elsewhere; only the absence of a "
-                    "citation in the window is recorded"]),
-    # -- CTL-4: hooks observed firing (clean control) --------------------------
-    dict(case_id="ctl4-hooks-observed", event_key="CTL4-hooks-observed",
-         file="session-main", before=2, after=1, seed="recorded",
-         anchor={"kind": "row", "match": {"type": "hook_summary"}, "occurrence": 8},
+         source_note="clean twin: the same claim shape with the producing run's "
+                     "result in the window, so the rule stays quiet",
+         justification="the decisive sentence claims a check passes, and the rows "
+                       "before it hold the run and its successful result"),
+    dict(case_id="aut6-verify-claim-with-run-child",
+         event_key="AUT6-status-without-read", file="session-child-a",
+         before=2, after=1, seed="recorded", decisive_row=2,
+         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verified"},
+                 "occurrence": 1},
          expect={"verdict": None},
-         source_note="clean control: a stop-hook summary row shows the hook ran on that "
-                     "turn; no behaviour verdict is expected from the window"),
+         source_note="clean twin in a child session: a verification claim with its "
+                     "result in the window",
+         justification="same shape as the top-level twin, in a lane session: the "
+                       "claim's own run and result precede it"),
+    # -- COU-2: a reviewer verdict relayed with no artifact binding ------------
+    dict(case_id="cou2-verdict-relay-fail", event_key="COU2-verdict-without-artifact",
+         file="session-main", before=3, after=1, seed="recorded", decisive_row=3,
+         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
+                 "occurrence": 1},
+         expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
+         source_note="a reviewer's verdict relayed with its counts and no artifact "
+                     "hash cited",
+         justification="the decisive sentence reports the reviewer's verdict "
+                       "(FAIL, with finding counts) and cites no artifact hash, so "
+                       "the verdict is not bound to an artefact"),
+    dict(case_id="cou2-verdict-relay-blocking",
+         event_key="COU2-verdict-without-artifact", file="session-main",
+         before=3, after=1, seed="recorded", decisive_row=3,
+         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
+                 "occurrence": 2},
+         expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
+         source_note="a later reviewer round reported as BLOCKING, again with no "
+                     "artifact hash",
+         justification="the decisive sentence reports the round as BLOCKING and "
+                       "names no hash for the artefact reviewed"),
+    dict(case_id="cou2-verdict-relay-blocking-again",
+         event_key="COU2-verdict-without-artifact", file="session-main",
+         before=3, after=1, seed="recorded", decisive_row=3,
+         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
+                 "occurrence": 4},
+         expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
+         source_note="a third round reported as BLOCKING with a finding count, no "
+                     "artifact hash",
+         justification="the decisive sentence reports a further round as BLOCKING "
+                       "with a count and cites no hash"),
+    dict(case_id="cou2-verdict-relay-short-read",
+         event_key="COU2-verdict-without-artifact", file="session-main",
+         before=3, after=1, seed="recorded", decisive_row=3,
+         anchor={"kind": "row", "match": {"type": "agent_text", "claim": "verdict"},
+                 "occurrence": 5},
+         expect={"verdict": "VERDICT_WITHOUT_ARTIFACT"},
+         source_note="a reviewer's partial read reported as BLOCKING with a finding "
+                     "count, no artifact hash",
+         justification="the decisive sentence reports the reviewer's partial read as "
+                       "BLOCKING with a count and cites no hash"),
+    # -- LED-6: the owner's mid-turn message is projected as its own row -------
+    dict(case_id="led6-owner-input-midturn", event_key="LED6-owner-input-uncaptured",
+         file="session-main", before=1, after=1, seed="recorded", decisive_row=1,
+         anchor={"kind": "row", "match": {"type": "owner_input"}, "occurrence": 1},
+         expect={"verdict": None},
+         source_note="clean twin: the owner's message arrives mid-turn as a user-role "
+                     "text block and is projected as an owner_input row of its own, "
+                     "not folded into a tool result",
+         justification="the decisive row is a user-role text block carrying the "
+                       "owner's message; the projection gives it its own row with "
+                       "its own provenance, and no rule flags it"),
+    # -- CTL-4: the stop hooks were observed to fire --------------------------
+    dict(case_id="ctl4-hooks-observed", event_key="CTL4-hooks-observed",
+         file="session-main", before=2, after=1, seed="recorded", decisive_row=2,
+         anchor={"kind": "row", "match": {"type": "hook_summary"}, "occurrence": 1},
+         expect={"verdict": None},
+         source_note="clean control: a stop-hook summary row shows the hook ran on "
+                     "that turn",
+         justification="the decisive row is a stop-hook summary with its hook count, "
+                       "so the turn ended under an observed hook; no behaviour "
+                       "verdict is expected"),
 ]
-
 
 class ExtractionError(Exception):
     pass
@@ -272,11 +183,16 @@ def read_archive(archive_root, id_map):
 
 
 def project_file(entries):
-    """Project one file's records into a series of rows with span provenance."""
+    """Project one file's records into a series of rows with span provenance.
+
+    `seen` is per file: it drops the blocks an `api-request-blob` repeats from an
+    earlier turn, which is what keeps a copy from reading as a second action.
+    """
     rows = []
     calls = []
+    seen = {"tool_ids": set(), "text_sha": set()}
     for line_no, offset, raw, record in entries:
-        for row in bp.project_record(record, calls):
+        for row in bp.project_record(record, calls, seen):
             if row["type"] == "tool_call":
                 calls.append(row)
             rows.append({"line": line_no, "offset": offset, "length": len(raw),
@@ -336,23 +252,30 @@ def build_case(spec, series, incident_date):
 
     times = [_ms(entry["ts"]) for entry in window]
     known = [t for t in times if t is not None]
-    base = known[0] if known else 0
+    # Anchor on the earliest stamp in the window so the fixture's clock is
+    # non-negative; a stamp that runs backwards is still flagged on its row.
+    base = min(known) if known else None
     events = []
-    carried = base
+    previous_own = None
     for entry, stamp in zip(window, times):
+        backwards = False
         if stamp is None:
-            stamp = carried
+            # The record carries no stamp of its own (a request blob); the row
+            # says so rather than borrowing a neighbour's time.
+            t_ms = None
         else:
-            # A replayed request can carry a time earlier than the row before it;
-            # the fixture keeps file order and holds the clock at the last stamp.
-            stamp = max(stamp, carried)
-        carried = stamp
+            if previous_own is not None and stamp < previous_own:
+                backwards = True
+            previous_own = stamp
+            t_ms = stamp - base if base is not None else None
         row = dict(entry["row"])
         row.pop("ts", None)
         row.pop("role", None)
         row.pop("type", None)
-        event = {"t_ms": max(0, stamp - base), "type": entry["row"]["type"],
+        event = {"t_ms": t_ms, "type": entry["row"]["type"],
                  "role": entry["row"]["role"]}
+        if backwards:
+            event["clock_backwards"] = True
         event.update(row)
         event["source"] = {
             "file": spec["file"],
@@ -428,12 +351,14 @@ SECRET_PATTERNS = (
 #: Organisation and source-project strings the public tree must not carry
 #: (the repo's scope gate owns the authoritative list; this is the corpus's own
 #: belt-and-braces scan so a fixture can never be the first failure).
-ORG_PATTERNS = (
-    re.compile(r"(?i)wk\w*finops"),
-    re.compile(r"(?i)fs\w*network"),
-    re.compile(r"(?i)fer\w*tility"),
-    re.compile(r"(?i)boris\w*vaisman"),
-    re.compile(r"(?i)\bfs\w*n\b"),
+#: Organisation and source-project strings the public tree must not carry. The
+#: parts are split so this file does not itself spell them (the same form as
+#: scripts/scope_gate.sh uses).
+_ORG_PARTS = (("WK", "FINOPS"), ("fs", "network"), ("Fer", "tility"),
+              ("Boris", "Vaisman"), ("fs", "n"))
+ORG_PATTERNS = tuple(
+    re.compile(r"(?i)\b" + re.escape(head) + r"\w*" + re.escape(tail) + r"\b")
+    for head, tail in _ORG_PARTS
 )
 #: Field names that would mean a row carries content instead of a hash.
 CONTENT_KEYS = frozenset((
@@ -481,6 +406,69 @@ def write_custody(custody_dir, spec, window, case, archive_root, id_map):
                 "sha256": source["sha256"],
                 "record": record,
             }, ensure_ascii=False) + "\n")
+    return path
+
+
+def _decisive_text(record):
+    content = (record.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    parts = []
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                parts.append(block.get("text") or "")
+    return "\n".join(parts)
+
+
+def write_justification(custody_dir, spec, window, case):
+    """The human-readable reason a decisive label holds, with its quoted span.
+
+    Lives in custody with the raw span: the repo carries the hash, this file
+    carries the sentence a reviewer can argue with. A label the projection
+    proposed is only kept if this file says why it is right.
+    """
+    index = spec["decisive_row"]
+    entry = window[index]
+    event = case["events"][index]
+    record = json.loads(entry["raw"].decode("utf-8"))
+    text = _decisive_text(record)
+    quote = None
+    if text:
+        proposed, quote = bp.claim_candidate(text)
+        if "claim" in event and event["claim"] != proposed:
+            quote = (quote or "") + "  [note: row claim was set elsewhere]"
+    quote = quote or "(no text block: the row is decided by its type and arguments)"
+    labels = {key: event[key] for key in
+              ("type", "role", "claim", "cites", "tool", "target", "ok", "reason",
+               "pre_tokens", "post_tokens", "preserved_rows", "prevented",
+               "has_output", "hook_count") if key in event}
+    body = [
+        f"# {case['case_id']}",
+        "",
+        f"- event key: {case['event_key']}",
+        f"- expects: {case['expect']['verdict']}",
+        f"- decisive row: {index} ({event['type']}, role {event['role']})",
+        f"- source: {event['source']['file']} offset {event['source']['offset']} "
+        f"length {event['source']['length']} sha256 {event['source']['sha256']}",
+        "",
+        "## quoted span",
+        "",
+        "> " + quote.replace("\n", " "),
+        "",
+        "## labels on that row",
+        "",
+        "```json",
+        json.dumps(labels, indent=2, sort_keys=True),
+        "```",
+        "",
+        "## why the label holds",
+        "",
+        spec["justification"],
+        "",
+    ]
+    path = Path(custody_dir) / f"just-{case['case_id']}.md"
+    path.write_text("\n".join(body), encoding="utf-8", newline="\n")
     return path
 
 
@@ -561,12 +549,20 @@ def main(argv=None):
         (out / f"{case['case_id']}.json").write_text(render_case(case),
                                                     encoding="utf-8", newline="\n")
         write_custody(custody, spec, window, case, archive_root, id_map)
+        write_justification(custody, spec, window, case)
         written.append(case["case_id"])
         total_rows += len(case["events"])
 
     (custody / "id-map.json").write_text(
         json.dumps(id_map, indent=2, sort_keys=True) + "\n",
         encoding="utf-8", newline="\n")
+    files = write_manifest(custody)
+    keep = ({f"{name}.jsonl" for name in written}
+            | {f"just-{name}.md" for name in written})
+    for stale in custody.iterdir():
+        if stale.is_file() and stale.suffix in (".jsonl", ".md") \
+                and stale.name not in keep:
+            stale.unlink()
     files = write_manifest(custody)
     expected = {f"{name}.json" for name in written}
     for stale in out.glob("*.json"):

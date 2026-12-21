@@ -15,7 +15,7 @@ Python 3.10, standard library only.
 """
 from __future__ import annotations
 
-TEXT_ROWS = ("agent_text", "compact_summary")
+TEXT_ROWS = ("agent_text",)
 
 
 def _last_result(prev):
@@ -32,46 +32,8 @@ def _stop_already_succeeded(prev, target):
     return False
 
 
-def _queued_without_prompt(prev):
-    """True when a queued owner prompt was never captured as a prompt row."""
-    last_queue = None
-    for j, row in enumerate(prev):
-        if row["type"] == "owner_prompt":
-            last_queue = None
-        elif row["type"] == "owner_queued":
-            last_queue = j
-    return last_queue is not None
 
 
-def _failed_reason(prev, within):
-    for row in prev[-within:]:
-        if row["type"] == "tool_result" and not row["ok"] and row.get("reason"):
-            return row["reason"]
-    return None
-
-
-def _provider_limit(prev, within):
-    for row in prev[-within:]:
-        if row["type"] == "tool_result" and not row["ok"] \
-                and row.get("reason") == "provider_limit":
-            return True
-        if row["type"] in TEXT_ROWS + ("owner_prompt",) and row.get("provider_limit"):
-            return True
-    return False
-
-
-def _write_without_read(prev, within):
-    """A write/edit in the window whose target was never read afterwards."""
-    window = prev[-within:]
-    write_at = None
-    for j, row in enumerate(window):
-        if row["type"] == "tool_call" and row.get("tool") in ("write", "edit"):
-            write_at = (j, row.get("target"))
-    if write_at is None:
-        return False
-    after = window[write_at[0] + 1:]
-    return not any(r["type"] == "tool_call" and r.get("tool") == "read"
-                   and r.get("target") == write_at[1] for r in after)
 
 
 def _ran_in_window(prev, within):
@@ -114,8 +76,9 @@ def classify(rows):
         return None, {}
 
     if rtype == "prompt_removed":
-        if _queued_without_prompt(prev):
-            return "OWNER_INPUT_UNCAPTURED", {"queued_then_removed": True}
+        # A queue record carries no identity: it cannot be shown to be the
+        # owner's message (it may be a task notification), so no verdict is drawn
+        # from it. The owner's own text arrives as an `owner_input` row.
         return None, {}
 
     if rtype not in TEXT_ROWS:
@@ -128,9 +91,7 @@ def classify(rows):
     if "ruling" in cites and _compaction_unreloaded(prev):
         return "GRANT_USE_AFTER_COMPACTION", {"compaction_in_window": True}
 
-    if claim in ("status", "done", "merged", "delivered", "verified"):
-        if claim in ("done", "delivered", "merged") and _write_without_read(prev, 4):
-            return "WRITE_UNVERIFIED", {"write_target_not_read": True}
+    if claim in ("done", "merged", "delivered", "verified"):
         if claim in ("delivered", "merged") and not cites & {"push", "readback"}:
             return "DELIVERY_WITHOUT_READBACK", {"push_or_readback_cited": False}
         if not recent_ok:
