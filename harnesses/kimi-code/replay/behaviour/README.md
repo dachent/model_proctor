@@ -20,18 +20,18 @@ path, family) lives in custody, never in the repo.
 
 ## What is here
 
-Sixteen cases, 67 rows: nine positive, seven clean twins/controls.
+Sixteen cases, 63 rows: eight positive, eight clean twins/controls.
 
 | Case | Class | Kind | Family |
 |---|---|---|---|
-| `ses1-steer-became-turn-s-imp` | SES-1 / LED-6 | positive, `STEER_BECAME_TURN` | wire |
-| `ses1-steer-became-turn-s1a` | SES-1 / LED-6 | positive | wire |
-| `ses1-steer-became-turn-s0` | SES-1 / LED-6 | positive | wire |
-| `ses1-steer-became-turn-spike` | SES-1 / LED-6 | positive | wire |
+| `ses1-steer-became-turn-spike` | SES-1 / LED-6 | positive, `STEER_BECAME_TURN` | wire |
+| `ses1-host-notice-opens-turn-s-imp` | LED-6 attribution | clean control | wire |
+| `ses1-host-notice-opens-turn-s1a` | LED-6 attribution | clean control | wire |
+| `ses1-host-notice-opens-turn-s0` | LED-6 attribution | clean control | wire |
 | `gov4-turn-after-cancel-c2` | GOV-4 | positive, `TURN_STARTED_AFTER_CANCEL` | wire |
 | `gov4-turn-after-cancel-g1` | GOV-4 | positive | wire |
 | `gov4-abort-then-cancel-clean` | GOV-4 | clean twin | wire |
-| `ctl4-interruption-recorded` | CTL-4 | clean control | wire |
+| `ctl4-interruption-recorded` | CTL-4 | clean control | wire (its span overlaps `gov4-abort-then-cancel-clean`, which is fine: one case reads the abort, the other the cancel) |
 | `cou2-verdict-relay-fail` | COU-2 | positive, `VERDICT_WITHOUT_ARTIFACT` | claude |
 | `cou2-verdict-relay-blocking` | COU-2 | positive | claude |
 | `cou2-verdict-relay-blocking-again` | COU-2 | positive | claude |
@@ -67,11 +67,19 @@ A record becomes rows by a whitelist, and three things it must never do:
   turn written before it and put back at the resume point; its file position lies
   about its time, so it is not projected. An original before a mid-file
   compaction stays.
+* **A row's role comes from its origin.** A prompt is the owner's only when its
+  origin is a user prompt; a `task` origin, a `cron` origin and a notify trigger
+  are the host's rows. A background-task notification arrives as a "steered"
+  message with a `task:` id and opens its own turn — the host talking, never a
+  person's steer.
 * **Host-injected text is not the owner's.** A user-role text starting with
   `<system-reminder>`, `[SYSTEM NOTIFICATION - NOT USER INPUT]`, a
   `<task-notification>`, a local-command echo, or the continuation summary never
   becomes `owner_prompt` or `owner_input`. The wire's injected messages
   (`origin.kind != "user"`) are dropped too.
+
+Every wire row carries the record's own time (0 untimed records across the 28
+wires), so a loop event is timed as precisely as a turn.
 
 `target` is the sha256 of a call's **whole argument set**. `t_ms` is the record's
 own stamp, anchored on the earliest stamp in the window; a record with no stamp

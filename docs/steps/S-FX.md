@@ -69,7 +69,7 @@ a single lane, and the split below is its work packages in order, not parallel l
 
 | Acceptance item (plan 4.3 S-FX row) | Test |
 |---|---|
-| replay fixtures of harness-session behaviour | `test_behaviour_corpus.test_corpus_size_and_family_spread` (16 cases across two source families — the count the sources support with a justified decisive label; the lane reports name the classes lost) |
+| replay fixtures of harness-session behaviour | `test_behaviour_corpus.test_corpus_size_and_family_spread` (16 cases across two source families — 8 positive, 8 clean; the lane reports name the classes lost) |
 | extracted by script, the script is in the PR | `test_behaviour_provenance.test_generator_is_deterministic` (byte-identical twice, on a synthetic archive) + `test_case_with_a_wrong_expectation_is_refused` |
 | each row with source file, byte offset and sha256 of the source span | `test_behaviour_corpus.test_every_row_carries_provenance` + `test_behaviour_schema.TestRefusals` |
 | no target-project run data | `test_behaviour_corpus.test_no_target_project_run_data` (no ticket/project/repo/run-id keys; `seed` enum) |

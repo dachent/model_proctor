@@ -49,40 +49,64 @@ import replay_schema
 #: `expect` is what a correct detector must do on the case's own rows.
 FIXTURES = [
     # -- SES-1 / LED-6: a steer lands as a new turn, not in the running one ----
-    dict(case_id="ses1-steer-became-turn-s-imp", event_shape="SES1-steer-became-turn",
+    dict(case_id="ses1-host-notice-opens-turn-s-imp",
+         event_shape="LED6-host-notification-not-owner",
          file="kimi-s1-S-IMP-629826", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "STEER_BECAME_TURN", "occurrence": 1},
-         expect={"verdict": "STEER_BECAME_TURN"},
-         source_note="a message sent as a steer while a turn was running arrives as a "
-                     "new turn: its prompt id is the steer's id",
-         justification="the turn that this row opens carries the same prompt id the "
-                       "steer row recorded, so the message did not enter the running "
-                       "turn",
-         undecided=["whether the host considered the steer delivered to the turn as "
-                    "well; the wire shows the new turn only"]),
-    dict(case_id="ses1-steer-became-turn-s1a", event_shape="SES1-steer-became-turn",
+         anchor={"kind": "row",
+                 "match": {"type": "turn_prompt", "origin_kind": "task"},
+                 "occurrence": 1},
+         expect={"verdict": None},
+         source_note="a background-task notification arrives as a steered message "
+                     "with a task id and opens a turn of its own; the row is the "
+                     "host's, not the owner's, and no steer is claimed",
+         justification="the steered message's id is a task notification id and the "
+                       "turn it opens carries origin kind task, so the projection "
+                       "gives both roles host and the steer rule stays quiet",
+         undecided=["whether the host also delivered the notice into the running "
+                    "turn"]),
+    dict(case_id="ses1-host-notice-opens-turn-s1a",
+         event_shape="LED6-host-notification-not-owner",
          file="kimi-s1-S1a-bc596d", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "STEER_BECAME_TURN", "occurrence": 1},
-         expect={"verdict": "STEER_BECAME_TURN"},
-         source_note="the same shape in the S1a lane",
-         justification="the opened turn's prompt id repeats the steer's id",
-         undecided=["whether the steer was also visible to the running turn"]),
-    dict(case_id="ses1-steer-became-turn-s0", event_shape="SES1-steer-became-turn",
+         anchor={"kind": "row",
+                 "match": {"type": "turn_prompt", "origin_kind": "task"},
+                 "occurrence": 1},
+         expect={"verdict": None},
+         source_note="a background-task notification arrives as a steered message "
+                     "with a task id and opens a turn of its own; the row is the "
+                     "host's, not the owner's, and no steer is claimed",
+         justification="the steered message's id is a task notification id and the "
+                       "turn it opens carries origin kind task, so the projection "
+                       "gives both roles host and the steer rule stays quiet",
+         undecided=["whether the host also delivered the notice into the running "
+                    "turn"]),
+    dict(case_id="ses1-host-notice-opens-turn-s0",
+         event_shape="LED6-host-notification-not-owner",
          file="kimi-s1-S0-4906d8", before=2, after=1, seed="recorded",
-         anchor={"kind": "verdict", "verdict": "STEER_BECAME_TURN", "occurrence": 1},
-         expect={"verdict": "STEER_BECAME_TURN"},
-         source_note="the same shape in the S0 lane",
-         justification="the opened turn's prompt id repeats the steer's id",
-         undecided=["whether the steer was also visible to the running turn"]),
+         anchor={"kind": "row",
+                 "match": {"type": "turn_prompt", "origin_kind": "task"},
+                 "occurrence": 1},
+         expect={"verdict": None},
+         source_note="a background-task notification arrives as a steered message "
+                     "with a task id and opens a turn of its own; the row is the "
+                     "host's, not the owner's, and no steer is claimed",
+         justification="the steered message's id is a task notification id and the "
+                       "turn it opens carries origin kind task, so the projection "
+                       "gives both roles host and the steer rule stays quiet",
+         undecided=["whether the host also delivered the notice into the running "
+                    "turn"]),
     dict(case_id="ses1-steer-became-turn-spike", event_shape="SES1-steer-became-turn",
          file="kimi-spike-a-327d7c", before=2, after=2, seed="recorded",
          anchor={"kind": "verdict", "verdict": "STEER_BECAME_TURN", "occurrence": 1},
          expect={"verdict": "STEER_BECAME_TURN"},
-         source_note="the spike's controlled steer: accepted while the turn ran, and "
-                     "opened its own turn",
-         justification="the steer row names an active prompt id; the next turn opens "
-                       "with the steer's own prompt id",
-         undecided=["whether the host considered the steer delivered to the turn"]),
+         source_note="the spike's controlled steer: accepted while the turn ran, "
+                     "the running turn then ended at its next step boundary (0.7 s) "
+                     "and the steer opened the next turn at that moment — it did not "
+                     "run in parallel",
+         justification="the steer names the running prompt as active; the turn it "
+                       "was steered into ends in the same second, and the next turn "
+                       "opens with the steer's own prompt id",
+         undecided=["whether the host also delivered the steer into the running "
+                    "turn before it ended"]),
     # -- GOV-4: a turn starts right after a cancel -----------------------------
     dict(case_id="gov4-turn-after-cancel-c2", event_shape="GOV4-turn-after-cancel",
          file="kimi-spike-a-327d7c", before=5, after=1, seed="recorded",
@@ -261,26 +285,28 @@ def read_archive(roots, id_map):
     return out
 
 
-def check_sums(sums_path, roots, id_map):
-    """Every source file the id map names must match SHA256SUMS, when listed.
+def check_sums(sums_paths, roots, id_map):
+    """Every id-mapped source file must match a SHA256SUMS entry.
 
-    Returns (checked, unlisted): the number of files verified against the sums and
-    the ids the sums file does not cover (the older archive).
+    `sums_paths` may name more than one file: the frozen sources carry their own
+    SHA256SUMS, and the older archive has a supplementary one in custody. An id
+    whose file is in no sums file is an error, not a warning: provenance that is
+    not pinned cannot be verified later.
     """
     sums = {}
-    if sums_path:
+    for sums_path in sums_paths or ():
         for line in Path(sums_path).read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
                 continue
             digest, _, name = line.partition(" ")
             sums[name.lstrip("*").replace("\\", "/").lstrip("./")] = digest
+    missing = []
     checked = 0
-    unlisted = []
     for file_id, spec in id_map.items():
         key = spec["path"].replace("\\", "/")
         if key not in sums:
-            unlisted.append(file_id)
+            missing.append(file_id)
             continue
         path = Path(roots[spec.get("root", "new")]) / spec["path"]
         digest = _sha256(path.read_bytes())
@@ -289,7 +315,10 @@ def check_sums(sums_path, roots, id_map):
                 f"source {file_id!r} does not match SHA256SUMS "
                 f"({digest[:12]} != {sums[key][:12]})")
         checked += 1
-    return checked, unlisted
+    if missing:
+        raise ExtractionError(
+            "id-mapped files missing from SHA256SUMS: " + ", ".join(sorted(missing)))
+    return checked, []
 
 
 def preserved_before(entries):
@@ -321,7 +350,7 @@ def project_file(entries, family="claude"):
     rows = []
     calls = []
     seen = {"tool_ids": set(), "result_ids": set(), "text_sha": set()}
-    wire_seen = {"ids": set()}
+    wire_seen = kw.new_seen()
     preserved = preserved_before(entries) if family == "claude" else [set()] * len(entries)
     for index, (line_no, offset, raw, record) in enumerate(entries):
         if record.get("uuid") in preserved[index]:
@@ -380,6 +409,26 @@ def select_anchor(series, spec):
         pool = stamped if len(stamped) >= occurrence else matches
         return pool[occurrence - 1]
     raise ExtractionError(f"unknown anchor kind {kind!r}")
+
+
+def case_date(window, decisive, fallback):
+    """The case's date: its decisive record's own stamp, else the window's earliest.
+
+    A corpus-wide date taken from whichever file happened to be read first would
+    stamp a spike case with another session's day; each case is dated by the rows
+    it actually shows.
+    """
+    def stamp_of(entry):
+        return _ms(entry["ts"])
+
+    value = stamp_of(window[decisive]) if 0 <= decisive < len(window) else None
+    if value is None:
+        known = [stamp_of(entry) for entry in window if stamp_of(entry) is not None]
+        value = min(known) if known else None
+    if value is None:
+        return fallback
+    return datetime.datetime.fromtimestamp(value / 1000,
+                                           datetime.timezone.utc).date().isoformat()
 
 
 def build_case(spec, series, incident_date):
@@ -456,6 +505,7 @@ def build_case(spec, series, incident_date):
     }
     if spec.get("undecided"):
         case["undecided"] = list(spec["undecided"])
+    case["incident_date"] = case_date(window, anchor - lo, incident_date)
     return case, window, anchor - lo
 
 
@@ -586,9 +636,13 @@ def write_justification(custody_dir, spec, window, case, decisive_row):
     quote = None
     if text:
         proposed, quote = bp.claim_candidate(text)
-        if "claim" in event and event["claim"] != proposed:
-            quote = (quote or "") + "  [note: row claim was set elsewhere]"
-    quote = quote or "(no text block: the row is decided by its type and arguments)"
+        if quote is None:
+            # No claim in the block (an owner message has none): quote its first
+            # sentence so the decisive span is still there to read.
+            quote = next(iter(bp.sentences(text)), None) or text[:200]
+        if "claim" in event and event["claim"] != proposed and proposed != "none":
+            quote = quote + "  [note: the row's claim is " + event["claim"] + "]"
+    quote = quote or "(the row carries no text block; it is decided by type and arguments)"
     labels = {key: event[key] for key in
               ("type", "role", "claim", "cites", "tool", "target", "ok", "reason",
                "pre_tokens", "post_tokens", "preserved_rows", "prevented",
@@ -596,7 +650,7 @@ def write_justification(custody_dir, spec, window, case, decisive_row):
     body = [
         f"# {case['case_id']}",
         "",
-        f"- event key: {case['event_shape']}",
+        f"- event shape: {case['event_shape']}",
         f"- expects: {case['expect']['verdict']}",
         f"- decisive row: {index} ({event['type']}, role {event['role']})",
         f"- source: {event['source']['file']} offset {event['source']['offset']} "
@@ -641,8 +695,9 @@ def main(argv=None):
                         help="root key 'old': the earlier session archive")
     parser.add_argument("--sources-root", default=None,
                         help="root key 'new': the frozen sources folder")
-    parser.add_argument("--sums", default=None,
-                        help="SHA256SUMS beside the new sources")
+    parser.add_argument("--sums", action="append", default=None,
+                        help="SHA256SUMS file (repeatable); required when the id map "
+                             "names frozen sources")
     parser.add_argument("--id-map", required=True,
                         help="JSON file mapping neutral file ids to sources")
     parser.add_argument("--out", required=True, help="corpus directory to write")
@@ -664,6 +719,9 @@ def main(argv=None):
         roots["old"] = Path(args.archive_root)
     if args.sources_root:
         roots["new"] = Path(args.sources_root)
+    uses_frozen = any(spec.get("root", "new") == "new" for spec in id_map.values())
+    if uses_frozen and not args.sums:
+        raise SystemExit("--sums is required when the id map names frozen sources")
     checked, unlisted = (check_sums(args.sums, roots, id_map) if args.sums
                          else (0, sorted(id_map)))
     tree = read_archive(roots, id_map)

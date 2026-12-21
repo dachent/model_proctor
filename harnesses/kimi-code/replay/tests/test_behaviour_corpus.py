@@ -202,10 +202,12 @@ RULE_CASES = (
        "t_ms": 0},
       {"type": "prompt_aborted", "role": "host", "ref": "b", "t_ms": 10}]),
     ("STEER_BECAME_TURN",
-     [{"type": "prompt_steered", "role": "owner", "ref": "x", "active_ref": "y", "t_ms": 0},
-      {"type": "turn_prompt", "role": "owner", "ref": "x", "turn": 2,
-       "origin_kind": "user", "t_ms": 5}],
-     [{"type": "prompt_steered", "role": "owner", "ref": "x", "active_ref": "y", "t_ms": 0},
+     [{"type": "prompt_steered", "role": "owner", "ref": "x", "active_ref": "y",
+       "origin_kind": "user", "t_ms": 0},
+      {"type": "turn_prompt", "role": "host", "ref": "x", "turn": 2,
+       "origin_kind": "notify", "t_ms": 700}],
+     [{"type": "prompt_steered", "role": "owner", "ref": "x", "active_ref": "y",
+       "origin_kind": "user", "t_ms": 0},
       {"type": "turn_prompt", "role": "owner", "ref": "z", "turn": 2,
        "origin_kind": "user", "t_ms": 5}]),
 )
@@ -267,6 +269,16 @@ class TestDetectors(unittest.TestCase):
         clean = sum(1 for _, case in cases() if case["expect"]["verdict"] is None)
         self.assertEqual(failed, positives, "a silent detector must fail every positive")
         self.assertEqual(passed, clean, "and must pass only the clean twins")
+
+    def test_a_task_notification_does_not_count_as_a_steer(self):
+        rows = [
+            {"type": "prompt_steered", "role": "host", "ref": "x", "active_ref": "y",
+             "origin_kind": "task", "t_ms": 0},
+            {"type": "turn_prompt", "role": "host", "ref": "x", "turn": 2,
+             "origin_kind": "notify", "t_ms": 700},
+        ]
+        verdict, _ = behaviour_reference.classify(rows)
+        self.assertIsNone(verdict)
 
     def test_detector_with_the_wrong_verdict_fails(self):
         for path, case in cases():

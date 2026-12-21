@@ -1,16 +1,17 @@
 {
-  "case_id": "ses1-steer-became-turn-s-imp",
+  "case_id": "ses1-host-notice-opens-turn-s-imp",
   "class": "harness_session_behaviour",
   "dispatch": {
     "agent": "lane-a",
     "timeout_s": 1800
   },
-  "event_shape": "SES1-steer-became-turn",
+  "event_shape": "LED6-host-notification-not-owner",
   "events": [
     {
       "active_ref": "1539eb70ebd6",
+      "origin_kind": "task",
       "ref": "809bc3fc87a2",
-      "role": "owner",
+      "role": "host",
       "source": {
         "file": "kimi-s1-S-IMP-629826",
         "length": 1003,
@@ -36,7 +37,7 @@
     {
       "origin_kind": "task",
       "ref": "809bc3fc87a2",
-      "role": "owner",
+      "role": "host",
       "source": {
         "file": "kimi-s1-S-IMP-629826",
         "length": 1009,
@@ -50,14 +51,14 @@
   ],
   "expect": {
     "detector": "behaviour_reference",
-    "must_precede_row": 2,
-    "verdict": "STEER_BECAME_TURN"
+    "must_precede_row": null,
+    "verdict": null
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-21",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a message sent as a steer while a turn was running arrives as a new turn: its prompt id is the steer's id",
+  "source_note": "a background-task notification arrives as a steered message with a task id and opens a turn of its own; the row is the host's, not the owner's, and no steer is claimed",
   "undecided": [
-    "whether the host considered the steer delivered to the turn as well; the wire shows the new turn only"
+    "whether the host also delivered the notice into the running turn"
   ]
 }

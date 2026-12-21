@@ -9,6 +9,7 @@
   "events": [
     {
       "active_ref": "1eafbbafad4e",
+      "origin_kind": "user",
       "ref": "aed6d79b1a14",
       "role": "owner",
       "source": {
@@ -30,7 +31,7 @@
         "offset": 738341,
         "sha256": "213d42c2f7974c6dbbab4b958875c31e50f59f5f23dc3f4667791b9aa3c83867"
       },
-      "t_ms": null,
+      "t_ms": 694,
       "type": "tool_result"
     },
     {
@@ -47,9 +48,9 @@
       "type": "turn_ended"
     },
     {
-      "origin_kind": "user",
+      "origin_kind": "notify",
       "ref": "aed6d79b1a14",
-      "role": "owner",
+      "role": "host",
       "source": {
         "file": "kimi-spike-a-327d7c",
         "length": 312,
@@ -70,7 +71,7 @@
         "offset": 741575,
         "sha256": "a31724f5059e00ac8b14b69ff09fd4a5b9395bf8312ee9e398c53d3e46f8d916"
       },
-      "t_ms": null,
+      "t_ms": 7302,
       "target": "f8f1204cd758",
       "tool": "bash",
       "type": "tool_call"
@@ -85,7 +86,7 @@
         "offset": 742556,
         "sha256": "fea476b6872810fd51195153b7c22c82436ef27d90a2360540634c785c4922f9"
       },
-      "t_ms": null,
+      "t_ms": 14023,
       "type": "tool_result"
     }
   ],
@@ -94,11 +95,11 @@
     "must_precede_row": 3,
     "verdict": "STEER_BECAME_TURN"
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-21",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "the spike's controlled steer: accepted while the turn ran, and opened its own turn",
+  "source_note": "the spike's controlled steer: accepted while the turn ran, the running turn then ended at its next step boundary (0.7 s) and the steer opened the next turn at that moment \u2014 it did not run in parallel",
   "undecided": [
-    "whether the host considered the steer delivered to the turn"
+    "whether the host also delivered the steer into the running turn before it ended"
   ]
 }

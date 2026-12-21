@@ -58,7 +58,7 @@
     "must_precede_row": 2,
     "verdict": "VERDICT_WITHOUT_ARTIFACT"
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "a further round reported as BLOCKING with a finding count, no artifact hash",

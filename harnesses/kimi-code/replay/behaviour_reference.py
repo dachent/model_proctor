@@ -83,10 +83,20 @@ def _turn_after_cancel(rows):
 
 
 def _steer_repeated_as_turn(rows):
+    """A person's steer landing as a turn: both rows must be the owner's.
+
+    A background-task notification arrives as a `prompt.steered` with a host role
+    and opens a turn of its own; that is the host talking to itself and is not a
+    steer anyone sent.
+    """
     cur = rows[-1]
     if not cur.get("ref"):
         return False
+    # The steer is the person's row; the turn it opens is the host's delivery
+    # (trigger "notify"), so only the steer's role decides.
     return any(row["type"] == "prompt_steered" and row.get("ref") == cur["ref"]
+               and row.get("role") == "owner"
+               and row.get("origin_kind") in (None, "user")
                for row in rows[:-1])
 
 

@@ -39,7 +39,7 @@
     "must_precede_row": null,
     "verdict": null
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "clean twin: the message the host delivers mid-turn is projected as an owner_input row of its own, not folded into a tool result",

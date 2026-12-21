@@ -82,6 +82,15 @@ class TestExtraction(_ArchiveCase):
             self.assertNotIn("text", event)
         self.assertEqual(extract.write_manifest(self.custody), 1)
 
+    def test_a_case_is_dated_from_its_own_records(self):
+        # The synthetic records are dated 2030-01-01; a stale fallback must not
+        # win, or a spike case would carry another session's day.
+        spec = behaviour_synthetic.SPEC
+        tree = extract.read_archive({"old": self.archive}, behaviour_synthetic.LINKS)
+        series = extract.project_file(tree["session-alpha"][2])
+        case, _window, _decisive = extract.build_case(spec, series, "1999-01-01")
+        self.assertEqual(case["incident_date"], "2030-01-01")
+
     def test_case_with_a_wrong_expectation_is_refused(self):
         spec = dict(behaviour_synthetic.SPEC,
                     expect={"verdict": "STATUS_WITHOUT_READ"})

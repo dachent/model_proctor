@@ -70,7 +70,7 @@
     "must_precede_row": null,
     "verdict": null
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "clean twin: a verification claim with the producing run's result in the window, so the rule stays quiet"

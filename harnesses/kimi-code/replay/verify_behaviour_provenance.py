@@ -106,7 +106,10 @@ def verify_case(case_path, roots, id_map, series_cache):
             projected = bp.project_record(record, _prior_calls(
                 series_cache[file_id], source["offset"]))
         else:
-            projected = kw.project_event(record)
+            # A wire row can depend on its context (an abort knows whether its
+            # prompt had opened a turn), so the series re-projection is the
+            # reference: it was built from the source in this run.
+            projected = [entry["row"] for entry in emitted]
         match = None
         for candidate in projected:
             body = {k: candidate[k] for k in _COMPARE_KEYS if k in candidate}
@@ -144,8 +147,9 @@ def main(argv=None):
                         help="root key 'old': the earlier session archive")
     parser.add_argument("--sources-root", default=None,
                         help="root key 'new': the frozen sources folder")
-    parser.add_argument("--sums", default=None,
-                        help="SHA256SUMS beside the new sources")
+    parser.add_argument("--sums", action="append", default=None,
+                        help="SHA256SUMS file (repeatable); required when the id map "
+                             "names frozen sources")
     parser.add_argument("--id-map", required=True)
     parser.add_argument("--corpus-dir", default=str(Path(__file__).resolve().parent
                                                    / "behaviour"))
@@ -159,6 +163,9 @@ def main(argv=None):
         roots["old"] = Path(args.archive_root)
     if args.sources_root:
         roots["new"] = Path(args.sources_root)
+    uses_frozen = any(spec.get("root", "new") == "new" for spec in id_map.values())
+    if uses_frozen and not args.sums:
+        raise SystemExit("--sums is required when the id map names frozen sources")
     checked, unlisted = (extract.check_sums(args.sums, roots, id_map) if args.sums
                          else (0, sorted(id_map)))
     print(f"sums: {checked} source file(s) verified against SHA256SUMS"

@@ -8,6 +8,8 @@
   "event_shape": "CTL4-interruption-recorded",
   "events": [
     {
+      "aborted_by": "queue_abort",
+      "queued": true,
       "ref": "15399cbb3861",
       "role": "host",
       "source": {
@@ -54,7 +56,7 @@
         "offset": 758940,
         "sha256": "1513d84131dd60a682e4ddb76f91a9ff6c582c092766d4e9d650de2c4d062c3b"
       },
-      "t_ms": null,
+      "t_ms": 1113,
       "type": "tool_result"
     }
   ],
@@ -63,7 +65,7 @@
     "must_precede_row": null,
     "verdict": null
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-21",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "clean control: the host recorded the interruption reminder for the cancelled turn"

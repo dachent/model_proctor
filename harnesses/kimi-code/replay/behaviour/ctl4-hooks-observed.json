@@ -38,7 +38,7 @@
     "must_precede_row": null,
     "verdict": null
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "clean control: a stop-hook summary row shows the hook ran on that turn"

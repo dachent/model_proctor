@@ -20,7 +20,7 @@ from behaviour_projection import CITES as CITE_NAMES
 from behaviour_projection import CLAIMS as CLAIM_NAMES
 from behaviour_projection import TOOLS as TOOL_NAMES
 from behaviour_projection import VERDICTS as BEHAVIOUR_VERDICTS
-from kimi_wire_projection import CANCEL_REASONS, END_REASONS, ORIGIN_KINDS
+from kimi_wire_projection import ABORTED_BY, CANCEL_REASONS, END_REASONS, ORIGIN_KINDS
 
 CASE_SCHEMA_VERSION = 1
 
@@ -54,6 +54,7 @@ BEHAVIOUR_EVENT_KEYS = frozenset((
     "SES1-steer-became-turn",          # a steer lands as a new turn, not in the run
     "CTL4-interruption-recorded",      # the interruption reminder was recorded
     "LED6-owner-input-uncaptured",     # the owner's mid-turn message as its own row
+    "LED6-host-notification-not-owner",  # a task notification is the host's, not a steer
 ))
 
 BEHAVIOUR_SEEDS = frozenset(("recorded", "synthetic"))
@@ -205,9 +206,9 @@ _SHA256 = frozenset("0123456789abcdef")
 _BEHAVIOUR_BASE = frozenset(("t_ms", "type", "role", "source", "clock_backwards"))
 _BEHAVIOUR_ROW_KEYS = {
     "turn_prompt": _BEHAVIOUR_BASE | {"ref", "turn", "origin_kind"},
-    "prompt_steered": _BEHAVIOUR_BASE | {"ref", "active_ref"},
+    "prompt_steered": _BEHAVIOUR_BASE | {"ref", "active_ref", "origin_kind"},
     "turn_cancel": _BEHAVIOUR_BASE | {"turn", "cancel_reason"},
-    "prompt_aborted": _BEHAVIOUR_BASE | {"ref"},
+    "prompt_aborted": _BEHAVIOUR_BASE | {"ref", "aborted_by", "queued"},
     "interruption_recorded": _BEHAVIOUR_BASE | {"turn"},
     "turn_ended": _BEHAVIOUR_BASE | {"turn", "end_reason"},
     "owner_prompt": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
@@ -308,6 +309,9 @@ def _validate_behaviour_event(ev, i, prev_t):
     elif rtype == "prompt_steered":
         _require_str(ev.get("ref"), f"{field}.ref")
         _require_str(ev.get("active_ref"), f"{field}.active_ref")
+        if ev.get("origin_kind") not in ORIGIN_KINDS:
+            raise CaseSchemaError(f"{field}.origin_kind",
+                                  f"must be one of {sorted(ORIGIN_KINDS)}")
     elif rtype == "turn_cancel":
         _require_num(ev.get("turn"), f"{field}.turn", minimum=0)
         if ev.get("cancel_reason") not in CANCEL_REASONS:
@@ -315,6 +319,10 @@ def _validate_behaviour_event(ev, i, prev_t):
                                   f"must be one of {sorted(CANCEL_REASONS)}")
     elif rtype == "prompt_aborted":
         _require_str(ev.get("ref"), f"{field}.ref")
+        if ev.get("aborted_by") not in ABORTED_BY:
+            raise CaseSchemaError(f"{field}.aborted_by",
+                                  f"must be one of {sorted(ABORTED_BY)}")
+        _require_bool(ev.get("queued"), f"{field}.queued")
     elif rtype == "interruption_recorded":
         _require_num(ev.get("turn"), f"{field}.turn", minimum=0)
     elif rtype == "turn_ended":

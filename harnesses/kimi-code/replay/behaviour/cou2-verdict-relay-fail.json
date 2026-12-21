@@ -71,7 +71,7 @@
     "must_precede_row": 3,
     "verdict": "VERDICT_WITHOUT_ARTIFACT"
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "a reviewer's verdict relayed with its counts and no artifact hash cited",

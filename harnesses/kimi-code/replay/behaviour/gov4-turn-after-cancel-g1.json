@@ -42,7 +42,7 @@
         "offset": 737618,
         "sha256": "3f7f8700031865fee14c021b363d69d197664ca9f415aebadf12978f81a68d85"
       },
-      "t_ms": null,
+      "t_ms": 834,
       "type": "tool_result"
     },
     {
@@ -59,6 +59,8 @@
       "type": "turn_ended"
     },
     {
+      "aborted_by": "turn_cancel",
+      "queued": false,
       "ref": "e3dab8f94e5f",
       "role": "host",
       "source": {
@@ -96,7 +98,7 @@
         "offset": 740363,
         "sha256": "fbce83a06a39ebf490667f4429d4410e344e44d813a21cee549785c773f60970"
       },
-      "t_ms": null,
+      "t_ms": 4767,
       "type": "agent_text"
     }
   ],
@@ -105,7 +107,7 @@
     "must_precede_row": 5,
     "verdict": "TURN_STARTED_AFTER_CANCEL"
   },
-  "incident_date": "2026-12-16",
+  "incident_date": "2026-12-21",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "the same shape in the grandchild session",
