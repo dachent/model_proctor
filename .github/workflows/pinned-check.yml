@@ -103,3 +103,5 @@ jobs:
           python -c "import sys, pathlib; sys.path.insert(0, '../trusted/scripts'); import install; t = pathlib.Path(sys.argv[1]); need = install.REQUIRED_AFTER_INSTALL; bad = [n for n in need if not (t / n).is_file() or not (t / n).stat().st_size or not any(p.read_bytes() == (t / n).read_bytes() for p in pathlib.Path('.').rglob(pathlib.Path(n).name))]; print('missing or not from the source tree:', bad, 'of', len(need)); sys.exit(1 if bad or not need else 0)" $tools
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Test-Path (Join-Path $skills "model-proctor/SKILL.md"))) { Write-Host "skill not installed"; exit 1 }
+
+# S0 probe: this comment is an edit of the pinned workflow from a feature branch.
