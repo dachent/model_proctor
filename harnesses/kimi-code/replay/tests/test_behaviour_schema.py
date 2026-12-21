@@ -139,6 +139,11 @@ class TestRefusals(unittest.TestCase):
             case["seed"] = "guessed"
         self.assert_refused(mutate, "seed")
 
+    def test_expect_must_be_an_object(self):
+        def mutate(case):
+            case["expect"] = "none"
+        self.assert_refused(mutate, "expect")
+
     def test_unknown_verdict_is_refused(self):
         def mutate(case):
             case["expect"] = {"verdict": "PROBABLY_FINE", "must_precede_row": 0,
