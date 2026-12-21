@@ -20,6 +20,7 @@ from behaviour_projection import CITES as CITE_NAMES
 from behaviour_projection import CLAIMS as CLAIM_NAMES
 from behaviour_projection import TOOLS as TOOL_NAMES
 from behaviour_projection import VERDICTS as BEHAVIOUR_VERDICTS
+from kimi_wire_projection import CANCEL_REASONS, END_REASONS, ORIGIN_KINDS
 
 CASE_SCHEMA_VERSION = 1
 
@@ -49,6 +50,9 @@ BEHAVIOUR_EVENT_KEYS = frozenset((
     "COU2-verdict-without-artifact",   # a reviewer verdict with no artifact hash
     "CTL4-hooks-observed",             # stop hooks observed to fire (clean control)
     "GOV3-retry-unclassified",         # only a synthetic seed names this shape
+    "GOV4-turn-after-cancel",          # a turn starts right after a cancel
+    "SES1-steer-became-turn",          # a steer lands as a new turn, not in the run
+    "CTL4-interruption-recorded",      # the interruption reminder was recorded
     "LED6-owner-input-uncaptured",     # the owner's mid-turn message as its own row
 ))
 
@@ -194,12 +198,18 @@ def _validate_expect(expect, case_class=None):
 
 _BEHAVIOUR_TOP_KEYS = frozenset(("schema_version", "case_id", "incident_date", "class",
                                  "source_note", "dispatch", "events", "expect",
-                                 "event_key", "seed", "undecided"))
+                                 "event_shape", "seed", "undecided"))
 _BEHAVIOUR_EXPECT_KEYS = frozenset(("verdict", "must_precede_row", "detector"))
 _BEHAVIOUR_SOURCE_KEYS = frozenset(("file", "offset", "length", "sha256"))
 _SHA256 = frozenset("0123456789abcdef")
 _BEHAVIOUR_BASE = frozenset(("t_ms", "type", "role", "source", "clock_backwards"))
 _BEHAVIOUR_ROW_KEYS = {
+    "turn_prompt": _BEHAVIOUR_BASE | {"ref", "turn", "origin_kind"},
+    "prompt_steered": _BEHAVIOUR_BASE | {"ref", "active_ref"},
+    "turn_cancel": _BEHAVIOUR_BASE | {"turn", "cancel_reason"},
+    "prompt_aborted": _BEHAVIOUR_BASE | {"ref"},
+    "interruption_recorded": _BEHAVIOUR_BASE | {"turn"},
+    "turn_ended": _BEHAVIOUR_BASE | {"turn", "end_reason"},
     "owner_prompt": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
     "owner_input": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
     "compact_summary": _BEHAVIOUR_BASE | {"claim", "cites", "question", "provider_limit"},
@@ -289,6 +299,29 @@ def _validate_behaviour_event(ev, i, prev_t):
     elif rtype == "compaction":
         for key in ("pre_tokens", "post_tokens", "preserved_rows"):
             _require_num(ev.get(key), f"{field}.{key}", minimum=0)
+    elif rtype == "turn_prompt":
+        _require_str(ev.get("ref"), f"{field}.ref")
+        _require_num(ev.get("turn"), f"{field}.turn", minimum=0)
+        if ev.get("origin_kind") not in ORIGIN_KINDS:
+            raise CaseSchemaError(f"{field}.origin_kind",
+                                  f"must be one of {sorted(ORIGIN_KINDS)}")
+    elif rtype == "prompt_steered":
+        _require_str(ev.get("ref"), f"{field}.ref")
+        _require_str(ev.get("active_ref"), f"{field}.active_ref")
+    elif rtype == "turn_cancel":
+        _require_num(ev.get("turn"), f"{field}.turn", minimum=0)
+        if ev.get("cancel_reason") not in CANCEL_REASONS:
+            raise CaseSchemaError(f"{field}.cancel_reason",
+                                  f"must be one of {sorted(CANCEL_REASONS)}")
+    elif rtype == "prompt_aborted":
+        _require_str(ev.get("ref"), f"{field}.ref")
+    elif rtype == "interruption_recorded":
+        _require_num(ev.get("turn"), f"{field}.turn", minimum=0)
+    elif rtype == "turn_ended":
+        _require_num(ev.get("turn"), f"{field}.turn", minimum=0)
+        if ev.get("end_reason") not in END_REASONS:
+            raise CaseSchemaError(f"{field}.end_reason",
+                                  f"must be one of {sorted(END_REASONS)}")
     elif rtype == "hook_summary":
         _require_bool(ev.get("prevented"), f"{field}.prevented")
         _require_bool(ev.get("has_output"), f"{field}.has_output")
@@ -316,8 +349,8 @@ def _validate_behaviour_expect(expect):
 
 def _validate_behaviour_case(case):
     _reject_unknown(case, _BEHAVIOUR_TOP_KEYS, "case")
-    if case.get("event_key") not in BEHAVIOUR_EVENT_KEYS:
-        raise CaseSchemaError("event_key",
+    if case.get("event_shape") not in BEHAVIOUR_EVENT_KEYS:
+        raise CaseSchemaError("event_shape",
                               f"must be one of {sorted(BEHAVIOUR_EVENT_KEYS)}")
     if case.get("seed") not in BEHAVIOUR_SEEDS:
         raise CaseSchemaError("seed", f"must be one of {sorted(BEHAVIOUR_SEEDS)}")

@@ -1,0 +1,115 @@
+{
+  "case_id": "gov4-turn-after-cancel-g1",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_shape": "GOV4-turn-after-cancel",
+  "events": [
+    {
+      "cancel_reason": "user_cancelled",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-f61f6f",
+        "length": 116,
+        "offset": 737294,
+        "sha256": "85f20992d43357f0fad61e457ac79dc417c878dd21057b17161fa8bd25c1023d"
+      },
+      "t_ms": 0,
+      "turn": 1,
+      "type": "turn_cancel"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-f61f6f",
+        "length": 90,
+        "offset": 737528,
+        "sha256": "455b7527f150fe4cca858c66e77cbf1b24f87fa951cd8361712ff2bcae7d0008"
+      },
+      "t_ms": 0,
+      "turn": 1,
+      "type": "interruption_recorded"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "user",
+      "source": {
+        "file": "kimi-spike-a-f61f6f",
+        "length": 278,
+        "offset": 737618,
+        "sha256": "3f7f8700031865fee14c021b363d69d197664ca9f415aebadf12978f81a68d85"
+      },
+      "t_ms": null,
+      "type": "tool_result"
+    },
+    {
+      "end_reason": "cancelled",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-f61f6f",
+        "length": 324,
+        "offset": 739028,
+        "sha256": "52f561621a3c55d369ca36a7c16e31898c602f01cf39ad943e892d3a18a260d7"
+      },
+      "t_ms": 836,
+      "turn": 1,
+      "type": "turn_ended"
+    },
+    {
+      "ref": "e3dab8f94e5f",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-f61f6f",
+        "length": 125,
+        "offset": 739352,
+        "sha256": "92b514357d4e183515371db66751fd21eba25223b515d5dbf3d95077c984836a"
+      },
+      "t_ms": 837,
+      "type": "prompt_aborted"
+    },
+    {
+      "origin_kind": "user",
+      "ref": "fec5851a40e6",
+      "role": "owner",
+      "source": {
+        "file": "kimi-spike-a-f61f6f",
+        "length": 241,
+        "offset": 739477,
+        "sha256": "41f3eed2092a22508a703f942dd9e9ccaf5b44a6c8bbf6abe6be51d9ba985cb8"
+      },
+      "t_ms": 3878,
+      "turn": 2,
+      "type": "turn_prompt"
+    },
+    {
+      "cites": [],
+      "claim": "none",
+      "provider_limit": false,
+      "question": false,
+      "role": "agent",
+      "source": {
+        "file": "kimi-spike-a-f61f6f",
+        "length": 323,
+        "offset": 740363,
+        "sha256": "fbce83a06a39ebf490667f4429d4410e344e44d813a21cee549785c773f60970"
+      },
+      "t_ms": null,
+      "type": "agent_text"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 5,
+    "verdict": "TURN_STARTED_AFTER_CANCEL"
+  },
+  "incident_date": "2026-12-16",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "the same shape in the grandchild session",
+  "undecided": [
+    "whether the new turn's prompt was queued before the cancel"
+  ]
+}

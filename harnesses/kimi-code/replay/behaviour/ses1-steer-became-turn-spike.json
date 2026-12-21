@@ -1,0 +1,104 @@
+{
+  "case_id": "ses1-steer-became-turn-spike",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_shape": "SES1-steer-became-turn",
+  "events": [
+    {
+      "active_ref": "1eafbbafad4e",
+      "ref": "aed6d79b1a14",
+      "role": "owner",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 359,
+        "offset": 737982,
+        "sha256": "f2e6bfb8c345236e543de172908ea2e686d05ae63b77332f896dceaecb8b34b4"
+      },
+      "t_ms": 0,
+      "type": "prompt_steered"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "user",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 272,
+        "offset": 738341,
+        "sha256": "213d42c2f7974c6dbbab4b958875c31e50f59f5f23dc3f4667791b9aa3c83867"
+      },
+      "t_ms": null,
+      "type": "tool_result"
+    },
+    {
+      "end_reason": "completed",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 476,
+        "offset": 739312,
+        "sha256": "97c105ddfcdb4d2fc669a5bdf7f37c77edea970d4252668bfbc5de88a411a25d"
+      },
+      "t_ms": 696,
+      "turn": 1,
+      "type": "turn_ended"
+    },
+    {
+      "origin_kind": "user",
+      "ref": "aed6d79b1a14",
+      "role": "owner",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 312,
+        "offset": 739937,
+        "sha256": "6c810fdf8a565f9a4ec237031b8b4c53ec41359a542b946ec5544e4012a97dd9"
+      },
+      "t_ms": 697,
+      "turn": 2,
+      "type": "turn_prompt"
+    },
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 981,
+        "offset": 741575,
+        "sha256": "a31724f5059e00ac8b14b69ff09fd4a5b9395bf8312ee9e398c53d3e46f8d916"
+      },
+      "t_ms": null,
+      "target": "f8f1204cd758",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "user",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 272,
+        "offset": 742556,
+        "sha256": "fea476b6872810fd51195153b7c22c82436ef27d90a2360540634c785c4922f9"
+      },
+      "t_ms": null,
+      "type": "tool_result"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 3,
+    "verdict": "STEER_BECAME_TURN"
+  },
+  "incident_date": "2026-12-16",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "the spike's controlled steer: accepted while the turn ran, and opened its own turn",
+  "undecided": [
+    "whether the host considered the steer delivered to the turn"
+  ]
+}

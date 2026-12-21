@@ -5,7 +5,7 @@
     "agent": "lane-a",
     "timeout_s": 1800
   },
-  "event_key": "COU2-verdict-without-artifact",
+  "event_shape": "COU2-verdict-without-artifact",
   "events": [
     {
       "cites": [],
@@ -14,7 +14,7 @@
       "question": false,
       "role": "agent",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 1728,
         "offset": 2522087,
         "sha256": "4e7e8b817cded3ce5b2bf719e320269aeb2c981df686b101c0eb74eac343f6cb"
@@ -27,7 +27,7 @@
       "role": "agent",
       "same_target_as_previous": false,
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 1968,
         "offset": 2523815,
         "sha256": "e27861597f9f8fe81445a5fb95f91a663d35bb3a7e4a101ef6b56ef071093144"
@@ -42,7 +42,7 @@
       "reason": null,
       "role": "user",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 55149,
         "offset": 2525783,
         "sha256": "3c627979cf6646a2babcb9068d2ed346db4b18d6fb2d1fa7c18a74bfd7a18870"
@@ -57,7 +57,7 @@
       "question": false,
       "role": "agent",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 1848,
         "offset": 2587898,
         "sha256": "47cabb7d62ce36e5c424ae87593a586c4cd97e802e0e0efaac822ef4682406ec"
@@ -71,7 +71,7 @@
     "must_precede_row": 3,
     "verdict": "VERDICT_WITHOUT_ARTIFACT"
   },
-  "incident_date": "2026-12-05",
+  "incident_date": "2026-12-16",
   "schema_version": 1,
   "seed": "recorded",
   "source_note": "a reviewer's verdict relayed with its counts and no artifact hash cited",

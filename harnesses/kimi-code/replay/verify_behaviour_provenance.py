@@ -32,6 +32,7 @@ from pathlib import Path
 
 import behaviour_projection as bp
 import extract_behaviour_corpus as extract
+import kimi_wire_projection as kw
 import replay_driver
 
 _COMPARE_KEYS = ("type", "role", "claim", "cites", "question", "provider_limit",
@@ -50,7 +51,7 @@ def _read_span(path, offset, length):
         return handle.read(length)
 
 
-def _series(path):
+def _series(path, family="claude"):
     entries = []
     offset = 0
     try:
@@ -61,10 +62,10 @@ def _series(path):
                 offset += len(raw)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise Mismatch(f"archive file {path.name} is not readable as records: {exc}") from exc
-    return extract.project_file(entries)
+    return extract.project_file(entries, family)
 
 
-def verify_case(case_path, archive_root, id_map, series_cache):
+def verify_case(case_path, roots, id_map, series_cache):
     case = replay_driver.load_case(case_path)
     problems = []
     consumed = {}
@@ -74,13 +75,14 @@ def verify_case(case_path, archive_root, id_map, series_cache):
         if file_id not in id_map:
             problems.append((index, f"unknown file id {file_id!r}"))
             continue
-        path = Path(archive_root) / id_map[file_id]
+        spec = id_map[file_id]
+        path = Path(roots[spec.get("root", "new")]) / spec["path"]
         if file_id not in series_cache:
             if not path.is_file():
                 problems.append((index, f"archive file missing for {file_id!r}"))
                 continue
             try:
-                series_cache[file_id] = _series(path)
+                series_cache[file_id] = _series(path, spec.get("family", "claude"))
             except Mismatch as exc:
                 problems.append((index, str(exc)))
                 continue
@@ -100,8 +102,11 @@ def verify_case(case_path, archive_root, id_map, series_cache):
             problems.append((index, "offset is not a projected row: a preserved copy "
                                     "or a deduplicated repeat"))
             continue
-        projected = bp.project_record(record, _prior_calls(series_cache[file_id],
-                                                           source["offset"]))
+        if spec.get("family", "claude") == "claude":
+            projected = bp.project_record(record, _prior_calls(
+                series_cache[file_id], source["offset"]))
+        else:
+            projected = kw.project_event(record)
         match = None
         for candidate in projected:
             body = {k: candidate[k] for k in _COMPARE_KEYS if k in candidate}
@@ -135,7 +140,12 @@ def _prior_calls(series, offset):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--archive-root", required=True)
+    parser.add_argument("--archive-root", default=None,
+                        help="root key 'old': the earlier session archive")
+    parser.add_argument("--sources-root", default=None,
+                        help="root key 'new': the frozen sources folder")
+    parser.add_argument("--sums", default=None,
+                        help="SHA256SUMS beside the new sources")
     parser.add_argument("--id-map", required=True)
     parser.add_argument("--corpus-dir", default=str(Path(__file__).resolve().parent
                                                    / "behaviour"))
@@ -144,10 +154,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     id_map = json.loads(Path(args.id_map).read_text(encoding="utf-8"))
+    roots = {}
+    if args.archive_root:
+        roots["old"] = Path(args.archive_root)
+    if args.sources_root:
+        roots["new"] = Path(args.sources_root)
+    checked, unlisted = (extract.check_sums(args.sums, roots, id_map) if args.sums
+                         else (0, sorted(id_map)))
+    print(f"sums: {checked} source file(s) verified against SHA256SUMS"
+          + (f"; not listed: {', '.join(unlisted)}" if unlisted else ""))
     cache = {}
     record = {"rows": 0, "cases": 0, "failures": []}
     for case_path in sorted(Path(args.corpus_dir).glob("*.json")):
-        case, problems = verify_case(case_path, args.archive_root, id_map, cache)
+        case, problems = verify_case(case_path, roots, id_map, cache)
         record["cases"] += 1
         record["rows"] += len(case["events"])
         if problems:

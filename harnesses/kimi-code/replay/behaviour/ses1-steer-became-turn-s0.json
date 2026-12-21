@@ -1,0 +1,76 @@
+{
+  "case_id": "ses1-steer-became-turn-s0",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_shape": "SES1-steer-became-turn",
+  "events": [
+    {
+      "active_ref": "b9868793c55e",
+      "ref": "befc7ec1390e",
+      "role": "owner",
+      "source": {
+        "file": "kimi-s1-S0-4906d8",
+        "length": 987,
+        "offset": 1544580,
+        "sha256": "6db93b68f94a7716db0b18885630a7ee9a9b85f3aa845083cf0a32738a3f917d"
+      },
+      "t_ms": 0,
+      "type": "prompt_steered"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "user",
+      "source": {
+        "file": "kimi-s1-S0-4906d8",
+        "length": 297,
+        "offset": 1545567,
+        "sha256": "d04764ed3c4d8c999d55821070c0ab3c182591056670ecacbc6d844f69a2f986"
+      },
+      "t_ms": null,
+      "type": "tool_result"
+    },
+    {
+      "end_reason": "completed",
+      "role": "host",
+      "source": {
+        "file": "kimi-s1-S0-4906d8",
+        "length": 14807,
+        "offset": 1546563,
+        "sha256": "b50ad3e934ef145239ae3545404827b0b22440673bebae5bcb8f7a3fd377db2d"
+      },
+      "t_ms": 6123,
+      "turn": 0,
+      "type": "turn_ended"
+    },
+    {
+      "origin_kind": "task",
+      "ref": "befc7ec1390e",
+      "role": "owner",
+      "source": {
+        "file": "kimi-s1-S0-4906d8",
+        "length": 996,
+        "offset": 1561541,
+        "sha256": "c3b6ca3224ca5b4dc6aae7426c0ca15e81fc6ccbbb453f4fe14e07a3d3b2d1a1"
+      },
+      "t_ms": 6128,
+      "turn": 1,
+      "type": "turn_prompt"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 3,
+    "verdict": "STEER_BECAME_TURN"
+  },
+  "incident_date": "2026-12-16",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "the same shape in the S0 lane",
+  "undecided": [
+    "whether the steer was also visible to the running turn"
+  ]
+}

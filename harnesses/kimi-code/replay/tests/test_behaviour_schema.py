@@ -25,7 +25,7 @@ def minimal_case():
         "case_id": "2030-01-01-synthetic-behaviour",
         "incident_date": "2030-01-01",
         "class": "harness_session_behaviour",
-        "event_key": "AUT6-status-without-read",
+        "event_shape": "AUT6-status-without-read",
         "seed": "synthetic",
         "source_note": "schema unit fixture",
         "dispatch": {"agent": "lane-a", "timeout_s": 1800},
@@ -129,10 +129,10 @@ class TestRefusals(unittest.TestCase):
             case["events"][0]["role"] = "system"
         self.assert_refused(mutate, "events[0].role")
 
-    def test_unknown_event_key_is_refused(self):
+    def test_unknown_event_shape_is_refused(self):
         def mutate(case):
-            case["event_key"] = "LESSON-42"
-        self.assert_refused(mutate, "event_key")
+            case["event_shape"] = "LESSON-42"
+        self.assert_refused(mutate, "event_shape")
 
     def test_unknown_seed_is_refused(self):
         def mutate(case):
@@ -212,7 +212,7 @@ class TestRefusals(unittest.TestCase):
     def test_behaviour_fields_on_an_incident_case_are_refused(self):
         case = {
             "schema_version": 1, "case_id": "x", "incident_date": "2030-01-01",
-            "class": "control_genuine_wedge", "event_key": "AUT6-status-without-read",
+            "class": "control_genuine_wedge", "event_shape": "AUT6-status-without-read",
             "source_note": "n",
             "dispatch": {"agent": "a", "timeout_s": 1},
             "events": [{"t": 0, "type": "dispatch_open"}],

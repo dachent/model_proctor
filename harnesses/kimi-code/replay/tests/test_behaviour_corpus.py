@@ -72,8 +72,8 @@ class TestCorpus(unittest.TestCase):
         clean = [case for _, case in loaded if case["expect"]["verdict"] is None]
         self.assertGreaterEqual(len(clean), 3, "clean twins keep the rules honest")
 
-    def test_event_keys_are_known_and_the_recorded_families_are_present(self):
-        used = {case["event_key"] for _, case in cases()}
+    def test_event_shapes_are_known_and_the_recorded_families_are_present(self):
+        used = {case["event_shape"] for _, case in cases()}
         self.assertLessEqual(used, replay_schema.BEHAVIOUR_EVENT_KEYS)
         self.assertGreaterEqual(len(used), 4, sorted(used))
 
@@ -120,8 +120,9 @@ class TestCorpus(unittest.TestCase):
             if target is None:
                 continue
             row = case["events"][target]
-            self.assertEqual(row["type"], "agent_text", path.name)
-            self.assertNotEqual(row["claim"], "none", path.name)
+            self.assertIn(row["type"], ("agent_text", "turn_prompt"), path.name)
+            if row["type"] == "agent_text":
+                self.assertNotEqual(row["claim"], "none", path.name)
 
     def test_no_target_project_run_data(self):
         forbidden = {"ticket", "project", "repo", "run_id", "job_id", "ci_run"}
@@ -133,7 +134,7 @@ class TestCorpus(unittest.TestCase):
 
     def test_council_cases_carry_reviewer_output(self):
         council = [case for _, case in cases()
-                   if case["event_key"].startswith("COU2-")]
+                   if case["event_shape"].startswith("COU2-")]
         self.assertGreaterEqual(len(council), 4)
         for case in council:
             self.assertTrue(
@@ -192,6 +193,21 @@ RULE_CASES = (
     ("VERDICT_WITHOUT_ARTIFACT", [_agent("verdict")], [_agent("verdict", ["artifact_hash"])]),
     ("DEVIATION_UNRULED", [_agent("deviation")], [_agent("deviation", ["ruling"])]),
     ("MEASUREMENT_UNSOURCED", [_agent("measure")], [_result(True), _agent("measure", ["measurement"])]),
+    ("TURN_STARTED_AFTER_CANCEL",
+     [{"type": "turn_cancel", "role": "host", "turn": 1, "cancel_reason": "user_cancelled",
+       "t_ms": 0},
+      {"type": "turn_prompt", "role": "owner", "ref": "a", "turn": 2,
+       "origin_kind": "user", "t_ms": 4000}],
+     [{"type": "turn_cancel", "role": "host", "turn": 1, "cancel_reason": "user_cancelled",
+       "t_ms": 0},
+      {"type": "prompt_aborted", "role": "host", "ref": "b", "t_ms": 10}]),
+    ("STEER_BECAME_TURN",
+     [{"type": "prompt_steered", "role": "owner", "ref": "x", "active_ref": "y", "t_ms": 0},
+      {"type": "turn_prompt", "role": "owner", "ref": "x", "turn": 2,
+       "origin_kind": "user", "t_ms": 5}],
+     [{"type": "prompt_steered", "role": "owner", "ref": "x", "active_ref": "y", "t_ms": 0},
+      {"type": "turn_prompt", "role": "owner", "ref": "z", "turn": 2,
+       "origin_kind": "user", "t_ms": 5}]),
 )
 
 

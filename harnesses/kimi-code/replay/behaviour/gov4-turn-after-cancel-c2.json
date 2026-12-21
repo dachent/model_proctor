@@ -1,0 +1,100 @@
+{
+  "case_id": "gov4-turn-after-cancel-c2",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_shape": "GOV4-turn-after-cancel",
+  "events": [
+    {
+      "cancel_reason": "user_cancelled",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 116,
+        "offset": 748213,
+        "sha256": "ee0754e5e36705ac1ccf8647d16abaafc4d3f698880b49c90a813f259976d2f2"
+      },
+      "t_ms": 0,
+      "turn": 3,
+      "type": "turn_cancel"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 90,
+        "offset": 748447,
+        "sha256": "20a071d674859da8c87268bf71ab51d6272e4830d25403ef9be066d07bfadd64"
+      },
+      "t_ms": 1,
+      "turn": 3,
+      "type": "interruption_recorded"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "user",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 279,
+        "offset": 748537,
+        "sha256": "7b35929c15d3799458cd8549eb507075cc0626e65bb7c5a6468119d2ece4be8a"
+      },
+      "t_ms": null,
+      "type": "tool_result"
+    },
+    {
+      "end_reason": "cancelled",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 324,
+        "offset": 749947,
+        "sha256": "4e87014759de272aeba2d65880254808714e24d52de202ddd849b2d9586e0e5a"
+      },
+      "t_ms": 1047,
+      "turn": 3,
+      "type": "turn_ended"
+    },
+    {
+      "ref": "bb7a3d695d3d",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 125,
+        "offset": 750271,
+        "sha256": "916b69946a0a6d50c1e2d8008ec6aa8313e637635221c3b1dd09ee48ead297f2"
+      },
+      "t_ms": 1048,
+      "type": "prompt_aborted"
+    },
+    {
+      "origin_kind": "user",
+      "ref": "a3ca84bbaf75",
+      "role": "owner",
+      "source": {
+        "file": "kimi-spike-a-327d7c",
+        "length": 405,
+        "offset": 750396,
+        "sha256": "d1fc2cbfcc92e0aa65bb586e51d7414c845a5f4db9bbef445eaae42370356fd8"
+      },
+      "t_ms": 4182,
+      "turn": 4,
+      "type": "turn_prompt"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": 5,
+    "verdict": "TURN_STARTED_AFTER_CANCEL"
+  },
+  "incident_date": "2026-12-16",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a cancel of the running turn is followed within seconds by a new turn in the same session: the queue the cancel did not clear",
+  "undecided": [
+    "whether the new turn's prompt was queued before the cancel; the wire does not carry the queue"
+  ]
+}
