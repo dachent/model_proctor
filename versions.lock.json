@@ -1,0 +1,60 @@
+{
+  "schema": "bvh.versions/v1",
+  "components": {
+    "kimi_code": {
+      "version": "2.10.1",
+      "licence": "proprietary",
+      "sha256": null,
+      "source": "Kimi Code desktop host; the version is read from the host's instance file",
+      "note": "the host-capability gate (RUN-1): the session adapter's receipt is void when this changes. No sha256: the host is a signed app bundle and the licence files shipped with it are Electron/Chromium only."
+    },
+    "superpowers": {
+      "version": "7.0.1",
+      "licence": "MIT",
+      "sha256": null,
+      "source": "the installed Superpowers plugin manifest (package.json); the pinned skills' own hashes are under pins.skills",
+      "note": "the component's hash is its pinned skill files, checked at seeding (RUN-4); see pins.skills"
+    },
+    "gitleaks": {
+      "version": "8.28.0",
+      "licence": "MIT",
+      "sha256": "54230c22688d19939f316cd3e2e040cd067ece40a3a8c5b684e5110c62ecbf52",
+      "source": "C:\\Tools\\gitleaks\\gitleaks.exe"
+    },
+    "python": {
+      "version": "3.10",
+      "licence": "PSF-2.0",
+      "sha256": null,
+      "source": "the harness interpreter; .github/workflows/ci.yml pins 3.10, the workstation default is 3.14 and is refused (MRG-2: an environment difference, not a code finding)"
+    }
+  },
+  "pins": {
+    "engine": "secret-engine/v1",
+    "source": "superpowers 7.0.1 skills, read read-only at seeding",
+    "roles": {
+      "worker": [
+        "test-driven-development",
+        "systematic-debugging",
+        "verification-before-completion"
+      ],
+      "verifier": [
+        "verification-before-completion",
+        "requesting-code-review"
+      ]
+    },
+    "skills": {
+      "test-driven-development": {
+        "sha256": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d"
+      },
+      "systematic-debugging": {
+        "sha256": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202"
+      },
+      "verification-before-completion": {
+        "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3"
+      },
+      "requesting-code-review": {
+        "sha256": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc"
+      }
+    }
+  }
+}

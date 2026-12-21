@@ -1506,9 +1506,13 @@ class TestHomeIsolation(DelegateTestBase):
         # no-%TEMP%-writes assertion).
         self.assertTrue(child_home.startswith(
             os.path.join(self.scratch, "homes", "delegate-kimi-home-")))
-        # Seeded with config + credentials (an empty home fails auth).
+        # Seeded with the operator's non-secret config; STO-4: the operator's
+        # credentials are NOT copied into a child home (see TestCredentialSeed).
         self.assertTrue(os.path.isfile(os.path.join(child_home, "config.toml")))
-        self.assertTrue(os.path.isdir(os.path.join(child_home, "credentials")))
+        self.assertFalse(os.path.isdir(os.path.join(child_home, "credentials")))
+        with open(os.path.join(child_home, "home-seed.json"), encoding="utf-8") as f:
+            record = json.load(f)
+        self.assertFalse(record["credentials_copied"])
 
     def test_home_is_named_for_the_dispatch_id(self):
         """#115: with a dispatch id the home path is deterministic, so a
@@ -1685,6 +1689,178 @@ class TestStallGuardLifecycle(DelegateTestBase):
                                  timeout_wrap=90)
         result = self._assert_result(out, err, rc, "completed", 0)
         self.assertIsNone(result["kill_evidence"])
+
+
+# ---------------------------------------------------------------------------
+# STO-4: no credential seeding, a scanned detach spec, pinned skills (RUN-4)
+# ---------------------------------------------------------------------------
+
+_SYNTHETIC_KEY = ("".join(["s", "k", "-", "live", "-"])
+                  + "0123456789abcdef0123456789abcdef")
+
+
+def load_delegate_module():
+    import importlib.util
+    path = _DELEGATE_DIR / "delegate.py"
+    spec = importlib.util.spec_from_file_location("_delegate_s1b_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestCredentialSeed(DelegateTestBase):
+    """STO-4: the operator's credentials stay out of a child home."""
+
+    def setUp(self):
+        super().setUp()
+        self.src_home = os.path.join(self.tmpdir, "src-home")
+        os.makedirs(os.path.join(self.src_home, "credentials"))
+        with open(os.path.join(self.src_home, "config.toml"), "w") as f:
+            f.write('default_model = "test"\n')
+        with open(os.path.join(self.src_home, "credentials", "cred.json"), "w") as f:
+            json.dump({"token": _SYNTHETIC_KEY}, f)
+        self._old_home = os.environ.get("KIMI_CODE_HOME")
+        self._old_noiso = os.environ.get("DELEGATE_NO_HOME_ISOLATION")
+        os.environ["KIMI_CODE_HOME"] = self.src_home
+        os.environ.pop("DELEGATE_NO_HOME_ISOLATION", None)
+
+    def tearDown(self):
+        if self._old_home is None:
+            os.environ.pop("KIMI_CODE_HOME", None)
+        else:
+            os.environ["KIMI_CODE_HOME"] = self._old_home
+        if self._old_noiso is None:
+            os.environ.pop("DELEGATE_NO_HOME_ISOLATION", None)
+        else:
+            os.environ["DELEGATE_NO_HOME_ISOLATION"] = self._old_noiso
+        super().tearDown()
+
+    def _home_agent(self):
+        cfg = self._config({"home-agent": make_agent(
+            self._script("print_kimi_home", _PRINT_KIMI_HOME))})
+        out, err, rc = self._run("home-agent", task="hi", config=cfg)
+        return self._assert_result(out, err, rc, "completed", 0)
+
+    def test_credentials_are_not_copied(self):
+        child_home = self._home_agent()["child_home"]
+        self.assertFalse(os.path.isdir(os.path.join(child_home, "credentials")))
+        for dirpath, _dirs, files in os.walk(child_home):
+            for name in files:
+                with open(os.path.join(dirpath, name), "rb") as f:
+                    self.assertNotIn(_SYNTHETIC_KEY.encode(), f.read(), name)
+
+    def test_the_seed_records_that_credentials_were_left_out(self):
+        child_home = self._home_agent()["child_home"]
+        with open(os.path.join(child_home, "home-seed.json"), encoding="utf-8") as f:
+            record = json.load(f)
+        self.assertFalse(record["credentials_copied"])
+        self.assertIn("config.toml", record["seeded"])
+        self.assertIn("STO-4", record["reason"])
+
+
+class TestDetachSpecEnv(unittest.TestCase):
+    """STO-4: the child env is scanned before detach_spec.json is written."""
+
+    def setUp(self):
+        import tempfile
+        self.mod = load_delegate_module()
+        self.tmp = tempfile.mkdtemp(prefix="delegate-spec-")
+        self.run_dir = os.path.join(self.tmp, "run")
+        os.makedirs(self.run_dir)
+        self.spec_path = os.path.join(self.run_dir, "detach_spec.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_secret_in_the_child_env_refuses_the_detached_dispatch(self):
+        env = {"PATH": "C:\\Windows", "PROVIDER_KEY": _SYNTHETIC_KEY}
+        with self.assertRaises(self.mod.SecretInChildEnv) as ctx:
+            self.mod.build_detach_spec(["python"], self.tmp, env, self.run_dir)
+        self.assertIn("PROVIDER_KEY", str(ctx.exception))
+        self.assertNotIn(_SYNTHETIC_KEY, str(ctx.exception))
+
+    def test_the_spec_is_never_written_with_a_secret(self):
+        env = {"PATH": "C:\\Windows", "PROVIDER_KEY": _SYNTHETIC_KEY}
+        try:
+            spec = self.mod.build_detach_spec(["python"], self.tmp, env, self.run_dir)
+            self.mod.write_detach_spec(self.spec_path, spec)
+        except self.mod.SecretInChildEnv:
+            pass
+        self.assertFalse(os.path.exists(self.spec_path))
+
+    def test_a_clean_env_writes_the_spec(self):
+        env = {"PATH": "C:\\Windows", "KIMI_CODE_HOME": "C:\\home"}
+        spec = self.mod.build_detach_spec(["python"], self.tmp, env, self.run_dir)
+        self.mod.write_detach_spec(self.spec_path, spec)
+        with open(self.spec_path, encoding="utf-8") as f:
+            written = json.load(f)
+        self.assertEqual(written["env"], env)
+        self.assertEqual(written["argv"], ["python"])
+
+
+class TestSkillPins(unittest.TestCase):
+    """RUN-4: the child home is seeded with the role's pinned skills."""
+
+    def setUp(self):
+        import hashlib
+        import tempfile
+        self.mod = load_delegate_module()
+        self.tmp = tempfile.mkdtemp(prefix="delegate-pins-")
+        self.source = os.path.join(self.tmp, "source")
+        os.makedirs(os.path.join(self.source, "test-driven-development"))
+        body = "---\nname: test-driven-development\n---\n# tdd\n"
+        with open(os.path.join(self.source, "test-driven-development", "SKILL.md"),
+                  "w", encoding="utf-8") as f:
+            f.write(body)
+        # The pin's hash is of the bytes on disk (a text write is CRLF on
+        # Windows), so read the fixture back rather than hashing the string.
+        self.hash = hashlib.sha256(
+            Path(os.path.join(self.source, "test-driven-development",
+                              "SKILL.md")).read_bytes()).hexdigest()
+        self.pins = {"roles": {"worker": ["test-driven-development"]},
+                     "skills": {"test-driven-development": {"sha256": self.hash}}}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_child_home_is_seeded_with_the_worker_pins(self):
+        home = os.path.join(self.tmp, "child")
+        os.makedirs(home)
+        self.mod.create_isolated_home(home, pins=self.pins,
+                                      pins_source=self.source)
+        skill = os.path.join(home, "skills", "test-driven-development", "SKILL.md")
+        self.assertTrue(os.path.isfile(skill))
+        with open(os.path.join(home, "skills.pins.json"), encoding="utf-8") as f:
+            record = json.load(f)
+        self.assertEqual(record["role"], "worker")
+        self.assertEqual(record["hashes"]["test-driven-development"], self.hash)
+
+    def test_a_drifted_source_stops_the_home(self):
+        home = os.path.join(self.tmp, "child2")
+        os.makedirs(home)
+        bad = {"roles": {"worker": ["test-driven-development"]},
+               "skills": {"test-driven-development": {"sha256": "0" * 64}}}
+        with self.assertRaises(Exception) as ctx:
+            self.mod.create_isolated_home(home, pins=bad, pins_source=self.source)
+        self.assertIn("pin_mismatch", str(ctx.exception))
+        self.assertFalse(os.path.exists(os.path.join(home, "skills")))
+
+    def test_the_source_is_derived_from_the_skills_root(self):
+        root = os.path.join(self.tmp, "kimi", "skills")
+        os.makedirs(root)
+        old = os.environ.get("BVH_PATH_SKILLS")
+        os.environ["BVH_PATH_SKILLS"] = root
+        try:
+            source = self.mod.skill_pins_source()
+        finally:
+            if old is None:
+                os.environ.pop("BVH_PATH_SKILLS", None)
+            else:
+                os.environ["BVH_PATH_SKILLS"] = old
+        self.assertEqual(os.path.normcase(source),
+                         os.path.normcase(os.path.join(
+                             self.tmp, "kimi", "plugins", "managed",
+                             "superpowers", "skills")))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""scan_engine — the one scan engine behind the transcript/env scanner (STO-4)
+and `outbound_scan` (STO-6, R10: one engine, two callers).
+
+The engine is a pattern set plus a reviewed allowlist. It reports *where* a
+secret-shaped string sits (rule, path, line, column, length) and never the
+matched text: a finding travels into incident records, receipts and logs, and
+none of those may become a second copy of the secret.
+
+Three properties the controls depend on:
+
+  * **Counts, not silence.** A tree scan counts files found, read and failed;
+    a file that could not be read is a failure (CTL-2's shape), and a scan that
+    read less than it found never reports "clean".
+  * **The allowlist is narrow and named.** `ALLOW_RULES` covers a whole token
+    (a ticket key, a digest, a UUID); `ALLOW_MARKERS` covers a reviewed marker
+    inside a key-shaped value (`REDACTED`, `EXAMPLE`). A project may add both
+    through its `data_policy` (STO-7).
+  * **A policy decides, not the engine.** `data_policy.fail_closed` says
+    whether a hit blocks; an invalid policy or a scan failure always refuses.
+
+`Engine` is the scanner object `core/outbound_scan.py` hands an outbound body
+to: `.scan(op, target, body=, policy=)` -> `Verdict(allowed, reason)`, with the
+reason naming rules and counts only.
+
+Stdlib only, Python 3.10.
+"""
+import json
+import os
+import re
+
+SCHEMA = "bvh.scan/v1"
+ENGINES = ("secret-engine/v1",)
+POLICY_KEYS = ("scan", "fail_closed", "allow", "allow_markers", "pattern_sets")
+
+SCANNER_UNWIRED = "scanner_unwired"
+SCAN_HIT = "secret_hit"
+SCAN_INCOMPLETE = "scan_incomplete"
+POLICY_REFUSED = "policy_refused"
+
+# Provider credential shapes. Each rule is a regex with no back-reference into
+# the matched text: findings keep only the rule name and the position.
+RULES = (
+    ("aws-access-key-id", r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"),
+    ("github-token",
+     r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b"),
+    ("openai-style-key", r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+    ("slack-token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b"),
+    ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    ("private-key-block", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    ("bearer-token", r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    ("aws-secret-access-key",
+     r"(?i)aws_?secret_?access_?key\s*[=:]\s*[\"']?[A-Za-z0-9/+=]{40}"),
+    ("provider-key-assignment",
+     r"(?i)\b(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)"
+     r"\s*[=:]\s*[\"']?[A-Za-z0-9_\-/+=]{20,}"),
+)
+
+# Reviewed, whole-token false patterns (R24: a ticket key or another known
+# false pattern opens no incident). A finding is dropped only when one of these
+# covers the finding's entire span, so a digest inside a provider key stays a
+# hit.
+ALLOW_RULES = (
+    ("issue-key", r"\b[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}\b"),
+    ("hex-digest", r"\b[0-9a-fA-F]{32,}\b"),
+    ("uuid", r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+             r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"),
+)
+
+# Reviewed markers inside a key-shaped value: documentation and fixtures.
+ALLOW_MARKERS = ("example", "sample", "redacted", "placeholder", "dummy",
+                 "not-a-real")
+
+PATTERN_SETS = {"default": tuple(name for name, _ in RULES)}
+
+_COMPILED = tuple((name, re.compile(pattern)) for name, pattern in RULES)
+_ALLOW_COMPILED = tuple((name, re.compile(pattern)) for name, pattern in ALLOW_RULES)
+
+_MAX_FILE_BYTES = 8 * 1024 * 1024
+_SKIP_DIRS = (".git", "__pycache__", "node_modules", ".venv", "venv")
+
+
+class PolicyRefused(ValueError):
+    """A `data_policy` the engine will not run under (STO-7)."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+class Verdict(object):
+    """What `outbound_scan` reads: an explicit boolean and a reason."""
+
+    __slots__ = ("allowed", "reason")
+
+    def __init__(self, allowed, reason):
+        self.allowed = allowed
+        self.reason = reason
+
+    def __repr__(self):
+        return f"Verdict(allowed={self.allowed!r}, reason={self.reason!r})"
+
+
+class Finding(object):
+    """One hit. Holds the rule and the position, never the matched text."""
+
+    __slots__ = ("rule", "path", "line", "column", "length")
+
+    def __init__(self, rule, path="", line=0, column=0, length=0):
+        self.rule = rule
+        self.path = path
+        self.line = line
+        self.column = column
+        self.length = length
+
+    def as_dict(self):
+        return {"rule": self.rule, "path": self.path, "line": self.line,
+                "column": self.column, "length": self.length}
+
+    def __repr__(self):
+        return (f"Finding(rule={self.rule!r}, path={self.path!r}, "
+                f"line={self.line}, column={self.column}, length={self.length})")
+
+
+class ScanResult(object):
+    """A scan's findings and its counts (found / read / failed)."""
+
+    def __init__(self, findings=None, found=0, read=0, failed=0, failures=None):
+        self.findings = list(findings or [])
+        self.found = found
+        self.read = read
+        self.failed = failed
+        self.failures = list(failures or [])
+
+    @property
+    def hits(self):
+        return len(self.findings)
+
+    @property
+    def clean(self):
+        return not self.findings and not self.failed and self.read == self.found
+
+    @property
+    def rules(self):
+        return sorted({finding.rule for finding in self.findings})
+
+    def to_dict(self):
+        return {"schema": SCHEMA, "findings": [f.as_dict() for f in self.findings],
+                "found": self.found, "read": self.read, "failed": self.failed,
+                "failures": list(self.failures), "hits": self.hits}
+
+    def __repr__(self):
+        return (f"ScanResult(hits={self.hits}, found={self.found}, "
+                f"read={self.read}, failed={self.failed})")
+
+
+def _line_starts(text):
+    starts = [0]
+    for index, char in enumerate(text):
+        if char == "\n":
+            starts.append(index + 1)
+    return starts
+
+
+def _position(starts, offset):
+    low, high = 0, len(starts) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if starts[middle] <= offset:
+            low = middle
+        else:
+            high = middle - 1
+    return low + 1, offset - starts[low] + 1
+
+
+def _allow_patterns(allow, allow_markers):
+    patterns = list(_ALLOW_COMPILED)
+    for entry in allow or ():
+        patterns.append(("project:%s" % entry, re.compile(entry)))
+    markers = tuple(marker.lower() for marker in ALLOW_MARKERS)
+    markers += tuple(str(marker).lower() for marker in (allow_markers or ()))
+    return patterns, markers
+
+
+def scan_text(text, allow=None, allow_markers=None, path=""):
+    """Scan a string. Returns a ScanResult with one file read."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    text = text or ""
+    allow_patterns, markers = _allow_patterns(allow, allow_markers)
+    allow_spans = [match.span() for _name, allow_re in allow_patterns
+                   for match in allow_re.finditer(text)]
+    starts = _line_starts(text)
+    findings = []
+    for rule, pattern in _COMPILED:
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if any(a_start <= start and a_end >= end
+                   for a_start, a_end in allow_spans):
+                continue
+            window = text[start:end].lower()
+            if any(marker in window for marker in markers):
+                continue
+            line, column = _position(starts, start)
+            findings.append(Finding(rule, path=path, line=line, column=column,
+                                   length=end - start))
+    findings.sort(key=lambda f: (f.line, f.column, f.rule))
+    return ScanResult(findings, found=1, read=1)
+
+
+def _read_bytes(path):
+    with open(path, "rb") as handle:
+        return handle.read(_MAX_FILE_BYTES + 1)
+
+
+def scan_file(path, allow=None, allow_markers=None):
+    """Scan one file on disk. An unreadable file is a failure, never 'clean'."""
+    try:
+        data = _read_bytes(path)
+    except OSError as exc:
+        return ScanResult(found=1, read=0, failed=1,
+                          failures=[f"{path}: {type(exc).__name__}: {exc}"])
+    result = scan_text(data, allow=allow, allow_markers=allow_markers,
+                       path=str(path))
+    return result
+
+
+def scan_tree(root, allow=None, allow_markers=None, skip=()):
+    """Scan every file under root, counting what was found, read and failed."""
+    skip_names = tuple(_SKIP_DIRS) + tuple(skip)
+    result = ScanResult()
+    root = str(root)
+    if not os.path.isdir(root):
+        result.found = 1
+        result.failed = 1
+        result.failures.append(f"{root}: not a directory")
+        return result
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames if name not in skip_names)
+        for name in sorted(filenames):
+            if name in skip_names:
+                continue
+            target = os.path.join(dirpath, name)
+            result.found += 1
+            single = scan_file(target, allow=allow, allow_markers=allow_markers)
+            if single.failed:
+                result.failed += single.failed
+                result.failures.extend(single.failures)
+                continue
+            result.read += 1
+            result.findings.extend(single.findings)
+    result.findings.sort(key=lambda f: (f.path, f.line, f.column, f.rule))
+    return result
+
+
+def scan_env(environ, allow=None, allow_markers=None):
+    """Scan an environment: names the variable and the rule, never the value."""
+    hits = []
+    for name in sorted(environ):
+        value = environ[name]
+        if not isinstance(value, str):
+            continue
+        for finding in scan_text(value, allow=allow,
+                                 allow_markers=allow_markers).findings:
+            hits.append({"name": name, "rule": finding.rule})
+    return hits
+
+
+def validate_policy(policy):
+    """Validate a project's `data_policy`; raise PolicyRefused with the reason."""
+    if not isinstance(policy, dict):
+        raise PolicyRefused(f"{POLICY_REFUSED}: policy_not_object")
+    # The scan name is checked first: a policy naming a scan that is not wired
+    # is the refusal that matters, whatever else the object carries (S1a's
+    # permissive-policy test keeps its meaning).
+    scan_name = policy.get("scan")
+    if not scan_name:
+        raise PolicyRefused(f"{POLICY_REFUSED}: scan_missing")
+    if scan_name not in ENGINES:
+        raise PolicyRefused(
+            f"{SCANNER_UNWIRED}: unwired_scan: scan {scan_name!r} is not wired; "
+            f"wired: {list(ENGINES)}")
+    unknown = sorted(set(policy) - set(POLICY_KEYS))
+    if unknown:
+        raise PolicyRefused(f"{POLICY_REFUSED}: unknown_key: {unknown}")
+    if "fail_closed" not in policy:
+        raise PolicyRefused(f"{POLICY_REFUSED}: fail_closed_missing")
+    if not isinstance(policy["fail_closed"], bool):
+        raise PolicyRefused(f"{POLICY_REFUSED}: fail_closed_not_boolean")
+    allow = policy.get("allow", [])
+    if not isinstance(allow, list):
+        raise PolicyRefused(f"{POLICY_REFUSED}: allow_not_list")
+    for entry in allow:
+        if not isinstance(entry, str):
+            raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow: {entry!r}")
+        try:
+            re.compile(entry)
+        except re.error as exc:
+            raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow: {entry!r}: {exc}")
+    markers = policy.get("allow_markers", [])
+    if not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
+        raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_markers")
+    sets = policy.get("pattern_sets", ["default"])
+    if not isinstance(sets, list) or any(name not in PATTERN_SETS for name in sets):
+        raise PolicyRefused(f"{POLICY_REFUSED}: bad_pattern_sets")
+    normalized = dict(policy)
+    normalized.setdefault("allow", [])
+    normalized.setdefault("allow_markers", [])
+    normalized.setdefault("pattern_sets", ["default"])
+    return normalized
+
+
+def _body_text(body):
+    if body is None:
+        return ""
+    if isinstance(body, bytes):
+        return body.decode("utf-8", errors="replace")
+    if isinstance(body, str):
+        return body
+    try:
+        return json.dumps(body, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(body)
+
+
+class Engine(object):
+    """The scanner `outbound_scan` calls: a policy plus the rules."""
+
+    name = "secret-engine/v1"
+    unwired = False
+
+    def __init__(self, policy):
+        self.policy = validate_policy(policy)
+
+    def scan(self, op, target, body=None, policy=None):
+        try:
+            active = validate_policy(policy) if policy is not None else self.policy
+        except PolicyRefused as exc:
+            return Verdict(False, str(exc))
+        result = scan_text(_body_text(body), allow=active["allow"],
+                           allow_markers=active["allow_markers"],
+                           path=str(target or ""))
+        if result.failed:
+            return Verdict(False, f"{SCAN_INCOMPLETE}: {result.failed} read(s) "
+                                  f"failed of {result.found} for {target}")
+        if not result.findings:
+            return Verdict(True, "clean: 0 hits")
+        rules = ", ".join(result.rules)
+        if active["fail_closed"]:
+            return Verdict(False, f"{SCAN_HIT}: {result.hits} hit(s) ({rules})")
+        return Verdict(True, f"policy permits: {result.hits} hit(s) recorded "
+                             f"({rules})")
+
+
+def engine_for(policy):
+    return Engine(policy)

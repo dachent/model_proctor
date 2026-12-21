@@ -82,6 +82,10 @@ class PathsEnv(unittest.TestCase):
             self.paths.resolve(op, target, **kwargs)
         return ctx.exception
 
+    def fixed(self):
+        """The roots the agent role resolves: the fixed defaults."""
+        return self.paths.default_roots()
+
 
 class RootsTest(PathsEnv):
     def test_roots_are_the_storage_contract_classes(self):
@@ -128,36 +132,49 @@ class PathResolveTest(PathsEnv):
         target = self.paths.roots()["scratch"] / ".." / ".." / "escaped.txt"
         self.refused("write", target)
 
+    # The agent's governor-only and global roots are the FIXED ones: a
+    # caller-supplied table may not move them (see CarriedFixesTest).
+
     def test_state_writes_refused_for_the_agent(self):
-        self.refused("write", self.paths.roots()["state"] / "control.db")
+        exc = self.refused("write", self.fixed()["state"] / "control.db")
+        self.assertEqual(exc.reason, "gov_only", exc)
 
     def test_state_wal_and_shm_refused(self):
-        state = self.paths.roots()["state"]
-        self.refused("write", state / "control.db-wal")
-        self.refused("write", state / "control.db-shm")
+        state = self.fixed()["state"]
+        for name in ("control.db-wal", "control.db-shm"):
+            with self.subTest(name=name):
+                exc = self.refused("write", state / name)
+                self.assertEqual(exc.reason, "gov_only", exc)
 
     def test_custody_delete_and_overwrite_refused(self):
-        custody = self.paths.roots()["custody"] / "KEY" / "run"
-        self.refused("write", custody / "receipt.json")
-        self.refused("overwrite", custody / "receipt.json")
-        self.refused("delete", custody / "receipt.json")
-        self.refused("rename", custody / "receipt.json")
+        custody = self.fixed()["custody"] / "KEY" / "run"
+        for op in ("write", "overwrite", "delete", "rename"):
+            with self.subTest(op=op):
+                exc = self.refused(op, custody / "receipt.json")
+                self.assertEqual(exc.reason, "gov_only", exc)
 
     def test_gov_runtime_writes_refused(self):
-        gov = self.paths.roots()["gov"]
-        self.refused("write", gov / "code" / "governor.py")
-        self.refused("write", gov / "venv" / "Scripts" / "python.exe")
-        self.refused("write", gov / "code" / "__pycache__" / "governor.cpython-310.pyc")
-        self.refused("write", gov / "tmp" / "tick.json")
+        gov = self.fixed()["gov"]
+        for target in (gov / "code" / "governor.py",
+                       gov / "venv" / "Scripts" / "python.exe",
+                       gov / "code" / "__pycache__" / "governor.cpython-310.pyc",
+                       gov / "tmp" / "tick.json"):
+            with self.subTest(target=str(target)):
+                exc = self.refused("write", target)
+                self.assertEqual(exc.reason, "gov_only", exc)
 
     def test_agent_install_refused_tools_and_user_site(self):
-        self.refused("install", self.paths.roots()["tools"] / "runner.py")
+        exc = self.refused("install", self.fixed()["tools"] / "runner.py")
+        self.assertEqual(exc.reason, "global_install", exc)
         self.refused("install", Path(sysconfig_user_site()) / "x")
-        self.refused("install", self.paths.roots()["scratch"] / "x.exe")
+        exc = self.refused("install", self.paths.roots()["scratch"] / "x.exe")
+        self.assertEqual(exc.reason, "agent_install", exc)
 
     def test_global_install_locations_refused(self):
-        self.refused("write", self.paths.roots()["skills"] / "s" / "SKILL.md")
-        self.refused("write", self.paths.roots()["kimi_home"] / "config.toml")
+        exc = self.refused("write", self.fixed()["skills"] / "s" / "SKILL.md")
+        self.assertEqual(exc.reason, "global_install", exc)
+        exc = self.refused("write", self.fixed()["kimi_home"] / "config.toml")
+        self.assertEqual(exc.reason, "global_install", exc)
 
     def test_governor_may_write_state_custody_and_gov(self):
         gov = self.paths.ROLE_GOVERNOR
@@ -166,10 +183,15 @@ class PathResolveTest(PathsEnv):
         self.resolve("write", self.paths.roots()["gov"] / "code" / "g.py", role=gov)
 
     def test_loop_state_is_governor_only(self):
-        target = self.paths.roots()["loop_state"] / "state-1" / "installed.json"
-        exc = self.refused("write", target)
+        # The agent resolves loop_state at the fixed root (the table cannot
+        # move it), so the table's place is out of root and the fixed place is
+        # refused as the governor's; the governor may write the table's place.
+        self.refused("write", self.paths.roots()["loop_state"] / "state-1" / "x")
+        fixed = self.fixed()["loop_state"] / "state-1" / "installed.json"
+        exc = self.refused("write", fixed)
         self.assertEqual(exc.reason, "gov_only", exc)
-        self.resolve("write", target, role=self.paths.ROLE_GOVERNOR)
+        self.resolve("write", self.paths.roots()["loop_state"] / "state-1" / "x",
+                     role=self.paths.ROLE_GOVERNOR)
 
     def test_ads_stream_path_refused_for_agent(self):
         scratch = self.paths.roots()["scratch"]
@@ -317,6 +339,150 @@ class WiringTest(PathsEnv):
 def sysconfig_user_site():
     import site
     return site.getusersitepackages()
+
+class CarriedFixesTest(PathsEnv):
+    """Two findings S1a carried to S1b (docs/steps/S1a.md, CARRY.md)."""
+
+    def test_a_colon_in_a_middle_component_is_ads_path(self):
+        # Built as text: pathlib would read "a:b" as a drive and drop the root.
+        target = Path(str(self.paths.roots()["wt"]) + os.sep + "a" + ":"
+                      + "b" + os.sep + "c")
+        exc = self.refused("write", target)
+        self.assertEqual(exc.reason, "ads_path", exc)
+
+    def test_a_trailing_colon_is_ads_path(self):
+        target = Path(str(self.paths.roots()["wt"]) + os.sep + "x" + ":")
+        exc = self.refused("write", target)
+        self.assertEqual(exc.reason, "ads_path", exc)
+
+    def test_roots_table_cannot_widen_a_governor_root(self):
+        lie = dict(self.table)
+        lie["state"] = self.tmp / "fake-state"
+        target = self.tmp / "fake-state" / "control.db"
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve("write", target, roots_table=lie)
+        self.assertEqual(ctx.exception.reason, "out_of_root")
+
+    def test_roots_table_cannot_widen_a_governor_root_even_for_a_file_that_exists(self):
+        fake = self.tmp / "fake-custody"
+        fake.mkdir()
+        (fake / "receipt.json").write_text("{}", encoding="utf-8")
+        lie = dict(self.table)
+        lie["custody"] = fake
+        with self.assertRaises(self.paths.PathRefused):
+            self.paths.resolve("write", fake / "receipt.json", roots_table=lie)
+
+    def test_roots_table_cannot_widen_the_global_roots(self):
+        lie = dict(self.table)
+        lie["tools"] = self.tmp / "fake-tools"
+        with self.assertRaises(self.paths.PathRefused):
+            self.paths.resolve("install", self.tmp / "fake-tools" / "x.exe",
+                               roots_table=lie)
+
+    def test_roots_table_cannot_move_the_fixed_agent_roots(self):
+        """The fixed root still answers gov_only, not the table's place."""
+        fixed_state = self.fixed()["state"] / "control.db"
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve("write", fixed_state, roots_table=self.table)
+        self.assertEqual(ctx.exception.reason, "gov_only")
+
+    def test_roots_table_still_moves_the_ephemeral_classes(self):
+        table = dict(self.table)
+        table["wt"] = self.tmp / "wt-alt"
+        target = self.tmp / "wt-alt" / "lane" / "x"
+        self.assertEqual(self.paths.resolve("write", target, roots_table=table),
+                         target)
+
+    def test_the_governor_still_gets_the_whole_table(self):
+        lie = dict(self.table)
+        lie["state"] = self.tmp / "gov-state"
+        target = self.tmp / "gov-state" / "control.db"
+        self.assertEqual(self.paths.resolve("write", target, role="governor",
+                                            roots_table=lie), target)
+
+
+class RoutingTest(PathsEnv):
+    """STO-1 routing: the dispatch scratch class goes through paths."""
+
+    def test_the_scratch_class_resolves_inside_its_root(self):
+        target = self.paths.roots()["scratch"] / "runs" / "d1"
+        self.assertEqual(self.paths.resolve_scratch(target), target)
+
+    def test_a_target_outside_the_scratch_class_is_refused(self):
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve_scratch(self.tmp / "elsewhere" / "x")
+        self.assertEqual(ctx.exception.reason, "out_of_scratch")
+
+    def test_a_cloud_synced_scratch_root_is_refused(self):
+        cloud = self.tmp / "OneDrive - Org" / "Documents" / "scratch"
+        cloud.mkdir(parents=True)
+        environ = dict(os.environ)
+        environ["BVH_PATH_SCRATCH"] = str(cloud)
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve_scratch(cloud, environ=environ)
+        self.assertEqual(ctx.exception.reason, "scratch_in_cloud")
+
+    def test_a_governor_root_as_scratch_is_refused(self):
+        environ = dict(os.environ)
+        environ["BVH_PATH_SCRATCH"] = str(self.tmp / "harness" / "state")
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve_scratch(self.tmp / "harness" / "state" / "runs",
+                                       environ=environ)
+        self.assertEqual(ctx.exception.reason, "scratch_in_protected")
+
+    def test_the_delegate_scratch_is_resolved(self):
+        delegate_dir = ROOT / "harnesses" / "kimi-code" / "delegate"
+        sys.path.insert(0, str(delegate_dir))
+        try:
+            delegate = load_by_path(delegate_dir / "delegate.py",
+                                    "_delegate_routing_under_test")
+        finally:
+            sys.path.remove(str(delegate_dir))
+        # BVH_PATH_SCRATCH is the class root the paths module reads; the
+        # delegate's MODEL_PROCTOR_SCRATCH is the same declaration under its
+        # historical name, so both move together here.
+        old = {key: os.environ.get(key) for key in
+               ("MODEL_PROCTOR_SCRATCH", "BVH_PATH_SCRATCH")}
+        try:
+            for value in (self.tmp / "scratch-delegate",
+                          self.tmp / "OneDrive - Org" / "s"):
+                os.environ["MODEL_PROCTOR_SCRATCH"] = str(value)
+                os.environ["BVH_PATH_SCRATCH"] = str(value)
+                if value.name == "scratch-delegate":
+                    path = delegate.scratch_dir("runs", "delegate-", "d-routing")
+                else:
+                    with self.assertRaises(PermissionError) as ctx:
+                        delegate.scratch_dir("runs", "delegate-", "d-routing")
+                    self.assertIn("scratch_in_cloud", str(ctx.exception))
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertTrue(str(path).startswith(str(self.tmp / "scratch-delegate")))
+
+    def test_the_runner_scratch_is_resolved(self):
+        runner = load_by_path(RUNNER_PY, "_runner_routing_under_test")
+        old = {key: os.environ.get(key) for key in
+               ("MODEL_PROCTOR_SCRATCH", "BVH_PATH_SCRATCH")}
+        try:
+            for value in (self.tmp / "scratch-runner",
+                          self.tmp / "OneDrive - X" / "s"):
+                os.environ["MODEL_PROCTOR_SCRATCH"] = str(value)
+                os.environ["BVH_PATH_SCRATCH"] = str(value)
+                if value.name == "scratch-runner":
+                    self.assertEqual(runner.scratch_root(), value)
+                else:
+                    with self.assertRaises(PermissionError) as ctx:
+                        runner.scratch_root()
+                    self.assertIn("scratch_in_cloud", str(ctx.exception))
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 if __name__ == "__main__":

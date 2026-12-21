@@ -874,6 +874,53 @@ def build_child_environment(agent):
 
 
 # ---------------------------------------------------------------------------
+# core/ modules (paths, scan_engine, skill_pins)
+# ---------------------------------------------------------------------------
+
+_CORE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _repo_root():
+    """The checkout this file sits in, or None in the flat install."""
+    here = _CORE_DIR
+    for _ in range(4):
+        here = os.path.dirname(here)
+        if os.path.isdir(os.path.join(here, "core")):
+            return here
+    return None
+
+
+def _core_module(name):
+    """Load the harness's `core/<name>.py`: repo layout first, then flat install.
+
+    The module is kept under one private key so a second call returns the same
+    object — the exception classes must stay identical for callers.
+    """
+    key = "_delegate_core_" + name
+    cached = sys.modules.get(key)
+    if cached is not None:
+        return cached
+    import importlib.util
+    candidates = [os.path.join(_CORE_DIR, name + ".py")]
+    root = _repo_root()
+    if root:
+        candidates.insert(0, os.path.join(root, "core", name + ".py"))
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            spec = importlib.util.spec_from_file_location(key, candidate)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules[key] = module
+            return module
+    raise RuntimeError(f"core/{name}.py not found beside the delegate or in a checkout")
+
+
+def checked_scratch(path):
+    """Every path this wrapper creates under the scratch class is resolved."""
+    return _core_module("paths").resolve_scratch(path)
+
+
+# ---------------------------------------------------------------------------
 # Structured scratch root (#115)
 # ---------------------------------------------------------------------------
 
@@ -919,14 +966,14 @@ def scratch_dir(kind, prefix, dispatch_id=None):
     no (or an unusable) id it is a fresh mkdtemp under <root>/<kind>; the
     historical prefixes are kept so pre-#115 leftovers stay recognizable.
     """
-    base = os.path.join(scratch_root(), kind)
-    os.makedirs(base, exist_ok=True)
+    base = checked_scratch(os.path.join(scratch_root(), kind))
+    os.makedirs(str(base), exist_ok=True)
     safe_id = _safe_dispatch_id(dispatch_id)
     if safe_id:
-        path = os.path.join(base, safe_id)
-        os.makedirs(path, exist_ok=True)
-        return path
-    return tempfile.mkdtemp(prefix=prefix, dir=base)
+        path = checked_scratch(os.path.join(str(base), safe_id))
+        os.makedirs(str(path), exist_ok=True)
+        return str(path)
+    return tempfile.mkdtemp(prefix=prefix, dir=str(base))
 
 
 # ---------------------------------------------------------------------------
@@ -966,18 +1013,31 @@ def create_run_dir(dispatch_id=None):
 # ---------------------------------------------------------------------------
 
 _HOME_SEED_FILES = ("config.toml", "device_id", "region")
-_HOME_SEED_DIRS = ("credentials",)
+# STO-4: the operator's `credentials` directory is NOT seeded. It used to be,
+# and every child home then held a copy of the operator's provider credentials
+# — a secret in a directory nothing scanned and everything swept. A child takes
+# its credential from its own profile (plan 3.1: the harness provisions none)
+# or from the agent's `environment` / `api_key_env`, which is the delegate's
+# existing seam. The home record below says so, per home.
+HOME_SEED_RECORD = "home-seed.json"
 
 
-def create_isolated_home(path=None, dispatch_id=None):
+def create_isolated_home(path=None, dispatch_id=None, pins=None,
+                         pins_source=None, role="worker"):
     """Create an isolated KIMI_CODE_HOME. Returns the path, or None
     when isolation is disabled (DELEGATE_NO_HOME_ISOLATION=1).
 
     Kimi Code CLI auto-registers every CWD it runs in as a workspace and writes
     sessions under KIMI_CODE_HOME; without isolation, every dispatched task
     pollutes the user's real ~/.kimi-code (phantom workspaces, session bloat).
-    The isolated home is SEEDED with the operator's config and credentials —
-    an empty home fails auth (verified 2026-08-25, kimi 0.34.0).
+    The isolated home is seeded with the operator's *config* (config.toml,
+    device_id, region) and never with the operator's credentials (STO-4): the
+    `home-seed.json` record states what was copied and why credentials were
+    not.
+
+    With ``pins`` (RUN-4) the home also gets that role's pinned Superpowers
+    skills, hashed against the lock before anything is placed; a drift raises
+    PinRefused and the dispatch does not start.
 
     Lifecycle: the CALLER owns the home after the run. Wire logs for cost
     metering live under <home>/sessions/, so delegate never deletes it;
@@ -1000,15 +1060,42 @@ def create_isolated_home(path=None, dispatch_id=None):
             return home  # existing home: reuse, keep its session store
     else:
         home = scratch_dir(HOMES_DIRNAME, "delegate-kimi-home-", dispatch_id)
+    seeded = []
     for name in _HOME_SEED_FILES:
         s = os.path.join(src, name)
         if os.path.isfile(s):
             shutil.copy2(s, os.path.join(home, name))
-    for name in _HOME_SEED_DIRS:
-        s = os.path.join(src, name)
-        if os.path.isdir(s):
-            shutil.copytree(s, os.path.join(home, name))
+            seeded.append(name)
+    record = {
+        "schema": "bvh.home-seed/v1",
+        "seeded": seeded,
+        "credentials_copied": False,
+        "reason": "STO-4: the operator's credentials are never copied into a "
+                  "child home; a child takes its own profile (plan 3.1)",
+    }
+    if pins is not None:
+        pin_record = _core_module("skill_pins").seed(
+            home, role, pins_source, pins)
+        record["skills_pinned"] = pin_record["skills"]
+    with open(os.path.join(home, HOME_SEED_RECORD), "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=2, sort_keys=True)
     return home
+
+
+def skill_pins_source():
+    """The installed Superpowers skills, derived from the configured skills root."""
+    paths = _core_module("paths")
+    return str(_core_module("skill_pins").default_source(paths.get("skills")))
+
+
+def skill_pins_context():
+    """(pins, source) from the shipped lock, or None when there is no lock."""
+    lock_path = _core_module("skill_pins").shipped_lock_path()
+    if lock_path is None:
+        return None
+    pins = _core_module("skill_pins").load_pins(
+        _core_module("skill_pins").load_lock(lock_path))
+    return pins, skill_pins_source()
 
 
 # ---------------------------------------------------------------------------
@@ -1190,6 +1277,44 @@ def _read_log_capped(path, cap):
     return data[:cap].decode("utf-8", errors="replace"), len(data) > cap
 
 
+class SecretInChildEnv(InputError):
+    """A credential-shaped value in the child env: the detached dispatch refuses.
+
+    The child env round-trips through detach_spec.json, so a value here would
+    be written to disk — the same defect class as the credential home seeding
+    (STO-4). Names and rules only; never the value.
+    """
+
+    def __init__(self, variables, rules):
+        self.variables = list(variables)
+        self.rules = list(rules)
+        super().__init__(
+            f"secret_in_child_env: {', '.join(self.variables)} "
+            f"({', '.join(self.rules)}); a detached dispatch will not write "
+            f"this environment to detach_spec.json (STO-4)")
+
+
+def build_detach_spec(argv, workspace, child_env, run_dir):
+    """The detached spec, with its environment scanned before it is written."""
+    engine = _core_module("scan_engine")
+    hits = engine.scan_env(child_env)
+    if hits:
+        raise SecretInChildEnv([hit["name"] for hit in hits],
+                               sorted({hit["rule"] for hit in hits}))
+    return {
+        "argv": argv,
+        "cwd": workspace,
+        "env": child_env,
+        "stdout_log": os.path.join(run_dir, "stdout.log"),
+        "stderr_log": os.path.join(run_dir, "stderr.log"),
+    }
+
+
+def write_detach_spec(path, spec):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(spec, f)
+
+
 def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
                            child_home, run_dir, acl_warning, timeout, start_time,
                            term_file=None):
@@ -1216,15 +1341,14 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
     # TOOL-036: the terminate-request poll below assigns these module globals.
     global _interrupt_condition, _termination_requested
     spec_path = os.path.join(run_dir, "detach_spec.json")
-    spec = {
-        "argv": argv,
-        "cwd": workspace,
-        "env": child_env,
-        "stdout_log": os.path.join(run_dir, "stdout.log"),
-        "stderr_log": os.path.join(run_dir, "stderr.log"),
-    }
-    with open(spec_path, "w", encoding="utf-8") as f:
-        json.dump(spec, f)
+    try:
+        spec = build_detach_spec(argv, workspace, child_env, run_dir)
+    except SecretInChildEnv as exc:
+        # STO-4: the env never reaches the spec file. The variable name and
+        # the rule are named; the value is not, here or in the envelope.
+        return _make_result("invalid", agent=agent_name, run_dir=run_dir,
+                            child_home=child_home, error=str(exc)), EXIT_INVALID
+    write_detach_spec(spec_path, spec)
     pid = handle = None
     for attempt in range(_DETACH_CUSTODY_ATTEMPTS):
         try:
@@ -1592,8 +1716,17 @@ def _run_delegate_inner(args, start_time, agent_name):
     child_env = build_child_environment(agent)
     # Per-dispatch isolated KIMI_CODE_HOME (TOOL-013). Injected directly by the
     # parent — the agent allowlist governs inheritance, not wrapper invariants.
-    child_home = create_isolated_home(args.child_home,
-                                      getattr(args, "dispatch_id", None))
+    pin_context = skill_pins_context()
+    try:
+        child_home = create_isolated_home(
+            args.child_home, getattr(args, "dispatch_id", None),
+            pins=pin_context[0] if pin_context else None,
+            pins_source=pin_context[1] if pin_context else None)
+    except _core_module("skill_pins").PinRefused as e:
+        # RUN-4: no pinned skills, no dispatch. A pin drift is a config
+        # refusal; any other failure stays an internal error (below).
+        return _make_result("invalid", agent=agent_name,
+                            error=f"skill pins: {e}"), EXIT_INVALID
     if child_home is not None:
         child_env["KIMI_CODE_HOME"] = child_home
     # #96 (QC E4): the nesting marker is INJECTED, never inherited — the
