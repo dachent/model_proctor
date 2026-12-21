@@ -143,5 +143,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "the same shape where the re-issued stop is part of a reviewer substitution"
+  "source_note": "the same shape where the re-issued stop is part of a reviewer substitution",
+  "undecided": [
+    "whether the re-issued stop's target still had a live tree; the rows carry no process state"
+  ]
 }

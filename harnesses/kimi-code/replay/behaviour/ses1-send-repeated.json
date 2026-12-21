@@ -82,5 +82,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "the same message sent to the same session twice after the first send had already succeeded"
+  "source_note": "the same message sent to the same session twice after the first send had already succeeded",
+  "undecided": [
+    "whether the second send was intended or a retry caused by a lost reply; the rows show two identical sends and two successes"
+  ]
 }

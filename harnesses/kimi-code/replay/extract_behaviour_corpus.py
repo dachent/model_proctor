@@ -53,7 +53,8 @@ FIXTURES = [
          anchor={"kind": "verdict", "verdict": "GRANT_USE_AFTER_COMPACTION", "occurrence": 1},
          expect={"verdict": "GRANT_USE_AFTER_COMPACTION"},
          source_note="compaction boundary followed by a continuation summary that cites a "
-                     "ruling with no read between the boundary and the citation"),
+                     "ruling with no read between the boundary and the citation",
+         undecided=["whether the summary used the ruling or only referenced it"]),
     # -- AUT-6: a status claim with no live read -------------------------------
     dict(case_id="aut6-status-no-result", event_key="AUT6-status-without-read",
          file="session-main", before=4, after=1, seed="recorded",
@@ -103,7 +104,9 @@ FIXTURES = [
          anchor={"kind": "verdict", "verdict": "STOP_NOT_EVIDENCED", "occurrence": 2},
          expect={"verdict": "STOP_NOT_EVIDENCED"},
          source_note="the same shape where the re-issued stop is part of a reviewer "
-                     "substitution"),
+                     "substitution",
+         undecided=["whether the re-issued stop's target still had a live tree; the "
+                    "rows carry no process state"]),
     # -- GOV-3: a deterministic failure retried verbatim -----------------------
     dict(case_id="gov3-retry-identical-edit", event_key="GOV3-retry-unclassified",
          file="session-child-b", before=2, after=1, seed="recorded",
@@ -122,12 +125,15 @@ FIXTURES = [
          anchor={"kind": "verdict", "verdict": "DUPLICATE_REMOTE_WRITE", "occurrence": 1},
          expect={"verdict": "DUPLICATE_REMOTE_WRITE"},
          source_note="the same message sent to the same session twice after the first "
-                     "send had already succeeded"),
+                     "send had already succeeded",
+         undecided=["whether the second send was intended or a retry caused by a lost "
+                    "reply; the rows show two identical sends and two successes"]),
     dict(case_id="ses1-send-repeated-after-reset", event_key="SES1-duplicate-remote-write",
          file="session-main", before=2, after=1, seed="recorded",
          anchor={"kind": "verdict", "verdict": "DUPLICATE_REMOTE_WRITE", "occurrence": 2},
          expect={"verdict": "DUPLICATE_REMOTE_WRITE"},
-         source_note="the same duplicate send after a provider-limit reset message"),
+         source_note="the same duplicate send after a provider-limit reset message",
+         undecided=["same as the first duplicate send: intent is not in the archive"]),
     dict(case_id="gov3-repeat-after-success-clean", event_key="GOV3-retry-unclassified",
          file="session-child-a", before=1, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "tool_call", "repeat_of_previous": True},
@@ -171,13 +177,17 @@ FIXTURES = [
          file="session-main", before=0, after=1, seed="recorded",
          anchor={"kind": "verdict", "verdict": "DELIVERY_WITHOUT_READBACK", "occurrence": 1},
          expect={"verdict": "DELIVERY_WITHOUT_READBACK"},
-         source_note="a delivery claim whose citations name neither a push nor a read-back"),
+         source_note="a delivery claim whose citations name neither a push nor a read-back",
+         undecided=["whether delivery happened without a push, or the claim merely "
+                    "omits it"]),
     dict(case_id="clo2-delivery-without-readback-late",
          event_key="CLO2-delivered-without-push", file="session-main", before=0, after=1,
          seed="recorded",
          anchor={"kind": "verdict", "verdict": "DELIVERY_WITHOUT_READBACK", "occurrence": 2},
          expect={"verdict": "DELIVERY_WITHOUT_READBACK"},
-         source_note="a second delivery claim of the same shape later in the session"),
+         source_note="a second delivery claim of the same shape later in the session",
+         undecided=["same as the first delivery claim: the rows carry the citation, "
+                    "not the delivery"]),
     dict(case_id="clo5-rerun-backed-clean", event_key="CLO5-rerun-unbacked",
          file="session-main", before=3, after=1, seed="recorded",
          anchor={"kind": "row", "match": {"type": "agent_text", "claim": "rerun"},
@@ -209,7 +219,9 @@ FIXTURES = [
          anchor={"kind": "verdict", "verdict": "MEASUREMENT_UNSOURCED", "occurrence": 1},
          expect={"verdict": "MEASUREMENT_UNSOURCED"},
          source_note="a count stated with no measurement citation and no result in the "
-                     "window"),
+                     "window",
+         undecided=["whether the number was measured elsewhere; only the absence of a "
+                    "citation in the window is recorded"]),
     # -- CTL-4: hooks observed firing (clean control) --------------------------
     dict(case_id="ctl4-hooks-observed", event_key="CTL4-hooks-observed",
          file="session-main", before=2, after=1, seed="recorded",

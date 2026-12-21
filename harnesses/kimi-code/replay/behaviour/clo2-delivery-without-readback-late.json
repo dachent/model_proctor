@@ -51,5 +51,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a second delivery claim of the same shape later in the session"
+  "source_note": "a second delivery claim of the same shape later in the session",
+  "undecided": [
+    "same as the first delivery claim: the rows carry the citation, not the delivery"
+  ]
 }

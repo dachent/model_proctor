@@ -70,5 +70,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a count stated with no measurement citation and no result in the window"
+  "source_note": "a count stated with no measurement citation and no result in the window",
+  "undecided": [
+    "whether the number was measured elsewhere; only the absence of a citation in the window is recorded"
+  ]
 }

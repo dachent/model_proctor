@@ -76,5 +76,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "the same duplicate send after a provider-limit reset message"
+  "source_note": "the same duplicate send after a provider-limit reset message",
+  "undecided": [
+    "same as the first duplicate send: intent is not in the archive"
+  ]
 }

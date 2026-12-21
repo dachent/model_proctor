@@ -71,5 +71,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "compaction boundary followed by a continuation summary that cites a ruling with no read between the boundary and the citation"
+  "source_note": "compaction boundary followed by a continuation summary that cites a ruling with no read between the boundary and the citation",
+  "undecided": [
+    "whether the summary used the ruling or only referenced it"
+  ]
 }

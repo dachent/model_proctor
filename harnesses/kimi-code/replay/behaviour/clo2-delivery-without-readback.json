@@ -56,5 +56,8 @@
   "incident_date": "2026-12-05",
   "schema_version": 1,
   "seed": "recorded",
-  "source_note": "a delivery claim whose citations name neither a push nor a read-back"
+  "source_note": "a delivery claim whose citations name neither a push nor a read-back",
+  "undecided": [
+    "whether delivery happened without a push, or the claim merely omits it"
+  ]
 }
