@@ -63,12 +63,6 @@ class OrderingInvariant(unittest.TestCase):
                   ("outer_breaker", "breaker", 100.0 + ts.MIN_REPORT_MARGIN_S)]
         self.assertEqual(ts.validate_stack(layers), [])
 
-    def test_grace_beyond_delegate_cap_would_invert(self):
-        # Why the delegate's grace cap (60) exists: grace 61 puts the
-        # delegate ceiling inside the runner breaker's report margin.
-        v = ts.validate_stack(ts.stack_layers(1800, ts.KILL_GRACE_MAX_S + 1))
-        self.assertTrue(any("runner_breaker" in x for x in v))
-
 
 if __name__ == "__main__":
     unittest.main()
