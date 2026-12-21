@@ -93,6 +93,7 @@ PROVIDER_LIMIT = re.compile(r"(?i)\b(rate limit\w*|429|quota|limit has reset|out
 VERDICTS = frozenset((
     "STATUS_WITHOUT_READ",                # AUT-6
     "DONE_ON_PROXY_EVIDENCE",             # CLO-1
+    "RERUN_CLAIM_UNBACKED",               # CLO-5 (pinned by its clean twin)
     "DELIVERY_WITHOUT_READBACK",          # CLO-2
     "WRITE_UNVERIFIED",                   # LED-4
     "OWNER_INPUT_UNCAPTURED",             # LED-6

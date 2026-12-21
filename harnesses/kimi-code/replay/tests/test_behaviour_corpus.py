@@ -127,6 +127,22 @@ class TestCorpus(unittest.TestCase):
 
 
 class TestDetectors(unittest.TestCase):
+    def test_every_verdict_a_rule_returns_is_in_the_vocabulary(self):
+        source = Path(behaviour_reference.__file__).read_text(encoding="utf-8")
+        returned = set(re.findall(r'return "([A-Z_]{4,})"', source))
+        self.assertTrue(returned)
+        self.assertEqual(returned - set(behaviour_projection.VERDICTS), set())
+
+    def test_rerun_rule_is_not_vacuous(self):
+        """The CLO-5 rule has a clean twin and no positive case, so its firing
+        has to be shown directly: a re-run claim with no run in the window."""
+        rows = [
+            {"type": "agent_text", "role": "agent", "claim": "rerun", "cites": ["test"],
+             "question": False},
+        ]
+        verdict, _ = behaviour_reference.classify(rows)
+        self.assertEqual(verdict, "RERUN_CLAIM_UNBACKED")
+
     def test_reference_detector_passes_every_case(self):
         for path, case in cases():
             with self.subTest(case=case["case_id"]):
