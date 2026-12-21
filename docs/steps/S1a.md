@@ -35,7 +35,7 @@ Changed existing files (as the scope allows): `harnesses/kimi-code/runner/runner
 
 | Acceptance item (scope "Done when" / plan row) | Test |
 |---|---|
-| STO-1 row 64: `paths.resolve()` refuses out-of-root writes for all workers | `test_paths.PathResolveTest.test_out_of_root_write_is_refused`, `test_absolute_escape_refused`, `test_parent_traversal_refused` |
+| STO-1 row 64: `paths.resolve()` refuses out-of-root writes for all workers (**PARTIAL overall: routing**, see below) | `test_paths.PathResolveTest.test_out_of_root_write_is_refused`, `test_absolute_escape_refused`, `test_parent_traversal_refused`, `test_agent_ignores_environment_overrides`, `test_ads_stream_path_refused_for_agent`, `test_loop_state_is_governor_only` |
 | STO-1 row 64: the direct write is probed and recorded as refused or possible | `test_paths.DirectWriteProbeTest.test_every_root_recorded`, `test_channel_probe_records_each_transport`; the lane run records the real paths in the report |
 | STO-3 row 12: agent delete and overwrite in custody denied (through the state service later; the resolver now) | `test_custody_delete_and_overwrite_refused` |
 | R9 STO-1: agent write into `gov\` (code, venv, pycache) denied | `test_gov_runtime_writes_refused` (`code`, `venv`, `__pycache__/*.pyc`) |
@@ -47,6 +47,29 @@ Changed existing files (as the scope allows): `harnesses/kimi-code/runner/runner
 | CTL-8: an added `CLAUDE.md` turns CI red (with S4) | `test_agent_files.test_repo_has_no_foreign_agent_rule_files`, `test_cli_scan_fails_on_nested_claude_md` |
 | scope: roots set up and probed | `test_paths.RootsTest.test_ensure_creates_each_root`, `DirectWriteProbeTest.test_every_root_recorded`; the lane run records the real probe |
 | scope: hard-coded roots replaced | `test_paths.test_runner_defaults_come_from_paths`, `test_install_defaults_come_from_paths`, `test_paths_gate.test_gate_resolves_loop_root_through_paths` |
+
+## STO-1 status at S1a: PARTIAL (routing)
+
+`paths.resolve()` is the write-path decision function, and it is on the shipped
+paths of `install.py` (every destination), the advancement gate (its loop root
+and loopctl) and the release-lock guard. It is not on every worker write the
+runner performs:
+
+| Write | Where it goes | Routed? |
+|---|---|---|
+| Installer destinations (tools, skills, manifest) | paths roots, owner role | yes |
+| Advancement-gate loop root and loopctl | paths roots (read) | yes |
+| Release-lock targets | `gov` root, validated | yes |
+| Runner dispatch scratch (`<scratch>/runs`, `<scratch>/homes`, taskfiles) | `paths.get("scratch")` for the root; individual writes not re-resolved | no |
+| Runner state, receipts, sealed payloads (`--state-dir`, else `<ws_parent>/.runner-state`) | outside the plan 3.4 declared roots; `--state-dir` is an arbitrary operator path | no |
+| Delegate-internal writes (home seeding, detach spec) | S1b owns `delegate.py` (STO-4) | no |
+| `loopctl` state files | S2 moves them onto `control.db` | no |
+
+STO-1 is therefore **PARTIAL**, not PASS: the resolver refuses out-of-root and
+governor-only writes and is exercised by the shipped callers above, but the
+runner's own state/receipt writes have no declared storage class in this step's
+scope to route them to. Declaring that class and routing it is S1b/S2 work; the
+report states the same.
 
 ## Not in this step (stated, not worked around)
 

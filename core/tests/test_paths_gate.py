@@ -85,9 +85,32 @@ class GatePathsTest(unittest.TestCase):
         run = self._run(_fake_loopctl(self.tmp, allowed=False), session_id="other")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
-    def test_the_old_literals_are_gone(self):
+    def test_unresolvable_paths_falls_back_to_the_default_root(self):
+        """A broken paths.py must not turn the gate into a silent allow.
+
+        The base fell back to its built-in loop root; the paths-based version
+        has to keep that root (one literal) and still walk the bound-loop
+        decision path, not exit 0 at the first failure. The hook is copied out
+        of the repo so no candidate paths.py exists at all.
+        """
+        hook = self.tmp / "gate.ps1"
+        shutil.copy2(HOOK, hook)
+        env = dict(os.environ)
+        env["MODEL_PROCTOR_PATHS"] = str(self.tmp / "missing-paths.py")
+        env["MODEL_PROCTOR_LOOPCTL"] = str(_fake_loopctl(self.tmp, allowed=False))
+        env.pop("MODEL_PROCTOR_LOOP_ROOT", None)
+        run = subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(hook)],
+            input=json.dumps({"tool_name": "Agent", "session_id": "sess-1",
+                              "tool_input": {}}),
+            capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("built-in default", run.stderr, run.stderr)
+        self.assertNotIn("allowing (no loop state was consulted)", run.stderr)
+
+    def test_the_default_root_literal_appears_once(self):
         source = HOOK.read_text("utf-8")
-        self.assertNotIn("C:/Dev/bootstrap-state/model-proctor/loop", source)
+        self.assertEqual(source.count("C:/Dev/bootstrap-state/model-proctor/loop"), 1, source)
         self.assertNotIn("C:/Tools/model-proctor", source)
         self.assertIn("paths.py", source)
 

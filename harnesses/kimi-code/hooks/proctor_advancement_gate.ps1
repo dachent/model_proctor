@@ -57,7 +57,10 @@
 
 .ENVIRONMENT
     MODEL_PROCTOR_LOOP_ROOT        loop state root (default: the `loop_state`
-                                   root that core/paths.py resolves)
+                                   root that core/paths.py resolves; when
+                                   paths.py cannot be resolved the gate falls
+                                   back to its built-in root and still checks
+                                   a bound loop -- it never allows early)
     MODEL_PROCTOR_LOOPCTL          path to loopctl.py (default: next to this
                                    hook, then <tool-dir>/loop/loopctl.py)
     MODEL_PROCTOR_PATHS            path to core/paths.py (default: beside this
@@ -74,6 +77,11 @@
 param()
 
 $script:PathsPy = $null
+# The base gate's loop root, kept in exactly one place. paths.py is the source
+# when it resolves; when it cannot (missing module, bad MODEL_PROCTOR_PATHS, no
+# interpreter), the gate falls back to this root and still walks the bound-loop
+# decision path. Exiting early there would turn a gate into a silent allow.
+$script:LoopRootDefault = 'C:/Dev/bootstrap-state/model-proctor/loop'
 
 function Get-PythonExe {
     $python = $env:MODEL_PROCTOR_PYTHON
@@ -155,8 +163,8 @@ try {
     $root = $env:MODEL_PROCTOR_LOOP_ROOT
     if ([string]::IsNullOrWhiteSpace($root)) { $root = Get-PathsValue 'loop_state' }
     if ([string]::IsNullOrWhiteSpace($root)) {
-        [Console]::Error.WriteLine('[proctor-advancement-gate] warning: the loop root could not be resolved from core/paths.py; allowing (no loop state was consulted).')
-        exit 0
+        $root = $script:LoopRootDefault
+        [Console]::Error.WriteLine('[proctor-advancement-gate] warning: paths.py did not resolve the loop root; using the built-in default. A bound loop is still checked (fail closed).')
     }
     $root = ($root -replace '\\', '/').TrimEnd('/')
     if (-not (Test-Path -LiteralPath $root)) { exit 0 }

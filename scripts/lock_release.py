@@ -28,9 +28,20 @@ guard against accidents and casual edits, not against the agent that owns the
 files; it can reset the ACL with one command. A CI runner is elevated, and the
 plan says a different result there is recorded, not failed.
 
+Guard: `--release` must resolve to a directory strictly under `paths.get("gov")`
+(an `install` root), never a drive or profile root. Children that are reparse
+points (symlinks, junctions) are skipped: they are never walked into and never
+Set-Acl'd, so a link cannot carry the lock into an ungoverned tree.
+
+Removal is exact when the state from `set` is supplied (`--state`): the ACE this
+script added may have merged with a pre-existing deny for the same login, so
+`remove` re-adds every deny that existed before the lock and drops only this
+script's rights. Without the state it removes only an ACE whose rights are
+exactly this script's (a merged pre-existing rule cannot be separated).
+
 CLI:
   python scripts/lock_release.py set --release <dir> [--principal <acct>]
-  python scripts/lock_release.py remove --release <dir>
+  python scripts/lock_release.py remove --release <dir> [--state <set-record.json>]
   python scripts/lock_release.py probe --path <path>
 
 `set` prints a JSON record and exits 0 when the lock was applied AND a write was
@@ -41,11 +52,13 @@ import argparse
 import json
 import os
 import shutil
+import stat as statmod
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 ICACLS = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
                       "System32", "icacls.exe")
 # The well-known OWNER RIGHTS principal. Granting it full control is the
@@ -59,6 +72,15 @@ $out = @()
 foreach ($it in $items) {
     $path = [string]$it.path
     $acl = Get-Acl -LiteralPath $path
+    $prev = @()
+    foreach ($ace in $acl.Access) {
+        if ($ace.AccessControlType -ne 'Deny' -or $ace.IsInherited) { continue }
+        $name = $null
+        try { $name = $ace.IdentityReference.Translate([System.Security.Principal.NTAccount]).Value } catch { $name = $ace.IdentityReference.Value }
+        if ($name -eq $env:BVH_LOCK_PRINCIPAL -or $ace.IdentityReference.Value -eq $env:BVH_LOCK_PRINCIPAL) {
+            $prev += [pscustomobject]@{ rights = [int]$ace.FileSystemRights; inherit = [string]$ace.InheritanceFlags; propagate = [string]$ace.PropagationFlags }
+        }
+    }
     if ([string]$it.kind -eq 'dir') {
         $rights = 'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles'
         $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
@@ -83,10 +105,71 @@ foreach ($it in $items) {
             if ($name -eq $env:BVH_LOCK_PRINCIPAL -or $ace.IdentityReference.Value -eq $env:BVH_LOCK_PRINCIPAL) { $has = $true }
         }
     } catch { $has = $false }
-    $out += [pscustomobject]@{ path = $path; deny = $has }
+    $out += [pscustomobject]@{ path = $path; deny = $has; prev = @($prev) }
 }
-$out | ConvertTo-Json -Compress
+$out | ConvertTo-Json -Compress -Depth 6
 """
+
+_REMOVE_PS = r"""
+$ErrorActionPreference = 'Stop'
+$items = Get-Content -LiteralPath $env:BVH_LOCK_INPUT -Raw | ConvertFrom-Json
+$out = @()
+foreach ($it in $items) {
+    $path = [string]$it.path
+    $acl = Get-Acl -LiteralPath $path
+    if ([string]$it.kind -eq 'dir') {
+        $rights = 'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles'
+    } else {
+        $rights = 'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete'
+    }
+    $want = [int][System.Security.AccessControl.FileSystemRights]$rights
+    $removed = 0
+    $exact = [bool]$it.exact
+    foreach ($ace in @($acl.Access)) {
+        if ($ace.AccessControlType -ne 'Deny') { continue }
+        if ($ace.IsInherited) { continue }
+        $name = $null
+        try { $name = $ace.IdentityReference.Translate([System.Security.Principal.NTAccount]).Value } catch { $name = $ace.IdentityReference.Value }
+        $mine = ($name -eq $env:BVH_LOCK_PRINCIPAL -or $ace.IdentityReference.Value -eq $env:BVH_LOCK_PRINCIPAL)
+        if (-not $mine) { continue }
+        # Exact mode: the ACE this script added may have merged with a
+        # pre-existing deny (same identity/type/qualifiers). Remove the merged
+        # ACE and re-add every deny that existed before the lock, so a
+        # pre-existing rule is preserved. Without state, remove only an ACE
+        # whose rights are exactly the ones this script writes.
+        if ($exact -or [int]$ace.FileSystemRights -eq $want) {
+            $acl.RemoveAccessRuleSpecific($ace) | Out-Null
+            $removed++
+        }
+    }
+    if ($exact) {
+        foreach ($p in @($it.prev)) {
+            if ($null -eq $p) { continue }
+            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $env:BVH_LOCK_PRINCIPAL,
+                [System.Security.AccessControl.FileSystemRights][int]$p.rights,
+                [System.Security.AccessControl.InheritanceFlags][string]$p.inherit,
+                [System.Security.AccessControl.PropagationFlags][string]$p.propagate,
+                [System.Security.AccessControl.AccessControlType]::Deny)
+            $acl.AddAccessRule($rule) | Out-Null
+        }
+    }
+    Set-Acl -LiteralPath $path -AclObject $acl
+    $left = 0
+    foreach ($ace in (Get-Acl -LiteralPath $path).Access) { if ($ace.AccessControlType -eq 'Deny') { $left++ } }
+    $out += [pscustomobject]@{ path = $path; removed = $removed; deny_left = $left }
+}
+$out | ConvertTo-Json -Compress -Depth 6
+"""
+
+
+def _paths():
+    """core/paths.py — the one write-path source (STO-1)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("paths", ROOT / "core" / "paths.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _powershell():
@@ -132,12 +215,48 @@ def _run_ps(script, items, principal):
             pass
 
 
+def _is_reparse(path):
+    """True for a symlink or junction: never an ACL target."""
+    try:
+        st = os.lstat(str(path))
+    except OSError:
+        return False
+    attributes = getattr(st, "st_file_attributes", 0)
+    return bool(attributes & getattr(statmod, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def validate_release(release, environ=None):
+    """None when `release` is a real directory under paths.get("gov"), else a code."""
+    canon = Path(os.path.realpath(str(release)))
+    raw = Path(str(release))
+    if canon.anchor and canon == Path(canon.anchor):
+        return "release_drive_root"
+    home = Path(os.path.realpath(os.path.expanduser("~")))
+    if canon == home:
+        return "release_profile_root"
+    gov = Path(os.path.realpath(str(_paths().get("gov", environ))))
+    gov_s = os.path.normcase(str(gov))
+    canon_s = os.path.normcase(str(canon))
+    if canon_s == gov_s or not canon_s.startswith(gov_s + os.sep):
+        return "release_outside_gov"
+    if _is_reparse(raw):
+        return "release_reparse_point"
+    return None
+
+
 def _targets(release):
+    """The release directory and its real children; reparse points are skipped."""
     release = Path(release)
     entries = [{"path": str(release), "kind": "dir"}]
-    for path in sorted(release.rglob("*")):
-        entries.append({"path": str(path),
-                        "kind": "dir" if path.is_dir() else "file"})
+    for dirpath, dirnames, filenames in os.walk(str(release), followlinks=False):
+        dirnames[:] = [d for d in dirnames if not _is_reparse(Path(dirpath) / d)]
+        for name in dirnames:
+            entries.append({"path": str(Path(dirpath) / name), "kind": "dir"})
+        for name in filenames:
+            path = Path(dirpath) / name
+            if _is_reparse(path):
+                continue
+            entries.append({"path": str(path), "kind": "file"})
     return entries
 
 
@@ -157,7 +276,12 @@ def _outcome_for(exc):
 
 
 def probe_write(path):
-    """Attempt one write at `path` (directory: create+delete; file: append)."""
+    """Attempt one write at `path` (directory: create; file: append).
+
+    A successful write is `possible` immediately: the write is the answer. The
+    cleanup delete is best effort and its refusal is recorded, not folded into
+    the outcome (a refused delete is not a refused write).
+    """
     path = Path(path)
     record = {"target": str(path), "operation": "write", "write_attempted": True}
     try:
@@ -165,11 +289,18 @@ def probe_write(path):
             probe = path / f".lock-probe-{os.getpid()}"
             try:
                 probe.write_text("probe", encoding="utf-8")
-                probe.unlink()
-                record.update(outcome="possible", method="write+delete", detail="")
             except OSError as exc:
                 record.update(outcome=_outcome_for(exc), method="write",
                               detail=f"{type(exc).__name__}: {exc}")
+                return record
+            record.update(outcome="possible", method="write",
+                          detail="the write succeeded; the probe file could not be removed")
+            try:
+                probe.unlink()
+                record.update(method="write+delete", detail="")
+            except OSError as exc:
+                record.update(detail="the write succeeded; the delete was refused: "
+                                     f"{type(exc).__name__}: {exc}")
             return record
         with open(path, "a", encoding="utf-8"):
             pass
@@ -186,7 +317,12 @@ def apply_lock(release, principal=None):
     release = Path(release)
     principal = principal or current_principal()
     record = {"release": str(release), "principal": principal,
-              "acl_applied": False, "detail": "", "targets": {}}
+              "acl_applied": False, "set": False, "detail": "", "targets": {}}
+    error = validate_release(release)
+    if error:
+        record["error"] = error
+        record["detail"] = "the release path is outside the governed tree"
+        return record
     if not release.is_dir():
         record["detail"] = "release directory does not exist"
         return record
@@ -205,6 +341,7 @@ def apply_lock(release, principal=None):
     if isinstance(rows, dict):
         rows = [rows]
     record["targets"] = {row["path"]: bool(row["deny"]) for row in rows}
+    record["previous"] = {row["path"]: row.get("prev") or [] for row in rows}
     record["acl_applied"] = bool(record["targets"]) and all(record["targets"].values())
     if not record["acl_applied"]:
         missed = [p for p, ok in record["targets"].items() if not ok]
@@ -212,27 +349,41 @@ def apply_lock(release, principal=None):
     return record
 
 
-def remove_lock(release, principal=None):
-    """Remove the deny ACE from the directory and its files.
+def remove_lock(release, principal=None, previous=None):
+    """Remove the deny ACE this script added, from the release tree.
 
-    The directory goes first: while its inheritable deny is in place some
-    metadata reads on children are refused, so the walk would fail.
+    `previous` is the `previous` map returned by set_lock/apply_lock (the
+    explicit deny ACEs that existed before the lock, per target). With it the
+    removal is exact: the merged ACE is removed and every pre-existing deny is
+    re-added. Without it, only an ACE whose rights are exactly this script's is
+    removed, and a merged pre-existing rule cannot be separated -- the caller
+    that locked should pass the state (the installer persists it).
     """
     release = Path(release)
     principal = principal or current_principal()
-    results = []
-    if release.is_dir():
-        results.append(_remove_one(release, principal))
-        for target in sorted(release.rglob("*")):
-            results.append(_remove_one(target, principal))
+    error = validate_release(release)
+    if error:
+        return [{"error": error, "target": str(release)}]
+    if not release.is_dir():
+        return [{"error": "release_missing", "target": str(release)}]
+    entries = _targets(release)
+    if previous is not None:
+        items = [{"path": entry["path"], "kind": entry["kind"], "exact": True,
+                  "prev": previous.get(entry["path"], [])}
+                 for entry in entries if entry["path"] in previous]
     else:
-        results.append(_remove_one(release, principal))
-    return results
-
-
-def _remove_one(target, principal):
-    run = _icacls(str(target), "/remove:d", principal)
-    return {"target": str(target), "returncode": run.returncode}
+        items = [{"path": entry["path"], "kind": entry["kind"], "exact": False}
+                 for entry in entries]
+    run = _run_ps(_REMOVE_PS, items, principal)
+    if run.returncode != 0:
+        return [{"error": "remove_failed", "detail": (run.stdout + run.stderr).strip()}]
+    try:
+        rows = json.loads(run.stdout)
+    except ValueError:
+        return [{"error": "remove_not_json", "detail": run.stdout[:300]}]
+    if isinstance(rows, dict):
+        rows = [rows]
+    return rows
 
 
 def set_lock(release, principal=None):
@@ -240,6 +391,9 @@ def set_lock(release, principal=None):
     principal = principal or current_principal()
     applied = apply_lock(release, principal)
     record = dict(applied)
+    if record.get("error"):
+        record["reason"] = record["error"]
+        return record
     record["probe"] = probe_write(release)
     owner_file = Path(release) / "owner-rights.txt"
     record["owner_probe"] = (probe_write(owner_file) if owner_file.is_file()
@@ -265,6 +419,8 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("--release", required=True, type=Path)
         p.add_argument("--principal", default=None)
+        p.add_argument("--state", type=Path, default=None,
+                       help="the `previous` map written by `set`; makes `remove` exact")
     probe = sub.add_parser("probe")
     probe.add_argument("--path", required=True, type=Path)
     args = parser.parse_args(argv)
@@ -276,11 +432,15 @@ def main(argv=None):
         print(json.dumps(probe_write(args.path), indent=2))
         return 0
     if args.command == "remove":
-        print(json.dumps({"removed": remove_lock(args.release, args.principal)}, indent=2))
+        previous = None
+        if args.state:
+            previous = json.loads(args.state.read_text(encoding="utf-8"))
+        print(json.dumps({"removed": remove_lock(args.release, args.principal, previous)},
+                         indent=2))
         return 0
     record = set_lock(args.release, args.principal)
     print(json.dumps(record, indent=2))
-    if not record["acl_applied"]:
+    if record.get("error") or not record["acl_applied"]:
         return 1
     return 0 if record["set"] else 2
 

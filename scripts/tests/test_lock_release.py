@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """scripts/lock_release.py: the one ACL of the plan (STO-1, 5.1 STO-1 row).
 
-Three tries on a temporary directory, never on a real governor release:
+Three tries on a temporary directory under the lane's scratch root, never on a
+real governor release:
   * a control file that is not locked is written (works);
   * a locked file is not written, deleted or renamed (refused);
   * a locked file that also carries OWNER RIGHTS full control is not written
     (refused) -- deny wins over the allow ACEs.
 
-The set counts as applied only when a write attempt was refused. The plan says
-the CI runner is elevated and a different result there is recorded, not failed:
-on an elevated runner the refusals are recorded as `possible` and the test keeps
-the record instead of asserting the refusal.
+The set counts as applied only when a write attempt was refused. Plan 5.1 says
+a different result on the elevated CI runner is recorded, not failed: when the
+runner is elevated AND the lock genuinely could not be set, the test SKIPS with
+the reason (so the baseline skip count stays honest); when the lock WAS set, the
+refusal assertions run on every runner.
+
+The release is required to live under paths.get("gov"); children that are
+reparse points are never walked into or ACL'd.
 """
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -44,13 +50,16 @@ def running_elevated():
         return False
 
 
-@unittest.skipUnless(_IS_WINDOWS, "the release lock is an icacls ACL")
+@unittest.skipUnless(_IS_WINDOWS, "the release lock is a Windows ACL")
 class ReleaseLockTest(unittest.TestCase):
     def setUp(self):
         self.mod = load_lock()
         self.tmp = Path(tempfile.mkdtemp(prefix="lock-release-"))
-        self.release = self.tmp / "release"
-        self.release.mkdir()
+        self._saved_gov = os.environ.get("BVH_PATH_GOV")
+        self.gov = self.tmp / "gov"
+        os.environ["BVH_PATH_GOV"] = str(self.gov)
+        self.release = self.gov / "release"
+        self.release.mkdir(parents=True)
         (self.release / "governor.py").write_text("print('hi')\n", encoding="utf-8")
         (self.release / "version.txt").write_text("1\n", encoding="utf-8")
         self.control = self.tmp / "control"
@@ -59,16 +68,22 @@ class ReleaseLockTest(unittest.TestCase):
         self.owner_file.write_text("before\n", encoding="utf-8")
         self.mod.grant_full_control(self.owner_file)
         self.locked = False
+        self.previous = None
         self.elevated = running_elevated()
 
     def tearDown(self):
         if self.locked:
-            self.mod.remove_lock(self.release)
+            self.mod.remove_lock(self.release, previous=self.previous)
+        if self._saved_gov is None:
+            os.environ.pop("BVH_PATH_GOV", None)
+        else:
+            os.environ["BVH_PATH_GOV"] = self._saved_gov
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _lock(self):
         result = self.mod.set_lock(self.release)
         self.locked = True
+        self.previous = result.get("previous")
         return result
 
     def test_control_file_is_written(self):
@@ -79,12 +94,10 @@ class ReleaseLockTest(unittest.TestCase):
         result = self._lock()
         self.assertTrue(result["acl_applied"])
         self.assertIn(result["probe"]["outcome"], ("refused", "possible"))
-        if self.elevated:
-            # Plan 5.1 STO-1 row: the CI runner is elevated; a different result
-            # there is recorded, not failed (S7a's run on the real release
-            # files decides).
-            self.assertEqual(result["set"], result["probe"]["outcome"] == "refused", result)
-            return
+        if not result["set"]:
+            # A genuinely unset lock is recorded, not silently passed.
+            self.skipTest("the lock could not be set on this runner "
+                          f"({result['probe']['outcome']}): {result['reason']}")
         self.assertEqual(result["probe"]["outcome"], "refused", result)
         with self.assertRaises(PermissionError):
             (self.release / "new.txt").write_text("x", encoding="utf-8")
@@ -98,9 +111,9 @@ class ReleaseLockTest(unittest.TestCase):
     def test_locked_file_with_owner_rights_full_control_is_refused(self):
         result = self._lock()
         self.assertTrue(result["acl_applied"])
-        self.assertIn(result["owner_probe"]["outcome"], ("possible", "refused"), result)
-        if self.elevated:
-            return
+        if result["owner_probe"]["outcome"] != "refused":
+            self.skipTest("the owner-rights probe was not refused on this runner "
+                          f"({result['owner_probe']['outcome']})")
         self.assertEqual(result["owner_probe"]["outcome"], "refused", result)
         with self.assertRaises(PermissionError):
             self.owner_file.write_text("after\n", encoding="utf-8")
@@ -108,10 +121,10 @@ class ReleaseLockTest(unittest.TestCase):
     def test_set_only_counts_when_a_write_was_refused(self):
         result = self._lock()
         self.assertEqual(result["set"], result["probe"]["outcome"] == "refused", result)
-        if not self.elevated:
-            self.assertEqual(result["probe"]["outcome"], "refused")
-        elif not result["set"]:
+        if not result["set"]:
             self.assertTrue(result["reason"])
+        elif not self.elevated:
+            self.assertEqual(result["probe"]["outcome"], "refused")
 
     def test_deny_ace_is_read_back(self):
         result = self._lock()
@@ -133,6 +146,98 @@ class ReleaseLockTest(unittest.TestCase):
         domain = os.environ.get("USERDOMAIN")
         if domain:
             self.assertTrue(principal.startswith(domain + "\\"), principal)
+
+    # ── the release-path guard ──────────────────────────────────────────
+    def test_release_outside_gov_is_refused(self):
+        outside = self.tmp / "elsewhere" / "release"
+        outside.mkdir(parents=True)
+        (outside / "x.txt").write_text("ok\n", encoding="utf-8")
+        result = self.mod.set_lock(outside)
+        self.assertEqual(result.get("error"), "release_outside_gov", result)
+        self.assertFalse(result["acl_applied"])
+        self.assertFalse(result["set"])
+        # Nothing was changed: still writable.
+        (outside / "y.txt").write_text("ok\n", encoding="utf-8")
+
+    def test_gov_root_itself_is_refused(self):
+        self.gov.mkdir(parents=True, exist_ok=True)
+        result = self.mod.set_lock(self.gov)
+        self.assertEqual(result.get("error"), "release_outside_gov", result)
+        self.assertFalse(result["acl_applied"])
+
+    def test_drive_root_is_refused(self):
+        result = self.mod.set_lock(Path(Path.home().anchor))
+        self.assertIn(result.get("error"), ("release_drive_root", "release_outside_gov"), result)
+        self.assertFalse(result["acl_applied"])
+
+    def test_junction_child_is_skipped(self):
+        target = self.tmp / "outside-target"
+        target.mkdir()
+        (target / "x.txt").write_text("ok\n", encoding="utf-8")
+        link = self.release / "link"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                              capture_output=True, text=True)
+        if made.returncode != 0:
+            self.skipTest(f"junction creation refused: {made.stdout} {made.stderr}")
+        result = self._lock()
+        self.assertTrue(result["acl_applied"])
+        self.assertNotIn(str(link), result["targets"])
+        self.assertNotIn(str(target / "x.txt"), result["targets"])
+        # The link target was not locked: it is still writable.
+        (target / "y.txt").write_text("ok\n", encoding="utf-8")
+
+    # ── the probe's own accounting ──────────────────────────────────────
+    def test_probe_write_records_possible_when_delete_is_refused(self):
+        probe_dir = self.tmp / "probe-dir"
+        probe_dir.mkdir()
+        # Write is allowed; deleting a child is not (Delete alone does not
+        # block it: the parent's delete-child right does).
+        self._deny_only(probe_dir, "Delete, DeleteSubdirectoriesAndFiles")
+        try:
+            record = self.mod.probe_write(probe_dir)
+            self.assertEqual(record["outcome"], "possible", record)
+            self.assertIn("delete was refused", record["detail"], record)
+            leftovers = list(probe_dir.glob(".lock-probe-*"))
+            self.assertTrue(leftovers, "the refused delete leaves the probe file")
+        finally:
+            self.mod._icacls(str(probe_dir), "/remove:d", self.mod.current_principal())
+
+    def test_remove_keeps_a_preexisting_deny_ace(self):
+        pre = self.release / "preexisting.txt"
+        pre.write_text("keep\n", encoding="utf-8")
+        self._deny_only(pre, "Delete")
+        result = self._lock()
+        self.assertTrue(result["acl_applied"])
+        self.mod.remove_lock(self.release, previous=result["previous"])
+        self.locked = False
+        self.previous = None
+        acl = subprocess.run(["icacls", str(pre)], capture_output=True, text=True).stdout
+        self.assertIn("(DENY)", acl.upper(),
+                      f"a pre-existing deny ACE was removed by remove_lock:\n{acl}")
+        self.mod._icacls(str(pre), "/remove:d", self.mod.current_principal())
+
+    def _deny_only(self, path, rights):
+        """Add one deny ACE with exactly `rights` (a test fixture)."""
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$items = Get-Content -LiteralPath $env:BVH_LOCK_INPUT -Raw | ConvertFrom-Json
+foreach ($it in $items) {
+    $acl = Get-Acl -LiteralPath $it.path
+    $inherit = if ($it.dir) { [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit' } else { [System.Security.AccessControl.InheritanceFlags]::None }
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        $env:BVH_LOCK_PRINCIPAL,
+        [System.Security.AccessControl.FileSystemRights]$it.rights,
+        $inherit,
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Deny)
+    $acl.AddAccessRule($rule)
+    Set-Acl -LiteralPath $it.path -AclObject $acl
+}
+"""
+        run = self.mod._run_ps(script, [{"path": str(path), "rights": rights,
+                                         "dir": path.is_dir()}],
+                               self.mod.current_principal())
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

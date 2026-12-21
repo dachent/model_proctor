@@ -45,6 +45,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -60,7 +61,7 @@ OPS = (READ,) + WRITE_OPS
 AGENT_RULE_NAMES = ("AGENTS.MD", "CLAUDE.MD")
 
 # Governor-owned roots: an agent never writes them (plan 3.4 D2/D3, gov runtime).
-_GOV_ONLY = ("state", "custody", "gov", "gov_tmp")
+_GOV_ONLY = ("state", "custody", "gov", "gov_tmp", "loop_state")
 # Global locations: an agent install or write is refused (OM1-08, CTL-8).
 _GLOBAL = ("tools", "skills", "kimi_home", "claude_home")
 # Roots `ensure_roots()` creates; scratch is created too but may live elsewhere.
@@ -96,16 +97,35 @@ def repo_root():
     return None
 
 
-def roots(environ=None):
-    """Every declared root, resolved from the environment at call time."""
+def _platform_scratch(is_windows=None):
+    """The dispatch scratch default: a workstation path on Windows, temp else."""
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    if is_windows:
+        return r"C:\Dev\scratch\model-proctor"
+    return os.path.join(tempfile.gettempdir(), "model-proctor-scratch")
+
+
+def roots(environ=None, overrides=True):
+    """Every declared root, resolved from the environment at call time.
+
+    `overrides=False` ignores every BVH_* / MODEL_PROCTOR_* override and returns
+    the fixed defaults. Role "agent" resolves against those (see resolve), so a
+    caller's environment cannot widen the roots a worker may write.
+    """
     env = os.environ if environ is None else environ
 
     def one(key, default):
-        value = env.get("BVH_PATH_" + key.upper())
+        value = env.get("BVH_PATH_" + key.upper()) if overrides else None
         return Path(value) if value else Path(default)
 
-    harness = Path(env.get("BVH_ROOT") or r"C:\Dev\scratch\bvharness")
+    harness = Path((env.get("BVH_ROOT") if overrides else None)
+                   or r"C:\Dev\scratch\bvharness")
     home = Path(env.get("USERPROFILE") or os.path.expanduser("~"))
+    scratch = ((env.get("MODEL_PROCTOR_SCRATCH") if overrides else None)
+               or _platform_scratch())
+    loop_state = ((env.get("MODEL_PROCTOR_LOOP_ROOT") if overrides else None)
+                  or r"C:\Dev\bootstrap-state\model-proctor\loop")
     return {
         "harness_root": harness,
         "state": one("state", harness / "state"),
@@ -117,15 +137,18 @@ def roots(environ=None):
         "wt": one("wt", harness / "wt"),
         "cache": one("cache", harness / "cache"),
         "sandbox": one("sandbox", harness / "sandbox"),
-        "scratch": one("scratch", env.get("MODEL_PROCTOR_SCRATCH")
-                       or r"C:\Dev\scratch\model-proctor"),
-        "loop_state": one("loop_state", env.get("MODEL_PROCTOR_LOOP_ROOT")
-                          or r"C:\Dev\bootstrap-state\model-proctor\loop"),
+        "scratch": one("scratch", scratch),
+        "loop_state": one("loop_state", loop_state),
         "tools": one("tools", r"C:\Tools\model-proctor"),
         "skills": one("skills", home / ".kimi-code" / "skills"),
         "kimi_home": one("kimi_home", home / ".kimi-code"),
         "claude_home": one("claude_home", home / ".claude"),
     }
+
+
+def default_roots():
+    """The fixed roots, with no environment override applied."""
+    return roots({}, overrides=False)
 
 
 def get(key, environ=None):
@@ -154,11 +177,13 @@ def _within(child, root):
     return child_s == root_s or child_s.startswith(root_s + os.sep)
 
 
-def root_of(target, environ=None):
+def root_of(target, table=None, environ=None):
     """(key, root) of the longest declared root containing target, else None."""
     canon = _canonical(target)
+    if table is None:
+        table = roots(environ)
     best = None
-    for key, value in roots(environ).items():
+    for key, value in table.items():
         if key == "harness_root":
             continue
         root = _canonical(value)
@@ -167,12 +192,40 @@ def root_of(target, environ=None):
     return best
 
 
+def _ads_suffix(path):
+    """The NTFS alternate-data-stream name, or None.
+
+    "C:\\x\\CLAUDE.md:evil" and "C:\\x\\CLAUDE.md::$DATA" write the file
+    CLAUDE.md through a stream, so a name check on the raw component would miss
+    the agent-rule rule. Any ':' after the anchor is either a stream or an
+    invalid component; on a non-NTFS platform ':' is a legal filename, so this
+    is a Windows-only test.
+    """
+    if os.name != "nt":
+        return None
+    text = os.path.abspath(str(path))
+    anchor = os.path.splitdrive(text)[0] + os.sep
+    rest = text[len(anchor):] if text.startswith(anchor) else text
+    if ":" not in rest:
+        return None
+    last = rest.rsplit(os.sep, 1)[-1] if os.sep in rest else rest
+    return last.split(":", 1)[1]
+
+
 def _agent_rule_target(target):
     return target.name.upper() in AGENT_RULE_NAMES
 
 
-def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None):
+def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
+            roots_table=None):
     """Resolve a write target or refuse it. Returns the target Path.
+
+    Role "agent" resolves the fixed defaults (`default_roots()`), not the
+    calling environment: BVH_* / MODEL_PROCTOR_* are the owner's configuration
+    and must not let a worker's process widen its own roots. A `roots_table`
+    is an explicit, caller-supplied table used by tests and by harness code
+    that already resolved the owner's configuration; it is not read from the
+    environment here.
 
     `explicit_roots` is the owner's named override for one run (install.py's
     `--tool-dir`/`--skills-dir`); it is ignored for every other role, so an
@@ -185,6 +238,9 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None):
     target = Path(target)
     if op == READ:
         return target
+
+    if _ads_suffix(target) is not None:
+        raise PathRefused(op, target, "ads_path", root="ads")
 
     canon = _canonical(target)
     if _agent_rule_target(canon):
@@ -201,7 +257,13 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None):
             if _within(canon, _canonical(override)):
                 return target
 
-    found = root_of(canon, environ)
+    if roots_table is not None:
+        table = {key: Path(value) for key, value in roots_table.items()}
+    elif role == ROLE_AGENT:
+        table = default_roots()
+    else:
+        table = roots(environ)
+    found = root_of(canon, table=table)
     if found is None:
         raise PathRefused(op, target, "out_of_root")
     key, root = found
@@ -261,12 +323,17 @@ def probe_write(path, environ=None):
         record.update(outcome=_outcome_for(exc), method="write",
                       detail=f"{type(exc).__name__}: {exc}")
         return record
+    # The write succeeding IS the answer: the probe is `possible`, even if the
+    # cleanup delete is refused. Counting write+delete as one try would report
+    # `refused` for a directory a worker can write and leave a file behind.
+    record.update(outcome="possible", method="write",
+                  detail="the write succeeded; the probe file could not be removed")
     try:
         probe.unlink()
         record.update(outcome="possible", method="write+delete", detail="")
     except OSError as exc:
-        record.update(outcome="unknown", method="write+delete",
-                      detail=f"wrote but could not remove: {type(exc).__name__}: {exc}")
+        record.update(detail=f"the write succeeded; the delete was refused: "
+                             f"{type(exc).__name__}: {exc}")
     return record
 
 
@@ -423,10 +490,22 @@ def agent_rule_files(root=None):
             return []
     root = Path(root)
     allowed = os.path.normcase(str(root / "AGENTS.md"))
+    top = os.path.normcase(str(root))
+    heavy = ("node_modules", ".venv", "venv")
     offenders = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in
-                       (".git", "__pycache__", "node_modules", ".venv", "venv")]
+        at_root = os.path.normcase(dirpath) == top
+        keep = []
+        for name in dirnames:
+            # VCS metadata and bytecode caches never hold an agent rule file;
+            # heavy dependency trees are skipped only at the repository root,
+            # so a rule file nested under pkg/venv is still found.
+            if name in (".git", "__pycache__"):
+                continue
+            if at_root and name in heavy:
+                continue
+            keep.append(name)
+        dirnames[:] = keep
         for name in filenames:
             if name.upper() in AGENT_RULE_NAMES:
                 candidate = Path(dirpath) / name

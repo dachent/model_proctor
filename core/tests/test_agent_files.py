@@ -108,6 +108,18 @@ class RepoScanTest(unittest.TestCase):
         (self.tmp / "AGENTS.md").write_text("# root\n", encoding="utf-8")
         self.assertEqual(self.paths.agent_rule_files(self.tmp), [])
 
+    def test_nested_venv_is_not_pruned(self):
+        """Only the repository root's heavy directories are skipped.
+
+        A rule file one level down is still a rule file; pruning venv/ or
+        node_modules/ at any depth would hide it.
+        """
+        (self.tmp / "pkg" / "venv").mkdir(parents=True)
+        (self.tmp / "pkg" / "venv" / "CLAUDE.md").write_text("# rule\n", encoding="utf-8")
+        offenders = self.paths.agent_rule_files(self.tmp)
+        self.assertEqual([p.relative_to(self.tmp).as_posix() for p in offenders],
+                         ["pkg/venv/CLAUDE.md"])
+
     def test_cli_scan_fails_on_nested_claude_md(self):
         (self.tmp / "pkg").mkdir()
         (self.tmp / "pkg" / "CLAUDE.md").write_text("# rule\n", encoding="utf-8")

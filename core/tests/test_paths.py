@@ -62,6 +62,7 @@ class PathsEnv(unittest.TestCase):
         for key in ("MODEL_PROCTOR_SCRATCH", "MODEL_PROCTOR_LOOP_ROOT"):
             self._saved[key] = os.environ.get(key)
             os.environ.pop(key, None)
+        self.table = self.paths.roots()
 
     def tearDown(self):
         for key, value in self._saved.items():
@@ -71,9 +72,15 @@ class PathsEnv(unittest.TestCase):
                 os.environ[key] = value
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def resolve(self, op, target, **kwargs):
+        kwargs.setdefault("roots_table", self.table)
+        return self.paths.resolve(op, target, **kwargs)
+
     def refused(self, op, target, **kwargs):
-        with self.assertRaises(self.paths.PathRefused):
+        kwargs.setdefault("roots_table", self.table)
+        with self.assertRaises(self.paths.PathRefused) as ctx:
             self.paths.resolve(op, target, **kwargs)
+        return ctx.exception
 
 
 class RootsTest(PathsEnv):
@@ -95,15 +102,21 @@ class RootsTest(PathsEnv):
         with self.assertRaises(self.paths.PathRefused):
             self.paths.ensure_roots(role=self.paths.ROLE_AGENT)
 
+    def test_non_windows_scratch_default_is_temp(self):
+        self.assertEqual(self.paths._platform_scratch(True),
+                         r"C:\Dev\scratch\model-proctor")
+        self.assertIn("model-proctor-scratch",
+                      self.paths._platform_scratch(False))
+
 
 class PathResolveTest(PathsEnv):
     def test_write_inside_an_agent_root_is_allowed(self):
         target = self.paths.roots()["scratch"] / "run" / "out.txt"
-        self.assertEqual(self.paths.resolve("write", target), target)
+        self.assertEqual(self.resolve("write", target), target)
 
     def test_session_root_write_allowed(self):
         target = self.paths.roots()["sessions"] / "sid" / "trace.db"
-        self.assertTrue(self.paths.resolve("write", target) == target)
+        self.assertTrue(self.resolve("write", target) == target)
 
     def test_out_of_root_write_is_refused(self):
         self.refused("write", self.tmp / "elsewhere" / "x.txt")
@@ -148,18 +161,58 @@ class PathResolveTest(PathsEnv):
 
     def test_governor_may_write_state_custody_and_gov(self):
         gov = self.paths.ROLE_GOVERNOR
-        self.paths.resolve("write", self.paths.roots()["state"] / "control.db", role=gov)
-        self.paths.resolve("write", self.paths.roots()["custody"] / "K" / "r" / "x", role=gov)
-        self.paths.resolve("write", self.paths.roots()["gov"] / "code" / "g.py", role=gov)
+        self.resolve("write", self.paths.roots()["state"] / "control.db", role=gov)
+        self.resolve("write", self.paths.roots()["custody"] / "K" / "r" / "x", role=gov)
+        self.resolve("write", self.paths.roots()["gov"] / "code" / "g.py", role=gov)
+
+    def test_loop_state_is_governor_only(self):
+        target = self.paths.roots()["loop_state"] / "state-1" / "installed.json"
+        exc = self.refused("write", target)
+        self.assertEqual(exc.reason, "gov_only", exc)
+        self.resolve("write", target, role=self.paths.ROLE_GOVERNOR)
+
+    def test_ads_stream_path_refused_for_agent(self):
+        scratch = self.paths.roots()["scratch"]
+        for target in (scratch / "CLAUDE.md:evil",
+                       scratch / "x.txt::$DATA",
+                       scratch / "AGENTS.md:any"):
+            with self.subTest(target=str(target)):
+                exc = self.refused("write", target)
+                self.assertEqual(exc.reason, "ads_path", exc)
+                # The rule is not about the caller: a stream is never a
+                # declared harness target, for any role.
+                with self.assertRaises(self.paths.PathRefused):
+                    self.paths.resolve("write", target, role=self.paths.ROLE_OWNER)
+
+    def test_agent_ignores_environment_overrides(self):
+        """A caller's environment cannot widen the agent's roots (STO-1).
+
+        BVH_PATH_WT / BVH_ROOT are the owner's configuration; role="agent"
+        resolves the fixed defaults, so the two targets below stay out of root.
+        """
+        windows_like = self.tmp / "windows"
+        os.environ["BVH_PATH_WT"] = str(windows_like)
+        target = windows_like / "System32" / "x.dll"
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve("write", target)
+        self.assertEqual(ctx.exception.reason, "out_of_root", ctx.exception)
+        # The owner's configured view does see it.
+        self.paths.resolve("write", target, role=self.paths.ROLE_OWNER)
+
+        os.environ["BVH_ROOT"] = str(self.tmp / "alt-harness")
+        alt = self.tmp / "alt-harness" / "cache" / "x"
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve("write", alt)
+        self.assertEqual(ctx.exception.reason, "out_of_root", ctx.exception)
 
     def test_owner_install_into_the_tool_root(self):
-        self.paths.resolve("install", self.paths.roots()["tools"] / "runner.py",
-                           role=self.paths.ROLE_OWNER)
+        self.resolve("install", self.paths.roots()["tools"] / "runner.py",
+                     role=self.paths.ROLE_OWNER)
 
     def test_owner_explicit_override_root(self):
         override = self.tmp / "chosen"
-        self.paths.resolve("install", override / "runner.py",
-                           role=self.paths.ROLE_OWNER, explicit_roots=(override,))
+        self.resolve("install", override / "runner.py",
+                     role=self.paths.ROLE_OWNER, explicit_roots=(override,))
 
     def test_explicit_root_does_not_open_an_agent_write(self):
         override = self.tmp / "chosen"

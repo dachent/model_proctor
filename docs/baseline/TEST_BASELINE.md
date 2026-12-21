@@ -6,15 +6,15 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
-| core/tests | 89 | 0 | 0 |
+| core/tests | 95 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
 | harnesses/kimi-code/delegate/tests | 238 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
 | harnesses/kimi-code/replay/tests | 54 | 1 | 0 |
 | harnesses/kimi-code/runner/tests | 154 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
-| scripts/tests | 129 | 2 | 0 |
-| **Total** | **758** | **4** | **0** |
+| scripts/tests | 135 | 2 | 0 |
+| **Total** | **770** | **4** | **0** |
 
 ## Skip reasons
 - `evals/tests`: machine-local delegate roster not present.
