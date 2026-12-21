@@ -1,4 +1,9 @@
 {
+  "packages/arguspilot/tests": {
+    "failed": 0,
+    "ran": 34,
+    "skipped": 0
+  },
   "core/tests": {
     "failed": 0,
     "ran": 95,
