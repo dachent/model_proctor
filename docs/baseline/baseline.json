@@ -6,7 +6,7 @@
   },
   "core/tests": {
     "failed": 0,
-    "ran": 36,
+    "ran": 95,
     "skipped": 0
   },
   "evals/tests": {
@@ -41,7 +41,7 @@
   },
   "scripts/tests": {
     "failed": 0,
-    "ran": 122,
+    "ran": 135,
     "skipped": 2
   }
 }

@@ -44,21 +44,27 @@
     Registering a hook edits ~/.kimi-code/config.toml, which is in the G5
     protected set (see qe-write-guard.ps1). That is a decision-seat step with a
     non-Kimi review, not something this hook or a worker may do. The intended
-    registration, once the seat approves it:
+    registration, once the seat approves it (<tool-dir> is the `tools` root
+    that core/paths.py resolves):
 
         [[hooks]]
         event = "PreToolUse"
         matcher = "Agent"
-        command = 'pwsh -NoProfile -NonInteractive -File "C:/Tools/model-proctor/loop/proctor_advancement_gate.ps1"'
+        command = 'pwsh -NoProfile -NonInteractive -File "<tool-dir>/loop/proctor_advancement_gate.ps1"'
 
-    (The repo copy lives at harnesses/kimi-code/hooks/proctor_advancement_gate.ps1
-    and is installed to C:\Tools\model-proctor\loop\ by the flat install.)
+    The repo copy lives at harnesses/kimi-code/hooks/proctor_advancement_gate.ps1
+    and is installed to <tool-dir>/loop/ by the flat install.
 
 .ENVIRONMENT
-    MODEL_PROCTOR_LOOP_ROOT        loop state root (default
-                                   C:/Dev/bootstrap-state/model-proctor/loop)
+    MODEL_PROCTOR_LOOP_ROOT        loop state root (default: the `loop_state`
+                                   root that core/paths.py resolves; when
+                                   paths.py cannot be resolved the gate falls
+                                   back to its built-in root and still checks
+                                   a bound loop -- it never allows early)
     MODEL_PROCTOR_LOOPCTL          path to loopctl.py (default: next to this
-                                   hook, then C:/Tools/model-proctor/loop)
+                                   hook, then <tool-dir>/loop/loopctl.py)
+    MODEL_PROCTOR_PATHS            path to core/paths.py (default: beside this
+                                   hook, then the repo's core/)
     MODEL_PROCTOR_PYTHON           interpreter (default "python")
     MODEL_PROCTOR_ADVANCEMENT_GATE "off" disables this hook
 
@@ -70,7 +76,46 @@
 [CmdletBinding()]
 param()
 
+$script:PathsPy = $null
+# The base gate's loop root, kept in exactly one place. paths.py is the source
+# when it resolves; when it cannot (missing module, bad MODEL_PROCTOR_PATHS, no
+# interpreter), the gate falls back to this root and still walks the bound-loop
+# decision path. Exiting early there would turn a gate into a silent allow.
 $script:LoopRootDefault = 'C:/Dev/bootstrap-state/model-proctor/loop'
+
+function Get-PythonExe {
+    $python = $env:MODEL_PROCTOR_PYTHON
+    if ([string]::IsNullOrWhiteSpace($python)) { $python = 'python' }
+    return $python
+}
+
+function Get-PathsScript {
+    # core/paths.py is the one source of these roots (STO-1). Beside the hook
+    # in the installed layout; the repo checkout keeps it under core/.
+    if ($null -ne $script:PathsPy) { return $script:PathsPy }
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:MODEL_PROCTOR_PATHS)) { $candidates += $env:MODEL_PROCTOR_PATHS }
+    $candidates += (Join-Path $PSScriptRoot 'paths.py')
+    $candidates += (Join-Path $PSScriptRoot '../../core/paths.py')
+    $candidates += (Join-Path $PSScriptRoot '../../../core/paths.py')
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { $script:PathsPy = $candidate; return $candidate }
+    }
+    return $null
+}
+
+function Get-PathsValue {
+    param([string]$Key)
+    $pathsFile = Get-PathsScript
+    if ($null -eq $pathsFile) { return $null }
+    try {
+        $value = & (Get-PythonExe) $pathsFile --get $Key 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $text = ($value | Out-String).Trim()
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        return $text
+    } catch { return $null }
+}
 
 function Block-Spawn {
     param([string]$Why)
@@ -116,7 +161,11 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($toolName) -and $toolName -ne 'Agent') { exit 0 }
 
     $root = $env:MODEL_PROCTOR_LOOP_ROOT
-    if ([string]::IsNullOrWhiteSpace($root)) { $root = $script:LoopRootDefault }
+    if ([string]::IsNullOrWhiteSpace($root)) { $root = Get-PathsValue 'loop_state' }
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        $root = $script:LoopRootDefault
+        [Console]::Error.WriteLine('[proctor-advancement-gate] warning: paths.py did not resolve the loop root; using the built-in default. A bound loop is still checked (fail closed).')
+    }
     $root = ($root -replace '\\', '/').TrimEnd('/')
     if (-not (Test-Path -LiteralPath $root)) { exit 0 }
 
@@ -139,13 +188,20 @@ try {
     $loopctl = $env:MODEL_PROCTOR_LOOPCTL
     if ([string]::IsNullOrWhiteSpace($loopctl)) {
         $beside = Join-Path $PSScriptRoot 'loopctl.py'
-        $installedPath = 'C:/Tools/model-proctor/loop/loopctl.py'
-        if (Test-Path -LiteralPath $beside) { $loopctl = $beside }
-        elseif (Test-Path -LiteralPath $installedPath) { $loopctl = $installedPath }
-        else { $loopctl = Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py' }
+        if (Test-Path -LiteralPath $beside) {
+            $loopctl = $beside
+        } else {
+            $tools = Get-PathsValue 'tools'
+            if (-not [string]::IsNullOrWhiteSpace($tools)) {
+                $installed = Join-Path (Join-Path $tools 'loop') 'loopctl.py'
+                if (Test-Path -LiteralPath $installed) { $loopctl = $installed }
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($loopctl)) {
+            $loopctl = Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py'
+        }
     }
-    $python = $env:MODEL_PROCTOR_PYTHON
-    if ([string]::IsNullOrWhiteSpace($python)) { $python = 'python' }
+    $python = Get-PythonExe
 
     foreach ($candidate in $candidates) {
         $stdout = $null
