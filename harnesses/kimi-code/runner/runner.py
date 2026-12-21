@@ -930,7 +930,7 @@ def classify_and_recommend(state, lane):
 
 def resolve_delegate(explicit):
     for cand in (explicit, os.environ.get("DELEGATE_PATH"),
-                 r"C:\Tools\model-proctor\delegate.py"):
+                 Path(_paths().get("tools")) / "delegate.py"):
         if cand and Path(cand).is_file():
             return str(cand)
     raise SystemExit(_emit({
@@ -1102,6 +1102,37 @@ def run_delegate(delegate_py, agent, ws, prompt, timeout_s, on_heartbeat=None,
                 "kill_authority": "none"}
 
 
+_PATHS = None
+
+
+def _paths():
+    """core/paths.py — the one write-path source (STO-1).
+
+    Same dual-layout resolution as _task_schema: repo checkout
+    (harnesses/kimi-code/runner/ -> <repo>/core/) and flat install (a sibling
+    file install.py ships beside runner.py). A missing module is a broken
+    install and refuses loudly: every default path would otherwise fall back
+    to a literal.
+    """
+    global _PATHS
+    if _PATHS is None:
+        import importlib.util
+        here = Path(__file__).resolve().parent
+        candidates = [here / "paths.py"]
+        if len(here.parents) > 2:
+            candidates.append(here.parents[2] / "core" / "paths.py")
+        for cand in candidates:
+            if cand.is_file():
+                spec = importlib.util.spec_from_file_location("paths", str(cand))
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _PATHS = mod
+                break
+        else:
+            raise SystemExit(_emit({"error": "paths_module_missing"}, 4))
+    return _PATHS
+
+
 # ── scratch root and the orphan sweep (#115) ────────────────────────────
 
 # The delegate writes every per-dispatch artifact under ONE structured root —
@@ -1114,9 +1145,6 @@ def run_delegate(delegate_py, agent, ws, prompt, timeout_s, on_heartbeat=None,
 # know. Here the id is in the name, so one dispatch's state can be found,
 # referenced, and removed as a unit.
 SCRATCH_ROOT_ENV = "MODEL_PROCTOR_SCRATCH"
-_DEFAULT_SCRATCH_ROOT = (r"C:\Dev\scratch\model-proctor" if os.name == "nt"
-                         else os.path.join(tempfile.gettempdir(),
-                                           "model-proctor-scratch"))
 RUNS_DIRNAME = "runs"
 HOMES_DIRNAME = "homes"
 TASKFILES_DIRNAME = "taskfiles"
@@ -1130,7 +1158,10 @@ DEFAULT_SCRATCH_MAX_AGE_S = 14 * 24 * 3600
 
 def scratch_root():
     """The structured scratch root shared with the delegate (#115)."""
-    return Path(os.environ.get(SCRATCH_ROOT_ENV) or _DEFAULT_SCRATCH_ROOT)
+    explicit = os.environ.get(SCRATCH_ROOT_ENV)
+    if explicit:
+        return Path(explicit)
+    return Path(_paths().get("scratch"))
 
 
 def sweep_orphan_homes(max_age_s=DEFAULT_SCRATCH_MAX_AGE_S, keep=(),
