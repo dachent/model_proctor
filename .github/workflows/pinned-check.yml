@@ -3,7 +3,7 @@
 # It executes PR code. That is acceptable only because the token is read-only, no secret or cache is used, and
 # actions/checkout refuses fork code here (never set allow-unsafe-pr-checkout).
 # Needs an Actions policy allowing pull_request_target for this file (GitHub blocks it by default on public repos).
-name: Pinned check
+name: Pinned check (PR copy)
 
 on:
   pull_request_target:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   pinned:
-    name: pinned-check
+    name: pinned-check (PR copy)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
