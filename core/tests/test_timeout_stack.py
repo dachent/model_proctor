@@ -35,7 +35,7 @@ class Derivation(unittest.TestCase):
             ts.pilot_breaker_s(0),
             ts.runner_breaker_s(0) + ts.MIN_REPORT_MARGIN_S)
 
-    def test_float_budgets_stay_float(self):
+    def test_float_budgets_stay_float_renamed(self):
         # The schema allows timeout_s = 60.5; derivation and the layer
         # report must not truncate it.
         layers = ts.stack_layers(60.5, 5.0)
