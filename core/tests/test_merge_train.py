@@ -56,6 +56,19 @@ if os.path.exists("ci_extra.py"):
 sys.exit(0)
 '''
 
+RUN_TESTS_PY = '''\
+"""Run the tests folder when the tree has one; a tree without it is green."""
+import pathlib
+import sys
+import unittest
+
+if not pathlib.Path("tests").is_dir():
+    sys.exit(0)
+result = unittest.TextTestRunner(verbosity=0).run(
+    unittest.defaultTestLoader.discover("tests"))
+sys.exit(0 if result.wasSuccessful() else 1)
+'''
+
 BASE_REF_HELPER = '''\
 import subprocess
 
@@ -677,15 +690,16 @@ class EjectTest(TrainCase):
             "class ValueTest(unittest.TestCase):\n"
             "    def test_value(self):\n"
             "        self.assertEqual(\n"
-            "            pathlib.Path('value.txt').read_text().strip(), '5')\n")})
+            "            pathlib.Path('value.txt').read_text().strip(), '5')\n"),
+            "ci_extra.py": RUN_TESTS_PY})
         fx.branch("pr/2", {"value.txt": "7\n"})
         base = fx.head(BASE_REF)
         entries = [
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
             mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
         ]
-        # the stub CI runs the tests folder too, so the assertion is real
-        runner.command = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
+        # the PR that adds the assertion runs the tests folder itself, so a tree
+        # without that folder is green and the assertion is real where it exists
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
         self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
@@ -700,7 +714,8 @@ class EjectTest(TrainCase):
             "class ValueTest(unittest.TestCase):\n"
             "    def test_value(self):\n"
             "        self.assertEqual(\n"
-            "            pathlib.Path('value.txt').read_text().strip(), '5')\n")})
+            "            pathlib.Path('value.txt').read_text().strip(), '5')\n"),
+            "ci_extra.py": RUN_TESTS_PY})
         fx.branch("pr/2", {"value.txt": "7\n"})
         base = fx.head(BASE_REF)
         entries = [
@@ -708,7 +723,6 @@ class EjectTest(TrainCase):
             mt.QueueEntry(1, "pr/1", ready_at=1.0,
                           entry_run=self.entry(fx, "pr/1", base)),
         ]
-        runner.command = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
         # order is PR 2 then PR 1, so the PR carrying the assertion is ejected
