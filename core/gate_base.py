@@ -2,29 +2,37 @@
 """gate_base — the one input reader every gate uses (CTL-2; 5 #20, 5.1 Neon row).
 
 Lesson #20: gates fail open on an empty or unreadable input (P2-27, ~19 h of a
-false ALL CLEAR). The rule this module implements is narrow and total:
+false ALL CLEAR). The rule this module implements is total and positive:
 
-  * a **found** input that cannot be read fails, with a count;
-  * an input that is **missing** and required fails;
-  * an input that is **empty** (zero bytes, or whitespace only for a JSON kind)
-    fails — it is never "an empty document";
-  * a file whose bytes cannot be decoded fails as unreadable, not as empty;
-  * an input of the wrong **shape** (a JSON array where an object is required)
+  * a gate that was given **nothing** fails (`inputs_none`): no `--input`, or
+    only optional inputs that were absent, reads nothing and proves nothing;
+  * an input that is **missing** and required fails; an optional one that is
+    absent is counted apart, never as an empty document;
+  * an input that is **empty** (zero bytes, a BOM alone, or whitespace only for
+    a JSON kind) fails — the BOM is recognised and stripped (`utf-8-sig`), so a
+    BOM'd JSON is read and a BOM alone is empty;
+  * a file whose bytes cannot be decoded fails as `input_unreadable`, not empty;
+  * a JSON document with a **duplicate key** or a non-JSON constant (`NaN`,
+    `Infinity`) fails as `input_shape`: it is not a document this gate
+    recognises;
+  * a JSON value of the **wrong shape** (an array where an object is required)
     fails, so a caller cannot index a list as a mapping;
-  * a path at or past `MAX_PATH` on Windows without the `\\\\?\\` prefix fails
-    before any I/O, and the prefix is accepted (plan 4.3 S4: "`\\\\?\\` long
-    paths"); a prefixed *relative* path fails too;
-  * **one readable file among unreadable ones fails**, and the failure carries
-    the counts found / read / failed — the Neon R24 row's case.
+  * a path at or past `MAX_PATH` on Windows fails **before any I/O** unless it
+    carries the `\\\\?\\` prefix; a relative path is resolved against the working
+    directory first, so a short relative name that lands past the limit fails
+    too, and a prefixed *relative* path fails;
+  * the same file named twice under two names fails (`input_duplicate_path`);
+  * **one readable file among unreadable ones fails**, with the counts found /
+    read / failed — the Neon R24 row's case;
+  * an unknown `kind` is a refusal row, not an exception and not a guess.
 
 Every result is one row, so a report names each input and each code. `require()`
-raises `InputRefused` with the counts attached; a gate that ignores the counts
-still cannot read a value that was never read (`value()` raises for a row with a
-code), which is the point: the failure cannot be silently skipped.
+raises `InputRefused` with the counts attached; `value()` refuses a row with a
+code, so a failure cannot be skipped into a pass.
 
 Every gate in this build reads its inputs through here — the control registry,
 the seed runner, the rule register, the quarantine history and the calibration
-records. A caller with its own `open()` is the failure this file exists to stop.
+records.
 
 Stdlib only, Python 3.10.
 
@@ -32,6 +40,13 @@ CLI:
   python core/gate_base.py --input rules=docs/controls/rule-register.json --kind rules=json-object
   python core/gate_base.py --check-path <path>
 """
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = (
     "ctl-2-input-empty",
@@ -40,14 +55,9 @@ CONTROLS = (
     "ctl-2-input-shape",
     "ctl-2-long-path",
     "ctl-2-one-readable-among-unreadable",
+    "ctl-2-empty-set",
+    "ctl-2-duplicate-path",
 )
-
-import argparse
-import json
-import os
-import sys
-from dataclasses import dataclass, field
-from pathlib import Path
 
 # Windows refuses a path at or past this length unless it carries the prefix.
 MAX_PATH = 260
@@ -55,7 +65,6 @@ LONG_PREFIX = "\\\\?\\"
 
 KINDS = ("bytes", "json", "json-object", "json-array")
 
-# Every refusal code this module can produce, so a caller can assert one.
 CODES = (
     "input_long_path",
     "input_long_path_relative",
@@ -65,6 +74,7 @@ CODES = (
     "input_empty",
     "input_shape",
     "input_duplicate_name",
+    "input_duplicate_path",
     "input_unknown_kind",
     "inputs_incomplete",
     "inputs_none",
@@ -130,11 +140,34 @@ def check_path(path, is_windows=None):
             return ("input_long_path_relative",
                     "a prefixed path must name an absolute drive path")
         return None
-    if is_windows and len(text) >= MAX_PATH:
-        return ("input_long_path",
-                f"{len(text)} characters is at or past MAX_PATH {MAX_PATH}; "
-                f"the path must carry the {LONG_PREFIX} prefix")
+    if is_windows:
+        # A relative name resolves against the working directory, so the length
+        # that matters is the absolute one (the review's relative-path case).
+        absolute = os.path.abspath(text)
+        if len(absolute) >= MAX_PATH or len(text) >= MAX_PATH:
+            return ("input_long_path",
+                    f"{max(len(text), len(absolute))} characters is at or past "
+                    f"MAX_PATH {MAX_PATH}; the path must carry the {LONG_PREFIX} "
+                    f"prefix")
     return None
+
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def _reject_constant(name):
+    raise ValueError(f"{name} is not a JSON value")
+
+
+def _parse_json(text):
+    return json.loads(text, object_pairs_hook=_no_duplicate_keys,
+                      parse_constant=_reject_constant)
 
 
 def _read(source, is_windows):
@@ -172,7 +205,7 @@ def _read(source, is_windows):
     payload = raw
     if source.kind != "bytes":
         try:
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             return Result(source.name, str(source.path), found=True,
                           read_bytes=len(raw), code="input_unreadable",
@@ -180,13 +213,13 @@ def _read(source, is_windows):
         if not text.strip():
             return Result(source.name, str(source.path), found=True,
                           read_bytes=len(raw), code="input_empty",
-                          detail="the file holds whitespace only")
+                          detail="the file holds whitespace or a BOM only")
         try:
-            payload = json.loads(text)
+            payload = _parse_json(text)
         except ValueError as exc:
             return Result(source.name, str(source.path), found=True,
                           read_bytes=len(raw), code="input_shape",
-                          detail=f"not JSON: {exc}")
+                          detail=f"not a JSON document this gate reads: {exc}")
         if source.kind == "json-object" and not isinstance(payload, dict):
             return Result(source.name, str(source.path), found=True,
                           read_bytes=len(raw), code="input_shape",
@@ -204,11 +237,10 @@ def _read(source, is_windows):
 
 
 def read_one(source, is_windows=None):
-    """Read one source; never raises, so a caller gets a countable row."""
+    """Read one source; never raises for a bad input, so it stays countable."""
     if source.kind not in KINDS:
-        raise InputRefused("input_unknown_kind",
-                           f"{source.name!r} asks for {source.kind!r}; known: {list(KINDS)}",
-                           name=source.name)
+        return Result(source.name, str(source.path), code="input_unknown_kind",
+                      detail=f"{source.kind!r} is not one of {list(KINDS)}")
     return _read(source, is_windows)
 
 
@@ -217,7 +249,7 @@ class InputSet:
     """Every row of one gate's read, plus the counts the report must carry."""
 
     results: tuple
-    optional: tuple = ()
+    duplicate_paths: tuple = ()
 
     def counts(self):
         found = sum(1 for row in self.results if row.found)
@@ -232,7 +264,7 @@ class InputSet:
         return [row for row in self.results if not row.ok]
 
     def ok(self):
-        return not self.failures()
+        return not self.failures() and self.counts()["read"] > 0
 
     def row(self, name):
         for row in self.results:
@@ -249,7 +281,7 @@ class InputSet:
         return row.payload
 
     def require(self):
-        """Raise with the counts when anything failed; return self otherwise."""
+        """Raise with the counts unless something was read whole and nothing failed."""
         if not self.results:
             raise InputRefused("inputs_none", "no input was named",
                                counts={"found": 0, "read": 0, "failed": 0})
@@ -258,6 +290,12 @@ class InputSet:
             raise InputRefused("inputs_incomplete",
                                "; ".join(f"{row.name}: {row.code}" for row in failed),
                                counts=self.counts(), name=failed[0].name)
+        if self.counts()["read"] < 1:
+            # Everything named was absent (the optional-only case): the gate
+            # proved nothing, so it refuses rather than reading an empty set.
+            raise InputRefused("inputs_none",
+                               "no input was read: every input was absent",
+                               counts=self.counts())
         return self
 
     def as_dict(self):
@@ -268,15 +306,19 @@ class InputSet:
                             "found": row.found, "read_bytes": row.read_bytes,
                             "code": row.code, "detail": row.detail}
                            for row in self.results]}
+        if self.duplicate_paths:
+            out["duplicate_paths"] = list(self.duplicate_paths)
         if not out["ok"]:
-            out["code"] = "inputs_incomplete"
+            out["code"] = "inputs_incomplete" if self.failures() else "inputs_none"
         return out
 
 
 def read_inputs(sources, is_windows=None):
     """Read every source into one countable set; never raises for a bad input."""
     seen = set()
+    paths = {}
     results = []
+    duplicates = []
     for source in sources:
         if source.name in seen:
             results.append(Result(source.name, str(source.path),
@@ -284,19 +326,26 @@ def read_inputs(sources, is_windows=None):
                                   detail="two inputs share this name"))
             continue
         seen.add(source.name)
+        key = os.path.normcase(os.path.abspath(str(source.path)))
+        if key in paths:
+            duplicates.append(source.name)
+            results.append(Result(source.name, str(source.path),
+                                  code="input_duplicate_path",
+                                  detail=f"the same file as {paths[key]!r}"))
+            continue
+        paths[key] = source.name
         results.append(read_one(source, is_windows=is_windows))
-    return InputSet(tuple(results))
+    return InputSet(tuple(results), tuple(duplicates))
 
 
 def read_required(sources, is_windows=None):
-    """Read and require: one readable file among unreadable ones fails."""
+    """Read and require: nothing read, or one unreadable file among readable ones, fails."""
     return read_inputs(sources, is_windows=is_windows).require()
 
 
-def read_json_file(path, kind="json-object", name=None, required=True,
-                   is_windows=None):
+def read_json_file(path, kind="json-object", name=None, is_windows=None):
     """One JSON input through this module, returned parsed."""
-    source = Source(name or "input", str(path), required=required, kind=kind)
+    source = Source(name or "input", str(path), kind=kind)
     return read_required([source], is_windows=is_windows).value(source.name)
 
 
@@ -305,17 +354,9 @@ def _parse_inputs(values, kinds):
     for value in values or ():
         name, _, path = value.partition("=")
         if not name or not path:
-            raise SystemExit(f"--input wants name=path, got {value!r}")
+            return None, f"--input wants name=path, got {value!r}"
         sources.append(Source(name, path, kind=(kinds or {}).get(name, "bytes")))
-    return sources
-
-
-def _parse_pairs(values):
-    out = {}
-    for value in values or ():
-        name, _, kind = value.partition("=")
-        out[name] = kind
-    return out
+    return sources, None
 
 
 def main(argv=None):
@@ -335,30 +376,43 @@ def main(argv=None):
         print(json.dumps(report, indent=2))
         return 0 if problem is None else 1
 
-    kinds = _parse_pairs(args.kind)
+    kinds = {}
+    for value in args.kind:
+        name, _, kind = value.partition("=")
+        if not name or not kind:
+            print(json.dumps({"ok": False, "code": "input_unknown_kind",
+                              "detail": f"--kind wants name=kind, got {value!r}"},
+                             indent=2))
+            return 1
+        kinds[name] = kind
+    names = [v.partition("=")[0] for v in args.input]
     for name in kinds:
-        if name not in [v.partition("=")[0] for v in args.input]:
+        if name not in names and name not in [v.partition("=")[0] for v in args.optional]:
             print(json.dumps({"ok": False, "code": "input_unknown_kind",
                               "detail": f"--kind {name} names no --input"},
                              indent=2))
             return 1
-    try:
-        sources = _parse_inputs(args.input, kinds)
-        for value in args.optional:
-            name, _, path = value.partition("=")
-            sources.append(Source(name, path, required=False,
-                                  kind=kinds.get(name, "bytes")))
-    except SystemExit as exc:
-        print(json.dumps({"ok": False, "code": "input_shape", "detail": str(exc)},
+    sources, problem = _parse_inputs(args.input, kinds)
+    if problem is not None:
+        print(json.dumps({"ok": False, "code": "input_shape", "detail": problem},
                          indent=2))
         return 1
+    for value in args.optional:
+        name, _, path = value.partition("=")
+        if not name or not path:
+            print(json.dumps({"ok": False, "code": "input_shape",
+                              "detail": f"--optional wants name=path, got {value!r}"},
+                             indent=2))
+            return 1
+        sources.append(Source(name, path, required=False, kind=kinds.get(name, "bytes")))
     inputs = read_inputs(sources)
     report = inputs.as_dict()
     if not report["ok"]:
-        # One failure names its own code; several are reported as the set's.
         failed = inputs.failures()
-        report["code"] = failed[0].code if len(failed) == 1 else "inputs_incomplete"
-        report["set_code"] = "inputs_incomplete"
+        report["code"] = (failed[0].code if len(failed) == 1 else "inputs_incomplete")
+        if len(failed) != 1:
+            report["code"] = "inputs_incomplete" if failed else "inputs_none"
+        report["set_code"] = report["code"]
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

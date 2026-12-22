@@ -1,30 +1,28 @@
 #!/usr/bin/env python3
 """seed_runner — a control counts only when its own seed fails in the real pipeline.
 
-CTL-1 (5 #14, plan R10/R11; the step scope's "Risks and your part"): a control
-counts when its seed — the deliberately bad input its own acceptance test feeds
-it — fails through the **shipped entry point** with the **expected code**, and
-its clean twin passes on the same entry point. There is no separate seed corpus.
+CTL-1 (5 #14, plan R10/R11). A control counts when its seed — the deliberately
+bad input its own acceptance test feeds it — fails through the **shipped entry
+point** with the **expected code**, and its clean twin passes on the same entry
+point. There is no separate seed corpus, and nothing here is taken on faith:
 
-For each registered control this runner:
+  * the command is always `sys.executable` + **the registered, repository-owned
+    entry point** + the seed's `args`. A seed cannot supply its own `argv`, and
+    an entry point under the seed's own tree is refused by the registry;
+  * a **traceback is never the expected failure**, whatever text it prints: a
+    seed whose output carries `Traceback (most recent call last)` is
+    `seed_traceback`, not a refusal;
+  * the seed must name an **exact code** and the refusal report must carry it;
+    `expect_text` is an additional check, never the only one;
+  * the **clean twin exits 0** and its inputs differ from the seed's
+    (`twin_not_distinct` at registry level);
+  * the control's own **acceptance test** must pass: a skipped test, an expected
+    failure, an unexpected success, zero tests collected or a failure are each
+    their own refusal.
 
-  1. refuses a control whose entry point is not the shipped CLI
-     (`entry_point_not_shipped`: `-c`, `-m`, or a module with no `__main__`
-     guard), or whose acceptance test is missing;
-  2. builds a temporary tree with the seeded violation and runs the entry point
-     in it: the exit code and the refusal code must be the expected ones
-     (`seed_passed_on_violation` when the violation passes — a broken seed is
-     not live; `expected_code_mismatch` when the code is another one);
-  3. runs the same entry point on the clean twin: it must succeed
-     (`clean_twin_failed`), so a control that refuses everything is not live
-     either;
-  4. runs the control's own acceptance test (the seed *is* that test, R10).
-
-Then the **inert set** (plan: "inert set frozen before run, tolerance 0"): the
-controls that are not live must equal `docs/controls/inert.json` exactly. The
-freeze is read *before* the run, re-read *after* it, and a freeze that changed
-mid-run refuses — so a control cannot turn inert quietly, and the frozen list
-shrinks only by a reviewed commit that removes an entry.
+Then the **inert set** ("inert set frozen before run, tolerance 0"): the controls
+that are not live must equal `docs/controls/inert.json` exactly. The freeze is
+read before the run, re-read after it, and a freeze that changed mid-run refuses.
 
 Stdlib only, Python 3.10.
 
@@ -32,21 +30,11 @@ CLI:
   python core/seed_runner.py --all
   python core/seed_runner.py --only ctl-2-input-empty --json
 """
-# The controls this module ships; core/control_registry.py scans it.
-CONTROLS = (
-    "ctl-1-seed-passes-on-violation",
-    "ctl-1-clean-twin-fails",
-    "ctl-1-entry-point-not-shipped",
-    "ctl-1-acceptance-test-fails",
-    "ctl-1-inert-unfrozen",
-    "ctl-1-inert-stale",
-    "ctl-1-freeze-unreadable",
-)
-
 import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -60,11 +48,28 @@ if _HERE not in sys.path:
 import control_registry  # noqa: E402
 import gate_base  # noqa: E402
 
+# The controls this module ships; core/control_registry.py scans it.
+CONTROLS = (
+    "ctl-1-seed-passes-on-violation",
+    "ctl-1-clean-twin-fails",
+    "ctl-1-entry-point-not-shipped",
+    "ctl-1-acceptance-test-fails",
+    "ctl-1-acceptance-test-skipped",
+    "ctl-1-seed-traceback",
+    "ctl-1-seed-code-missing",
+    "ctl-1-inert-unfrozen",
+    "ctl-1-inert-stale",
+    "ctl-1-freeze-unreadable",
+)
+
 FREEZE_SCHEMA = "bvh.inert-freeze/1"
 FREEZE_PATH = "docs/controls/inert.json"
 SEED_TIMEOUT = 120
 ACTIVE_ENV = "BVH_SEED_RUNNER_ACTIVE"
 LONG_PREFIX = "\\\\?\\"
+TRACEBACK = "Traceback (most recent call last)"
+# A refusal report is one JSON object; this is the only place a code is read.
+CODE_IN_JSON = re.compile(r'"code"\s*:\s*"([^"]+)"')
 
 
 class SeedRefused(RuntimeError):
@@ -129,11 +134,21 @@ class RunReport:
         return report
 
 
+def command(entry, root, tree, args=()):
+    """The one command a seed runs: this interpreter, the registered entry point."""
+    argv = entry.entry_point
+    target = argv[1].replace("{repo}", os.path.abspath(root))
+    resolved = (target if os.path.isabs(target)
+                else os.path.join(os.path.abspath(root), target))
+    return [sys.executable, os.path.normpath(resolved), *argv[2:], *(args or ())]
+
+
 def substitute(argv, root, tree):
-    """`{repo}` and `{tree}` are the only placeholders a seed may use."""
+    """`{repo}`, `{tree}` and `{long}` in an argument: the seed's own inputs only."""
     long_tree = tree if tree.startswith(LONG_PREFIX) else LONG_PREFIX + os.path.abspath(tree)
-    return [str(item).replace("{repo}", root).replace("{tree}", str(tree))
-            .replace("{long}", long_tree) for item in argv]
+    return [str(item).replace("{repo}", os.path.abspath(root))
+            .replace("{tree}", str(tree)).replace("{long}", long_tree)
+            for item in argv]
 
 
 def _parents(path):
@@ -156,12 +171,13 @@ def write_file(path, data):
                     else (LONG_PREFIX + os.path.abspath(parent)
                           if len(parent) >= gate_base.MAX_PATH else parent))
         os.makedirs(prefixed, exist_ok=True)
-    mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
-    if mode == "wb":
-        with open(target, mode) as handle:
+    if isinstance(data, (bytes, bytearray)):
+        with open(target, "wb") as handle:
             handle.write(bytes(data))
     else:
-        with open(target, mode, encoding="utf-8") as handle:
+        # newline="" keeps a seed file byte-exact: a fixture digest is computed
+        # over the bytes written, never over a CRLF translation of them.
+        with open(target, "w", encoding="utf-8", newline="") as handle:
             handle.write(data)
 
 
@@ -191,6 +207,7 @@ def build_tree(workdir, spec):
 def _run(argv, cwd, timeout):
     env = dict(os.environ)
     env[ACTIVE_ENV] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     try:
         run = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                              timeout=timeout, env=env,
@@ -203,7 +220,7 @@ def _run(argv, cwd, timeout):
 
 
 def refusal_code(stdout, stderr):
-    """The first JSON object on stdout that carries a code, else a text scan."""
+    """The code of the JSON refusal on stdout; the last object printed wins."""
     text = stdout or ""
     for candidate in [text] + list(reversed(text.splitlines())):
         candidate = candidate.strip()
@@ -215,36 +232,86 @@ def refusal_code(stdout, stderr):
             continue
         if isinstance(document, dict) and document.get("code"):
             return str(document["code"])
-    for line in (stderr or "").splitlines():
-        if line.strip().startswith("{"):
-            try:
-                document = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(document, dict) and document.get("code"):
-                return str(document["code"])
+    match = CODE_IN_JSON.search(text)
+    return match.group(1) if match else None
+
+
+def _seed_problem(spec, exit_code, stdout, stderr, problem):
+    """Why one seed run is not the expected refusal, or None."""
+    if problem == "timeout":
+        return ("seed_timeout", f"the seed did not finish in {SEED_TIMEOUT}s")
+    if problem == "oserror":
+        return ("seed_error", stderr.strip()[-300:])
+    combined = stdout + stderr
+    # A crash is not a refusal. A traceback on stderr always counts; one on
+    # stdout counts unless a refusal report already came with its code (a nested
+    # runner prints the inner traceback inside a JSON string).
+    if TRACEBACK in (stderr or "") or (TRACEBACK in (stdout or "")
+                                       and not spec.get("expect_code")):
+        return ("seed_traceback", combined.strip()[-400:])
+    if exit_code == 0:
+        return ("seed_passed_on_violation",
+                "the seeded violation passed, so the control is not live")
+    want = spec.get("expect_code")
+    if not want:
+        return ("seed_code_missing", "the seed names no exact code")
+    found = refusal_code(stdout, stderr)
+    if found != want:
+        return ("expected_code_mismatch",
+                f"expected code {want!r}, found {found!r}")
+    text = spec.get("expect_text")
+    if text and text not in combined:
+        return ("seed_text_missing", f"{text!r} not in the output")
     return None
 
 
-def _expectation_problem(spec, label, exit_code, stdout, stderr, problem):
+def _twin_problem(exit_code, stdout, stderr, problem):
     if problem == "timeout":
-        return (f"{label}_timeout", f"{label} did not finish in {SEED_TIMEOUT}s")
+        return ("twin_timeout", f"the twin did not finish in {SEED_TIMEOUT}s")
     if problem == "oserror":
-        return (f"{label}_error", stderr.strip()[-300:])
-    expected_exit = spec.get("expect_exit", 0)
-    if exit_code != expected_exit:
-        return (f"{label}_exit_mismatch",
-                f"expected exit {expected_exit}, got {exit_code}: "
+        return ("clean_twin_failed", stderr.strip()[-300:])
+    if TRACEBACK in (stdout + stderr):
+        return ("clean_twin_failed", (stdout + stderr).strip()[-400:])
+    if exit_code != 0:
+        return ("clean_twin_failed",
+                f"expected exit 0, got {exit_code}: "
                 f"{(stdout + stderr).strip()[-300:]}")
-    want = spec.get("expect_code")
-    if want:
-        found = refusal_code(stdout, stderr)
-        if found != want:
-            return ("expected_code_mismatch",
-                    f"{label}: expected code {want!r}, found {found!r}")
-    text = spec.get("expect_text")
-    if text and text not in (stdout + stderr):
-        return (f"{label}_text_missing", f"{label}: {text!r} not in the output")
+    return None
+
+
+def _at_problem(exit_code, stdout, stderr, problem, dotted):
+    """An acceptance test that did not positively pass."""
+    if problem == "timeout":
+        return ("acceptance_test_failed", f"the test did not finish in {SEED_TIMEOUT}s")
+    combined = stdout + stderr
+    if "Ran 0 tests" in combined:
+        return ("acceptance_test_zero_tests", "the test was not collected")
+    method = dotted.rsplit(".", 1)[-1]
+    # The verbose runner prints "<method> (<module>.<Class>.<method>) ... <verdict>".
+    # Only the verdict after the ellipsis counts: a method *named* "skipped" is a
+    # method, not a skipped test.
+    verdicts = []
+    for line in combined.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith(method + " ("):
+            continue
+        _head, _sep, tail = stripped.partition("...")
+        verdicts.append(tail.strip())
+    if not verdicts:
+        return ("acceptance_test_failed",
+                f"no result line for {dotted}: {combined.strip()[-400:]}")
+    joined = " ".join(verdicts)
+    if "skipped" in joined:
+        return ("acceptance_test_skipped", joined[:200])
+    if "expected failure" in joined:
+        return ("acceptance_test_expected_failure", joined[:200])
+    if "unexpected success" in joined:
+        return ("acceptance_test_unexpected_success", joined[:200])
+    if exit_code != 0:
+        return ("acceptance_test_failed", combined.strip()[-600:])
+    if not all(verdict == "ok" for verdict in verdicts):
+        return ("acceptance_test_failed",
+                f"the test did not pass: {joined[:200]}")
     return None
 
 
@@ -267,33 +334,21 @@ def run_control(entry, root, workdir, run_at_tests=True):
     base = os.path.join(os.path.abspath(workdir), entry.id)
     seed = entry.seed
     tree = build_tree(os.path.join(base, "seed"), seed)
-    argv = substitute(seed.get("argv") or entry.entry_point, root, tree)
+    argv = substitute(command(entry, root, tree, seed.get("args") or ()), root, tree)
     exit_code, stdout, stderr, problem = _run(argv, tree, SEED_TIMEOUT)
-    if problem == "timeout":
-        result.seed = result.reason = "seed_timeout"
-        result.detail = f"the seed did not finish in {SEED_TIMEOUT}s"
-        return result
-    if problem is not None:
-        result.seed = result.reason = "seed_error"
-        result.detail = stderr.strip()[-300:]
-        return result
-    if exit_code == 0:
-        # A broken seed: the violation went through, so nothing is proved.
-        result.seed = result.reason = "seed_passed_on_violation"
-        result.detail = "the seeded violation passed, so the control is not live"
-        return result
-    failure = _expectation_problem(seed, "seed", exit_code, stdout, stderr, None)
+    failure = _seed_problem(seed, exit_code, stdout, stderr, problem)
     if failure is not None:
-        result.seed = failure[0]
-        result.reason, result.detail = failure
+        result.seed = result.reason = failure[0]
+        result.detail = failure[1]
         return result
     result.seed = "ok"
 
     twin = entry.twin
     twin_tree = build_tree(os.path.join(base, "twin"), twin)
-    twin_argv = substitute(twin.get("argv") or entry.entry_point, root, twin_tree)
+    twin_argv = substitute(command(entry, root, twin_tree, twin.get("args") or ()),
+                           root, twin_tree)
     exit_code, stdout, stderr, problem = _run(twin_argv, twin_tree, SEED_TIMEOUT)
-    failure = _expectation_problem(twin, "twin", exit_code, stdout, stderr, problem)
+    failure = _twin_problem(exit_code, stdout, stderr, problem)
     if failure is not None:
         result.twin = "clean_twin_failed"
         result.reason = "clean_twin_failed"
@@ -307,11 +362,11 @@ def run_control(entry, root, workdir, run_at_tests=True):
         dotted = ".".join([os.path.basename(match.group("path"))[:-3],
                            match.group("cls"), match.group("method")])
         exit_code, stdout, stderr, problem = _run(
-            [sys.executable, "-m", "unittest", dotted], tests_dir, SEED_TIMEOUT)
-        if problem is not None or exit_code != 0:
-            result.at_test = "acceptance_test_failed"
-            result.reason = "acceptance_test_failed"
-            result.detail = (stdout + stderr).strip()[-600:]
+            [sys.executable, "-m", "unittest", "-v", dotted], tests_dir, SEED_TIMEOUT)
+        failure = _at_problem(exit_code, stdout, stderr, problem, dotted)
+        if failure is not None:
+            result.at_test = result.reason = failure[0]
+            result.detail = failure[1]
             return result
         result.at_test = "ok"
     result.live = True
@@ -346,9 +401,10 @@ def _digest(ids):
 
 
 def freeze_path_for(root, path=None):
+    root = os.path.abspath(root)
     if path is None:
-        return os.path.join(os.path.abspath(root), *FREEZE_PATH.split("/"))
-    return path if os.path.isabs(path) else os.path.join(os.path.abspath(root), path)
+        return os.path.join(root, *FREEZE_PATH.split("/"))
+    return path if os.path.isabs(path) else os.path.join(root, path)
 
 
 def run(root, registry=None, freeze=None, workdir=None, run_at_tests=True,
@@ -395,7 +451,6 @@ def run(root, registry=None, freeze=None, workdir=None, run_at_tests=True,
     failed = [row for row in results if not row.live and not
               str(row.reason or "").startswith("deferred:")]
     if unfrozen:
-        # The inert set grew: that is the freeze's answer, before any one seed's.
         report.code = "inert_unfrozen"
     elif failed:
         report.code = failed[0].reason
@@ -427,11 +482,13 @@ def main(argv=None):
                      only=args.only or None, allow_nested=args.allow_nested)
     except (SeedRefused, control_registry.RegistryRefused,
             gate_base.InputRefused) as exc:
-        document = {"ok": False, "code": getattr(exc, "code", type(exc).__name__),
+        problems = list(getattr(exc, "problems", ()))
+        code = problems[0]["code"] if problems else getattr(
+            exc, "code", type(exc).__name__)
+        document = {"ok": False, "code": code,
                     "detail": getattr(exc, "detail", str(exc))}
-        problems = getattr(exc, "problems", ())
         if problems:
-            document["problems"] = list(problems)
+            document["problems"] = problems
         print(json.dumps(document, indent=2))
         return 1
     document = report.as_dict()

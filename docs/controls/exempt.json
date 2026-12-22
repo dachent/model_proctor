@@ -1,0 +1,49 @@
+{
+  "schema": "bvh.control-exempt/1",
+  "modules": [
+    {
+      "path": "core/interface_freeze.py",
+      "reason": "the S2-IF freeze checker; S2 registers its control"
+    },
+    {
+      "path": "core/interfaces.py",
+      "reason": "prints the frozen interface list; it refuses nothing"
+    },
+    {
+      "path": "core/paths.py",
+      "reason": "S1a's control (agent-file scan, root probes); wave 2"
+    },
+    {
+      "path": "core/preflight.py",
+      "reason": "S1b's launch preflight; wave 2"
+    },
+    {
+      "path": "core/state_schema.py",
+      "reason": "frozen at S2-IF; the schema-version refusal is S2's"
+    },
+    {
+      "path": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
+      "reason": "the host gate S1b/loop ships; wave 2"
+    },
+    {
+      "path": "scripts/check_baseline.py",
+      "reason": "the count floor; enforced by ci.yml and the pinned check"
+    },
+    {
+      "path": "scripts/extract_log.py",
+      "reason": "a fact extractor, not a check"
+    },
+    {
+      "path": "scripts/install.py",
+      "reason": "the installer, not a check"
+    },
+    {
+      "path": "scripts/lock_release.py",
+      "reason": "S1a's release lock; wave 2"
+    },
+    {
+      "path": "scripts/skill_trigger.py",
+      "reason": "a documentation/trigger helper, not a check"
+    }
+  ]
+}

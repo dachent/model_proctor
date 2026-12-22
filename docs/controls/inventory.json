@@ -1,0 +1,257 @@
+{
+  "schema": "bvh.control-inventory/1",
+  "controls": [
+    {
+      "id": "ctl-2-input-empty",
+      "state": "live"
+    },
+    {
+      "id": "ctl-2-input-missing",
+      "state": "live"
+    },
+    {
+      "id": "ctl-2-input-unreadable",
+      "state": "live"
+    },
+    {
+      "id": "ctl-2-input-shape",
+      "state": "live"
+    },
+    {
+      "id": "ctl-2-long-path",
+      "state": "live"
+    },
+    {
+      "id": "ctl-2-one-readable-among-unreadable",
+      "state": "live"
+    },
+    {
+      "id": "ctl-2-empty-set",
+      "state": "live"
+    },
+    {
+      "id": "ctl-2-duplicate-path",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-unregistered-control",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-control-without-module",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-entry-shape",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-marker-not-literal",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-check-cli-unregistered",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-entry-point-not-module",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-twin-not-distinct",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-seed-passes-on-violation",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-clean-twin-fails",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-entry-point-not-shipped",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-acceptance-test-fails",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-acceptance-test-skipped",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-seed-traceback",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-seed-code-missing",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-inert-unfrozen",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-inert-stale",
+      "state": "live"
+    },
+    {
+      "id": "ctl-1-freeze-unreadable",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-same-tree-flip",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-retrigger-not-a-pass",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-undecided-alone-run",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-unproven-alone-run",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-fails-alone",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-serial-entry-incomplete",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-both-runs-failed",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-regression",
+      "state": "live"
+    },
+    {
+      "id": "ctl-5-duplicate-test-rows",
+      "state": "live"
+    },
+    {
+      "id": "ctl-8-claude-md",
+      "state": "live"
+    },
+    {
+      "id": "ctl-8-agent-rule-file-name",
+      "state": "live"
+    },
+    {
+      "id": "ctl-8-instruction-folder",
+      "state": "live"
+    },
+    {
+      "id": "ctl-8-rule-defined-outside",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-keyed-default",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-rule-outside-agents-md",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-rule-id-outside-agents-md",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-rule-text-not-in-agents",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-rank-duplicate",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-ci-command-missing",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-ci-command-conditional",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-ci-suite-missing",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-ci-job-renamed",
+      "state": "live"
+    },
+    {
+      "id": "ctl-7-rule-set-mismatch",
+      "state": "live"
+    },
+    {
+      "id": "ctl-6-uncalibrated-gate",
+      "state": "live"
+    },
+    {
+      "id": "ctl-6-local-passes-platform-rejected",
+      "state": "live"
+    },
+    {
+      "id": "ctl-6-no-agreed-sample",
+      "state": "live"
+    },
+    {
+      "id": "ctl-6-no-rejected-sample",
+      "state": "live"
+    },
+    {
+      "id": "ctl-6-claim-without-evidence",
+      "state": "live"
+    },
+    {
+      "id": "ctl-6-gate-changed",
+      "state": "live"
+    },
+    {
+      "id": "ctl-6-records-none",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-hooks-path-unset",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-hook-missing",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-config-unreadable",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-hook-empty",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-hook-did-not-refuse",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-hook-refused-clean",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-probe-flag-missing",
+      "state": "live"
+    },
+    {
+      "id": "ctl-4-include-not-read",
+      "state": "live"
+    }
+  ]
+}

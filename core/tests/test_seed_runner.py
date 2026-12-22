@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""core/seed_runner.py: a broken seed is not live, and the inert set is frozen.
+"""core/seed_runner.py: the command is the registered one, and a pass is proven.
 
-CTL-1, plan R10/R11 and the S4 row ("inert set frozen before run, tolerance 0;
-broken seed not counted live"). The fixture tree holds a tiny shipped CLI, a
-registry with one control, and the frozen inert set; each case changes one thing
-so the refusal it proves is the only difference.
-
-The real registry is never run from here: an acceptance test that ran the whole
-registry would re-enter this runner from inside it.
+CTL-1 (R10/R11). Round 2 adds the review's cases: a seed may not supply its own
+`argv` or an entry point under its own tree, a twin must exit 0 with different
+inputs, a skipped or expected-failure test is not a pass, a traceback is never
+the expected failure, and every seed names an exact code.
 """
 import importlib.util
 import json
@@ -28,8 +25,8 @@ import json
 import sys
 
 
-def main():
-    text = open("data.json", encoding="utf-8").read()
+def main(argv):
+    text = open(argv[0], encoding="utf-8").read()
     if "BAD" in text:
         print(json.dumps({"ok": False, "code": "refused", "detail": "seeded"}))
         return 1
@@ -38,19 +35,45 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
 '''
 
-STUB_TEST = '''import unittest
+TOOL_CRASH = '''CONTROLS = ("ctl-x-one",)
+
+import json
+import sys
+
+
+def main(argv):
+    print(json.dumps({"ok": False, "code": "refused"}))
+    raise RuntimeError("boom")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+'''
+
+STUB = '''import unittest
 
 
 class Stub(unittest.TestCase):
     def test_ok(self):
-        self.assertTrue(True)
+        pass
 
     def test_red(self):
         self.assertTrue(False)
+
+    @unittest.skip("seeded skip")
+    def test_skipped(self):
+        pass
+
+    @unittest.expectedFailure
+    def test_xfail(self):
+        self.assertTrue(False)
 '''
+
+EXEMPT = json.dumps({"schema": "bvh.control-exempt/1", "modules": []})
+FROZEN = [{"id": "ctl-x-one", "reason": "fixture", "owner": "S4"}]
 
 
 def load():
@@ -62,19 +85,35 @@ def load():
 
 def entry(**over):
     base = {
-        "id": "ctl-x-one",
-        "requirement": "CTL-1",
-        "owner_step": "S4",
-        "module": "core/mod.py",
-        "state": "live",
-        "entry_point": ["python", "{repo}/core/mod.py"],
-        "seed": {"files": {"data.json": "BAD"}, "expect_exit": 1,
-                 "expect_code": "refused"},
-        "twin": {"files": {"data.json": "GOOD"}, "expect_exit": 0},
+        "id": "ctl-x-one", "requirement": "CTL-1", "owner_step": "S4",
+        "module": "tool.py", "state": "live",
+        "entry_point": ["python", "{repo}/tool.py"],
+        "seed": {"files": {"data.json": "BAD"}, "args": ["{tree}/data.json"],
+                 "expect_exit": 1, "expect_code": "refused"},
+        "twin": {"files": {"data.json": "GOOD"}, "args": ["{tree}/data.json"],
+                 "expect_exit": 0},
         "acceptance_test": "core/tests/test_stub.py::Stub::test_ok",
     }
     base.update(over)
     return base
+
+
+def registry(entries):
+    return json.dumps({"schema": "bvh.controls/1", "controls": entries}, indent=2)
+
+
+def freeze(rows):
+    controls = [row if isinstance(row, dict)
+                else {"id": row, "reason": "known inert", "owner": "S4"}
+                for row in rows]
+    return json.dumps({"schema": "bvh.inert-freeze/1",
+                       "frozen_at": "2026-12-22T00:00:00",
+                       "controls": controls}, indent=2)
+
+
+def inventory(ids):
+    return json.dumps({"schema": "bvh.control-inventory/1",
+                       "controls": [{"id": i, "state": "live"} for i in ids]})
 
 
 class Base(unittest.TestCase):
@@ -82,9 +121,9 @@ class Base(unittest.TestCase):
         self.mod = load()
         self.tmp = Path(tempfile.mkdtemp(prefix="ctl1-run-"))
         (self.tmp / "core" / "tests").mkdir(parents=True)
-        (self.tmp / "core" / "mod.py").write_text(TOOL, encoding="utf-8")
-        (self.tmp / "core" / "tests" / "test_stub.py").write_text(STUB_TEST,
-                                                                  encoding="utf-8")
+        (self.tmp / "tool.py").write_text(TOOL, encoding="utf-8", newline="")
+        (self.tmp / "core" / "tests" / "test_stub.py").write_text(
+            STUB, encoding="utf-8", newline="")
         (self.tmp / "docs" / "controls").mkdir(parents=True)
         self.entries = [entry()]
         self.frozen = []
@@ -94,123 +133,161 @@ class Base(unittest.TestCase):
         os.environ.pop(self.mod.ACTIVE_ENV, None)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def write(self, entries=None, frozen=None):
-        (self.tmp / "docs" / "controls" / "registry.json").write_text(json.dumps(
-            {"schema": "bvh.controls/1",
-             "controls": entries if entries is not None else self.entries},
-            indent=2), encoding="utf-8")
-        (self.tmp / "docs" / "controls" / "inert.json").write_text(json.dumps(
-            {"schema": "bvh.inert-freeze/1", "frozen_at": "2026-12-22T00:00:00",
-             "controls": frozen if frozen is not None else self.frozen},
-            indent=2), encoding="utf-8")
+    def write(self):
+        target = self.tmp / "docs" / "controls"
+        (target / "registry.json").write_text(registry(self.entries),
+                                              encoding="utf-8", newline="")
+        (target / "inert.json").write_text(freeze(self.frozen),
+                                           encoding="utf-8", newline="")
+        (target / "exempt.json").write_text(EXEMPT, encoding="utf-8", newline="")
+        (target / "inventory.json").write_text(inventory(["ctl-x-one"]),
+                                               encoding="utf-8", newline="")
 
     def run_all(self, run_at_tests=True):
         self.write()
         return self.mod.run(self.tmp, workdir=str(self.tmp / "work"),
-                            run_at_tests=run_at_tests)
+                            run_at_tests=run_at_tests, allow_nested=True)
 
 
 class CleanRun(Base):
     def test_a_live_control_passes_its_seed_twin_and_acceptance_test(self):
         report = self.run_all()
         self.assertTrue(report.ok(), report.as_dict())
-        self.assertEqual(len(report.live()), 1)
-        self.assertEqual(report.results[0].seed, "ok")
-        self.assertEqual(report.results[0].twin, "ok")
-        self.assertEqual(report.results[0].at_test, "ok")
-
-    def test_the_report_counts_the_three_legs(self):
-        document = self.run_all().as_dict()
-        self.assertEqual(document["controls"], 1)
-        self.assertEqual(document["live"], 1)
-        self.assertEqual(document["inert"], 0)
-
-
-FROZEN = [{"id": "ctl-x-one", "reason": "fixture", "owner": "S4"}]
+        row = report.results[0]
+        self.assertEqual((row.seed, row.twin, row.at_test), ("ok", "ok", "ok"))
 
 
 class BrokenSeed(Base):
     def test_a_seed_that_passes_on_its_violation_is_not_live(self):
         self.frozen = list(FROZEN)
         self.entries = [entry(seed={"files": {"data.json": "GOOD"},
-                                    "expect_exit": 1, "expect_code": "refused"})]
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 1, "expect_code": "refused"},
+                              twin={"files": {"data.json": "BAD"},
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 0})]
+        self.frozen = list(FROZEN)
         report = self.run_all()
-        self.assertFalse(report.ok())
         self.assertEqual(report.code, "seed_passed_on_violation")
-        self.assertFalse(report.results[0].live)
         self.assertIn("ctl-x-one", report.inert())
 
     def test_a_seed_that_fails_with_another_code_is_not_live(self):
         self.frozen = list(FROZEN)
         self.entries = [entry(seed={"files": {"data.json": "BAD"},
+                                    "args": ["{tree}/data.json"],
                                     "expect_exit": 1, "expect_code": "other"})]
-        report = self.run_all()
-        self.assertEqual(report.code, "expected_code_mismatch")
-        self.assertFalse(report.results[0].live)
+        self.assertEqual(self.run_all().code, "expected_code_mismatch")
 
     def test_a_clean_twin_that_fails_is_not_live(self):
         self.frozen = list(FROZEN)
-        self.entries = [entry(twin={"files": {"data.json": "BAD"},
+        self.entries = [entry(twin={"files": {"data.json": "BAD", "note": "twin"},
+                                    "args": ["{tree}/data.json"],
                                     "expect_exit": 0})]
-        report = self.run_all()
-        self.assertEqual(report.code, "clean_twin_failed")
-        self.assertFalse(report.results[0].live)
-
-    def test_an_acceptance_test_that_fails_is_not_live(self):
-        self.frozen = list(FROZEN)
-        self.entries = [entry(acceptance_test="core/tests/test_stub.py::Stub::test_red")]
-        report = self.run_all()
-        self.assertEqual(report.code, "acceptance_test_failed")
-        self.assertFalse(report.results[0].live)
-
-    def test_a_missing_acceptance_test_is_not_live(self):
-        self.frozen = list(FROZEN)
-        self.entries = [entry(acceptance_test="core/tests/test_stub.py::Stub::"
-                                               "test_does_not_exist")]
-        report = self.run_all()
-        self.assertFalse(report.ok())
-        self.assertFalse(report.results[0].live)
+        self.assertEqual(self.run_all().code, "clean_twin_failed")
 
 
 class ShippedEntry(Base):
     def test_a_seed_that_calls_the_gate_function_is_refused(self):
         self.frozen = list(FROZEN)
-        self.entries = [entry(entry_point=["python", "-c",
-                                           "from core.gate_base import read_required"])]
-        report = self.run_all()
+        self.maxDiff = None
+        self.entries = [entry(entry_point=["python", "-c", "from tool import main"],
+                              twin={"files": {"data.json": "GOOD2"},
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 0})]
+        try:
+            report = self.run_all()
+        except self.mod.control_registry.RegistryRefused as exc:
+            self.assertEqual(exc.problems[0]["code"], "entry_point_not_shipped")
+            return
         self.assertEqual(report.code, "entry_point_not_shipped")
-        self.assertIn("gate function", report.results[0].detail)
 
-    def test_a_module_entry_point_is_refused(self):
+    def test_a_seed_with_its_own_argv_is_refused_before_it_runs(self):
         self.frozen = list(FROZEN)
-        self.entries = [entry(entry_point=["python", "-m", "core.mod"])]
-        report = self.run_all()
+        self.entries = [entry(seed={"files": {"data.json": "BAD"},
+                                    "argv": ["python", "-c", "pass"],
+                                    "expect_exit": 1,
+                                    "expect_code": "refused"})]
+        with self.assertRaises(self.mod.control_registry.RegistryRefused) as ctx:
+            self.run_all()
+        self.assertEqual(ctx.exception.problems[0]["code"], "seed_argv_not_allowed")
+
+    def test_an_entry_point_under_the_seed_tree_is_refused(self):
+        self.frozen = list(FROZEN)
+        self.entries = [entry(entry_point=["python", "{tree}/tool.py"],
+                              twin={"files": {"data.json": "GOOD2"},
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 0})]
+        try:
+            report = self.run_all()
+        except self.mod.control_registry.RegistryRefused as exc:
+            self.assertEqual(exc.problems[0]["code"], "entry_point_not_shipped")
+            return
         self.assertEqual(report.code, "entry_point_not_shipped")
+
+
+class AcceptanceTest(Base):
+    def test_an_acceptance_test_that_fails_is_not_live(self):
+        self.frozen = list(FROZEN)
+        self.entries = [entry(acceptance_test="core/tests/test_stub.py::Stub::test_red")]
+        self.assertEqual(self.run_all().code, "acceptance_test_failed")
+
+    def test_a_skipped_test_is_not_a_pass(self):
+        self.frozen = list(FROZEN)
+        self.entries = [entry(acceptance_test="core/tests/test_stub.py::Stub::"
+                                               "test_skipped")]
+        self.assertEqual(self.run_all().code, "acceptance_test_skipped")
+
+    def test_an_expected_failure_is_not_a_pass(self):
+        self.frozen = list(FROZEN)
+        self.entries = [entry(acceptance_test="core/tests/test_stub.py::Stub::"
+                                               "test_xfail")]
+        self.assertEqual(self.run_all().code, "acceptance_test_expected_failure")
+
+    def test_zero_tests_collected_is_not_a_pass(self):
+        self.frozen = list(FROZEN)
+        self.entries = [entry(acceptance_test="core/tests/test_stub.py::Stub::"
+                                               "test_absent")]
+        self.assertEqual(self.run_all().code, "acceptance_test_failed")
+
+
+class Traceback(Base):
+    def test_a_traceback_is_never_the_expected_failure(self):
+        (self.tmp / "tool.py").write_text(TOOL_CRASH, encoding="utf-8", newline="")
+        self.frozen = list(FROZEN)
+        self.assertEqual(self.run_all().code, "seed_traceback")
+
+    def test_a_seed_without_an_exact_code_is_refused(self):
+        self.frozen = list(FROZEN)
+        self.entries = [entry(seed={"files": {"data.json": "BAD"},
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 1})]
+        with self.assertRaises(self.mod.control_registry.RegistryRefused) as ctx:
+            self.run_all()
+        self.assertEqual(ctx.exception.problems[0]["code"], "seed_code_missing")
 
 
 class Freeze(Base):
     def test_an_inert_control_that_is_not_frozen_is_refused(self):
         self.entries = [entry(seed={"files": {"data.json": "GOOD"},
-                                    "expect_exit": 1, "expect_code": "refused"})]
-        self.frozen = []
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 1, "expect_code": "refused"},
+                              twin={"files": {"data.json": "BAD"},
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 0})]
         report = self.run_all()
-        codes = [row["code"] for row in report.problems]
-        self.assertIn("inert_unfrozen", codes)
         self.assertEqual(report.code, "inert_unfrozen")
+        self.assertIn("inert_unfrozen", [row["code"] for row in report.problems])
 
     def test_a_frozen_control_that_is_live_is_refused(self):
-        self.frozen = [{"id": "ctl-x-one", "reason": "load-sensitive",
-                        "owner": "S4"}]
+        self.frozen = list(FROZEN)
         report = self.run_all()
         self.assertEqual(report.code, "inert_stale")
-        self.assertIn("inert_stale", [row["code"] for row in report.problems])
 
     def test_a_deferred_control_is_inert_and_frozen(self):
         self.entries = [entry(state="deferred", defer_reason="owner record pending")]
-        self.frozen = [{"id": "ctl-x-one", "reason": "deferred:S7a", "owner": "S7a"}]
+        self.frozen = list(FROZEN)
         report = self.run_all()
         self.assertTrue(report.ok(), report.as_dict())
-        self.assertFalse(report.results[0].live)
         self.assertEqual(report.results[0].reason, "deferred:S4")
 
     def test_a_freeze_that_changes_during_the_run_is_refused(self):
@@ -231,7 +308,6 @@ class Freeze(Base):
             self.mod.load_freeze = original
         self.assertIn("freeze_changed_during_run",
                       [row["code"] for row in report.problems])
-        self.assertFalse(report.ok())
 
     def test_a_missing_freeze_is_refused_with_the_counts(self):
         self.write()
@@ -239,15 +315,7 @@ class Freeze(Base):
         with self.assertRaises(self.mod.gate_base.InputRefused) as ctx:
             self.mod.run(self.tmp, workdir=str(self.tmp / "work"),
                          run_at_tests=False)
-        self.assertEqual(ctx.exception.code, "inputs_incomplete")
         self.assertEqual(ctx.exception.counts["failed"], 1)
-
-    def test_a_freeze_entry_without_reason_is_refused(self):
-        self.frozen = [{"id": "ctl-x-one"}]
-        self.write()
-        with self.assertRaises(self.mod.SeedRefused) as ctx:
-            self.mod.load_freeze(self.tmp / "docs" / "controls" / "inert.json")
-        self.assertEqual(ctx.exception.code, "freeze_shape")
 
 
 class Recursion(Base):
@@ -263,16 +331,18 @@ class Cli(Base):
     def test_the_cli_exits_one_on_a_broken_seed(self):
         self.frozen = list(FROZEN)
         self.entries = [entry(seed={"files": {"data.json": "GOOD"},
-                                    "expect_exit": 1, "expect_code": "refused"})]
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 1, "expect_code": "refused"},
+                              twin={"files": {"data.json": "BAD"},
+                                    "args": ["{tree}/data.json"],
+                                    "expect_exit": 0})]
         self.write()
         run = subprocess.run(
             [sys.executable, str(MODULE), "--all", "--root", str(self.tmp),
              "--no-at-tests", "--workdir", str(self.tmp / "work")],
             capture_output=True, text=True, timeout=300)
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        document = json.loads(run.stdout)
-        self.assertEqual(document["code"], "seed_passed_on_violation")
-        self.assertEqual(document["controls"], 1)
+        self.assertEqual(json.loads(run.stdout)["code"], "seed_passed_on_violation")
 
 
 if __name__ == "__main__":

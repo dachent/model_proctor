@@ -9,7 +9,7 @@
         "heading": "Conventions",
         "quote": "Agent rules live only in this root `AGENTS.md`"
       },
-      "text": "harness agent rules live only in the repository-root AGENTS.md; no CLAUDE.md, no global or target rule file",
+      "text": "Agent rules live only in this root `AGENTS.md` (CTL-8).",
       "config_key": "agent_rules.scanned_names",
       "required_value": [
         "AGENTS.MD",
@@ -17,11 +17,7 @@
       ],
       "default_source": {
         "module": "core/paths.py",
-        "attr": "AGENT_RULE_NAMES",
-        "expect": [
-          "AGENTS.MD",
-          "CLAUDE.MD"
-        ]
+        "attr": "AGENT_RULE_NAMES"
       }
     },
     {
@@ -32,7 +28,7 @@
         "heading": "Commands",
         "quote": "the one write-path source (STO-1)"
       },
-      "text": "every harness write path comes from one resolver",
+      "text": "`core/paths.py` \u2014 the one write-path source (STO-1)",
       "config_key": null,
       "required_value": null,
       "default_source": null
@@ -45,13 +41,11 @@
         "heading": "Conventions",
         "quote": "Python 3.10, standard library only for control-plane logic"
       },
-      "text": "the control plane runs on Python 3.10",
+      "text": "Python 3.10, standard library only for control-plane logic.",
       "config_key": "ci.python_version",
       "required_value": "3.10",
       "default_source": {
-        "file": ".github/workflows/ci.yml",
-        "pattern": "python-version: \"([0-9.]+)\"",
-        "expect": "3.10"
+        "ci": "ci.python_version"
       }
     },
     {
@@ -62,13 +56,11 @@
         "heading": "Commands",
         "quote": "CI: GitHub Actions runs every suite on `windows-latest` on push/PR to main"
       },
-      "text": "the required check is the suites job; renaming it silently drops the required status",
+      "text": "CI: GitHub Actions runs every suite on `windows-latest` on push/PR to main",
       "config_key": "ci.required_job",
       "required_value": "suites",
       "default_source": {
-        "file": ".github/workflows/ci.yml",
-        "pattern": "(?m)^jobs:[ \\t]*\\r?\\n[ \\t]+(\\w+):",
-        "expect": "suites"
+        "ci": "ci.required_job"
       }
     },
     {
@@ -79,13 +71,21 @@
         "heading": "Ported rules (argus-pilot, S-IMP)",
         "quote": "Every test directory is listed in"
       },
-      "text": "the suite list is CI's and the baseline file carries the floor; CI runs that floor",
-      "config_key": "ci.baseline_command",
-      "required_value": "present",
+      "text": "Every test directory is listed in `.github/workflows/ci.yml`, and `docs/baseline/baseline.json` carries the floor.",
+      "config_key": "ci.suite_list",
+      "required_value": [
+        "packages/arguspilot/tests",
+        "harnesses/kimi-code/delegate/tests",
+        "harnesses/kimi-code/runner/tests",
+        "harnesses/kimi-code/replay/tests",
+        "harnesses/kimi-code/wirewatch/tests",
+        "harnesses/kimi-code/loop/tests",
+        "core/tests",
+        "scripts/tests",
+        "evals/tests"
+      ],
       "default_source": {
-        "file": ".github/workflows/ci.yml",
-        "pattern": "check_baseline\\.py --baseline docs/baseline/baseline\\.json",
-        "expect": "present"
+        "ci": "ci.suite_list"
       }
     },
     {
@@ -96,14 +96,91 @@
         "heading": "Commands",
         "quote": "the control plane is"
       },
-      "text": "the suites run on the Windows runner; a green run on another OS would lie about a Windows-native control plane",
+      "text": "the control plane is Windows-native; green on ubuntu would lie",
       "config_key": "ci.runs_on",
       "required_value": "windows-latest",
       "default_source": {
-        "file": ".github/workflows/ci.yml",
-        "pattern": "runs-on:[ \t]+(\\S+)",
-        "expect": "windows-latest"
+        "ci": "ci.runs_on"
       }
+    }
+  ],
+  "control_ids": [
+    "ctl-2-input-empty",
+    "ctl-2-input-missing",
+    "ctl-2-input-unreadable",
+    "ctl-2-input-shape",
+    "ctl-2-long-path",
+    "ctl-2-one-readable-among-unreadable",
+    "ctl-2-empty-set",
+    "ctl-2-duplicate-path",
+    "ctl-1-unregistered-control",
+    "ctl-1-control-without-module",
+    "ctl-1-entry-shape",
+    "ctl-1-marker-not-literal",
+    "ctl-1-check-cli-unregistered",
+    "ctl-1-entry-point-not-module",
+    "ctl-1-twin-not-distinct",
+    "ctl-1-seed-passes-on-violation",
+    "ctl-1-clean-twin-fails",
+    "ctl-1-entry-point-not-shipped",
+    "ctl-1-acceptance-test-fails",
+    "ctl-1-acceptance-test-skipped",
+    "ctl-1-seed-traceback",
+    "ctl-1-seed-code-missing",
+    "ctl-1-inert-unfrozen",
+    "ctl-1-inert-stale",
+    "ctl-1-freeze-unreadable",
+    "ctl-5-same-tree-flip",
+    "ctl-5-retrigger-not-a-pass",
+    "ctl-5-undecided-alone-run",
+    "ctl-5-unproven-alone-run",
+    "ctl-5-fails-alone",
+    "ctl-5-serial-entry-incomplete",
+    "ctl-5-both-runs-failed",
+    "ctl-5-regression",
+    "ctl-5-duplicate-test-rows",
+    "ctl-8-claude-md",
+    "ctl-8-agent-rule-file-name",
+    "ctl-8-instruction-folder",
+    "ctl-8-rule-defined-outside",
+    "ctl-7-keyed-default",
+    "ctl-7-rule-outside-agents-md",
+    "ctl-7-rule-id-outside-agents-md",
+    "ctl-7-rule-text-not-in-agents",
+    "ctl-7-rank-duplicate",
+    "ctl-7-ci-command-missing",
+    "ctl-7-ci-command-conditional",
+    "ctl-7-ci-suite-missing",
+    "ctl-7-ci-job-renamed",
+    "ctl-7-rule-set-mismatch",
+    "ctl-6-uncalibrated-gate",
+    "ctl-6-local-passes-platform-rejected",
+    "ctl-6-no-agreed-sample",
+    "ctl-6-no-rejected-sample",
+    "ctl-6-claim-without-evidence",
+    "ctl-6-gate-changed",
+    "ctl-6-records-none",
+    "ctl-4-hooks-path-unset",
+    "ctl-4-hook-missing",
+    "ctl-4-config-unreadable",
+    "ctl-4-hook-empty",
+    "ctl-4-hook-did-not-refuse",
+    "ctl-4-hook-refused-clean",
+    "ctl-4-probe-flag-missing",
+    "ctl-4-include-not-read"
+  ],
+  "records": [
+    {
+      "path": "docs/steps",
+      "reason": "step plans quote rule ids in status tables; they are records, not rule homes"
+    },
+    {
+      "path": "docs/g0/scopes",
+      "reason": "the approved scopes quote rule ids; they are the owner's records"
+    },
+    {
+      "path": "docs/baseline",
+      "reason": "the baseline and freeze books quote rule ids"
     }
   ]
 }

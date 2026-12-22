@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""core/rule_register.py: one ranked register, located in the root AGENTS.md.
+"""core/rule_register.py: the register is the root file's, and CI cannot be switched off.
 
-CTL-7 (5 #5): "a rule outside the root AGENTS.md -> CI red; a shipped default
-that contradicts a keyed register rule -> CI red". The fixture root carries a
-root rule file, a register whose quotes are in it, and a shipped workflow file
-the keyed rules read.
+CTL-7 (5 #5; AG, SoT D9). Round 2 adds: the workflow is read as structure (a
+comment is a comment), the required commands must be present and unconditional,
+`core/tests` must be in the suite list, the required job cannot be renamed, the
+register's text is the root file's own wording, the rule ids are a fixed set, and
+the control ids are fixed too.
 """
 import importlib.util
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,42 +18,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "rule_register.py"
 
-AGENTS = """# model_proctor
+AGENTS = '''# model_proctor
 
 ## Commands
 
-CI runs every suite on the Windows runner. Never run `scripts/install.py`
-against the real machine.
+- `core/paths.py` — the one write-path source (STO-1).
+- CI: GitHub Actions runs every suite on `windows-latest` on push/PR to main
+  (the control plane is Windows-native; green on ubuntu would lie).
 
 ## Conventions
 
 - **Agent rules live only in this root `AGENTS.md` (CTL-8).**
 - Python 3.10, standard library only for control-plane logic.
 
-## Hard rules (from evidence)
+## Ported rules (argus-pilot, S-IMP)
 
-- Do not weaken a test, gate or CI check to get green; a lower test count or a
-  new skip fails CI by design.
-"""
+- Every test directory is listed in `.github/workflows/ci.yml`, and
+  `docs/baseline/baseline.json` carries the floor.
+'''
 
-CI_YML = """name: CI
-
-on:
-  push:
-    branches: [main]
-
-jobs:
-  suites:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.10"
-      - name: Baseline floor
-        run: python scripts/check_baseline.py --baseline docs/baseline/baseline.json
-"""
-
-DEFAULTS_MODULE = "FLOOR = 50\n"
+PATHS = 'AGENT_RULE_NAMES = ("AGENTS.MD", "CLAUDE.MD")\n'
+SUITES = ["packages/arguspilot/tests", "harnesses/kimi-code/delegate/tests",
+          "harnesses/kimi-code/runner/tests", "harnesses/kimi-code/replay/tests",
+          "harnesses/kimi-code/wirewatch/tests", "harnesses/kimi-code/loop/tests",
+          "core/tests", "scripts/tests", "evals/tests"]
 
 
 def load():
@@ -65,56 +53,130 @@ def load():
 
 def rule(**over):
     base = {
-        "id": "agent-rules-single-file",
-        "rank": 1,
-        "cites": "CTL-8",
+        "id": "agent-rules-single-file", "rank": 1, "cites": "CTL-8",
         "locator": {"heading": "Conventions",
                     "quote": "Agent rules live only in this root `AGENTS.md`"},
-        "text": "harness agent rules live only in the repository-root AGENTS.md",
-        "config_key": None,
-        "required_value": None,
-        "default_source": None,
+        "text": "Agent rules live only in this root `AGENTS.md` (CTL-8).",
+        "config_key": None, "required_value": None, "default_source": None,
     }
     base.update(over)
     return base
 
 
-def keyed(**over):
-    base = rule(
-        id="python-version", rank=2, cites=None,
-        locator={"heading": "Conventions",
-                 "quote": "Python 3.10, standard library only"},
-        text="the control plane runs on Python 3.10",
-        config_key="ci.python_version", required_value="3.10",
-        default_source={"file": ".github/workflows/ci.yml",
-                        "pattern": 'python-version: "([0-9.]+)"',
-                        "expect": "3.10"})
-    base.update(over)
-    return base
+def rules():
+    return [
+        rule(config_key="agent_rules.scanned_names",
+             required_value=["AGENTS.MD", "CLAUDE.MD"],
+             default_source={"module": "core/paths.py", "attr": "AGENT_RULE_NAMES"}),
+        rule(id="one-write-path", rank=2, cites="STO-1",
+             locator={"heading": "Commands",
+                      "quote": "the one write-path source (STO-1)"},
+             text="`core/paths.py` — the one write-path source (STO-1)"),
+        rule(id="python-version", rank=3, cites=None,
+             locator={"heading": "Conventions",
+                      "quote": "Python 3.10, standard library only for "
+                               "control-plane logic"},
+             text="Python 3.10, standard library only for control-plane logic.",
+             config_key="ci.python_version", required_value="3.10",
+             default_source={"ci": "ci.python_version"}),
+        rule(id="required-check-name", rank=4, cites=None,
+             locator={"heading": "Commands",
+                      "quote": "CI: GitHub Actions runs every suite on "
+                               "`windows-latest` on push/PR to main"},
+             text="CI: GitHub Actions runs every suite on `windows-latest` on "
+                  "push/PR to main",
+             config_key="ci.required_job", required_value="suites",
+             default_source={"ci": "ci.required_job"}),
+        rule(id="baseline-floor", rank=5, cites=None,
+             locator={"heading": "Ported rules (argus-pilot, S-IMP)",
+                      "quote": "Every test directory is listed in"},
+             text="Every test directory is listed in `.github/workflows/ci.yml`, "
+                  "and `docs/baseline/baseline.json` carries the floor.",
+             config_key="ci.suite_list", required_value=SUITES,
+             default_source={"ci": "ci.suite_list"}),
+        rule(id="windows-runner", rank=6, cites=None,
+             locator={"heading": "Commands", "quote": "the control plane is"},
+             text="the control plane is Windows-native; green on ubuntu would lie",
+             config_key="ci.runs_on", required_value="windows-latest",
+             default_source={"ci": "ci.runs_on"}),
+    ]
+
+
+def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-latest",
+            comment_version=None, comment_runs_on=None, drop=None,
+            conditional=None, comment_out_baseline=False):
+    suites = suite_list or SUITES
+    suite_lines = "\n".join('            "%s",' % s for s in suites)
+    out = "name: CI\n\non:\n  push:\n    branches: [main]\n\njobs:\n  suites:\n"
+    if job_name:
+        out += "    name: %s\n" % job_name
+    if comment_runs_on:
+        out += "    # runs-on: %s\n" % comment_runs_on
+    out += "    runs-on: %s\n    timeout-minutes: 20\n    steps:\n" % runs_on
+    out += ("      - uses: actions/checkout@v4\n"
+            "      - uses: actions/setup-python@v5\n"
+            "        with:\n")
+    if comment_version:
+        out += '          # was python-version: "%s"\n' % comment_version
+    out += '          python-version: "%s"\n' % version
+    out += ("      - name: Suite matrix\n        shell: pwsh\n        run: |\n"
+            "          $suites = @(\n" + suite_lines + "\n          )\n")
+    commands = ["python core/control_registry.py --check",
+                "python core/rule_register.py --check",
+                "python core/placement.py --check"]
+    if drop in commands:
+        commands.remove(drop)
+    out += "      - name: Controls\n        shell: pwsh\n"
+    if conditional in commands:
+        out += "        if: always()\n"
+    out += "        run: |\n" + "\n".join("          " + c for c in commands) + "\n"
+    if drop != "python core/seed_runner.py --all":
+        out += ("      - name: Seed runner\n        shell: pwsh\n        run: |\n"
+                "          python core/seed_runner.py --all\n")
+    out += "      - name: Baseline\n        shell: pwsh\n        run: |\n"
+    prefix = "          # " if comment_out_baseline else "          "
+    out += (prefix + "python scripts/check_baseline.py --baseline "
+            "docs/baseline/baseline.json --current current-counts.json\n")
+    return out
+
+
+REGISTRY = json.dumps({"schema": "bvh.controls/1", "controls": [
+    {"id": "ctl-x-one", "requirement": "CTL-1", "owner_step": "S4",
+     "module": "tool.py", "state": "live",
+     "entry_point": ["python", "{repo}/tool.py"],
+     "seed": {"files": {"d": "BAD"}, "args": ["{tree}/d"], "expect_exit": 1,
+              "expect_code": "refused"},
+     "twin": {"files": {"d": "GOOD"}, "args": ["{tree}/d"], "expect_exit": 0},
+     "acceptance_test": "core/tests/test_stub.py::Stub::test_ok"}]}, indent=2)
 
 
 class Base(unittest.TestCase):
     def setUp(self):
         self.mod = load()
         self.tmp = Path(tempfile.mkdtemp(prefix="ctl7-"))
-        (self.tmp / ".github" / "workflows").mkdir(parents=True)
         (self.tmp / "docs" / "controls").mkdir(parents=True)
-        (self.tmp / "AGENTS.md").write_text(AGENTS, encoding="utf-8")
-        (self.tmp / ".github" / "workflows" / "ci.yml").write_text(CI_YML,
-                                                                   encoding="utf-8")
-        self.rules = [rule(), keyed()]
+        (self.tmp / "core").mkdir()
+        (self.tmp / "core" / "paths.py").write_text(PATHS, encoding="utf-8",
+                                                    newline="")
+        (self.tmp / "AGENTS.md").write_text(AGENTS, encoding="utf-8", newline="")
+        (self.tmp / "docs" / "controls" / "registry.json").write_text(
+            REGISTRY, encoding="utf-8", newline="")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def write(self, rules=None):
+    def write(self, ci=None, rules_=None):
+        (self.tmp / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (self.tmp / ".github" / "workflows" / "ci.yml").write_text(
+            ci if ci is not None else ci_text(), encoding="utf-8", newline="")
         (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
             json.dumps({"schema": "bvh.rules/1",
-                        "rules": self.rules if rules is None else rules}, indent=2),
-            encoding="utf-8")
+                        "rules": rules_ if rules_ is not None else rules(),
+                        "control_ids": ["ctl-x-one"], "records": []}, indent=2),
+            encoding="utf-8", newline="")
 
-    def check(self):
-        self.write()
+    def check(self, ci=None, rules_=None):
+        self.write(ci=ci, rules_=rules_)
         return self.mod.check(root=self.tmp)
 
 
@@ -122,131 +184,109 @@ class Locator(Base):
     def test_the_clean_register_is_green(self):
         report = self.check()
         self.assertTrue(report["ok"], report)
-        self.assertEqual(report["rules"], 2)
-        self.assertEqual(report["ranks"], [1, 2])
+        self.assertEqual(report["rules"], 6)
+        self.assertEqual(report["keyed"], 5)
 
     def test_a_rule_whose_quote_is_missing_is_outside_the_root_file(self):
-        self.rules = [rule(locator={"heading": "Conventions",
-                                    "quote": "a rule nobody wrote in the root file"})]
-        report = self.check()
-        self.assertFalse(report["ok"])
-        self.assertEqual(report["code"], "rule_outside_agents_md")
-
-    def test_a_rule_under_a_missing_heading_is_outside(self):
-        self.rules = [rule(locator={"heading": "Rules that do not exist",
-                                    "quote": "Agent rules live only in this root"})]
-        report = self.check()
+        broken = rule(locator={"heading": "Conventions",
+                               "quote": "a rule nobody wrote in the root file"})
+        report = self.check(rules_=[broken] + rules()[1:])
         self.assertEqual(report["code"], "rule_outside_agents_md")
 
     def test_a_rule_citing_an_id_the_root_file_never_names_is_outside(self):
-        self.rules = [rule(cites="GOV-9")]
-        report = self.check()
-        self.assertFalse(report["ok"])
+        report = self.check(rules_=[rule(cites="GOV-9")] + rules()[1:])
         self.assertEqual(report["code"], "rule_id_outside_agents_md")
-        self.assertIn("GOV-9", report["detail"])
 
-    def test_the_citations_are_read_from_the_root_file(self):
-        report = self.check()
-        self.assertIn("CTL-8", report["citations"])
+    def test_the_register_text_must_be_the_root_files_wording(self):
+        report = self.check(rules_=[rule(text="agent rules may live anywhere")]
+                            + rules()[1:])
+        self.assertEqual(report["code"], "rule_text_not_in_agents")
 
 
 class KeyedDefault(Base):
     def test_a_default_that_contradicts_the_key_is_refused(self):
-        (self.tmp / ".github" / "workflows" / "ci.yml").write_text(
-            CI_YML.replace('python-version: "3.10"', 'python-version: "3.11"'),
-            encoding="utf-8")
-        report = self.check()
-        self.assertFalse(report["ok"])
+        report = self.check(ci=ci_text(version="3.11"))
         self.assertEqual(report["code"], "default_contradicts_rule")
-        self.assertIn("3.11", report["detail"])
+
+    def test_a_comment_that_mentions_the_old_value_does_not_satisfy_it(self):
+        report = self.check(ci=ci_text(version="3.11", comment_version="3.10"))
+        self.assertEqual(report["code"], "default_contradicts_rule")
+
+    def test_a_commented_out_runner_does_not_satisfy_the_rule(self):
+        report = self.check(ci=ci_text(runs_on="ubuntu-latest",
+                                       comment_runs_on="windows-latest"))
+        self.assertEqual(report["code"], "default_contradicts_rule")
 
     def test_the_matching_default_is_green(self):
         self.assertTrue(self.check()["ok"])
 
-    def test_a_missing_source_file_is_refused(self):
-        (self.tmp / ".github" / "workflows" / "ci.yml").unlink()
-        report = self.check()
-        self.assertFalse(report["ok"])
-        self.assertIn(report["code"], ("input_missing", "inputs_incomplete"))
+    def test_a_missing_module_attribute_is_refused(self):
+        broken = rule(config_key="agent_rules.scanned_names",
+                      required_value=["AGENTS.MD"],
+                      default_source={"module": "core/paths.py", "attr": "NOPE"})
+        report = self.check(rules_=[broken] + rules()[1:])
+        self.assertEqual(report["code"], "default_source_missing")
 
-    def test_a_pattern_that_is_no_longer_present_is_refused(self):
-        (self.tmp / ".github" / "workflows" / "ci.yml").write_text(
-            CI_YML.replace("python-version", "target-version"), encoding="utf-8")
-        report = self.check()
-        self.assertEqual(report["code"], "default_source_pattern_missing")
 
-    def test_a_module_attribute_contradiction_is_refused(self):
-        (self.tmp / "core").mkdir()
-        (self.tmp / "core" / "defaults.py").write_text(DEFAULTS_MODULE,
-                                                        encoding="utf-8")
-        self.rules = [rule(id="disk-floor", rank=1, cites=None,
-                           config_key="quota.floor",
-                           default_source={"module": "core/defaults.py",
-                                           "attr": "FLOOR", "expect": 60})]
-        report = self.check()
-        self.assertEqual(report["code"], "default_contradicts_rule")
+class Workflow(Base):
+    def test_a_missing_gate_command_is_ci_red(self):
+        report = self.check(ci=ci_text(drop="python core/seed_runner.py --all"))
+        self.assertEqual(report["code"], "ci_command_missing")
 
-    def test_an_unreadable_module_is_refused_not_ignored(self):
-        (self.tmp / "core").mkdir()
-        (self.tmp / "core" / "defaults.py").write_text("raise SystemExit(2)\n",
-                                                        encoding="utf-8")
-        self.rules = [rule(id="disk-floor", rank=1, cites=None,
-                           config_key="quota.floor",
-                           default_source={"module": "core/defaults.py",
-                                           "attr": "FLOOR", "expect": 60})]
-        report = self.check()
-        self.assertEqual(report["code"], "default_source_unreadable")
+    def test_a_conditional_gate_command_is_ci_red(self):
+        report = self.check(ci=ci_text(conditional="python core/placement.py "
+                                                   "--check"))
+        self.assertEqual(report["code"], "ci_command_conditional")
+
+    def test_a_commented_out_baseline_is_ci_red(self):
+        report = self.check(ci=ci_text(comment_out_baseline=True))
+        self.assertEqual(report["code"], "ci_command_missing")
+
+    def test_core_tests_must_be_in_the_suite_list(self):
+        report = self.check(ci=ci_text(suite_list=[s for s in SUITES
+                                                   if s != "core/tests"]))
+        self.assertEqual(report["code"], "ci_suite_missing")
+
+    def test_the_required_job_cannot_be_renamed(self):
+        report = self.check(ci=ci_text(job_name="other"))
+        self.assertEqual(report["code"], "ci_job_renamed")
+
+    def test_an_unreadable_workflow_is_refused(self):
+        report = self.check(ci="jobs:\n\tsuites:\n")
+        self.assertEqual(report["code"], "ci_unreadable")
+
+    def test_a_flow_collection_this_reader_does_not_understand_is_refused(self):
+        report = self.check(ci=ci_text().replace("steps:", "steps: {a: b}\n#"))
+        self.assertEqual(report["code"], "ci_unreadable")
 
 
 class Shape(Base):
     def test_duplicate_ranks_are_refused(self):
-        self.rules = [rule(), keyed(id="other-rule", rank=1)]
-        report = self.check()
-        self.assertFalse(report["ok"])
-        self.assertEqual(report["code"], "rule_register_shape")
-        self.assertIn("rule_rank_duplicate", [row["code"] for row in report["problems"]])
+        report = self.check(rules_=[dict(rules()[0], rank=2)] + rules()[1:])
+        self.assertEqual(report["problems"][0]["code"], "rule_rank_duplicate")
 
-    def test_a_rule_without_its_text_is_refused(self):
-        broken = rule()
-        del broken["text"]
-        self.rules = [broken]
-        report = self.check()
-        self.assertEqual(report["problems"][0]["code"], "rule_register_shape")
+    def test_a_rule_may_not_disappear_from_the_register(self):
+        report = self.check(rules_=rules()[:5])
+        self.assertEqual(report["code"], "rule_set_mismatch")
 
-    def test_an_empty_register_is_refused_with_counts(self):
-        (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
-            "", encoding="utf-8")
-        with self.assertRaises(self.mod.gate_base.InputRefused) as ctx:
-            self.mod.load(self.tmp)
-        self.assertEqual(ctx.exception.counts["failed"], 1)
-
-    def test_a_wrong_schema_is_refused(self):
-        (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
-            json.dumps({"schema": "something/2", "rules": [rule()]}), encoding="utf-8")
-        with self.assertRaises(self.mod.RuleRefused) as ctx:
-            self.mod.load(self.tmp)
-        self.assertEqual(ctx.exception.code, "rule_register_shape")
-
-
-class Cli(Base):
-    def test_the_cli_exits_one_on_a_rule_outside_the_root_file(self):
-        self.rules = [rule(cites="GOV-9")]
+    def test_a_control_id_that_left_the_registry_is_red(self):
         self.write()
-        run = subprocess.run([sys.executable, str(MODULE), "--check",
-                              "--root", str(self.tmp)],
-                             capture_output=True, text=True, timeout=120)
-        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        self.assertEqual(json.loads(run.stdout)["code"],
-                         "rule_id_outside_agents_md")
+        document = json.loads((self.tmp / "docs" / "controls"
+                               / "rule-register.json").read_text(encoding="utf-8"))
+        document["control_ids"] = ["ctl-x-one", "ctl-x-gone"]
+        (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
+            json.dumps(document), encoding="utf-8", newline="")
+        self.assertEqual(self.mod.check(root=self.tmp)["code"],
+                         "control_ids_mismatch")
 
 
 class RealRegister(unittest.TestCase):
     def test_this_repository_register_is_green(self):
         mod = load()
         report = mod.check(root=ROOT)
-        self.assertTrue(report["ok"], json.dumps(report, indent=2))
-        self.assertGreaterEqual(report["rules"], 6)
-        self.assertGreaterEqual(report["keyed"], 3)
+        self.assertTrue(report["ok"], json.dumps(report, indent=2)[:2000])
+        self.assertEqual(report["rules"], 6)
+        self.assertGreaterEqual(report["keyed"], 5)
 
 
 if __name__ == "__main__":

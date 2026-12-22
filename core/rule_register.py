@@ -1,43 +1,37 @@
 #!/usr/bin/env python3
-"""rule_register — one ranked rule register, checked against the root AGENTS.md.
+"""rule_register — one ranked rule register, checked against the root AGENTS.md and CI.
 
-CTL-7 and CTL-8 (5 #5; AG, SoT D9 row). Lesson #5: prose rules contradicted code
-defaults and each other, ~41.6 h lost. Two things follow, and both are checked
-here rather than reviewed:
+CTL-7 and CTL-8 (5 #5; AG, SoT D9). Two things are checked here, and both
+positively:
 
-  * **one register.** `docs/controls/rule-register.json` is a *derived index* of
-    the ranked rules whose only home is the repository-root `AGENTS.md` (CTL-8:
-    harness agent rules live only there). Each rule carries a `locator` — its
-    heading and a quote — and the check resolves that locator in the root file:
-    a rule whose quote is not there is `rule_outside_agents_md`, and a rule that
-    names a requirement id (`cites`) the root file does not carry is
-    `rule_id_outside_agents_md`. Tolerance is zero in the direction that matters:
-    every register entry must be *in* the root file;
-  * **a rule with a config key carries the key and its required value**, and a
-    shipped default that contradicts it fails CI
-    (`default_contradicts_rule`). The default is read from the shipped artifact
-    itself — the workflow's `python-version`, the name of the required job, the
-    command that holds the baseline floor, the install line — so a PR that
-    changes one of them is red here, not in a review note.
+  * **the register is the root file's index.** `docs/controls/rule-register.json`
+    holds the ranked rules whose only home is the repository-root `AGENTS.md`
+    (CTL-8). Each rule has a locator (heading + quote) and its `text` must be the
+    root file's own wording: a register text that is not in the section is
+    `rule_text_not_in_agents`, a rule that names an id the root file never names
+    is `rule_id_outside_agents_md`, and the rule ids are a fixed set — a rule
+    added or removed is `rule_set_mismatch`. The control ids are fixed the same
+    way (`control_ids_mismatch`), so a control cannot be dropped silently;
+  * **a keyed rule carries the value the shipped configuration must have**, and
+    the value is read from the configuration's **structure**, not from a regex
+    over its text: `core/rule_register.py`'s own strict reader for
+    `.github/workflows/ci.yml` understands mappings, lists, block scalars and
+    comments, and **refuses what it cannot read** (`ci_unreadable`) — the standard
+    library has no YAML parser and none is added. A comment that mentions a value
+    is a comment; a value that differs from `required_value` is
+    `default_contradicts_rule`.
 
-Nothing in this module writes the root `AGENTS.md`; a register entry that is not
-there is a red check, and the fix is a reviewed edit of the rule file. The
-`--write` mode drafts the index from the citations the root file carries, for a
-human to rank and to key; CI runs `--check` only.
+The CI checks the register names (S1, so the new gates cannot be switched off
+quietly): the required job id is `suites` with **no `name:` override**, no `if`
+and no `continue-on-error`; the suite list contains `core/tests`; and every
+required command is a line of an unconditional step — the registry check, the
+register check, the placement check, the seed runner and the baseline floor.
 
 Stdlib only, Python 3.10.
 
 CLI:
   python core/rule_register.py --check [--root .] [--register docs/controls/rule-register.json]
 """
-# The controls this module ships; core/control_registry.py scans it.
-CONTROLS = (
-    "ctl-7-keyed-default",
-    "ctl-7-rule-outside-agents-md",
-    "ctl-7-rule-id-outside-agents-md",
-    "ctl-7-rank-duplicate",
-)
-
 import argparse
 import importlib.util
 import json
@@ -51,18 +45,55 @@ if _HERE not in sys.path:
 
 import gate_base  # noqa: E402
 
+# The controls this module ships; core/control_registry.py scans it.
+CONTROLS = (
+    "ctl-7-keyed-default",
+    "ctl-7-rule-outside-agents-md",
+    "ctl-7-rule-id-outside-agents-md",
+    "ctl-7-rank-duplicate",
+    "ctl-7-ci-command-missing",
+    "ctl-7-ci-command-conditional",
+    "ctl-7-ci-suite-missing",
+    "ctl-7-ci-job-renamed",
+    "ctl-7-rule-set-mismatch",
+    "ctl-7-rule-text-not-in-agents",
+)
+
 SCHEMA = "bvh.rules/1"
 REGISTER_PATH = "docs/controls/rule-register.json"
+REGISTRY_PATH = "docs/controls/registry.json"
 AGENTS = "AGENTS.md"
+CI_PATH = ".github/workflows/ci.yml"
 FIELDS = ("id", "rank", "cites", "locator", "text", "config_key",
           "required_value", "default_source")
+RULE_IDS = ("agent-rules-single-file", "one-write-path", "python-version",
+            "required-check-name", "baseline-floor", "windows-runner")
+REQUIRED_JOB = "suites"
+REQUIRED_COMMANDS = (
+    "python core/control_registry.py --check",
+    "python core/rule_register.py --check",
+    "python core/placement.py --check",
+    "python core/seed_runner.py --all",
+    "python scripts/check_baseline.py --baseline docs/baseline/baseline.json "
+    "--current current-counts.json",
+)
+REQUIRED_SUITES = ("packages/arguspilot/tests",
+                   "harnesses/kimi-code/delegate/tests",
+                   "harnesses/kimi-code/runner/tests",
+                   "harnesses/kimi-code/replay/tests",
+                   "harnesses/kimi-code/wirewatch/tests",
+                   "harnesses/kimi-code/loop/tests",
+                   "core/tests",
+                   "scripts/tests",
+                   "evals/tests")
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 CITATION = re.compile(r"\b[A-Z]{2,5}-\d{1,3}\b")
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
+KEY = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 class RuleRefused(RuntimeError):
-    """The register cannot be read or is not a register."""
+    """The register or the configuration cannot be read or is not a register."""
 
     def __init__(self, code, detail=None, problems=None):
         self.code = code
@@ -71,6 +102,272 @@ class RuleRefused(RuntimeError):
         super().__init__(f"{code}: {self.detail}" if self.detail else code)
 
 
+# --------------------------------------------------------------------------
+# A strict reader for the parts of ci.yml this check needs. Anything it cannot
+# read is a refusal, never a guess; comments are comments.
+# --------------------------------------------------------------------------
+def _indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def _strip_comment(value):
+    quote = None
+    for index, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in ('"', "'"):
+            quote = char
+            continue
+        if char == "#" and index and value[index - 1] in " \t":
+            return value[:index].rstrip()
+    return value.rstrip()
+
+
+def _reject(line, number):
+    stripped = line.strip()
+    if "\t" in line[:_indent_of(line) + 1]:
+        raise RuleRefused("ci_unreadable", f"line {number}: tab indentation")
+    for marker, why in (("&", "anchor"), ("*", "alias"), ("<<:", "merge key")):
+        if stripped.startswith(marker) or stripped.startswith("- " + marker):
+            raise RuleRefused("ci_unreadable", f"line {number}: {why}")
+
+
+def _flow_list(text, number):
+    """A flat flow sequence of scalars (`[main, "integration/**"]`) or a refusal."""
+    body = text.strip()[1:-1].strip()
+    if not body:
+        return []
+    out = []
+    for item in body.split(","):
+        item = item.strip()
+        if not item:
+            raise RuleRefused("ci_unreadable", f"line {number}: empty flow item")
+        if item[0] in ("{", "["):
+            raise RuleRefused("ci_unreadable",
+                              f"line {number}: nested flow collection")
+        if item[0] in ('"', "'"):
+            if len(item) < 2 or item[-1] != item[0]:
+                raise RuleRefused("ci_unreadable", f"line {number}: unterminated quote")
+            item = item[1:-1]
+        out.append(item)
+    return out
+
+
+def _scalar(value, number):
+    text = _strip_comment(value).strip()
+    if not text:
+        return ""
+    if text[0] == "[":
+        if not text.endswith("]"):
+            raise RuleRefused("ci_unreadable", f"line {number}: unterminated flow list")
+        return _flow_list(text, number)
+    if text[0] == "{":
+        raise RuleRefused("ci_unreadable", f"line {number}: flow mapping")
+    if text[0] in ('"', "'"):
+        if len(text) < 2 or text[-1] != text[0]:
+            raise RuleRefused("ci_unreadable", f"line {number}: unterminated quote")
+        return text[1:-1]
+    return text
+
+
+def parse_ci(text):
+    """A strict mapping/list reader for ci.yml; refuses what it cannot read."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    rows = []
+    for number, line in enumerate(lines, 1):
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        if not line.strip():
+            continue
+        _reject(line, number)
+        rows.append((number, _indent_of(line), line.strip()))
+    if not rows:
+        raise RuleRefused("ci_unreadable", "the workflow is empty")
+
+    def block(index, indent):
+        number, _indent, stripped = rows[index]
+        if stripped.startswith("- "):
+            return sequence(index, indent)
+        return mapping(index, indent)
+
+    def mapping(index, indent):
+        out = {}
+        while index < len(rows):
+            number, current, stripped = rows[index]
+            if current < indent:
+                break
+            if current > indent:
+                raise RuleRefused("ci_unreadable",
+                                  f"line {number}: unexpected indentation")
+            if stripped.startswith("- "):
+                break
+            key, sep, rest = stripped.partition(":")
+            if not sep or not KEY.match(key):
+                raise RuleRefused("ci_unreadable", f"line {number}: not a mapping entry")
+            if key in out:
+                raise RuleRefused("ci_unreadable", f"line {number}: duplicate key {key!r}")
+            rest = rest.strip()
+            if rest in ("|", "|-", ">", ">-"):
+                index += 1
+                chunk = []
+                while index < len(rows) and rows[index][1] > indent:
+                    chunk.append(rows[index][2] if not rows[index][2].startswith("#")
+                                 else "")
+                    index += 1
+                out[key] = "\n".join(chunk)
+                continue
+            if rest.startswith("#"):
+                rest = ""
+            if rest == "":
+                index += 1
+                if index < len(rows) and rows[index][1] > indent:
+                    out[key], index = block(index, rows[index][1])
+                else:
+                    out[key] = None
+                continue
+            out[key] = _scalar(rest, number)
+            index += 1
+        return out, index
+
+    def sequence(index, indent):
+        out = []
+        while index < len(rows):
+            number, current, stripped = rows[index]
+            if current != indent or not stripped.startswith("- "):
+                break
+            content = stripped[2:].strip()
+            if not content:
+                index += 1
+                if index < len(rows) and rows[index][1] > indent:
+                    item, index = block(index, rows[index][1])
+                else:
+                    item = None
+                out.append(item)
+                continue
+            key, sep, rest = content.partition(":")
+            if sep and KEY.match(key):
+                # An inline mapping start: "- name: x" with more keys below.
+                item = {}
+                inner_indent = indent + 2
+                if rest.strip() in ("|", "|-", ">", ">-"):
+                    index += 1
+                    chunk = []
+                    while index < len(rows) and rows[index][1] > indent:
+                        chunk.append(rows[index][2])
+                        index += 1
+                    item[key] = "\n".join(chunk)
+                elif rest.strip():
+                    item[key] = _scalar(rest, number)
+                    index += 1
+                else:
+                    index += 1
+                    if index < len(rows) and rows[index][1] > indent:
+                        item[key], index = block(index, rows[index][1])
+                    else:
+                        item[key] = None
+                if index < len(rows) and rows[index][1] == inner_indent \
+                        and not rows[index][2].startswith("- "):
+                    more, index = mapping(index, inner_indent)
+                    item.update(more)
+                out.append(item)
+                continue
+            out.append(_scalar(content, number))
+            index += 1
+        return out, index
+
+    document, index = block(0, rows[0][1])
+    if index != len(rows):
+        raise RuleRefused("ci_unreadable", f"stopped at line {rows[index][0]}")
+    if not isinstance(document, dict):
+        raise RuleRefused("ci_unreadable", "the workflow is not a mapping")
+    return document
+
+
+def _step_commands(step):
+    run = step.get("run")
+    if not isinstance(run, str):
+        return []
+    return [line.strip() for line in run.splitlines()]
+
+
+def _conditional(unit):
+    if not isinstance(unit, dict):
+        return "not a mapping"
+    if "if" in unit:
+        return "an if"
+    if str(unit.get("continue-on-error", "")).lower() == "true":
+        return "continue-on-error"
+    return None
+
+
+def evaluate_ci(document):
+    """(values, problems) from the workflow's structure."""
+    problems = []
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        raise RuleRefused("ci_unreadable", "the workflow names no jobs")
+    if REQUIRED_JOB not in jobs:
+        raise RuleRefused("ci_job_missing",
+                          f"the required job {REQUIRED_JOB!r} is not in jobs")
+    job = jobs[REQUIRED_JOB]
+    job_problem = _conditional(job)
+    if job_problem:
+        problems.append({"code": "ci_job_conditional",
+                         "detail": f"job {REQUIRED_JOB!r} carries {job_problem}"})
+    if isinstance(job, dict) and "name" in job:
+        problems.append({"code": "ci_job_renamed",
+                         "detail": f"job {REQUIRED_JOB!r} sets name {job.get('name')!r}; "
+                                   f"the required check is the job id"})
+    steps = job.get("steps") if isinstance(job, dict) else None
+    if not isinstance(steps, list) or not steps:
+        raise RuleRefused("ci_unreadable",
+                          f"job {REQUIRED_JOB!r} has no steps list")
+    values = {"ci.required_job": REQUIRED_JOB,
+              "ci.runs_on": job.get("runs-on"),
+              "ci.python_version": None,
+              "ci.suite_list": None,
+              "ci.commands": None}
+
+    for step in steps:
+        if not isinstance(step, dict):
+            raise RuleRefused("ci_unreadable", "a step is not a mapping")
+        with_ = step.get("with")
+        if isinstance(with_, dict) and "python-version" in with_:
+            values["ci.python_version"] = with_["python-version"]
+        commands = _step_commands(step)
+        for command in REQUIRED_COMMANDS:
+            if command in commands:
+                problem = _conditional(step)
+                if problem:
+                    problems.append({"code": "ci_command_conditional",
+                                     "detail": f"{command!r} runs under {problem}"})
+                values.setdefault("_found", set()).add(command)
+        joined = "\n".join(commands)
+        if "$suites = @(" in joined:
+            suites = re.findall(r'^\s*"([^"]+)",?\s*$', joined, re.M)
+            values["ci.suite_list"] = suites
+
+    found = values.pop("_found", set())
+    missing = [command for command in REQUIRED_COMMANDS if command not in found]
+    if missing:
+        problems.append({"code": "ci_command_missing", "detail": missing})
+    values["ci.commands"] = "present" if not missing else "missing"
+    suites = values.get("ci.suite_list")
+    if suites is None:
+        problems.append({"code": "ci_suite_missing",
+                         "detail": "the suite list is not in the job"})
+    else:
+        absent = [suite for suite in REQUIRED_SUITES if suite not in suites]
+        if absent:
+            problems.append({"code": "ci_suite_missing", "detail": absent})
+    return values, problems
+
+
+# --------------------------------------------------------------------------
+# The register
+# --------------------------------------------------------------------------
 def agents_path(root):
     return os.path.join(os.path.abspath(root), AGENTS)
 
@@ -87,7 +384,7 @@ def citation_ids(text):
 
 
 def sections(text):
-    """[(heading, body)] split on Markdown headings; level-1 '#' included."""
+    """[(heading, body)] split on Markdown headings."""
     out = []
     heading = ""
     body = []
@@ -103,62 +400,50 @@ def sections(text):
     return out
 
 
+def _normal(text):
+    """Whitespace collapsed, markdown emphasis and backticks dropped, lower case."""
+    text = (text or "").replace("`", "").replace("*", "").replace("_", " ")
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
 def locate(text, locator):
-    """(code, detail) when the rule is not under its heading in the root file."""
+    """(code, detail, section) when the rule is not under its heading."""
     if not isinstance(locator, dict):
-        return ("rule_register_shape", "locator must be an object")
+        return ("rule_register_shape", "locator must be an object", None)
     heading = locator.get("heading")
     quote = locator.get("quote")
     if not isinstance(heading, str) or not isinstance(quote, str) or len(quote) < 8:
         return ("rule_register_shape",
-                "a locator names a heading and a quote of at least 8 characters")
+                "a locator names a heading and a quote of at least 8 characters", None)
     matches = [body for name, body in sections(text)
                if name.strip().lower() == heading.strip().lower()]
     if not matches:
         return ("rule_outside_agents_md",
-                f"heading {heading!r} is not in the root {AGENTS}")
+                f"heading {heading!r} is not in the root {AGENTS}", None)
     if len(matches) > 1:
         return ("rule_outside_agents_md",
-                f"heading {heading!r} is not unique in the root {AGENTS}")
-    if quote not in matches[0]:
+                f"heading {heading!r} is not unique in the root {AGENTS}", None)
+    body = matches[0]
+    if _normal(quote) not in _normal(body):
         return ("rule_outside_agents_md",
-                f"the rule's text is not under {heading!r} in the root {AGENTS}")
-    return None
+                f"the rule's quote is not under {heading!r} in the root {AGENTS}",
+                body)
+    return (None, None, body)
 
 
-def _source_problem(rule, root):
+def _default_problem(rule, root, ci_values):
     source = rule.get("default_source")
     if not isinstance(source, dict):
         return ("rule_register_shape", "a keyed rule names a default_source object")
-    if "file" in source:
-        path = source["file"]
-        resolved = path if os.path.isabs(path) else os.path.join(os.path.abspath(root),
-                                                                *path.split("/"))
-        source_row = gate_base.Source("default", resolved)
-        try:
-            text = gate_base.read_required([source_row]).value("default").decode("utf-8")
-        except UnicodeDecodeError:
-            text = gate_base.read_required([source_row]).value("default").decode(
-                "utf-8", "replace")
-        pattern = source.get("pattern")
-        if not isinstance(pattern, str):
-            return ("rule_register_shape", "a file default_source names a pattern")
-        match = re.search(pattern, text, re.M)
-        if not match:
-            return ("default_source_pattern_missing",
-                    f"{pattern!r} is not in {path}")
-        expect = source.get("expect")
-        if expect == "present":
-            return None
-        actual = match.group(1) if match.groups() else match.group(0)
-        if str(actual) != str(expect):
-            return ("default_contradicts_rule",
-                    f"{path} carries {actual!r}, the rule requires {expect!r}")
-        return None
-    if "module" in source:
+    if "ci" in source:
+        selector = source["ci"]
+        if selector not in ci_values:
+            return ("default_source_missing", f"{selector!r} is not read from {CI_PATH}")
+        actual = ci_values[selector]
+    elif "module" in source:
         path = source["module"]
-        resolved = path if os.path.isabs(path) else os.path.join(os.path.abspath(root),
-                                                                *path.split("/"))
+        resolved = path if os.path.isabs(path) else os.path.join(
+            os.path.abspath(root), *path.split("/"))
         if not os.path.isfile(resolved):
             return ("default_source_missing", f"{path} does not exist")
         spec = importlib.util.spec_from_file_location(
@@ -173,15 +458,20 @@ def _source_problem(rule, root):
         if not isinstance(attr, str) or not hasattr(module, attr):
             return ("default_source_missing", f"{path} has no {attr!r}")
         actual = getattr(module, attr)
-        if isinstance(actual, (tuple, list)):
-            actual = list(actual)
-        if actual != source.get("expect"):
-            return ("default_contradicts_rule",
-                    f"{path}:{attr} is {actual!r}, the rule requires "
-                    f"{source.get('expect')!r}")
-        return None
-    return ("rule_register_shape",
-            "a default_source names a file or a module")
+    else:
+        return ("rule_register_shape", "a default_source names ci or a module")
+    expect = rule.get("required_value")
+    if isinstance(actual, (tuple, list)) and isinstance(expect, list):
+        actual = list(actual)
+        if isinstance(actual, list) and set(actual) == set(expect):
+            return None
+    if isinstance(actual, str) and isinstance(expect, list):
+        return ("default_contradicts_rule",
+                f"{rule['config_key']} is {actual!r}, the rule requires {expect!r}")
+    if actual != expect:
+        return ("default_contradicts_rule",
+                f"{rule['config_key']} is {actual!r}, the rule requires {expect!r}")
+    return None
 
 
 def load(root, path=None):
@@ -206,8 +496,7 @@ def load(root, path=None):
             continue
         missing = [field for field in FIELDS if field not in rule]
         if missing:
-            problems.append({"id": rule.get("id"),
-                             "code": "rule_register_shape",
+            problems.append({"id": rule.get("id"), "code": "rule_register_shape",
                              "detail": f"missing field(s) {missing}"})
             continue
         if not isinstance(rule["id"], str) or not ID.match(rule["id"]):
@@ -230,100 +519,109 @@ def load(root, path=None):
         if not isinstance(rule.get("text"), str) or len(rule["text"]) < 8:
             problems.append({"id": rule.get("id"), "code": "rule_register_shape",
                              "detail": "text must be the rule in one sentence"})
+        if bool(rule.get("config_key")) != bool(rule.get("required_value") is not None):
+            problems.append({"id": rule.get("id"), "code": "config_key_missing",
+                             "detail": "config_key and required_value come together"})
     if problems:
         raise RuleRefused("rule_register_shape",
                           f"{len(problems)} problem(s) in {resolved}",
                           problems=problems)
-    return tuple(dict(rule) for rule in rules)
+    return document, tuple(dict(rule) for rule in rules)
 
 
 def check(root=None, path=None):
-    """The CI answer: every rule located in the root file, every key matching."""
+    """The CI answer: the register against the root file and the workflow."""
     root = os.path.abspath(root or os.path.join(_HERE, os.pardir))
     resolved = register_path(root, path)
     report = {"ok": False, "root": root, "register": resolved,
               "agents": agents_path(root), "problems": []}
-    source = gate_base.Source("agents", agents_path(root))
     try:
-        agents = gate_base.read_required([source]).value("agents").decode("utf-8")
-        rules = load(root, path)
+        agents = gate_base.read_required(
+            [gate_base.Source("agents", agents_path(root))]).value("agents").decode("utf-8")
+        document, rules = load(root, path)
+        ci_text = gate_base.read_required(
+            [gate_base.Source("ci", os.path.join(root, *CI_PATH.split("/")))]
+        ).value("ci").decode("utf-8")
+        ci_values, ci_problems = evaluate_ci(parse_ci(ci_text))
     except (RuleRefused, gate_base.InputRefused) as exc:
         report.update(code=getattr(exc, "code", "rule_register_shape"),
                       detail=getattr(exc, "detail", str(exc)))
         report["problems"] = list(getattr(exc, "problems", ()))
         return report
+    report["problems"].extend(ci_problems)
     cited = citation_ids(agents)
     report["citations"] = sorted(cited)
+    report["ci"] = {key: ci_values.get(key) for key in
+                    ("ci.required_job", "ci.runs_on", "ci.python_version",
+                     "ci.commands")}
+    if ci_values.get("ci.suite_list") is not None:
+        report["ci"]["suite_list"] = ci_values["ci.suite_list"]
+
+    registered = {row["id"] for row in _registry_controls(root)}
+    declared = set(document.get("control_ids") or ())
+    if not isinstance(document.get("control_ids"), list):
+        report["problems"].append({"code": "control_ids_mismatch",
+                                   "detail": "control_ids must be a list"})
+    elif declared != registered:
+        report["problems"].append({"code": "control_ids_mismatch",
+                                   "detail": {"missing": sorted(registered - declared),
+                                              "extra": sorted(declared - registered)}})
     for rule in rules:
-        problem = locate(agents, rule["locator"])
-        if problem is None and rule.get("cites"):
+        code, detail, body = locate(agents, rule["locator"])
+        if code is None and rule.get("cites"):
             if not isinstance(rule["cites"], str) or rule["cites"] not in cited:
-                problem = ("rule_id_outside_agents_md",
-                           f"{rule['cites']!r} is not named in the root {AGENTS}")
-        if problem is None and rule.get("config_key"):
-            try:
-                problem = _source_problem(rule, root)
-            except gate_base.InputRefused as exc:
-                problem = (exc.code, str(exc))
-        if problem is not None:
-            report["problems"].append({"id": rule["id"], "code": problem[0],
-                                       "detail": problem[1]})
+                code = "rule_id_outside_agents_md"
+                detail = f"{rule['cites']!r} is not named in the root {AGENTS}"
+        if code is None and _normal(rule["text"]) not in _normal(body):
+            code = "rule_text_not_in_agents"
+            detail = (f"the rule's text is not the root file's wording under "
+                      f"{rule['locator'].get('heading')!r}")
+        if code is None and rule.get("config_key"):
+            result = _default_problem(rule, root, ci_values)
+            if result is not None:
+                code, detail = result
+        if code is not None:
+            report["problems"].append({"id": rule["id"], "code": code,
+                                       "detail": detail})
+    ids = {rule["id"] for rule in rules}
+    missing = [rule for rule in RULE_IDS if rule not in ids]
+    extra = sorted(ids - set(RULE_IDS))
+    if (missing or extra) and not report["problems"]:
+        report["problems"].append({"code": "rule_set_mismatch",
+                                   "detail": {"missing": missing, "extra": extra}})
+    records = document.get("records") or []
+    if not isinstance(records, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("path"), str)
+            or not row.get("reason") for row in records):
+        report["problems"].append({"code": "rule_register_shape",
+                                   "detail": "records must be path/reason objects"})
+        records = []
+    report["records"] = [row["path"] for row in records]
     keyed = [rule for rule in rules if rule.get("config_key")]
     report.update(rules=len(rules), keyed=len(keyed),
                   ranks=sorted(rule["rank"] for rule in rules))
     if report["problems"]:
         report["code"] = report["problems"][0]["code"]
-        report["detail"] = report["problems"][0]["detail"]
+        report["detail"] = str(report["problems"][0].get("detail", ""))
     else:
         report["ok"] = True
         report["code"] = None
     return report
 
 
-def draft(root=None):
-    """A starting index from the citations the root file already carries.
-
-    The draft is a scaffold for a human to rank and key: every entry's quote is
-    the sentence the citation sits in, and `--check` decides whether it is real.
-    """
-    root = os.path.abspath(root or os.path.join(_HERE, os.pardir))
-    agents = gate_base.read_required(
-        [gate_base.Source("agents", agents_path(root))]).value("agents").decode("utf-8")
-    quotes = {}
-    for heading, body in sections(agents):
-        for line in body.splitlines():
-            for citation in citation_ids(line):
-                text = line.strip().lstrip("-").strip()
-                quotes.setdefault(citation, (heading, text[:160]))
-    rules = []
-    for rank, citation in enumerate(sorted(quotes), 1):
-        heading, quote = quotes[citation]
-        rules.append({"id": citation.lower(), "rank": rank, "cites": citation,
-                      "locator": {"heading": heading, "quote": quote},
-                      "text": f"the rule the root file states under {citation}",
-                      "config_key": None, "required_value": None,
-                      "default_source": None})
-    return {"schema": SCHEMA, "rules": rules}
+def _registry_controls(root):
+    path = os.path.join(os.path.abspath(root), *REGISTRY_PATH.split("/"))
+    document = gate_base.read_required(
+        [gate_base.Source("registry", path, kind="json-object")]).value("registry")
+    return [row for row in document.get("controls", []) if isinstance(row, dict)]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check the ranked rule register.")
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--check", action="store_true")
-    group.add_argument("--write", action="store_true")
+    parser.add_argument("--check", action="store_true", required=True)
     parser.add_argument("--root", default=None)
     parser.add_argument("--register", default=None)
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
-    if args.write:
-        document = draft(args.root)
-        target = register_path(args.root or os.path.join(_HERE, os.pardir),
-                               args.register)
-        with open(target, "w", encoding="utf-8") as handle:
-            json.dump(document, handle, indent=2)
-            handle.write("\n")
-        print(json.dumps({"ok": True, "written": target,
-                          "rules": len(document["rules"])}, indent=2))
-        return 0
     report = check(root=args.root, path=args.register)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1

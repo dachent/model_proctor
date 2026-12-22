@@ -59,6 +59,10 @@ jobs:
           if ($failed -eq 1) { exit 1 }
       - name: Control registry and rule placement (CTL-1, CTL-7, CTL-8)
         shell: pwsh
+        env:
+          # A control that left the registry against the pull request's base is
+          # printed by name; it needs a `retired` entry with a reason.
+          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # One registry of every control, the ranked rule register checked
           # against the root AGENTS.md, and the placement check: an agent rule

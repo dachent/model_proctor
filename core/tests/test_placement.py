@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""core/placement.py: an added CLAUDE.md or a rule outside the root turns CI red.
+"""core/placement.py: only the root AGENTS.md may hold an agent rule.
 
-CTL-8 (5 #5; AG, SoT D9). Leg 1 is the S1a half, registered here: the
-`AGENTS.md`/`CLAUDE.md` scan is `core/paths.py`'s, and this module adds the other
-instruction file names a host reads. Leg 2 is the rule definition: a rule may be
-defined in the root `AGENTS.md` and nowhere else. Leg 3 is the register's own
-answer (`core/rule_register.py`), which the last case runs on this repository.
+CTL-8 (5 #5; AG, SoT D9). Round 2 adds the instruction-file names and folders a
+host reads, the rule-definition forms, the wrapped-citation and code-sample
+exemptions, the reviewed record directories, and a junction that is reported and
+never followed.
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -19,32 +19,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "placement.py"
 
-AGENTS = """# model_proctor
+AGENTS = '''# model_proctor
 
 ## Commands
 
-CI runs every suite on the Windows runner.
+- `core/paths.py` — the one write-path source (STO-1).
+- CI: GitHub Actions runs every suite on `windows-latest` on push/PR to main
+  (the control plane is Windows-native; green on ubuntu would lie).
 
 ## Conventions
 
 - **Agent rules live only in this root `AGENTS.md` (CTL-8).**
 - Python 3.10, standard library only for control-plane logic.
-"""
 
-CI_YML = """name: CI
+## Ported rules (argus-pilot, S-IMP)
 
-on:
-  push:
-    branches: [main]
+- Every test directory is listed in `.github/workflows/ci.yml`, and
+  `docs/baseline/baseline.json` carries the floor.
+'''
 
-jobs:
-  suites:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.10"
-"""
+PATHS = 'AGENT_RULE_NAMES = ("AGENTS.MD", "CLAUDE.MD")\n'
+SUITES = ["packages/arguspilot/tests", "harnesses/kimi-code/delegate/tests",
+          "harnesses/kimi-code/runner/tests", "harnesses/kimi-code/replay/tests",
+          "harnesses/kimi-code/wirewatch/tests", "harnesses/kimi-code/loop/tests",
+          "core/tests", "scripts/tests", "evals/tests"]
+REGISTRY = json.dumps({"schema": "bvh.controls/1", "controls": [
+    {"id": "ctl-x-one", "requirement": "CTL-1", "owner_step": "S4",
+     "module": "tool.py", "state": "live",
+     "entry_point": ["python", "{repo}/tool.py"],
+     "seed": {"files": {"d": "BAD"}, "args": ["{tree}/d"], "expect_exit": 1,
+              "expect_code": "refused"},
+     "twin": {"files": {"d": "GOOD"}, "args": ["{tree}/d"], "expect_exit": 0},
+     "acceptance_test": "core/tests/test_stub.py::Stub::test_ok"}]}, indent=2)
 
 
 def load():
@@ -54,29 +60,62 @@ def load():
     return mod
 
 
-def register_document():
-    return {"schema": "bvh.rules/1", "rules": [{
-        "id": "agent-rules-single-file", "rank": 1, "cites": "CTL-8",
-        "locator": {"heading": "Conventions",
-                    "quote": "Agent rules live only in this root `AGENTS.md`"},
-        "text": "harness agent rules live only in the repository-root AGENTS.md",
-        "config_key": None, "required_value": None, "default_source": None}]}
+RULES = [{"id": "agent-rules-single-file", "rank": 1, "cites": "CTL-8",
+          "locator": {"heading": "Conventions",
+                      "quote": "Agent rules live only in this root `AGENTS.md`"},
+          "text": "Agent rules live only in this root `AGENTS.md` (CTL-8).",
+          "config_key": None, "required_value": None, "default_source": None}]
+
+
+def ci_text():
+    suites = "\n".join('            "%s",' % s for s in SUITES)
+    return ("name: CI\n\non:\n  push:\n    branches: [main]\n\njobs:\n  suites:\n"
+            "    runs-on: windows-latest\n    steps:\n"
+            "      - uses: actions/setup-python@v5\n        with:\n"
+            '          python-version: "3.10"\n'
+            "      - name: Suite matrix\n        shell: pwsh\n        run: |\n"
+            "          $suites = @(\n" + suites + "\n          )\n"
+            "      - name: Controls\n        shell: pwsh\n        run: |\n"
+            "          python core/control_registry.py --check\n"
+            "          python core/rule_register.py --check\n"
+            "          python core/placement.py --check\n"
+            "      - name: Seed runner\n        shell: pwsh\n        run: |\n"
+            "          python core/seed_runner.py --all\n"
+            "      - name: Baseline\n        shell: pwsh\n        run: |\n"
+            "          python scripts/check_baseline.py --baseline "
+            "docs/baseline/baseline.json --current current-counts.json\n")
 
 
 class Base(unittest.TestCase):
     def setUp(self):
         self.mod = load()
         self.tmp = Path(tempfile.mkdtemp(prefix="ctl8-"))
-        (self.tmp / ".github" / "workflows").mkdir(parents=True)
+        (self.tmp / "AGENTS.md").write_text(AGENTS, encoding="utf-8", newline="")
+        (self.tmp / "core").mkdir()
+        (self.tmp / "core" / "paths.py").write_text(PATHS, encoding="utf-8",
+                                                    newline="")
         (self.tmp / "docs" / "controls").mkdir(parents=True)
-        (self.tmp / "AGENTS.md").write_text(AGENTS, encoding="utf-8")
-        (self.tmp / ".github" / "workflows" / "ci.yml").write_text(CI_YML,
-                                                                   encoding="utf-8")
-        (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
-            json.dumps(register_document(), indent=2), encoding="utf-8")
+        (self.tmp / "docs" / "controls" / "registry.json").write_text(
+            REGISTRY, encoding="utf-8", newline="")
+        (self.tmp / ".github" / "workflows").mkdir(parents=True)
+        (self.tmp / ".github" / "workflows" / "ci.yml").write_text(
+            ci_text(), encoding="utf-8", newline="")
+        self.set_register()
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def set_register(self, rules=None, records=()):
+        (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
+            json.dumps({"schema": "bvh.rules/1", "rules": rules or RULES,
+                        "control_ids": ["ctl-x-one"],
+                        "records": list(records)}, indent=2),
+            encoding="utf-8", newline="")
+
+    def add(self, name, text):
+        path = self.tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="")
 
     def check(self):
         return self.mod.check(root=self.tmp)
@@ -88,80 +127,132 @@ class AgentFiles(Base):
         self.assertTrue(report["ok"], report)
 
     def test_an_added_claude_md_turns_the_check_red(self):
-        (self.tmp / "pkg").mkdir()
-        (self.tmp / "pkg" / "CLAUDE.md").write_text("# rules\n", encoding="utf-8")
+        self.add("pkg/CLAUDE.md", "# rules\n")
         report = self.check()
-        self.assertFalse(report["ok"])
         self.assertEqual(report["code"], "agent_rule_file_outside")
         self.assertEqual(report["offenders"][0]["file"], "pkg/CLAUDE.md")
 
-    def test_an_added_nested_agents_md_turns_it_red(self):
-        (self.tmp / "pkg").mkdir()
-        (self.tmp / "pkg" / "AGENTS.md").write_text("# rules\n", encoding="utf-8")
-        report = self.check()
-        self.assertEqual(report["code"], "agent_rule_file_outside")
+    def test_a_lower_case_name_is_found(self):
+        self.add("pkg/claude.md", "# rules\n")
+        self.assertEqual(self.check()["code"], "agent_rule_file_outside")
 
     def test_an_added_cursorrules_turns_it_red(self):
-        (self.tmp / ".cursorrules").write_text("do as I say\n", encoding="utf-8")
-        report = self.check()
-        self.assertEqual(report["code"], "agent_rule_file_outside")
+        self.add(".cursorrules", "do as I say\n")
+        self.assertEqual(self.check()["code"], "agent_rule_file_outside")
 
-    def test_a_global_style_copilot_file_turns_it_red(self):
-        (self.tmp / ".github" / "copilot-instructions.md").write_text(
-            "rules\n", encoding="utf-8")
-        report = self.check()
-        self.assertEqual(report["code"], "agent_rule_file_outside")
+    def test_a_rule_folder_is_refused(self):
+        for name in (".cursor/rules/x.mdc", ".windsurf/rules/x.md",
+                     ".claude/rules/x.md", ".github/instructions/x.md",
+                     ".clinerules/x.md"):
+            with self.subTest(name=name):
+                self.add(name, "always do x\n")
+                self.assertEqual(self.check()["code"], "agent_rule_file_outside")
+                (self.tmp / name).unlink()
+
+    def test_the_other_instruction_names_are_refused(self):
+        for name in ("AGENTS.override.md", "GEMINI.md", "QWEN.md", "KIMI.md",
+                     "CONVENTIONS.md", "CLAUDE.txt", ".rules",
+                     "pkg/.windsurfrules", "pkg/copilot-instructions.md"):
+            with self.subTest(name=name):
+                self.add(name, "rules\n")
+                self.assertEqual(self.check()["code"], "agent_rule_file_outside")
+                (self.tmp / name).unlink()
+
+    def test_a_rule_file_under_venv_or_node_modules_is_still_found(self):
+        for name in ("venv/CLAUDE.md", "pkg/node_modules/CLAUDE.md",
+                     "node_modules/x/GEMINI.md"):
+            with self.subTest(name=name):
+                self.add(name, "rules\n")
+                self.assertEqual(self.check()["code"], "agent_rule_file_outside")
+                (self.tmp / name).unlink()
+
+    def test_a_skill_file_is_not_a_standing_rule(self):
+        self.add(".claude/skills/x/SKILL.md", "# skill\n")
+        self.assertTrue(self.check()["ok"], self.check())
 
     def test_a_missing_root_agents_md_is_refused(self):
         (self.tmp / "AGENTS.md").unlink()
-        report = self.check()
-        self.assertFalse(report["ok"])
-        self.assertIn(report["code"], ("input_missing", "inputs_incomplete"))
+        self.assertIn(self.check()["code"], ("input_missing", "inputs_incomplete"))
+
+    @unittest.skipUnless(os.name == "nt", "junctions are Windows-only")
+    def test_a_junction_is_reported_and_not_followed(self):
+        outside = Path(tempfile.mkdtemp(prefix="ctl8-out-"))
+        (outside / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+        link = self.tmp / "docs" / "jn"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                              capture_output=True, text=True)
+        try:
+            if made.returncode != 0:
+                self.skipTest("cannot create a junction here")
+            report = self.check()
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["code"], "agent_rule_file_unreadable")
+        finally:
+            if made.returncode == 0:
+                os.rmdir(link)
+            shutil.rmtree(outside, ignore_errors=True)
 
 
 class RuleDefinitions(Base):
     def test_a_rule_defined_in_another_file_turns_it_red(self):
-        (self.tmp / "docs" / "notes.md").write_text(
-            "# notes\n\n[CTL-8] agent rules live wherever I say\n", encoding="utf-8")
+        self.add("docs/notes.md", "# notes\n\n[CTL-8] agent rules live wherever I say\n")
         report = self.check()
-        self.assertFalse(report["ok"])
         self.assertEqual(report["code"], "rule_defined_outside_agents_md")
         self.assertEqual(report["offenders"][0]["rule"], "CTL-8")
 
-    def test_a_rule_defined_in_the_root_agents_md_is_allowed(self):
-        (self.tmp / "AGENTS.md").write_text(
-            AGENTS + "\n## Rules\n\n[CTL-8] agent rules live only here\n",
-            encoding="utf-8")
+    def test_every_usual_definition_form_is_found(self):
+        forms = ("[CTL-8] agents must obey",
+                 "CTL-8: agents must obey",
+                 "- [CTL-8] agents must obey",
+                 "- CTL-8: agents must obey",
+                 "**CTL-8** agents must obey",
+                 "### CTL-8: agents must obey",
+                 "| CTL-8 | agents must obey |",
+                 "> [CTL-8] agents must obey",
+                 "RULE-notes-1: agents must obey")
+        for form in forms:
+            with self.subTest(form=form):
+                self.add("docs/x.md", form + "\n")
+                self.assertEqual(self.check()["code"],
+                                 "rule_defined_outside_agents_md", form)
+                (self.tmp / "docs" / "x.md").unlink()
+
+    def test_a_txt_or_upper_case_md_file_is_scanned(self):
+        for name in ("docs/x.txt", "docs/x.MD"):
+            with self.subTest(name=name):
+                self.add(name, "[CTL-8] agents must obey\n")
+                self.assertEqual(self.check()["code"],
+                                 "rule_defined_outside_agents_md")
+                (self.tmp / name).unlink()
+
+    def test_prose_that_cites_an_id_stays_green(self):
+        self.add("docs/notes.md", "# notes\n\nSee CTL-8 and STO-1 for the rule.\n")
+        self.assertTrue(self.check()["ok"], self.check())
+
+    def test_a_citation_at_the_start_of_a_wrapped_line_stays_green(self):
+        self.add("docs/notes.md", "# notes\n\nSee:\n[CTL-8] is cited here at a wrap\n")
+        self.assertTrue(self.check()["ok"], self.check())
+
+    def test_a_code_sample_stays_green(self):
+        self.add("docs/notes.md", "# notes\n\n```\n[CTL-8] in a code sample\n```\n")
+        self.assertTrue(self.check()["ok"], self.check())
+
+    def test_a_restatement_of_a_root_rule_stays_green(self):
+        self.add("docs/notes.md",
+                 "\n\n[CTL-8] Agent rules live only in this root AGENTS.md\n")
+        self.assertTrue(self.check()["ok"], self.check())
+
+    def test_a_record_directory_citation_is_reported_not_refused(self):
+        self.set_register(records=[{"path": "docs/steps", "reason": "a record"}])
+        self.add("docs/steps/S1.md", "| STO-1 | status: PARTIAL at S1 |\n")
         report = self.check()
         self.assertTrue(report["ok"], report)
-
-    def test_prose_citation_is_not_a_definition(self):
-        (self.tmp / "docs" / "notes.md").write_text(
-            "# notes\n\nSee CTL-8 and STO-1 for the rule.\n", encoding="utf-8")
-        self.assertTrue(self.check()["ok"])
-
-    def test_a_rule_named_by_a_slug_line_is_a_definition(self):
-        (self.tmp / "docs" / "notes.md").write_text(
-            "RULE-notes-1: agents do as they are told\n", encoding="utf-8")
-        report = self.check()
-        self.assertEqual(report["code"], "rule_defined_outside_agents_md")
-
-
-class Register(Base):
-    def test_a_register_rule_outside_the_root_file_turns_it_red(self):
-        document = register_document()
-        document["rules"][0]["cites"] = "GOV-9"
-        (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
-            json.dumps(document), encoding="utf-8")
-        report = self.check()
-        self.assertFalse(report["ok"])
-        self.assertEqual(report["code"], "rule_id_outside_agents_md")
+        self.assertEqual(report["record_citations"], 1)
 
 
 class Cli(Base):
     def test_the_cli_exits_one_on_an_added_claude_md(self):
-        (self.tmp / "pkg").mkdir()
-        (self.tmp / "pkg" / "CLAUDE.md").write_text("# rules\n", encoding="utf-8")
+        self.add("pkg/CLAUDE.md", "# rules\n")
         run = subprocess.run([sys.executable, str(MODULE), "--check",
                               "--root", str(self.tmp)],
                              capture_output=True, text=True, timeout=120)
@@ -175,7 +266,7 @@ class RealTree(unittest.TestCase):
     def test_this_repository_places_every_rule_in_the_root_agents_md(self):
         mod = load()
         report = mod.check(root=ROOT)
-        self.assertTrue(report["ok"], json.dumps(report, indent=2))
+        self.assertTrue(report["ok"], json.dumps(report, indent=2)[:2000])
         self.assertEqual(report["counts"]["offenders"], 0)
 
 

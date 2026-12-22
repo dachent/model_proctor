@@ -1,51 +1,55 @@
 #!/usr/bin/env python3
-"""quarantine — a same-tree flip quarantines the gate, and one exception is reviewed.
+"""quarantine — a same-tree flip quarantines the gate, and nothing undecided passes.
 
-CTL-5 (5 #10, 5.1 Sprint 2026-12 row; plan R24). Lesson #10: a flaky or
-mis-scoped blocking gate was retried to green, ~17.3 h lost. The rule:
+CTL-5 (5 #10, 5.1 Sprint 2026-12 row; plan R24). The answer to a run history is
+`ok` only when every row is a **complete, consistent, decided pass**; everything
+else is a refusal with its own code, and "quarantined", "undecided" and "failed"
+are three different answers, each with a non-zero exit.
 
-  * a test that **fails and then passes on the same tree** is not a pass. The
-    gate is **quarantined**, and a re-trigger cannot satisfy it: a second run of
-    the same commit on the same tree is the same flip, and it is named
-    `retrigger_not_a_pass`;
-  * **one exception, reviewed:** a test that fails under load and passes alone is
-    added to the `serial` list **by a commit**, and each entry names its ticket
-    and both logs (the two log digests). The line then runs alone, after the
-    others, and decides there: passing alone is `serial_passed` (the red run
-    stays red, the new commit gets its own run, the gate is not quarantined);
-  * a test that **also fails alone is a failure** (`fails_alone`), and a test in
-    the serial list whose alone-run is not marked as run alone is not evidence
-    (`serial_passed_unproven`);
-  * an entry without its ticket or its two logs is `serial_entry_incomplete` —
-    the exception cannot be claimed by editing a list;
-  * a different tree is not a flip: `different_tree`, and nothing is quarantined.
+| red | green | trees | answer |
+|---|---|---|---|
+| failed | passed | equal | a flip: quarantine, or the `serial` path below |
+| failed | passed | different | `repaired_on_another_tree` — allow (the fix landed) |
+| failed | failed | any | `both_runs_failed` — failed |
+| passed | failed | any | `regression` — failed |
+| passed | passed | any | `no_flip` — allow (nothing failed) |
+| any | skipped/other | — | `run_outcome_unknown` (a run status this gate does not read) |
 
-On the harness repository the suites already run one test after another, in
-`ci.yml` and in the pinned check, so the list does not apply there: such a test
-is repaired. This module is the decision the bar uses on a fixture target repo
-whose tests run in parallel (the plan's R24 case).
+The `serial` path (a reviewed exception, R24) needs an entry with a ticket, the
+commit that added it, two distinct 64-hex log digests and a reason. Then:
 
-The serial list is a gate file (`docs/controls/serial.json`), read through
-`core/gate_base.py`: missing, empty-by-accident or unreadable refuses rather
+| serial entry / alone run | answer |
+|---|---|
+| no entry | quarantine `same_tree_flip` |
+| entry incomplete (field, digest shape, all-zero or equal digests, commit not a sha) | quarantine `serial_entry_incomplete` |
+| two entries for one test | refused `serial_entry_duplicate` |
+| no alone run | **undecided** `serial_run_alone` |
+| alone run reuses the red or green run id | quarantine `alone_run_not_new` |
+| alone run on another commit than the entry's | quarantine `alone_run_other_commit` |
+| alone run on another tree | quarantine `alone_run_other_tree` |
+| `run_alone` is not `true` | quarantine `alone_run_not_alone` |
+| alone run failed | failed `fails_alone` |
+| alone run passed, marked, same commit, same tree | allow `serial_passed` |
+
+Rows are also refused when they cannot be read consistently: the same test twice
+(`duplicate_test_rows`), one sha on two trees (`run_inconsistent`), an unknown
+outcome (`run_outcome_unknown`), no rows (`history_empty`). The serial list is a
+gate file read through `core/gate_base.py`: missing or unreadable refuses rather
 than reading as "no entries".
+
+On the harness repository the suites already run one test after another, so the
+list does not apply there: such a test is repaired. This module is the decision a
+bar uses on a fixture target repo whose tests run in parallel.
 
 Stdlib only, Python 3.10.
 
 CLI:
   python core/quarantine.py --history history.json [--serial docs/controls/serial.json]
 """
-# The controls this module ships; core/control_registry.py scans it.
-CONTROLS = (
-    "ctl-5-same-tree-flip",
-    "ctl-5-retrigger-not-a-pass",
-    "ctl-5-unproven-alone-run",
-    "ctl-5-fails-alone",
-    "ctl-5-serial-entry-incomplete",
-)
-
 import argparse
 import json
 import os
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,11 +58,29 @@ if _HERE not in sys.path:
 
 import gate_base  # noqa: E402
 
+# The controls this module ships; core/control_registry.py scans it.
+CONTROLS = (
+    "ctl-5-same-tree-flip",
+    "ctl-5-retrigger-not-a-pass",
+    "ctl-5-unproven-alone-run",
+    "ctl-5-fails-alone",
+    "ctl-5-serial-entry-incomplete",
+    "ctl-5-both-runs-failed",
+    "ctl-5-regression",
+    "ctl-5-undecided-alone-run",
+    "ctl-5-duplicate-test-rows",
+)
+
 SERIAL_PATH = "docs/controls/serial.json"
 ENTRY_FIELDS = ("test", "ticket", "commit", "logs", "reason")
 OUTCOMES = ("passed", "failed")
-ACTIONS = ("allow", "quarantine", "serial_run_alone", "serial_passed", "fail")
-LOG_DIGEST = 64
+ZERO_DIGEST = "0" * 64
+SHA = re.compile(r"^[0-9a-f]{7,64}$")
+DIGEST = re.compile(r"^[0-9a-f]{64}$")
+TICKET = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-\d+$")
+ACTIONS = ("allow", "quarantine", "undecided", "failed")
+TOP_CODES = {"quarantine": "quarantined", "undecided": "undecided",
+             "failed": "failed"}
 
 
 class QuarantineRefused(RuntimeError):
@@ -78,7 +100,7 @@ def _run(row, label):
             raise QuarantineRefused("document_shape",
                                     f"{label}.{name} is missing or not a string")
     if row["outcome"] not in OUTCOMES:
-        raise QuarantineRefused("document_shape",
+        raise QuarantineRefused("run_outcome_unknown",
                                 f"{label}.outcome {row['outcome']!r} is not one of "
                                 f"{list(OUTCOMES)}")
     return dict(row)
@@ -88,15 +110,24 @@ def entry_problem(entry):
     """The first thing wrong with one serial entry, as a code, or None."""
     if not isinstance(entry, dict):
         return "serial_entry_incomplete"
-    if any(not isinstance(entry.get(name), str) or not entry[name]
-           for name in ENTRY_FIELDS if name != "logs"):
+    for name in ("test", "ticket", "commit", "reason"):
+        if not isinstance(entry.get(name), str) or not entry[name].strip():
+            return "serial_entry_incomplete"
+    commit = entry["commit"]
+    if not SHA.match(commit):
         return "serial_entry_incomplete"
     logs = entry.get("logs")
     if not isinstance(logs, list) or len(logs) != 2:
         return "serial_entry_incomplete"
     for digest in logs:
-        if not isinstance(digest, str) or len(digest) != LOG_DIGEST:
+        if not isinstance(digest, str) or not DIGEST.match(digest):
             return "serial_entry_incomplete"
+        if digest == ZERO_DIGEST:
+            return "serial_entry_incomplete"
+    if logs[0] == logs[1]:
+        return "serial_entry_incomplete"
+    if not TICKET.match(entry["ticket"]):
+        return "serial_entry_incomplete"
     return None
 
 
@@ -108,10 +139,16 @@ def load_serial(path):
     source = gate_base.Source("serial", str(path), kind="json-array")
     document = gate_base.read_required([source]).value("serial")
     entries = []
+    seen = set()
     for entry in document:
         problem = entry_problem(entry)
         if problem is not None:
-            raise QuarantineRefused(problem, f"{entry!r} names no ticket or logs")
+            raise QuarantineRefused(problem,
+                                    f"{entry!r} is not a complete serial entry")
+        if entry["test"] in seen:
+            raise QuarantineRefused("serial_entry_duplicate",
+                                    f"{entry['test']!r} has two entries")
+        seen.add(entry["test"])
         entries.append(dict(entry))
     return entries
 
@@ -123,40 +160,57 @@ def _serial_for(test, entries):
 
 def decide(test, red, green, alone=None, serial_entries=()):
     """One test's verdict from its red run, its green run and the list."""
-    if red["outcome"] != "failed":
-        return {"test": test, "action": "allow", "code": "red_run_not_failed",
-                "detail": "the first run is not a failure"}
-    if green["outcome"] != "passed":
-        return {"test": test, "action": "allow", "code": "not_a_flip",
-                "detail": "the second run did not pass"}
+    if red["sha"] == green["sha"] and red["tree"] != green["tree"]:
+        return {"test": test, "action": "failed", "code": "run_inconsistent",
+                "detail": "two trees for one commit; the history cannot be read"}
+    if red["outcome"] == "failed" and green["outcome"] == "failed":
+        return {"test": test, "action": "failed", "code": "both_runs_failed",
+                "detail": f"{test} failed twice"}
+    if red["outcome"] == "passed" and green["outcome"] == "failed":
+        return {"test": test, "action": "failed", "code": "regression",
+                "detail": f"{test} passed and then failed"}
+    if red["outcome"] == "passed" and green["outcome"] == "passed":
+        return {"test": test, "action": "allow", "code": "no_flip",
+                "detail": "nothing failed"}
     if red["tree"] != green["tree"]:
-        return {"test": test, "action": "allow", "code": "different_tree",
-                "detail": "the two runs are not on one tree"}
+        return {"test": test, "action": "allow",
+                "code": "repaired_on_another_tree",
+                "detail": f"failed on {red['tree']}, passed on {green['tree']}"}
     entry = _serial_for(test, serial_entries)
     if red["sha"] == green["sha"] and red["run_id"] != green["run_id"] and entry is None:
-        return {"test": test, "action": "quarantine", "code": "retrigger_not_a_pass",
+        return {"test": test, "action": "quarantine",
+                "code": "retrigger_not_a_pass",
                 "detail": f"run {green['run_id']} repeats run {red['run_id']} on "
                           f"tree {red['tree']}"}
     if entry is None:
         return {"test": test, "action": "quarantine", "code": "same_tree_flip",
                 "detail": f"{test} failed and passed on tree {red['tree']}"}
     if alone is None:
-        return {"test": test, "action": "serial_run_alone",
-                "code": "serial_run_alone", "ticket": entry["ticket"],
+        return {"test": test, "action": "undecided", "code": "serial_run_alone",
+                "ticket": entry["ticket"],
                 "detail": f"{test} is on the serial list; run it alone"}
+    if alone["run_id"] in (red["run_id"], green["run_id"]):
+        return {"test": test, "action": "quarantine", "code": "alone_run_not_new",
+                "ticket": entry["ticket"],
+                "detail": "the alone-run is one of the two runs it must decide"}
+    if alone["sha"] != entry["commit"]:
+        return {"test": test, "action": "quarantine",
+                "code": "alone_run_other_commit", "ticket": entry["ticket"],
+                "detail": f"the alone-run is on {alone['sha']}, the entry names "
+                          f"{entry['commit']}"}
     if alone["tree"] != red["tree"]:
         return {"test": test, "action": "quarantine",
-                "code": "serial_passed_unproven", "ticket": entry["ticket"],
+                "code": "alone_run_other_tree", "ticket": entry["ticket"],
                 "detail": "the alone-run is on another tree"}
+    if alone.get("run_alone") is not True:
+        return {"test": test, "action": "quarantine",
+                "code": "alone_run_not_alone", "ticket": entry["ticket"],
+                "detail": "the run does not say it ran alone"}
     if alone["outcome"] == "failed":
-        return {"test": test, "action": "fail", "code": "fails_alone",
+        return {"test": test, "action": "failed", "code": "fails_alone",
                 "ticket": entry["ticket"],
                 "detail": f"{test} also fails alone, so the first run was right"}
-    if not alone.get("run_alone"):
-        return {"test": test, "action": "quarantine",
-                "code": "serial_passed_unproven", "ticket": entry["ticket"],
-                "detail": "the passing run does not say it ran alone"}
-    return {"test": test, "action": "serial_passed", "code": "serial_passed",
+    return {"test": test, "action": "allow", "code": "serial_passed",
             "ticket": entry["ticket"],
             "detail": f"{test} passed alone; the red run stays red"}
 
@@ -167,24 +221,27 @@ def evaluate(document, serial_entries=()):
         raise QuarantineRefused("document_shape",
                                 "a history is an object with a tests array")
     if not document["tests"]:
-        raise QuarantineRefused("document_shape", "the history has no tests")
+        raise QuarantineRefused("history_empty", "the history names no test")
     verdicts = []
+    seen = set()
     for row in document["tests"]:
         if not isinstance(row, dict) or not isinstance(row.get("test"), str):
             raise QuarantineRefused("document_shape", "a test row names no test")
+        if row["test"] in seen:
+            raise QuarantineRefused("duplicate_test_rows",
+                                    f"{row['test']!r} appears twice")
+        seen.add(row["test"])
         red = _run(row.get("red"), f"{row['test']}.red")
         green = _run(row.get("green"), f"{row['test']}.green")
         alone = _run(row["alone"], f"{row['test']}.alone") if row.get("alone") else None
         verdicts.append(decide(row["test"], red, green, alone=alone,
                                serial_entries=serial_entries))
-    quarantined = [v for v in verdicts if v["action"] in ("quarantine", "fail")]
-    code = quarantined[0]["code"] if quarantined else None
-    return {"ok": not quarantined, "code": code,
-            "quarantined": len([v for v in verdicts if v["action"] == "quarantine"]),
-            "failed": len([v for v in verdicts if v["action"] == "fail"]),
-            "pending_serial": len([v for v in verdicts
-                                   if v["action"] == "serial_run_alone"]),
-            "verdicts": verdicts}
+    counts = {action: len([v for v in verdicts if v["action"] == action])
+              for action in ACTIONS}
+    blocking = [v for v in verdicts if v["action"] != "allow"]
+    code = TOP_CODES[blocking[0]["action"]] if blocking else None
+    return {"ok": not blocking, "code": code,
+            "counts": counts, "verdicts": verdicts}
 
 
 def main(argv=None):
