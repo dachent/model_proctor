@@ -5,3 +5,5 @@ __pycache__/
 .mimosa/
 harnesses/kimi-code/delegate/agents.json
 harnesses/*/roster.json
+# the per-machine count cache CI writes at the repository root
+current-counts.json

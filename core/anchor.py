@@ -1,50 +1,57 @@
 #!/usr/bin/env python3
-"""anchor — the daily chain-head post, and the read-back that gates it (LED-1 R22).
+"""anchor — the chain head posted outside this machine, and the read-back that gates it.
 
 The anchor is the one part of the chain that lives outside this machine, so it is
-the part a rewritten prefix cannot reach. R22: **before each post** the governor
-reads the last posted head back from the tracker and recomputes the chain up to
-it; a mismatch pages and nothing is posted.
+the part a rewritten prefix cannot reach. There is **no newest comment**: a
+comment's time and id are not evidence of anything. On every post the governor
+reads *all* anchor comments of the configured own account, recomputes the local
+chain once, and requires every comment to agree with it at the sequence number
+the comment states. This makes a late comment, two comments written in the same
+second and the order the adapter returns them harmless.
 
-Round 3 found that rule could stop the anchor for good, and this module settles
-it:
+Rules, each with a case that fails when it is removed:
 
-  * **the tracker is the truth, and the store must agree with it.** The last
-    posted head is the newest anchor comment by the configured own account,
-    chosen by its time and id (never by the order the adapter returned). A local
-    row the tracker does not hold, a row that is older than the tracker's, and a
-    store that does not recompute are each `withheld` with a page.
-  * **a write that did not land is retried, not mourned.** A row left `posted`
-    by a kill between the row and the comment, or by an outage that wrote
-    nothing, is settled at the next tick by the key's lookup: no comment means
-    the row becomes `failed` (nothing was posted) and the current head is posted
-    again. Only a read that itself fails leaves the post unknown.
-  * **a restored history needs an explicit act.** After a restore from an older
-    backup the tracker is ahead of the store, and that is withheld — never
-    accepted on its own. `accept_restored()` records the owner's act (who, the
-    reason, and both heads) as a ledger event; the next post proceeds only while
-    both heads still match that record, and withholds again once either moves.
-  * **a foreign comment is reported once, and does not stop the anchor.** Each
-    comment that carries our key but another author is a page naming the author;
-    its event id is the comment's, so a second tick reports nothing new and the
-    post goes ahead against the account's own comments.
-  * **an empty store reads the tracker before it says "empty".** A new or
-    emptied store that is asked to anchor an empty log with anchors on the
-    tracker is withheld, not reported as "nothing to anchor".
+  * **the tracker is the truth and the store must agree with it.** A comment
+    that does not recompute to the head it states, a comment the store has no
+    row for, a confirmed row whose stored head is not the chain's, a confirmed
+    row whose comment is gone from the tracker, and a store whose rows no longer
+    recompute are each a *deviation*: the post is withheld and pages. Nothing is
+    posted over a deviation.
+  * **a deviation is set aside only by an explicit, recorded act.**
+    `accept_restored()` names who and why and stores **exactly** the deviations
+    seen at that moment. The next post ignores only that list; an edited
+    comment, a new comment or a new missing row withholds again. The comment
+    that follows names the acceptance: who, why, how many were set aside, and
+    the heads.
+  * **a write that did not land is retried, not mourned.** A refusal from the
+    tracker is settled at once by looking the key up: the comment is there and
+    agrees (id, seq *and* head) and the row is confirmed, or it is not and the
+    row becomes `failed`, so the next tick posts the head again. Only a read
+    that itself fails leaves the row `posted`, and the next tick settles it.
+  * **a foreign comment is reported once, and does not stop the anchor.** A
+    comment carrying our key by another account is a page naming the author; its
+    event id carries the comment's id, so a second tick reports nothing new.
+  * **an empty store reads the tracker before it says "empty".**
+  * **two ticks at once: one posts, the other refuses `lock_held`.** The whole
+    tick is one `BEGIN IMMEDIATE` (no second lock mechanism, no queue: the busy
+    wait is zero for that begin), so the row, the comment and the confirmation
+    are one unit and a second tick is told to retry rather than racing.
 
 The post is LED-4's shape without P03's tables: an `anchors` row in state
-`posted` written **before** the tracker call, the comment carrying
-`bvh:<anchor id>` on its last line, the read-back by that key, and the row moved
-to `confirmed` with an `anchor` event whose id carries its revision. It refuses
-to run inside a caller's transaction: a tracker call inside it would hold the
-write lock for the length of a network call.
+`posted` written **before** the tracker call, the comment carrying `bvh:<anchor
+id>` on its last line, the read-back by that key, and the row moved to
+`confirmed` with an `anchor` event. Anchor ids carry a uuid part, so an id is
+never reused — not across a restore, not ever.
 
 Stdlib only, Python 3.10.
 """
 import hashlib
+import json
 import os
 import re
+import sqlite3
 import sys
+import uuid
 from typing import NamedTuple, Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -57,8 +64,14 @@ import ledger  # noqa: E402
 ANCHOR_ENTITY = "anchor"
 ACCEPTANCE_ENTITY = "anchor_acceptance"
 ANCHOR_PREFIX = "anchor-"
-_BODY = re.compile(r"^anchor (?P<id>[A-Za-z0-9._:-]+)\nseq (?P<seq>\d+)\n"
-                   r"head (?P<head>[0-9a-f]{64})\nbvh:(?P<key>[A-Za-z0-9._:-]+)$")
+#: Four required lines, an optional acceptance line, and our key last. A body
+#: that states its head twice, or in any other order, is not ours.
+_BODY = re.compile(
+    r"^anchor (?P<id>[A-Za-z0-9._:-]+)\n"
+    r"seq (?P<seq>\d+)\n"
+    r"head (?P<head>[0-9a-f]{64})\n"
+    r"(?:acceptance (?P<acceptance>[^\n]+)\n)?"
+    r"bvh:(?P<key>[A-Za-z0-9._:-]+)$")
 
 
 class AnchorPost(NamedTuple):
@@ -75,16 +88,33 @@ class AnchorPost(NamedTuple):
     tracker_head: Optional[str] = None
     local_seq: Optional[int] = None
     local_head: Optional[str] = None
+    deviations: tuple = ()      # what `accept_restored` would set aside
 
 
-def body_for(anchor_id, seq, head):
-    """The comment body: the head, and the key on the last line (4.3a item 7)."""
-    return ("anchor %s\nseq %d\nhead %s\n%s%s"
-            % (anchor_id, int(seq), head, ledger.KEY_PREFIX, anchor_id))
+# ---------------------------------------------------------------------------
+# The body
+# ---------------------------------------------------------------------------
+
+def _line(text):
+    """One line, whatever the caller passed (a reason never splits the body)."""
+    return " ".join(str(text).split())
+
+
+def body_for(anchor_id, seq, head, acceptance=None):
+    """The comment body: the head, and the key on the last line (4.3a item 7).
+
+    `acceptance` is the recorded act this post carries out -- who, why, how many
+    deviations were set aside, and the heads -- and is the line before the key.
+    """
+    lines = ["anchor %s" % anchor_id, "seq %d" % int(seq), "head %s" % head]
+    if acceptance is not None:
+        lines.append("acceptance %s" % _line(acceptance))
+    lines.append(ledger.KEY_PREFIX + anchor_id)
+    return "\n".join(lines)
 
 
 def parse_body(body):
-    """(anchor id, seq, head) from a body, or None when it is not exactly ours."""
+    """(anchor id, seq, head, acceptance) from a body, or None when not ours."""
     if not isinstance(body, str):
         return None
     match = _BODY.match(body.strip())
@@ -92,34 +122,168 @@ def parse_body(body):
         return None
     if match.group("key") != match.group("id"):
         return None
-    return match.group("id"), int(match.group("seq")), match.group("head")
+    return (match.group("id"), int(match.group("seq")), match.group("head"),
+            match.group("acceptance"))
 
 
-def _ordered(comments):
-    """By time and id, never by the order the adapter happens to return."""
-    return sorted(comments, key=lambda item: (str(item[0].at or ""),
-                                              str(item[0].comment_id)))
+# ---------------------------------------------------------------------------
+# Public calls never answer with a raw error
+# ---------------------------------------------------------------------------
 
+def _is_busy(error):
+    text = str(error).lower()
+    return "locked" in text or "busy" in text
+
+
+def _guarded(call):
+    """A public call answers with a documented refusal, never a raw error."""
+
+    def wrapper(*args, **kwargs):
+        try:
+            return call(*args, **kwargs)
+        except (OSError, sqlite3.Error, UnicodeError, ValueError) as exc:
+            raise ifc.InterfaceRefused(
+                "anchor", call.__name__,
+                ifc.LOCK_HELD if _is_busy(exc) else ifc.SCHEMA_REFUSED,
+                "%s: %s" % (type(exc).__name__, exc)) from None
+
+    wrapper.__name__ = call.__name__
+    wrapper.__doc__ = call.__doc__
+    return wrapper
+
+
+# ---------------------------------------------------------------------------
+# Reading the tracker and the store
+# ---------------------------------------------------------------------------
 
 def _anchors_from(comments, author):
-    """(ours, foreign): anchor comments by our account, and everyone else's."""
+    """(ours, foreign, unparsable) -- by author, never by list order."""
     ours = []
     foreign = []
+    unparsable = []
     for comment in comments:
         key = getattr(comment, "key", None)
         if not isinstance(key, str) or not key.startswith(ledger.KEY_PREFIX):
             continue
         parsed = parse_body(comment.body)
         if parsed is None:
-            continue
-        (ours if getattr(comment, "author_id", None) == author
-         else foreign).append((comment, parsed))
-    return _ordered(ours), _ordered(foreign)
+            unparsable.append(comment)
+        elif getattr(comment, "author_id", None) == author:
+            ours.append((comment, parsed))
+        else:
+            foreign.append((comment, parsed))
+    return ours, foreign, unparsable
 
+
+def _chain(conn):
+    """Every seq's head, recomputed once from the rows; None when one is off."""
+    heads = {}
+    previous = ledger.EMPTY_HEAD
+    try:
+        rows = conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
+    except sqlite3.Error:
+        return None
+    for row in rows:
+        values = {name: row[name] for name in ledger.INSERT_COLUMNS}
+        expected = ledger.chain_hash(row["prev_hash"], values)
+        if expected != row["chain_hash"]:
+            return None
+        if int(row["seq"]) > 1 and row["prev_hash"] != previous:
+            return None
+        previous = expected
+        heads[int(row["seq"])] = expected
+    return heads
+
+
+def _deviations(rows, ours, unparsable, chain):
+    """What the tracker states and the store does not: the list, sorted.
+
+    Each entry is `(kind, key, seq, head)`: `mismatch` and `missing_row` for a
+    comment, `unparsable` for a body that is not ours, `row_head` for a stored
+    head that is not the chain's, `missing_confirmed` for a confirmed row whose
+    comment is gone. `broken_chain` is the one entry no acceptance can set
+    aside: the store's own log does not recompute.
+    """
+    if chain is None:
+        return [("broken_chain", "", 0, "")]
+    found = set()
+    by_id = {}
+    for row in rows:
+        by_id[row["id"]] = row
+    for comment in unparsable:
+        found.add(("unparsable", str(comment.comment_id), 0, ""))
+    stated = set()
+    for _comment, parsed in ours:
+        anchor_id, seq, head = parsed[0], parsed[1], parsed[2]
+        stated.add(anchor_id)
+        if chain.get(seq) != head:
+            found.add(("mismatch", anchor_id, seq, head))
+        elif anchor_id not in by_id:
+            found.add(("missing_row", anchor_id, seq, head))
+    for row in rows:
+        if row["state"] != "confirmed":
+            continue
+        seq, head = int(row["events_seq"]), row["chain_head"]
+        if chain.get(seq) != head:
+            found.add(("row_head", row["id"], seq, head))
+        if row["id"] not in stated:
+            found.add(("missing_confirmed", row["id"], seq, head))
+    for row in rows:
+        if row["state"] not in ("posted", "failed"):
+            continue
+        for _comment, parsed in ours:
+            if parsed[0] != row["id"]:
+                continue
+            if parsed[1] != int(row["events_seq"]) \
+                    or parsed[2] != row["chain_head"]:
+                found.add(("row_head", row["id"], int(row["events_seq"]),
+                           row["chain_head"]))
+    return sorted(found)
+
+
+def _detail(deviations):
+    """The note that names every deviation, in words, with both heads."""
+    parts = []
+    for kind, key, seq, head in deviations:
+        if kind == "broken_chain":
+            parts.append("the store's rows do not recompute to their own hashes "
+                         "(a change that was not re-chained, or a damaged log)")
+        elif kind == "mismatch":
+            parts.append("the tracker holds anchor %s stating head %s at seq %d; "
+                         "the rows recompute to %s there (a restored or rewritten "
+                         "history)" % (key, head, seq, "another head"))
+        elif kind == "missing_row":
+            parts.append("the tracker holds anchor %s at seq %d (head %s) that no "
+                         "local anchor row records; the store cannot vouch for "
+                         "it" % (key, seq, head))
+        elif kind == "unparsable":
+            parts.append("the tracker comment %s carries our key but not our "
+                         "four lines" % key)
+        elif kind == "row_head":
+            parts.append("the local anchor row %s names head %s at seq %d; the "
+                         "rows recompute to another head there" % (key, head, seq))
+        elif kind == "missing_confirmed":
+            parts.append("the local anchor row %s (seq %d, head %s) is confirmed "
+                         "but the tracker holds no such comment" % (key, seq, head))
+    return "; ".join(parts)
+
+
+def _highest(ours):
+    """The comment stating the greatest seq, or None (order never decides)."""
+    best = None
+    for comment, parsed in ours:
+        if best is None or parsed[1] > best[1][1]:
+            best = (comment, parsed)
+    return best
+
+
+# ---------------------------------------------------------------------------
+# Writing (always inside the tick's unit)
+# ---------------------------------------------------------------------------
 
 def _next_id(conn, seq):
-    taken = conn.execute("SELECT COUNT(*) FROM anchors").fetchone()[0]
-    return "%s%d-%d" % (ANCHOR_PREFIX, int(seq), int(taken) + 1)
+    """An id that is never reused: the uuid part is what makes that true."""
+    return "%s%d-%s" % (ANCHOR_PREFIX, int(seq), uuid.uuid4().hex[:12])
 
 
 def _record(conn, anchor_id, seq, head, at, poster, state, note=None):
@@ -128,23 +292,30 @@ def _record(conn, anchor_id, seq, head, at, poster, state, note=None):
                  (anchor_id, at or "", int(seq), head, poster, state, note))
 
 
-def _withhold(store, seq, head, at, reason, poster, tracker=None, local=None):
+def _page(store, anchor_id, at, payload):
+    store.append(store.connection(), ifc.Event(
+        event_id="page:anchor:%s:1" % anchor_id, kind="page",
+        entity_type=ANCHOR_ENTITY, entity_id=anchor_id,
+        at=ledger._clock(at), payload=payload), 0)
+
+
+def _withhold(store, seq, head, at, deviations, poster, tracker=None,
+              local=None):
     conn = store.connection()
-    with store.unit(conn):
-        anchor_id = _next_id(conn, seq)
-        _record(conn, anchor_id, seq, head, at, poster, "withheld", reason)
-        store.append(conn, ifc.Event(
-            event_id="page:%s:withheld:1" % anchor_id, kind="page",
-            entity_type=ANCHOR_ENTITY, entity_id=anchor_id,
-            at=ledger._clock(at),
-            payload={"reason": reason, "seq": int(seq), "head": head}), 0)
+    reason = _detail(deviations)
+    anchor_id = _next_id(conn, seq)
+    _record(conn, anchor_id, seq, head, at, poster, "withheld", reason)
+    _page(store, anchor_id, at,
+          {"reason": reason, "seq": int(seq), "head": head,
+           "deviations": [list(item) for item in deviations]})
     return AnchorPost(
         "withheld", anchor_id, seq, head, reason, None,
-        tracker_id=tracker[0] if tracker else None,
-        tracker_seq=tracker[1] if tracker else None,
-        tracker_head=tracker[2] if tracker else None,
+        tracker_id=tracker[0].comment_id if tracker else None,
+        tracker_seq=tracker[1][1] if tracker else None,
+        tracker_head=tracker[1][2] if tracker else None,
         local_seq=local[0] if local else None,
-        local_head=local[1] if local else None)
+        local_head=local[1] if local else None,
+        deviations=tuple(deviations))
 
 
 def _report_foreign(store, foreign, at):
@@ -155,104 +326,119 @@ def _report_foreign(store, foreign, at):
         if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)
                         ).fetchone() is not None:
             continue
-        with store.unit(conn):
-            store.append(conn, ifc.Event(
-                event_id=event_id, kind="page", entity_type=ANCHOR_ENTITY,
-                entity_id=comment.comment_id, at=ledger._clock(at),
-                payload={"reason": "a comment carries our anchor key but "
-                                   "another author wrote it; reported, not "
-                                   "trusted",
-                         "author": str(comment.author_id),
-                         "key": str(comment.key),
-                         "anchor_id": parsed[0]}), 0)
+        store.append(conn, ifc.Event(
+            event_id=event_id, kind="page", entity_type=ANCHOR_ENTITY,
+            entity_id=str(comment.comment_id), at=ledger._clock(at),
+            payload={"reason": "a comment carries our anchor key but another "
+                               "author wrote it; reported, not trusted",
+                     "author": str(comment.author_id),
+                     "key": str(comment.key),
+                     "anchor_id": parsed[0]}), 0)
 
 
 def _settle(store, anchor_id, at, state, note):
-    conn = store.connection()
-    with store.unit(conn):
-        conn.execute("UPDATE anchors SET state=?, note=? WHERE id=?",
-                     (state, note, anchor_id))
+    store.connection().execute(
+        "UPDATE anchors SET state=?, note=? WHERE id=?",
+        (state, note, anchor_id))
 
 
-def _confirm(store, anchor_id, readback, at, note):
+def _confirm(store, anchor_id, readback, at, note=None):
     conn = store.connection()
     row = conn.execute("SELECT events_seq, chain_head FROM anchors WHERE id=?",
                        (anchor_id,)).fetchone()
-    with store.unit(conn):
-        conn.execute("UPDATE anchors SET state='confirmed', posted_readback=?, "
-                     "confirmed_at=?, note=? WHERE id=?",
-                     (readback, at or "", note, anchor_id))
-        current = store.current_revision(conn, ANCHOR_ENTITY, anchor_id)
-        store.append(conn, ifc.Event(
-            event_id="anchor:%s:confirmed:%d" % (anchor_id, current + 1),
-            kind="anchor", entity_type=ANCHOR_ENTITY, entity_id=anchor_id,
-            at=ledger._clock(at),
-            payload={"seq": row[0] if row else None,
-                     "head": row[1] if row else None,
-                     "readback": readback}), current)
+    conn.execute("UPDATE anchors SET state='confirmed', posted_readback=?, "
+                 "confirmed_at=?, note=? WHERE id=?",
+                 (readback, at or "", note, anchor_id))
+    current = store.current_revision(conn, ANCHOR_ENTITY, anchor_id)
+    store.append(conn, ifc.Event(
+        event_id="anchor:%s:confirmed:%d" % (anchor_id, current + 1),
+        kind="anchor", entity_type=ANCHOR_ENTITY, entity_id=anchor_id,
+        at=ledger._clock(at),
+        payload={"seq": row[0] if row else None,
+                 "head": row[1] if row else None,
+                 "readback": readback}), current)
 
 
-def _accepted(conn, tracker, local):
-    """The owner's recorded act, if it still matches both heads."""
+def _accepted(conn):
+    """The latest recorded act, if it names the deviations seen now."""
     row = conn.execute(
         "SELECT payload FROM events WHERE entity_type=? AND kind='decision' "
         "ORDER BY seq DESC LIMIT 1", (ACCEPTANCE_ENTITY,)).fetchone()
     if row is None:
         return None
-    import json
     try:
         payload = json.loads(row[0] or "{}")
     except ValueError:
         return None
-    if (payload.get("tracker_seq"), payload.get("tracker_head"),
-            payload.get("local_seq"), payload.get("local_head")) != (
-            tracker[1], tracker[2], local[0], local[1]):
+    recorded = tuple(tuple(item) for item in (payload.get("deviations") or ()))
+    if not recorded:
         return None
-    return payload
+    return dict(payload, recorded=recorded)
 
 
+# ---------------------------------------------------------------------------
+# accept_restored: the explicit act that sets a restored history aside
+# ---------------------------------------------------------------------------
+
+@_guarded
 def accept_restored(store, withheld, actor, reason, at=None):
-    """Record the owner's act that accepts a restored history — never automatic.
+    """Record the act that sets aside **exactly** the deviations seen now.
 
-    `withheld` is the `AnchorPost` the post returned: it carries both heads. The
-    act is a ledger event naming who, why, and the two heads; the next post
-    proceeds only while the tracker and the store still hold exactly those
-    heads.
+    `withheld` is the `AnchorPost` the post returned, carrying its deviation
+    list: the comment ids with their seq and head, and the confirmed rows the
+    tracker has lost. The act needs no local head — it works for a backup older
+    than the first anchor and for a deleted comment alike — and it is never
+    automatic: the next post ignores only this list, and withholds again as soon
+    as a comment is edited or a new deviation appears.
     """
     if not isinstance(withheld, AnchorPost) or withheld.state != "withheld":
         raise ifc.InterfaceRefused("anchor", "accept_restored",
                                    ifc.ARGUMENT_MISSING,
                                    "an acceptance names a withheld post")
+    deviations = tuple(tuple(item) for item in (withheld.deviations or ()))
+    if not deviations:
+        raise ifc.InterfaceRefused(
+            "anchor", "accept_restored", ifc.ARGUMENT_MISSING,
+            "this withholding saw no deviation to set aside; a store whose own "
+            "log does not recompute is not a restored history")
+    if any(kind == "broken_chain" for kind, _key, _seq, _head in deviations):
+        raise ifc.InterfaceRefused(
+            "anchor", "accept_restored", ifc.ARGUMENT_MISSING,
+            "the store's own log does not recompute; no act sets that aside")
     for name, value in (("actor", actor), ("reason", reason)):
         if not isinstance(value, str) or not value.strip():
             raise ifc.InterfaceRefused("anchor", "accept_restored",
                                        ifc.ARGUMENT_MISSING,
                                        f"an acceptance carries its {name}")
-    if withheld.tracker_seq is None or withheld.local_seq is None:
-        raise ifc.InterfaceRefused("anchor", "accept_restored",
-                                   ifc.ARGUMENT_MISSING,
-                                   "the withholding compared no heads")
     conn = store.connection()
+    seq, head = store.chain_head(conn)
+    acceptance_id = "acc-%s" % hashlib.sha256(
+        ("%s|%s|%s" % (withheld.anchor_id, json.dumps(
+            [list(item) for item in deviations], sort_keys=True), actor)
+         ).encode("utf-8")).hexdigest()[:16]
     with store.unit(conn):
-        acceptance_id = "acc-%s" % hashlib.sha256(
-            ("%s|%s|%s" % (withheld.anchor_id, withheld.tracker_head,
-                           withheld.local_head)).encode("utf-8")).hexdigest()[:16]
         store.append(conn, ifc.Event(
             event_id="acceptance:%s:1" % acceptance_id, kind="decision",
             entity_type=ACCEPTANCE_ENTITY, entity_id=acceptance_id,
             at=ledger._clock(at),
             payload={"actor": actor, "reason": reason,
                      "withheld_id": withheld.anchor_id,
+                     "deviations": [list(item) for item in deviations],
+                     "count": len(deviations),
                      "tracker_id": withheld.tracker_id,
                      "tracker_seq": withheld.tracker_seq,
                      "tracker_head": withheld.tracker_head,
-                     "local_seq": withheld.local_seq,
-                     "local_head": withheld.local_head}), 0)
+                     "local_seq": seq, "local_head": head}), 0)
     return acceptance_id
 
 
+# ---------------------------------------------------------------------------
+# post
+# ---------------------------------------------------------------------------
+
+@_guarded
 def post(store, adapter, issue_key, at=None, poster="governor", author=None):
-    """Read the last posted head back from the tracker, then post if it agrees."""
+    """Read every anchor comment back, then post the head if it moved on."""
     if not issue_key or not isinstance(issue_key, str):
         raise ifc.InterfaceRefused("anchor", "post", ifc.ARGUMENT_MISSING,
                                    "an anchor names its tracker issue")
@@ -265,128 +451,81 @@ def post(store, adapter, issue_key, at=None, poster="governor", author=None):
     if conn.in_transaction:
         raise ifc.InterfaceRefused(
             "anchor", "post", ifc.LOCK_HELD,
-            "the post runs its own units; a caller's transaction would hold the "
-            "write lock across the tracker call")
+            "the post runs its own transaction; a caller's transaction would "
+            "hold the write lock across the tracker call")
+    # the whole tick is one BEGIN IMMEDIATE, and it does not queue: a second
+    # tick is told `lock_held` instead of racing this one.
+    try:
+        wait = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+    except sqlite3.Error as exc:
+        raise ifc.InterfaceRefused("anchor", "post", ifc.LOCK_HELD,
+                                   "the store cannot be configured: %s" % (exc,))
+    try:
+        conn.execute("PRAGMA busy_timeout=0")
+        with store.unit(conn):
+            return _tick(store, adapter, issue_key, at, poster, author)
+    finally:
+        try:
+            conn.execute("PRAGMA busy_timeout=%d" % wait)
+        except sqlite3.Error:
+            pass
+
+
+def _tick(store, adapter, issue_key, at, poster, author):
+    conn = store.connection()
     seq, head = store.chain_head(conn)
-    rows = conn.execute(
-        "SELECT * FROM anchors WHERE state IN ('posted', 'confirmed') "
-        "ORDER BY rowid").fetchall()
-    comments = adapter.read_comments(issue_key)
-    ours, foreign = _anchors_from(comments, author)
+    rows = conn.execute("SELECT * FROM anchors ORDER BY rowid").fetchall()
+    comments = adapter.read_comments(issue_key)      # a refusal here propagates
+    ours, foreign, unparsable = _anchors_from(comments, author)
     _report_foreign(store, foreign, at)
-    newest = ours[-1] if ours else None
-    tracker = (newest[1][0], newest[1][1], newest[1][2]) if newest else None
-    if seq == 0:
-        if rows or ours:
-            return _withhold(
-                store, 0, ledger.EMPTY_HEAD, at,
-                "the log is empty but %s: the store cannot vouch for what was "
-                "posted" % ("the tracker holds anchor %s at seq %d"
-                            % (tracker[0], tracker[1]) if tracker
-                            else "%d anchor row(s) remain" % len(rows)),
-                poster, tracker=tracker)
+
+    chain = _chain(conn)
+    deviations = _deviations(rows, ours, unparsable, chain)
+    accepted = _accepted(conn)
+    if deviations and (accepted is None
+                       or accepted["recorded"] != tuple(deviations)):
+        return _withhold(store, seq, head, at, deviations, poster,
+                         tracker=_highest(ours), local=(seq, head))
+
+    # every comment agrees, or an act set exactly these deviations aside
+    for row in rows:
+        if row["state"] not in ("posted", "failed"):
+            continue
+        found = _find(ours, row["id"])
+        if found is None:
+            if row["state"] == "posted":
+                _settle(store, row["id"], at, "failed",
+                        "no comment for this attempt at the next tick: not "
+                        "posted")
+            continue
+        if found[1][1] == int(row["events_seq"]) \
+                and found[1][2] == row["chain_head"]:
+            _confirm(store, row["id"], found[0].comment_id, at,
+                     "reconciled by key")
+
+    if seq == 0 and not ours and not rows:
         return AnchorPost("empty", "", 0, ledger.EMPTY_HEAD,
                           "nothing to anchor: the log is empty and the tracker "
                           "holds no anchor", None)
-    previous = rows[-1] if rows else None
-    if previous is not None and previous["state"] == "posted":
-        found = _find(ours, previous["id"])
-        if found is None:
-            # a kill between the row and the comment, or an outage: it did not
-            # land, so it is settled and the post goes on
-            _settle(store, previous["id"], at, "failed",
-                    "no comment for this attempt at the next tick: not posted")
-            previous = _newest_confirmed(conn)
-    local = (previous["events_seq"], previous["chain_head"]) if previous else None
-    if previous is None:
-        if ours:
-            return _withhold(
-                store, seq, head, at,
-                "the tracker holds an anchor (%s at seq %d) the store has no "
-                "row for" % (tracker[0], tracker[1]), poster, tracker=tracker)
-    else:
-        if tracker is None:
-            return _withhold(
-                store, seq, head, at,
-                "the store's newest anchor %s (seq %d) is not in the tracker as "
-                "a comment by %r" % (previous["id"], previous["events_seq"],
-                                     author), poster, local=local)
-        accepted = _accepted(conn, tracker, local)
-        if accepted is not None:
-            # the owner accepted a restored history: the store cannot recompute
-            # the tracker's head (it does not hold those events), but it must
-            # still recompute its own, and then the current head is posted
-            try:
-                own = store.recompute_chain(conn, int(accepted["local_seq"]))
-            except ifc.InterfaceRefused as exc:
-                return _withhold(
-                    store, seq, head, at,
-                    "the accepted local head does not recompute: %s"
-                    % (exc.detail,), poster, tracker=tracker, local=local)
-            if own != accepted["local_head"]:
-                return _withhold(
-                    store, seq, head, at,
-                    "the accepted local head %s does not recompute (%s)"
-                    % (str(accepted["local_head"])[:12], own[:12]), poster,
-                    tracker=tracker, local=local)
-            accepted = True
-        if accepted is not True and int(tracker[1]) > int(previous["events_seq"]):
-            return _withhold(
-                store, seq, head, at,
-                "the tracker is ahead of the store: its newest anchor is seq %d "
-                "(%s), the store's is seq %d (%s); accepting a restored history "
-                "is an owner act, recorded with `accept_restored`"
-                % (tracker[1], tracker[0], previous["events_seq"],
-                   previous["id"]), poster, tracker=tracker, local=local)
-        if int(tracker[1]) < int(previous["events_seq"]) \
-                or (tracker[0] != previous["id"] and accepted is None):
-            return _withhold(
-                store, seq, head, at,
-                "the store's newest anchor %s (seq %d) is not the tracker's "
-                "newest (%s at seq %d)"
-                % (previous["id"], previous["events_seq"], tracker[0],
-                   tracker[1]), poster, tracker=tracker, local=local)
-        try:
-            recomputed = store.recompute_chain(conn, int(tracker[1]))                 if accepted is not True else None
-        except ifc.InterfaceRefused as exc:
-            return _withhold(
-                store, seq, head, at,
-                "the store does not recompute to the anchor at seq %d: %s"
-                % (tracker[1], exc.detail), poster, tracker=tracker, local=local)
-        if recomputed is not None and recomputed != tracker[2]:
-            return _withhold(
-                store, seq, head, at,
-                "the tracker holds head %s at seq %d; the rows recompute to %s"
-                % (tracker[2], tracker[1], recomputed), poster,
-                tracker=tracker, local=local)
-        if accepted is not True and previous["chain_head"] != tracker[2]:
-            return _withhold(
-                store, seq, head, at,
-                "the store's row names head %s for %s; the tracker holds %s"
-                % (previous["chain_head"], previous["id"], tracker[2]), poster,
-                tracker=tracker, local=local)
-        if previous["state"] == "posted" and accepted is None:
-            low = _find(ours, previous["id"])
-            if low is not None:
-                _confirm(store, previous["id"], low[0].comment_id, at,
-                         "reconciled by key")
-                return AnchorPost(
-                    "confirmed", previous["id"], previous["events_seq"],
-                    previous["chain_head"],
-                    "reconciled by key: the write landed and the reply was lost",
-                    low[0].comment_id)
+
+    acceptance = None
+    if accepted is not None:
+        acceptance = "%s: %s; %d set aside; old %s -> new %s" % (
+            _line(accepted.get("actor")), _line(accepted.get("reason")),
+            int(accepted.get("count") or len(accepted["recorded"])),
+            str(accepted.get("tracker_head") or ledger.EMPTY_HEAD)[:12],
+            str(head)[:12])
     anchor_id = _next_id(conn, seq)
-    with store.unit(conn):
-        _record(conn, anchor_id, seq, head, at, poster, "posted")
+    _record(conn, anchor_id, seq, head, at, poster, "posted")
     key = ledger.KEY_PREFIX + anchor_id
     try:
-        delivery = adapter.comment(issue_key, body_for(anchor_id, seq, head),
-                                   key)
+        delivery = adapter.comment(
+            issue_key, body_for(anchor_id, seq, head, acceptance), key)
     except ifc.InterfaceRefused as exc:
         return _settle_after_refusal(store, adapter, issue_key, anchor_id, seq,
-                                     head, at, author, exc)
+                                     head, at, author, exc, poster)
     return _read_back_and_confirm(store, adapter, issue_key, anchor_id, seq,
-                                  head, at, author, delivery)
+                                  head, at, author, delivery, poster)
 
 
 def _find(ours, anchor_id):
@@ -396,13 +535,8 @@ def _find(ours, anchor_id):
     return None
 
 
-def _newest_confirmed(conn):
-    return conn.execute("SELECT * FROM anchors WHERE state='confirmed' "
-                        "ORDER BY rowid DESC LIMIT 1").fetchone()
-
-
 def _settle_after_refusal(store, adapter, issue_key, anchor_id, seq, head, at,
-                          author, exc):
+                          author, exc, poster="governor"):
     """An adapter refusal: look the key up, and never leave a blocking row."""
     try:
         comments = adapter.read_comments(issue_key)
@@ -410,14 +544,23 @@ def _settle_after_refusal(store, adapter, issue_key, anchor_id, seq, head, at,
         return AnchorPost("posted", anchor_id, seq, head,
                           "the write is unknown and the tracker cannot be read: "
                           "%s" % (exc,), None)
-    ours, _foreign = _anchors_from(comments, author)
+    ours, _foreign, _bad = _anchors_from(comments, author)
     found = _find(ours, anchor_id)
     if found is not None:
-        _confirm(store, anchor_id, found[0].comment_id, at,
-                 "reconciled by key after a refusal")
-        return AnchorPost("confirmed", anchor_id, seq, head,
-                          "the write landed and the call refused",
-                          found[0].comment_id)
+        # id, seq *and* head: an id that came back with another head is not a
+        # confirmation, it is the worst kind of false "confirmed"
+        if found[1][1] == int(seq) and found[1][2] == head:
+            _confirm(store, anchor_id, found[0].comment_id, at,
+                     "reconciled by key after a refusal")
+            return AnchorPost("confirmed", anchor_id, seq, head,
+                              "the write landed and the call refused",
+                              found[0].comment_id)
+        _settle(store, anchor_id, at, "failed",
+                "the comment for this id states another head; not confirmed")
+        return _withhold(
+            store, seq, head, at,
+            [("mismatch", anchor_id, found[1][1], found[1][2])], poster,
+            tracker=(found[0], found[1]), local=(seq, head))
     _settle(store, anchor_id, at, "failed",
             "the tracker refused and holds no such comment: not posted")
     return AnchorPost("failed", anchor_id, seq, head,
@@ -426,17 +569,17 @@ def _settle_after_refusal(store, adapter, issue_key, anchor_id, seq, head, at,
 
 
 def _read_back_and_confirm(store, adapter, issue_key, anchor_id, seq, head, at,
-                           author, delivery):
+                           author, delivery, poster="governor"):
     comments = adapter.read_comments(issue_key)
-    ours, _foreign = _anchors_from(comments, author)
+    ours, _foreign, _bad = _anchors_from(comments, author)
     found = _find(ours, anchor_id)
     if found is not None:
         if found[1][1] != int(seq) or found[1][2] != head:
             return _withhold(
                 store, seq, head, at,
-                "the comment came back with another head: %s at seq %d"
-                % (found[1][2], found[1][1]), "governor")
-        _confirm(store, anchor_id, found[0].comment_id, at, None)
+                [("mismatch", anchor_id, found[1][1], found[1][2])], poster,
+                tracker=(found[0], found[1]), local=(seq, head))
+        _confirm(store, anchor_id, found[0].comment_id, at)
         return AnchorPost("confirmed", anchor_id, seq, head, "",
                           found[0].comment_id)
     return AnchorPost("posted", anchor_id, seq, head,
