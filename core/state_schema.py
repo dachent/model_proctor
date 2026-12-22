@@ -135,6 +135,8 @@ GRANT_STATES = ("pending", "active", "expired", "revoked", "OUTCOME_UNKNOWN")
 GRANT_TRANSITIONS = {
     "pending": ("active", "expired", "revoked"),
     "active": ("expired", "revoked", "OUTCOME_UNKNOWN"),
+    # entered only from `active`, and it resolves only back to it: a revoked
+    # grant never reaches it, so it is never a route to usable
     "OUTCOME_UNKNOWN": ("active", "revoked"),
     "expired": ("revoked",),
     "revoked": (),
@@ -393,15 +395,22 @@ UTC_PATTERN = ("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T"
 
 
 def _utc_or_null(column):
-    """One UTC spelling: the shape and the ranges of each field."""
+    """One UTC spelling: the shape, the ranges, and a date that exists.
+
+    The ranges alone let `2026-02-31` through, so the date is normalised with
+    `date(x, '+0 days')` and compared with the text it came from: a day that does
+    not exist comes back as the next month's, and is refused. (SQLite's bare
+    `date(x)` prints the invalid day unchanged.)
+    """
     return ("%s IS NULL OR (%s GLOB '%s' AND "
             "CAST(substr(%s, 6, 2) AS INTEGER) BETWEEN 1 AND 12 AND "
             "CAST(substr(%s, 9, 2) AS INTEGER) BETWEEN 1 AND 31 AND "
             "CAST(substr(%s, 12, 2) AS INTEGER) BETWEEN 0 AND 23 AND "
             "CAST(substr(%s, 15, 2) AS INTEGER) BETWEEN 0 AND 59 AND "
-            "CAST(substr(%s, 18, 2) AS INTEGER) BETWEEN 0 AND 59)" % (
+            "CAST(substr(%s, 18, 2) AS INTEGER) BETWEEN 0 AND 59 AND "
+            "date(substr(%s, 1, 10), '+0 days') = substr(%s, 1, 10))" % (
                 column, column, UTC_PATTERN,
-                column, column, column, column, column))
+                column, column, column, column, column, column, column))
 
 
 def _control_statements():
@@ -771,7 +780,7 @@ def _control_statements():
         expires_at TEXT,
         created_at TEXT NOT NULL,
         revoked_at TEXT,
-        consumed_at TEXT,
+        consumed_at TEXT CHECK (%s),
         consumed_event_id TEXT,
         action_id TEXT,
         CHECK (source_kind <> 'relay'
@@ -780,7 +789,8 @@ def _control_statements():
         CHECK (source_kind <> 'g0_manifest' OR manifest_id IS NOT NULL),
         CHECK (%s)
     )""" % (_in("state", GRANT_STATES), _in("source_kind", SOURCE_KINDS),
-            _int_or_null("relay_seq"), _utc_or_null("expires_at")))
+            _int_or_null("relay_seq"), _utc_or_null("consumed_at"),
+            _utc_or_null("expires_at")))
     s.append("""CREATE UNIQUE INDEX grants_one_live
         ON grants(scope, source_id) WHERE state = 'active'""")
     # F8: a row cannot be inserted already consumed; consuming needs an active
@@ -800,19 +810,39 @@ def _control_statements():
         WHEN NEW.consumed_at IS NOT NULL AND OLD.consumed_at IS NULL
              AND OLD.expires_at IS NOT NULL AND NEW.consumed_at > OLD.expires_at
         BEGIN SELECT RAISE(ABORT, 'grant_expired'); END""")
-    s.append("""CREATE TRIGGER grants_no_revival
+    # The state table, enforced on every pair (GRANT_TRANSITIONS is the same
+    # table in Python). OUTCOME_UNKNOWN is entered only from `active` and
+    # resolves only back to it (or to a revocation), so a revoked grant has no
+    # route to usable — not directly, not through OUTCOME_UNKNOWN.
+    pairs = " OR ".join(
+        "(OLD.state = '%s' AND NEW.state IN (%s))" % (
+            state, ", ".join("'%s'" % target for target in targets))
+        for state, targets in GRANT_TRANSITIONS.items() if targets)
+    s.append("""CREATE TRIGGER grants_state_table
         BEFORE UPDATE OF state ON grants
-        WHEN OLD.state IN ('revoked', 'expired')
-             AND NEW.state IN ('active', 'pending')
-        BEGIN SELECT RAISE(ABORT, 'grant_revoked_or_expired'); END""")
-    # The scope and the source are one approval: once a grant from that source
-    # for that scope has been consumed, a second one is a second use of it, and
-    # the later state of the first row (a revocation) does not change that.
+        WHEN NEW.state IS NOT OLD.state AND NOT (%s)
+        BEGIN SELECT RAISE(ABORT, 'grant_transition'); END""" % pairs)
+    # One approval, one use: the scope and the source identify one act. Once a
+    # grant from that source for that scope has been consumed, no other grant of
+    # that pair is live or consumable, whatever the consumed one's later state
+    # is — and that holds on INSERT and on every UPDATE that could produce it
+    # (a state that makes a grant usable, a scope or source moved onto the pair,
+    # a consumption).
     s.append("""CREATE TRIGGER grants_no_second_from_consumed_source
         BEFORE INSERT ON grants
         WHEN EXISTS (SELECT 1 FROM grants
                      WHERE scope = NEW.scope AND source_id = NEW.source_id
                        AND consumed_at IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT, 'grant_source_consumed'); END""")
+    s.append("""CREATE TRIGGER grants_one_use_per_source
+        BEFORE UPDATE ON grants
+        WHEN (NEW.state NOT IN ('expired', 'revoked')
+              OR NEW.consumed_at IS NOT NULL)
+             AND EXISTS (SELECT 1 FROM grants
+                         WHERE id <> OLD.id
+                           AND scope = NEW.scope
+                           AND source_id = NEW.source_id
+                           AND consumed_at IS NOT NULL)
         BEGIN SELECT RAISE(ABORT, 'grant_source_consumed'); END""")
     s.append("""CREATE TRIGGER grants_consumed_once
         BEFORE UPDATE OF consumed_at, consumed_event_id, action_id ON grants
@@ -941,16 +971,36 @@ def _control_statements():
         UNIQUE (definitional_id, candidate_key)
     )""")
     # A closed ruling's candidates are final: no new one, no rewritten one, no
-    # deleted one (the parent's state is a second table, so these are written).
+    # deleted one, and none moved into or out of it (the parent's state is a
+    # second table, so these are written). The INSERT guard covers both sides of
+    # a REPLACE: the ruling the new row names, and the ruling the row it would
+    # overwrite belongs to.
     s.append("""CREATE TRIGGER ruling_candidates_guard_ins
         BEFORE INSERT ON ruling_candidates
         WHEN (SELECT condition_state FROM definitional_rulings
               WHERE id = NEW.definitional_id) = 'CLOSED'
+          OR EXISTS (SELECT 1 FROM ruling_candidates AS old
+                     JOIN definitional_rulings AS parent
+                       ON parent.id = old.definitional_id
+                     WHERE (old.id = NEW.id
+                            OR (old.definitional_id = NEW.definitional_id
+                                AND old.candidate_key = NEW.candidate_key))
+                       AND parent.condition_state = 'CLOSED')
         BEGIN SELECT RAISE(ABORT, 'ruling_candidates_closed'); END""")
     s.append("""CREATE TRIGGER ruling_candidates_guard_upd
         BEFORE UPDATE ON ruling_candidates
         WHEN (SELECT condition_state FROM definitional_rulings
               WHERE id = OLD.definitional_id) = 'CLOSED'
+          OR (SELECT condition_state FROM definitional_rulings
+              WHERE id = NEW.definitional_id) = 'CLOSED'
+          OR EXISTS (SELECT 1 FROM ruling_candidates AS other
+                     JOIN definitional_rulings AS parent
+                       ON parent.id = other.definitional_id
+                     WHERE other.rowid <> OLD.rowid
+                       AND parent.condition_state = 'CLOSED'
+                       AND (other.id = NEW.id
+                            OR (other.definitional_id = NEW.definitional_id
+                                AND other.candidate_key = NEW.candidate_key)))
         BEGIN SELECT RAISE(ABORT, 'ruling_candidates_closed'); END""")
     s.append("""CREATE TRIGGER ruling_candidates_guard_del
         BEFORE DELETE ON ruling_candidates
@@ -996,10 +1046,34 @@ def _control_statements():
     # and time cannot be edited afterwards, and its measurement cannot be rerun
     # or re-marked under it (F9). The update and delete guards for the ruling row
     # are generated from the schema (`definitional_rulings_guard_*`).
+    s.append("""CREATE TRIGGER measurements_guard_ins
+        BEFORE INSERT ON measurements
+        WHEN (SELECT condition_state FROM definitional_rulings
+              WHERE id = NEW.definitional_id) = 'CLOSED'
+          OR EXISTS (SELECT 1 FROM measurements AS old
+                     JOIN definitional_rulings AS parent
+                       ON parent.id = old.definitional_id
+                     WHERE (old.id = NEW.id
+                            OR (old.definitional_id = NEW.definitional_id
+                                AND old.script_sha256 = NEW.script_sha256
+                                AND old.attempt_no = NEW.attempt_no))
+                       AND parent.condition_state = 'CLOSED')
+        BEGIN SELECT RAISE(ABORT, 'measurement_final'); END""")
     s.append("""CREATE TRIGGER measurements_final_when_ruling_closed
         BEFORE UPDATE ON measurements
         WHEN (SELECT condition_state FROM definitional_rulings
               WHERE id = OLD.definitional_id) = 'CLOSED'
+          OR (SELECT condition_state FROM definitional_rulings
+              WHERE id = NEW.definitional_id) = 'CLOSED'
+          OR EXISTS (SELECT 1 FROM measurements AS other
+                     JOIN definitional_rulings AS parent
+                       ON parent.id = other.definitional_id
+                     WHERE other.rowid <> OLD.rowid
+                       AND parent.condition_state = 'CLOSED'
+                       AND (other.id = NEW.id
+                            OR (other.definitional_id = NEW.definitional_id
+                                AND other.script_sha256 = NEW.script_sha256
+                                AND other.attempt_no = NEW.attempt_no)))
         BEGIN SELECT RAISE(ABORT, 'measurement_final'); END""")
     s.append("""CREATE TRIGGER measurements_no_delete_when_ruling_closed
         BEFORE DELETE ON measurements
@@ -1341,6 +1415,14 @@ def _control_statements():
         ON incidents(lane, target) WHERE status = 'open'""")
     # An open incident's lane and target are its identity; a closed one is not
     # reopened by an edit (that is a new incident with its own record).
+    s.append("""CREATE TRIGGER incidents_guard_del_open
+        BEFORE DELETE ON incidents
+        WHEN OLD.status = 'open'
+        BEGIN SELECT RAISE(ABORT, 'incident_open'); END""")
+    s.append("""CREATE TRIGGER incidents_guard_del_closed
+        BEFORE DELETE ON incidents
+        WHEN OLD.status = 'closed'
+        BEGIN SELECT RAISE(ABORT, 'incident_closed'); END""")
     s.append("""CREATE TRIGGER incidents_open_identity_is_final
         BEFORE UPDATE ON incidents
         WHEN OLD.status = 'open'
@@ -1489,7 +1571,10 @@ GUARDS = {
                "delete": "OLD.state IN ('held', 'expired')",
                "code": "lease_held", "update_code": "lease_final"},
     "incidents": {"insert": "status = 'open'",
-                  "update": "OLD.status = 'closed'", "delete": "1",
+                  "update": "OLD.status = 'closed'",
+                  # a collision deletes the row it lands on, and neither an open
+                  # nor a closed incident may be deleted, so any existing row
+                  "key": "1",
                   "code": "incident_open", "update_code": "incident_closed"},
     "definitional_rulings": {"insert": "condition_state = 'CLOSED'",
                              "update": "OLD.condition_state = 'CLOSED'",
@@ -1497,6 +1582,8 @@ GUARDS = {
                              "code": "definitional_closed"},
     "ab_verdicts": {"insert": "1", "update": "1", "delete": "1",
                     "code": "ab_verdict_final"},
+    "ab_items": {"insert": "1", "update": "1", "delete": "1",
+                 "code": "ab_item_final"},
 }
 
 
@@ -1540,6 +1627,24 @@ def _unique_keys(statements, mem=None):
             mem.close()
 
 
+def _key_predicate(policy):
+    """The rows an implicit DELETE must not take, as bare SQL for a subquery.
+
+    `UPDATE OR REPLACE` deletes the row it collides with, so what has to be
+    refused is a collision with a row the DELETE guard protects — not only with
+    one the INSERT guard would protect (a closed incident, for instance).
+    """
+    if policy.get("key"):
+        return policy["key"]
+    insert = policy.get("insert")
+    if insert == "1":
+        return "1"
+    delete = policy.get("delete")
+    if not delete:
+        return insert
+    return delete.replace("OLD.", "")
+
+
 def _guard_statements(statements):
     """The generated guards for every guarded table, one trigger per key/path."""
     out = []
@@ -1563,7 +1668,10 @@ def _guard_statements(statements):
                                for column in columns]
                     if where:
                         matches.append("(%s)" % where)
-                    matches.append("(%s)" % predicate)
+                    # the row the insert would overwrite must be one no guard
+                    # lets a DELETE take, not only one the INSERT guard names
+                    matches.append("((%s) OR (%s))"
+                                   % (predicate, _key_predicate(policy)))
                     out.append("""CREATE TRIGGER %s_guard_ins_%d
         BEFORE INSERT ON %s
         WHEN EXISTS (SELECT 1 FROM %s WHERE %s)
@@ -1591,7 +1699,7 @@ def _guard_statements(statements):
                 if where:
                     matches.append("(%s)" % where)
                 matches.append("rowid <> OLD.rowid")
-                matches.append("(%s)" % policy["insert"])
+                matches.append("(%s)" % _key_predicate(policy))
                 out.append("""CREATE TRIGGER %s_guard_upd_key_%d
         BEFORE UPDATE ON %s
         WHEN EXISTS (SELECT 1 FROM %s WHERE %s)
@@ -2123,7 +2231,11 @@ def normalise_sql(sql):
     """
     if sql is None:
         return ""
-    return _WS.sub(" ", str(sql)).strip().rstrip(";").casefold()
+    text = _WS.sub(" ", str(sql)).strip().rstrip(";").casefold()
+    # `ALTER TABLE … RENAME TO …` rewrites the table's own DDL in sqlite_master
+    # with the name quoted; our identifiers never need quoting, so the quotes
+    # are not part of the statement (item 5: a rebuilt table compares equal).
+    return text.replace('"', "")
 
 
 def _statements_digest(statements):
@@ -2165,6 +2277,27 @@ def expected_signature(migrations=None):
         mem.close()
     _GOLDEN[key] = found
     return dict(found)
+
+
+def objects_naming(table, migrations=None):
+    """The statements that describe one table, in the migrations' order.
+
+    The table's own DDL first, then its indexes and triggers. A migration that
+    **rebuilds** a table (create `<t>_new`, copy, drop, rename) drops those
+    objects with the table, so it re-runs the rest of this tuple after the
+    rename; `state_schema.objects_naming(t)[1:]` is that tail.
+    """
+    migrations = tuple(migrations or CONTROL_MIGRATIONS)
+    named = re.compile(r"(?:^|\s)ON\s+[\"`\[]?%s[\"`\]]?\s*[\s(]"
+                       % re.escape(table), re.I)
+    table_ddl = re.compile(r"CREATE\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s*\("
+                           % re.escape(table), re.I)
+    out = []
+    for migration in migrations:
+        for statement in migration.statements:
+            if table_ddl.search(statement) or named.search(statement):
+                out.append(statement)
+    return tuple(out)
 
 
 def schema_signature(conn):

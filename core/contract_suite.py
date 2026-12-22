@@ -41,6 +41,27 @@ import interfaces as ifc  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 
+# The one thing an adapter is allowed to have before the suite runs: the base
+# branch it builds on, one blob on it, one run, and one ticket. `contract_seed()`
+# on the implementation supplies them; everything else a success call needs it
+# creates through the interface. A call that cannot be satisfied without a seed
+# the implementation did not declare is **skipped with its reason**, never faked.
+SEED_DEFAULTS = {"base_ref": "integration/s1", "ticket_key": "PROJ-1",
+                 "repo": "example/repo"}
+
+
+class SkipCall(Exception):
+    """This success call needs a seed the implementation did not declare."""
+
+
+def seed_values(impl):
+    hook = getattr(impl, "contract_seed", None)
+    values = dict(SEED_DEFAULTS)
+    if callable(hook):
+        values.update(hook() or {})
+    return values
+
+
 class ContractError(AssertionError):
     """An implementation failed the contract; the message names the point."""
 
@@ -280,9 +301,6 @@ CASES: Tuple[Case, ...] = (
          (ifc.INTENT_KEY_REQUIRED,), "publishing carries its key"),
     Case("TrackerAdapter", "publish_plan", ("", _plan(), "v1", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "publishing names its ticket"),
-    Case("TrackerAdapter", "publish_plan",
-         ("PROJ-1", _plan(version="v2"), "v0", "bvh:x"),
-         (ifc.VERSION_CONFLICT,), "a plan edit race loses nothing"),
     Case("TrackerAdapter", "read_plan", ("",), (ifc.ARGUMENT_MISSING,),
          "a plan is read by ticket"),
     Case("TrackerAdapter", "validate_delivery", ("PROJ-1", None),
@@ -649,6 +667,30 @@ def _scenario_measurement_discriminates(impl):
                             "candidate was stored as discriminating")
 
 
+def _scenario_plan_version(impl):
+    """VERSION_CONFLICT is produced through the interface, not preloaded (B2)."""
+    key = seed_values(impl)["ticket_key"]
+    try:
+        version = impl.read_plan(key).version
+    except ifc.InterfaceRefused:
+        version = ""
+    first = impl.publish_plan(key, _plan(version="v1"), version,
+                              "bvh:suite-plan-v1")
+    if not isinstance(first, ifc.Delivery):
+        raise ContractError(f"publish_plan returned {first!r}")
+    current = impl.read_plan(key)
+    if current.version != "v1":
+        raise ContractError(f"read_plan returned version {current.version!r}")
+    try:
+        impl.publish_plan(key, _plan(version="v2"), "v0",
+                          "bvh:suite-plan-stale")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.VERSION_CONFLICT:
+            raise ContractError(f"a stale expected version refused as {exc.code}")
+    else:
+        raise ContractError("a plan edit race was accepted")
+
+
 def _scenario_ledger_cas(impl):
     """One revision rule, for every entity, computed by the ledger (F1, F2)."""
     conn = impl.connection()
@@ -694,12 +736,14 @@ def _scenario_ledger_cas(impl):
 
 
 def _scenario_lookup_and_prs(impl):
-    number = impl.open_pr("topic-9", "integration/s1", "t", "bvh:90",
-                          "bvh:90")
+    base = seed_values(impl)["base_ref"]
+    rev = impl.read_head(base)
+    impl.create_branch("topic-9", rev, "bvh:91")
+    number = impl.open_pr("topic-9", base, "t", "bvh:90", "bvh:90")
     found = impl.lookup_by_key("bvh:90")
     if not isinstance(found, ifc.Found):
         raise ContractError(f"lookup_by_key returned {found!r}")
-    listed = impl.list_prs("integration/s1")
+    listed = impl.list_prs(base)
     if not isinstance(listed, list) or not listed:
         raise ContractError(f"list_prs returned {listed!r}")
     if not isinstance(impl.read_pr_comments(number), list):
@@ -707,17 +751,19 @@ def _scenario_lookup_and_prs(impl):
 
 
 def _scenario_branch_and_merge(impl):
-    written = impl.create_branch("topic-1", "rev-1", "bvh:1")
+    base = seed_values(impl)["base_ref"]
+    rev = impl.read_head(base)          # the host's own head, never a made-up SHA
+    written = impl.create_branch("topic-1", rev, "bvh:1")
     if not isinstance(written, ifc.RefWrite):
         raise ContractError(f"create_branch returned {written!r}")
     try:
-        impl.create_branch("topic-1", "rev-1", "bvh:2")
+        impl.create_branch("topic-1", rev, "bvh:2")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.BRANCH_EXISTS:
             raise ContractError(f"an existing branch refused as {exc.code}")
     else:
         raise ContractError("an existing branch was created again")
-    number = impl.open_pr("topic-1", "integration/s1", "t", "b", "bvh:3")
+    number = impl.open_pr("topic-1", base, "t", "b", "bvh:3")
     if not isinstance(number, int):
         raise ContractError(f"open_pr returned {number!r}")
     state = impl.pr_state(number)
@@ -770,8 +816,10 @@ def _scenario_release_overdue(impl):
 
 def _scenario_merge_is_pinned(impl):
     """F5: a merge that ignores a moved head or base would pass everything else."""
-    impl.create_branch("pinned", "rev-1", "bvh:p1")
-    number = impl.open_pr("pinned", "integration/s1", "t", "b", "bvh:p2")
+    base = seed_values(impl)["base_ref"]
+    rev = impl.read_head(base)
+    impl.create_branch("pinned", rev, "bvh:p1")
+    number = impl.open_pr("pinned", base, "t", "b", "bvh:p2")
     state = impl.pr_state(number)
     try:
         impl.merge(number, "another-head", state.base_sha, "m", "bvh:p3")
@@ -842,6 +890,8 @@ SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("LeaseStore", "the lead releases an overdue lease",
              _scenario_release_overdue,
              (ifc.LEASE_NOT_EXPIRED, ifc.LEASE_NOT_HELD)),
+    Scenario("TrackerAdapter", "a plan edit race loses nothing",
+             _scenario_plan_version, (ifc.VERSION_CONFLICT,)),
     Scenario("AuthorityRegister", "a met condition lets the ruling close",
              _scenario_definitional_closes,
              (ifc.ADJUDICATION_OPEN, ifc.MEASUREMENT_UNREGISTERED)),
@@ -913,6 +963,191 @@ def _call_receipt_validate(impl):
     return ("R-V", "tree-v")
 
 
+def _host_branch(impl, suffix):
+    """A branch off the base ref's real head, and its SHA."""
+    seed = seed_values(impl)
+    base = seed["base_ref"]
+    base_sha = impl.read_head(base)
+    name = "bvh/suite-" + suffix
+    try:
+        impl.create_branch(name, base_sha, "bvh:suite-branch-" + suffix)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.BRANCH_EXISTS:
+            raise
+    return name, base_sha, base
+
+
+def _host_pr(impl, suffix):
+    """A branch and a PR from it; the PR's number and its view."""
+    name, _sha, base = _host_branch(impl, suffix)
+    number = impl.open_pr(name, base, "the suite", "body",
+                          "bvh:suite-pr-" + suffix)
+    return number, impl.pr_state(number), base
+
+
+def _call_read_head(impl):
+    return (seed_values(impl)["base_ref"],)
+
+
+def _call_tree_of(impl):
+    return (impl.read_head(seed_values(impl)["base_ref"]),)
+
+
+def _call_read_blob(impl):
+    seed = seed_values(impl)
+    path = seed.get("blob_path")
+    if not path:
+        raise SkipCall("the implementation declares no blob_path")
+    return (impl.read_head(seed["base_ref"]), path)
+
+
+def _call_compare(impl):
+    name, _sha, base = _host_branch(impl, "compare")
+    return (base, name)
+
+
+def _call_create_branch(impl):
+    seed = seed_values(impl)
+    return ("bvh/suite-create", impl.read_head(seed["base_ref"]),
+            "bvh:suite-create")
+
+
+def _call_update_branch(impl):
+    seed = seed_values(impl)
+    base_sha = impl.read_head(seed["base_ref"])
+    name = "bvh/suite-update"
+    try:
+        impl.create_branch(name, base_sha, "bvh:suite-update-0")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.BRANCH_EXISTS:
+            raise
+    return (name, base_sha, base_sha, "bvh:suite-update")
+
+
+def _call_open_pr(impl):
+    name, _sha, base = _host_branch(impl, "open")
+    return (name, base, "the suite", "body", "bvh:suite-open")
+
+
+def _call_pr_state(impl):
+    number, _view, _base = _host_pr(impl, "state")
+    return (number,)
+
+
+def _call_merge(impl):
+    number, view, _base = _host_pr(impl, "merge")
+    return (number, view.head_sha, view.base_sha, "the suite",
+            "bvh:suite-merge")
+
+
+def _call_post_check(impl):
+    _number, view, _base = _host_pr(impl, "check")
+    return (view.head_sha, "suites", "success", "the suite", "bvh:suite-check")
+
+
+def _call_approve(impl):
+    number, view, _base = _host_pr(impl, "approve")
+    return (number, view.head_sha, "bvh:suite-approve")
+
+
+def _call_revoke(impl):
+    number, _view, _base = _host_pr(impl, "revoke")
+    return (number, "bvh:suite-revoke")
+
+
+def _call_host_lookup(impl):
+    _number, _view, _base = _host_pr(impl, "lookup")
+    return ("bvh:suite-pr-lookup",)
+
+
+def _call_list_prs(impl):
+    _host_pr(impl, "list")
+    return (seed_values(impl)["base_ref"],)
+
+
+def _call_read_pr_comments(impl):
+    number, _view, _base = _host_pr(impl, "comments")
+    return (number,)
+
+
+def _call_required_checks(impl):
+    return (seed_values(impl)["base_ref"],)
+
+
+def _call_runs_for_commit(impl):
+    seed = seed_values(impl)
+    return (seed["repo"], impl.read_head(seed["base_ref"]))
+
+
+def _call_read_run(impl):
+    seed = seed_values(impl)
+    run_id = seed.get("run_id")
+    if not run_id:
+        raise SkipCall("the implementation declares no run_id")
+    return (run_id,)
+
+
+def _call_host_validate(impl):
+    number, _view, _base = _host_pr(impl, "validate")
+    return (seed_values(impl)["repo"], number,
+            ifc.Delivery("written", key="bvh:suite-pr-validate"))
+
+
+def _ticket(impl):
+    return seed_values(impl)["ticket_key"]
+
+
+def _call_read_ticket(impl):
+    return (_ticket(impl),)
+
+
+def _call_list_ready(impl):
+    return ({"keys": [_ticket(impl)]},)
+
+
+def _call_comment(impl):
+    return (_ticket(impl), "the body", "bvh:suite-comment")
+
+
+def _call_transition(impl):
+    return (_ticket(impl), "REVIEW", "C-1", "bvh:suite-transition")
+
+
+def _call_tracker_lookup(impl):
+    impl.comment(_ticket(impl), "the body", "bvh:suite-lookup")
+    return ("bvh:suite-lookup",)
+
+
+def _call_read_comments(impl):
+    impl.comment(_ticket(impl), "the body", "bvh:suite-read-comment")
+    return (_ticket(impl),)
+
+
+def _call_publish_plan(impl):
+    key = _ticket(impl)
+    try:
+        version = impl.read_plan(key).version
+    except ifc.InterfaceRefused:
+        version = ""
+    return (key, _plan(), version, "bvh:suite-plan")
+
+
+def _call_read_plan(impl):
+    key = _ticket(impl)
+    try:
+        version = impl.read_plan(key).version
+    except ifc.InterfaceRefused:
+        version = ""
+    impl.publish_plan(key, _plan(), version, "bvh:suite-plan-read")
+    return (key,)
+
+
+def _call_tracker_validate(impl):
+    key = _ticket(impl)
+    delivery = impl.comment(key, "the body", "bvh:suite-validate")
+    return (key, delivery)
+
+
 def _call_ledger_append(impl):
     return (impl.connection(), _event(event_id="EV-C"), 0)
 
@@ -965,19 +1200,18 @@ def seed(target):
             "measurement_script_path, measurement_script_sha256, "
             "measurement_script_commit, condition_met_at, condition_evidence, "
             "created_at) VALUES(?, 'what does it mean', 'the owner said', "
-            "'when X lands', 'OPEN', ?, ?, ?, ?, ?, 't')",
-            (ruling_id, "scripts/seed_measure.py", "seed-" + ruling_id,
-             "0" * 40, "t" if met else None,
-             "seeded" if met else None))
+            "'when X lands', 'OPEN', 'scripts/measure.py', 'abc', ?, ?, ?, "
+            "'t')", (ruling_id, "0" * 40, "t" if met else None,
+                     "seeded" if met else None))
         conn.execute("INSERT OR IGNORE INTO ruling_candidates(id, "
                      "definitional_id, candidate_key, label) VALUES(?, ?, 'a', "
                      "'A')", ("C-" + ruling_id, ruling_id))
         conn.execute("INSERT OR IGNORE INTO measurements(id, definitional_id, "
                      "attempt_no, script_path, script_sha256, script_commit, "
                      "run_by, started_at, ended_at, discriminating) VALUES(?, "
-                     "?, 1, 'scripts/seed_measure.py', ?, ?, 'governor', 't', "
+                     "?, 1, 'scripts/measure.py', ?, ?, 'governor', 't', "
                      "'t', 1)", ("M-" + ruling_id, ruling_id,
-                                 "seed-" + ruling_id, "0" * 40))
+                                 "seed-measurement-" + ruling_id, "0" * 40))
     return conn
 
 
@@ -1038,50 +1272,63 @@ CALLS: Tuple[Call, ...] = (
     Call("AuthorityRegister", "record_condition_met", ("D-2", "t", "the PR "
                                                        "merged"),
          ifc.DefinitionalRuling),
-    Call("AuthorityRegister", "decide_definitional", (SEED_RULING, "a", "C-1"),
-         ifc.DefinitionalRuling),
     Call("AuthorityRegister", "record_relay",
          (ifc.Relay("RL-C", "s", "s", 1, "r", "t", "h"),), ifc.Relay),
     Call("AuthorityRegister", "record_measurement",
          (_measurement(measurement_id="M-C"),), ifc.Measurement),
+    Call("AuthorityRegister", "decide_definitional", (SEED_RULING, "a", "C-1"),
+         ifc.DefinitionalRuling),
     Call("Ledger", "connection", (), sqlite3.Connection),
     Call("Ledger", "append", None, ifc.Event, prepare=_call_ledger_append),
     Call("Ledger", "events", ("ticket", "PROJ-1"), list),
-    Call("TrackerAdapter", "read_ticket", ("PROJ-1",), ifc.TicketView),
-    Call("TrackerAdapter", "list_ready", ({"keys": ["PROJ-1"]},), list),
-    Call("TrackerAdapter", "comment", ("PROJ-1", "body", "bvh:10"), ifc.Delivery),
-    Call("TrackerAdapter", "transition", ("PROJ-1", "REVIEW", "C-1", "bvh:11"),
-         ifc.Delivery),
-    Call("TrackerAdapter", "lookup_by_key", ("bvh:10",), ifc.Found),
-    Call("TrackerAdapter", "read_comments", ("PROJ-1",), list),
-    Call("TrackerAdapter", "publish_plan", ("PROJ-1", _plan(), "v1", "bvh:12"),
-         ifc.Delivery),
-    Call("TrackerAdapter", "read_plan", ("PROJ-1",), ifc.PlanView),
-    Call("TrackerAdapter", "validate_delivery",
-         ("PROJ-1", ifc.Delivery("written", key="bvh:10")), ifc.Delivery),
-    Call("CodeHost", "read_head", ("main",), str),
-    Call("CodeHost", "tree_of", ("main",), str),
-    Call("CodeHost", "read_blob", ("main", "AGENTS.md"), bytes),
-    Call("CodeHost", "compare", ("integration/s1", "topic"), ifc.Compare),
-    Call("CodeHost", "create_branch", ("topic-2", "rev", "bvh:13"), ifc.RefWrite),
-    Call("CodeHost", "update_branch", ("topic-2", "rev-2", "rev", "bvh:14"),
-         ifc.RefWrite),
-    Call("CodeHost", "open_pr", ("topic-2", "integration/s1", "t", "b", "bvh:15"),
-         int),
-    Call("CodeHost", "pr_state", (1,), ifc.PrView),
-    Call("CodeHost", "merge", (1, "HEAD", "BASE", "m", "bvh:16"), str),
-    Call("CodeHost", "post_check", ("sha", "bar", "success", "s", "bvh:17"),
-         ifc.Delivery),
-    Call("CodeHost", "approve", (1, "HEAD", "bvh:18"), ifc.Delivery),
-    Call("CodeHost", "revoke_approval", (1, "bvh:19"), ifc.Delivery),
-    Call("CodeHost", "lookup_by_key", ("bvh:15",), ifc.Found),
-    Call("CodeHost", "list_prs", ("integration/s1",), list),
-    Call("CodeHost", "read_pr_comments", (1,), list),
-    Call("CodeHost", "required_checks", ("integration/s1",), list),
-    Call("CodeHost", "runs_for_commit", ("example/repo", "0" * 40), list),
-    Call("CodeHost", "read_run", ("run-1",), ifc.RunView),
-    Call("CodeHost", "validate_delivery",
-         ("example/repo", 1, ifc.Delivery("written", key="bvh:15")), ifc.Delivery),
+    # Every success call below builds the branch, the PR, the plan or the
+    # comment it reads, through the interface (B2). The only thing it may assume
+    # is the seed a host declares: the base branch, one blob, one run, one ticket.
+    Call("TrackerAdapter", "read_ticket", None, ifc.TicketView,
+         prepare=_call_read_ticket),
+    Call("TrackerAdapter", "list_ready", None, list, prepare=_call_list_ready),
+    Call("TrackerAdapter", "comment", None, ifc.Delivery,
+         prepare=_call_comment),
+    Call("TrackerAdapter", "transition", None, ifc.Delivery,
+         prepare=_call_transition),
+    Call("TrackerAdapter", "lookup_by_key", None, ifc.Found,
+         prepare=_call_tracker_lookup),
+    Call("TrackerAdapter", "read_comments", None, list,
+         prepare=_call_read_comments),
+    Call("TrackerAdapter", "publish_plan", None, ifc.Delivery,
+         prepare=_call_publish_plan),
+    Call("TrackerAdapter", "read_plan", None, ifc.PlanView,
+         prepare=_call_read_plan),
+    Call("TrackerAdapter", "validate_delivery", None, ifc.Delivery,
+         prepare=_call_tracker_validate),
+    Call("CodeHost", "read_head", None, str, prepare=_call_read_head),
+    Call("CodeHost", "tree_of", None, str, prepare=_call_tree_of),
+    Call("CodeHost", "read_blob", None, bytes, prepare=_call_read_blob),
+    Call("CodeHost", "compare", None, ifc.Compare, prepare=_call_compare),
+    Call("CodeHost", "create_branch", None, ifc.RefWrite,
+         prepare=_call_create_branch),
+    Call("CodeHost", "update_branch", None, ifc.RefWrite,
+         prepare=_call_update_branch),
+    Call("CodeHost", "open_pr", None, int, prepare=_call_open_pr),
+    Call("CodeHost", "pr_state", None, ifc.PrView, prepare=_call_pr_state),
+    Call("CodeHost", "merge", None, str, prepare=_call_merge),
+    Call("CodeHost", "post_check", None, ifc.Delivery,
+         prepare=_call_post_check),
+    Call("CodeHost", "approve", None, ifc.Delivery, prepare=_call_approve),
+    Call("CodeHost", "revoke_approval", None, ifc.Delivery,
+         prepare=_call_revoke),
+    Call("CodeHost", "lookup_by_key", None, ifc.Found,
+         prepare=_call_host_lookup),
+    Call("CodeHost", "list_prs", None, list, prepare=_call_list_prs),
+    Call("CodeHost", "read_pr_comments", None, list,
+         prepare=_call_read_pr_comments),
+    Call("CodeHost", "required_checks", None, list,
+         prepare=_call_required_checks),
+    Call("CodeHost", "runs_for_commit", None, list,
+         prepare=_call_runs_for_commit),
+    Call("CodeHost", "read_run", None, ifc.RunView, prepare=_call_read_run),
+    Call("CodeHost", "validate_delivery", None, ifc.Delivery,
+         prepare=_call_host_validate),
 )
 
 # Methods where an empty result is a legitimate answer (and never a refusal).
@@ -1174,8 +1421,15 @@ def check_return_types(tc, interface, impl, expect="implemented"):
             continue
         with tc.subTest(interface=interface, call=call.method):
             try:
-                args = call.prepare(impl) if call.prepare is not None else call.args
+                if expect == "stub":
+                    args = (None,)     # a stub refuses whatever it is given
+                elif call.prepare is not None:
+                    args = call.prepare(impl)
+                else:
+                    args = call.args
                 value = getattr(impl, call.method)(*args)
+            except SkipCall as exc:
+                tc.skipTest(f"{interface}.{call.method}: {exc}")
             except ifc.InterfaceRefused as exc:
                 if expect == "stub":
                     tc.assertEqual(exc.code, ifc.NOT_IMPLEMENTED)

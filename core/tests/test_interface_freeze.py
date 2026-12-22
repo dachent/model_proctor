@@ -563,6 +563,21 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
             env={**os.environ, "BVH_FREEZE_E2E_DEPTH": str(self.depth + 1)})
         return result.returncode, result.stderr[-1500:]
 
+    def note_files(self, root):
+        notes = root / "docs" / "baseline" / "interface-notes"
+        return sorted(path.name for path in notes.glob("*.json"))
+
+    def add_note_for(self, root, table, index):
+        """One covering note for one table, so the tree carries one more."""
+        self.edit(root, "core/state_schema.py",
+                  "CREATE TABLE %s (" % table,
+                  "CREATE TABLE %s (" % table + chr(10) +
+                  "        note_%d TEXT," % index)
+        code, out = self.run_cli(root, "--note", "--reason",
+                                 "a note for %s" % table, "--lead", "lead",
+                                 "--definition", "table:" + table)
+        self.assertEqual(code, 0, out)
+
     def edit(self, root, relative, before, after):
         path = root / relative
         text = path.read_text(encoding="utf-8")
@@ -576,17 +591,24 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         code, out = self.run_cli(root, "--check")
         self.assertEqual(code, 1, out)
         self.assertIn("changed_without_note", out)
+        notes = self.note_files(root)
+        before = len(notes)
         code, out = self.run_cli(root, "--note", "--reason",
                                  "wave 2 needs one more column", "--lead",
                                  "lead")
         self.assertEqual(code, 0, out)
+        # The test counts the notes it found and expects exactly one more; it
+        # never assumes how many were there (B1: a lane's own note must not turn
+        # CI red, whether the tree carried none or five).
+        self.assertEqual(len(self.note_files(root)), before + 1)
         code, out = self.run_cli(root, "--check")
         self.assertEqual(code, 0, out)
-        # one note when the tree starts frozen, one more when it already carries
-        # a note of its own: either way the edit is covered
-        self.assertRegex(out, r"change_note:[12]")
+        self.assertNotIn("changed_without_note", out)
+        self.assertIn("change_note:", out)
         code, out = self.run_suite(root)
-        self.assertEqual(code, 0, f"the suite failed with a valid note:\n{out}")
+        self.assertEqual(
+                    code, 0,
+                    "the suite failed with a valid note:\n" + out)
 
     def test_a_signature_change_with_a_valid_note_keeps_both_green(self):
         root = self.copy_tree()
@@ -602,7 +624,44 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.run_cli(root, "--check")[0], 0)
         code, out = self.run_suite(root)
-        self.assertEqual(code, 0, f"the suite failed with a valid note:\n{out}")
+        self.assertEqual(
+                    code, 0,
+                    "the suite failed with a valid note:\n" + out)
+    def test_the_case_holds_with_zero_one_two_and_five_notes(self):
+        """B1: the number of notes must not matter.
+
+        Each copy carries N covering notes (N = 0, 1, 2, 5); then the column
+        case runs: exactly one note more, `--check` green, and the freeze suite
+        in the copy green. All of `core/tests` is run for the same four counts
+        by `b1_notes_proof.py` in the lane's scratch (the report quotes it).
+        """
+        tables = ("missions", "plans", "runs", "attempts", "backups")
+        for count in (0, 1, 2, 5):
+            with self.subTest(notes=count):
+                root = self.copy_tree()
+                start = len(self.note_files(root))
+                for index in range(count):
+                    self.add_note_for(root, tables[index], index)
+                self.assertEqual(len(self.note_files(root)), start + count)
+                self.edit(root, "core/state_schema.py",
+                          "        met_evidence TEXT,",
+                          "        met_evidence TEXT," + chr(10) +
+                          "        note_case TEXT,")
+                code, out = self.run_cli(root, "--check")
+                self.assertEqual(code, 1, out)
+                before = len(self.note_files(root))
+                code, out = self.run_cli(root, "--note", "--reason",
+                                         "the column the case adds", "--lead",
+                                         "lead")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(self.note_files(root)), before + 1)
+                code, out = self.run_cli(root, "--check")
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("changed_without_note", out)
+                code, out = self.run_suite(root)
+                self.assertEqual(
+                    code, 0,
+                    "%d note(s): the suite failed:" % count + chr(10) + out)
 
     def test_a_comment_only_edit_needs_no_note(self):
         """`frozen` in a tree with no note, `change_note:N` in one that has them:

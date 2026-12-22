@@ -531,6 +531,10 @@ class BenchLedger:
 
 
 class BenchTracker:
+    def contract_seed(self):
+        """The one preload the suite may assume: a base branch and one ticket."""
+        return {"ticket_key": "PROJ-1"}
+
     def __init__(self):
         self.tickets = {"PROJ-1": ifc.TicketView("PROJ-1", "CODING", 2,
                                                  title="a ticket",
@@ -627,6 +631,11 @@ class BenchTracker:
 
 
 class BenchCodeHost:
+    def contract_seed(self):
+        return {"base_ref": "integration/s1", "base_sha": "1" * 40,
+                "blob_path": "AGENTS.md", "run_id": "run-1",
+                "repo": "example/repo"}
+
     def __init__(self):
         self.refs = {"main": "0" * 40, "integration/s1": "1" * 40}
         self.prs = {1: ifc.PrView("example/repo", 1, "HEAD", "HEAD",
@@ -649,8 +658,8 @@ class BenchCodeHost:
     def tree_of(self, rev):
         if not rev:
             raise ifc.InterfaceRefused("CodeHost", "tree_of", ifc.ARGUMENT_MISSING)
-        if rev not in self.refs and rev not in ("rev", "rev-1", "rev-2", "HEAD",
-                                                "BASE", "sha", "0" * 40):
+        if (rev not in self.refs and rev not in self.refs.values()
+                and rev not in ("rev", "rev-1", "rev-2", "HEAD", "BASE", "sha")):
             raise ifc.InterfaceRefused("CodeHost", "tree_of", ifc.ADAPTER_UNKNOWN)
         return f"tree-{rev[:8]}"
 
@@ -658,7 +667,7 @@ class BenchCodeHost:
         if not path:
             raise ifc.InterfaceRefused("CodeHost", "read_blob",
                                        ifc.ARGUMENT_MISSING)
-        if rev not in self.refs:
+        if rev not in self.refs and rev not in self.refs.values():
             raise ifc.InterfaceRefused("CodeHost", "read_blob", ifc.ADAPTER_UNKNOWN)
         return b"body"
 
@@ -1198,8 +1207,8 @@ class DocumentationDriftTest(unittest.TestCase):
         """S-PLN owns the conformance suite and the fake (TRK-2)."""
         self.assertTrue([s for s in suite.SCENARIOS
                          if s.interface == "CodeHost"])
-        self.assertEqual([s for s in suite.SCENARIOS
-                          if s.interface == "TrackerAdapter"], [])
+        self.assertTrue([s for s in suite.SCENARIOS
+                         if s.interface == "TrackerAdapter"])
 
 
 if __name__ == "__main__":

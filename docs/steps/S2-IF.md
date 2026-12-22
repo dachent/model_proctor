@@ -161,6 +161,33 @@ migration is allowed (see S2.md).
   closed ruling's candidates are final; `expires_at` has one UTC spelling.
 - the expected-schema cache keys on the statements' content.
 
+## Round 2 of the follow-up: the blocker, five points, three additions
+
+The reviewer's blocker was a test that pinned the number of change notes:
+`assertRegex(out, "change_note:[12]")`. It now counts the note files it finds and
+expects exactly one more, and runs with 0, 1, 2 and 5 notes (the freeze suite in
+the copy for each; all of `core/tests` for each in `b1_notes_proof.py`).
+
+The five points: `seed` keeps D-1's registered script (`scripts/measure.py`,
+`abc`) and only its *measurement* is a different row, so a register that accepts
+only the registered script passes (a test does exactly that); the grant state
+table is enforced on every pair and one approval is one use on INSERT and on
+every UPDATE that could make a second one usable; `UPDATE OR REPLACE` cannot
+overwrite a closed incident, a candidate or a measurement on a bare connection,
+and neither a candidate nor a measurement can move into a closed ruling;
+`consumed_at` has the same UTC rule as `expires_at` (calendar-valid too), the
+sweep is documented as `consumed_at IS NULL`, and deleting a closed incident says
+`incident_closed`; the expected-schema cache keys on the statements' content.
+
+The three additions: every `CodeHost` and `TrackerAdapter` success call creates
+what it needs through the interface (one documented `contract_seed()` for the
+base branch, one blob, one run and one ticket), proved by a strict host with real
+40-character SHAs that starts empty; `ab_items` is guarded like `ab_verdicts`
+(`ab_item_final`) and both are in the guard matrix; and the rebuild recipe no
+longer renames a table — it copies into `<t>_seed`, recreates `<t>` from its
+stored DDL and re-creates its indexes and triggers, with the rename form tested
+and recorded but not relied on.
+
 ## Method
 
 Tests first: every file above is written and run against the unmodified tree
