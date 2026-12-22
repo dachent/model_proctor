@@ -20,24 +20,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\",\n          \"note.txt\": \"twin\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\",\n          \"note.txt\": \"twin\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "seed_passed_on_violation"
+        "expect_code": "seed_passed_on_violation",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"deferred\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"deferred\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::BrokenSeed::test_a_seed_that_passes_on_its_violation_is_not_live",
       "note": "a seed that passes on its own violation is not live"
@@ -60,24 +64,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"BAD\",\n          \"note.txt\": \"twin\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"BAD\",\n          \"note.txt\": \"twin\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "clean_twin_failed"
+        "expect_code": "clean_twin_failed",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::BrokenSeed::test_a_clean_twin_that_fails_is_not_live",
       "note": "a control whose clean twin fails is not live (it refuses everything)"
@@ -100,24 +108,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"-c\",\n        \"from tool import main\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\",\n          \"note.txt\": \"twin\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"-c\",\n        \"from tool import main\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\",\n          \"note.txt\": \"twin\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "entry_point_not_shipped"
+        "expect_code": "entry_point_not_shipped",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::ShippedEntry::test_a_seed_that_calls_the_gate_function_is_refused",
       "note": "a seed enters through the shipped CLI, not the gate function"
@@ -140,24 +152,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_red\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_red\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "acceptance_test_failed"
+        "expect_code": "acceptance_test_failed",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::AcceptanceTest::test_an_acceptance_test_that_fails_is_not_live",
       "note": "the control's own acceptance test is run and must pass"
@@ -180,24 +196,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_skipped\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_skipped\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "acceptance_test_skipped"
+        "expect_code": "acceptance_test_skipped",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::AcceptanceTest::test_a_skipped_test_is_not_a_pass",
       "note": "a skipped, expected-failure or zero-test run is not a pass"
@@ -220,24 +240,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    print(json.dumps({\"ok\": False, \"code\": \"refused\"}))\n    raise RuntimeError(\"boom\")\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "seed_traceback"
+        "expect_code": "seed_traceback",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::Traceback::test_a_traceback_is_never_the_expected_failure",
       "note": "a crash is not a refusal, whatever it prints"
@@ -260,24 +284,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "seed_code_missing"
+        "expect_code": "seed_code_missing",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::Traceback::test_a_seed_without_an_exact_code_is_refused",
       "note": "a seed names the exact code it must produce"
@@ -300,24 +328,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "inert_unfrozen"
+        "expect_code": "inert_unfrozen",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"deferred\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"deferred\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::Freeze::test_an_inert_control_that_is_not_frozen_is_refused",
       "note": "the inert set is frozen: an unfrozen inert control is red (tolerance 0)"
@@ -340,24 +372,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
-        "expect_code": "inert_stale"
+        "expect_code": "inert_stale",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::Freeze::test_a_frozen_control_that_is_live_is_refused",
       "note": "a frozen control that became live needs its freeze entry removed"
@@ -380,24 +416,28 @@
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
-          "docs/controls/exempt.json": "{\"schema\": \"bvh.control-exempt/1\", \"modules\": []}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
         "expect_exit": 1,
         "expect_code": "inputs_incomplete",
-        "expect_text": "freeze"
+        "expect_text": "freeze",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "twin": {
         "files": {
           "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
           "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
-          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
           "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}",
-          "docs/controls/exempt.json": "{\n  \"schema\": \"bvh.control-exempt/1\",\n  \"modules\": []\n}",
-          "docs/controls/inventory.json": "{\n  \"schema\": \"bvh.control-inventory/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"state\": \"live\"\n    }\n  ]\n}"
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
       },
       "acceptance_test": "core/tests/test_seed_runner.py::Freeze::test_a_missing_freeze_is_refused_with_the_counts",
       "note": "a missing freeze is refused with the counts, never read as empty"

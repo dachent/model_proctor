@@ -575,6 +575,15 @@ def _base_ids(root, base):
     return ids
 
 
+def base_from_environment():
+    """The base to compare with: the PR base, else the previous head on a push."""
+    for key in ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH"):
+        value = os.environ.get(key)
+        if value:
+            return value
+    return None
+
+
 def check(root=None, path=None, base=None, local=False):
     """The CI answer: set equality, the shape, the exemptions and the inventory."""
     root = repo_root(root)
