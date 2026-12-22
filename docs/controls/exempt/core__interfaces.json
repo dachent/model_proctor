@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/interfaces.py",
+  "reason": "prints the frozen interface list; it refuses nothing"
+}

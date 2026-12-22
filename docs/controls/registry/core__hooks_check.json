@@ -1,0 +1,294 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/hooks_check.py",
+  "controls": [
+    {
+      "id": "ctl-4-hooks-path-unset",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hooks_path_unset"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Config::test_an_unset_hooks_path_is_refused",
+      "note": "an unset core.hooksPath is refused, not read as 'no hooks'"
+    },
+    {
+      "id": "ctl-4-hook-missing",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hook_missing"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Hook::test_a_missing_hook_is_refused",
+      "note": "a hook directory without the hook is refused"
+    },
+    {
+      "id": "ctl-4-config-unreadable",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "garbage [core\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "config_unreadable"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Config::test_a_corrupt_config_is_unreadable_not_unset",
+      "note": "a config that cannot be read is not 'unset' and not 'allowed'"
+    },
+    {
+      "id": "ctl-4-hook-empty",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\n   \n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hook_empty"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Hook::test_a_hook_of_whitespace_is_refused",
+      "note": "a hook of whitespace and a shebang runs nothing and is refused"
+    },
+    {
+      "id": "ctl-4-hook-did-not-refuse",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}",
+        "--hook",
+        "pre-commit",
+        "--probe-seeded",
+        "{tree}/seeded.txt",
+        "--probe-clean",
+        "{tree}/clean.txt"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hook_did_not_refuse"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Probe::test_a_hook_that_accepts_the_seeded_file_is_refused",
+      "note": "the hook is shown to refuse a seeded file (the seeded bad commit)"
+    },
+    {
+      "id": "ctl-4-hook-refused-clean",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}",
+        "--hook",
+        "pre-commit",
+        "--probe-seeded",
+        "{tree}/seeded.txt",
+        "--probe-clean",
+        "{tree}/clean.txt"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nexit 1\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hook_refused_clean"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Probe::test_a_hook_that_refuses_everything_is_refused",
+      "note": "a hook that refuses the clean file is not calibrated either"
+    },
+    {
+      "id": "ctl-4-probe-flag-missing",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}",
+        "--probe-seeded",
+        "{tree}/seeded.txt"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "probe_flag_missing"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "args": [
+          "--hook",
+          "pre-commit",
+          "--probe-seeded",
+          "{tree}/seeded.txt",
+          "--probe-clean",
+          "{tree}/clean.txt"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Probe::test_one_probe_flag_alone_is_refused",
+      "note": "a probe needs both files: one flag alone proves nothing"
+    },
+    {
+      "id": "ctl-4-include-not-read",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = inc.cfg\n",
+          ".git/inc.cfg": "[core]\n\thooksPath = gone\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hooks_dir_missing"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = inc.cfg\n",
+          ".git/inc.cfg": "[core]\n\thooksPath = hooks\n",
+          "hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Config::test_an_included_hooks_path_is_read",
+      "note": "git's own answer, includes included"
+    }
+  ]
+}
