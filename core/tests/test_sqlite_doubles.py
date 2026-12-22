@@ -94,6 +94,26 @@ class DoublesPassTheSuite(unittest.TestCase):
                 _Inner(), "AuthorityRegister",
                 sqlite_doubles.SqliteAuthorityRegister())
 
+    def test_overdue_reports_stale_leases_and_respects_the_grace(self):
+        """D: the double's `overdue` is the fact a sweeper reads, grace included."""
+        store = sqlite_doubles.SqliteLeaseStore()
+        stale = store.acquire("suite", "stale", "run-1", (), 0, None)
+        fresh = store.acquire("worktree", "fresh", "run-1", (), 60, None)
+        pages = store.overdue(now=sqlite_doubles.LATER, grace_seconds=0)
+        self.assertEqual([page["lease_id"] for page in pages], [stale.lease_id])
+        self.assertEqual(pages[0]["page"], "lease_overdue")
+        self.assertEqual(pages[0]["overdue_seconds"], 3600)
+        # inside the grace the same lease is not yet overdue, and a lease that
+        # ends at `now` is not past its end
+        self.assertEqual(
+            [page["lease_id"] for page in store.overdue(
+                now=sqlite_doubles.LATER, grace_seconds=7200)], [])
+        self.assertEqual(
+            [page["lease_id"] for page in store.overdue(
+                now=sqlite_doubles.LATER, grace_seconds=0)
+             if page["lease_id"] == fresh.lease_id], [])
+        self.assertEqual(fresh.lease_id, store.held("fresh")[0].lease_id)
+
     def test_each_instance_stores_its_own_rows(self):
         one = sqlite_doubles.SqliteLeaseStore()
         two = sqlite_doubles.SqliteLeaseStore()
