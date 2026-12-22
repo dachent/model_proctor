@@ -25,38 +25,26 @@ jobs:
       - name: Suite matrix
         shell: pwsh
         run: |
-          $suites = @(
-            "packages/arguspilot/tests",
-            "harnesses/kimi-code/delegate/tests",
-            "harnesses/kimi-code/runner/tests",
-            "harnesses/kimi-code/replay/tests",
-            "harnesses/kimi-code/wirewatch/tests",
-            "harnesses/kimi-code/loop/tests",
-            "core/tests",
-            "scripts/tests",
-            "evals/tests"
-          )
-          $failed = 0
-          $current = [ordered]@{}
-          foreach ($s in $suites) {
-            Write-Host "=== $s ==="
-            python -m unittest discover -s $s 2>&1 | Tee-Object -Variable out
-            $code = $LASTEXITCODE
-            $text = $out | Out-String
-            $ran = [regex]::Match($text, '(?m)^Ran (\d+) tests? in')
-            $skip = [regex]::Match($text, 'skipped=(\d+)')
-            $bad = 0
-            foreach ($m in [regex]::Matches($text, '(?:failures|errors)=(\d+)')) { $bad += [int]$m.Groups[1].Value }
-            if ($code -ne 0 -and $bad -eq 0) { $bad = 1 }
-            $current[$s] = [ordered]@{
-              ran = $(if ($ran.Success) { [int]$ran.Groups[1].Value } else { 0 })
-              skipped = $(if ($skip.Success) { [int]$skip.Groups[1].Value } else { 0 })
-              failed = $bad
-            }
-            if ($code -ne 0) { $failed = 1; Write-Host "SUITE FAILED: $s" }
-          }
-          $current | ConvertTo-Json | Set-Content current-counts.json -Encoding utf8
-          if ($failed -eq 1) { exit 1 }
+          # Every suite this job ran before, in parallel parts inside this one
+          # job: each part is its own process with its own TEMP/TMP, and its
+          # output is printed grouped by suite, never interleaved. The strictness
+          # is the same as the sequential loop's: every part must print one
+          # "Ran N tests" line, run at least one test and exit 0 or 1; a part's
+          # failures and errors are summed into its suite; a split suite's
+          # modules must be partitioned exactly (a module in no part, or in two,
+          # fails); and any failure exits 1. scripts/check_baseline.py still
+          # reads current-counts.json, unchanged.
+          python scripts/run_suites.py --counts current-counts.json --jobs 4 `
+            --suite "packages/arguspilot/tests" `
+            --suite "harnesses/kimi-code/delegate/tests" `
+            --suite "harnesses/kimi-code/runner/tests" `
+            --suite "harnesses/kimi-code/replay/tests" `
+            --suite "harnesses/kimi-code/wirewatch/tests" `
+            --suite "harnesses/kimi-code/loop/tests" `
+            --suite "core/tests" --split "core/tests=6" `
+            --suite "scripts/tests" `
+            --suite "evals/tests"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Test counts must not fall below the committed baseline
         shell: pwsh
         run: |
