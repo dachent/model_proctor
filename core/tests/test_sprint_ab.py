@@ -288,6 +288,22 @@ class Verdicts(unittest.TestCase):
         self.assertNotIn("core/tests/test_skip.py::Skip.test_known", result.items)
         self.assertFalse(any("test_skip" in name for name in result.undeclared))
 
+    def test_a_skip_that_disappears_in_b_is_a_change(self):
+        record = collected()
+        record["runs"]["candidate"]["tests"][
+            "core/tests/test_skip.py::Skip.test_known"]["result"] = "pass"
+        result = self.compare(record)
+        self.assertEqual(result.verdict, "FAIL", result.reason)
+        self.assertIn("core/tests/test_skip.py::Skip.test_known", result.undeclared,
+                      "a result that changes in B is a change, skip or not")
+
+    def test_a_pinned_list_that_omits_a_changed_test_file_is_a_fail(self):
+        record = collected()
+        record["pinned_check"]["test_files_changed"] = []
+        result = self.compare(record)
+        self.assertEqual(result.verdict, "FAIL")
+        self.assertEqual(result.reason, "pinned_disagreement")
+
     def test_a_new_skip_in_b_needs_a_declaration(self):
         results = json.loads((TMP / "tests.json").read_text(encoding="utf-8"))
         results["core/tests/test_alpha.py::Alpha.test_one"] = {"result": "skipped"}
