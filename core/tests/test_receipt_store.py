@@ -724,6 +724,15 @@ class TreeIdentity(Base):
         self.head_tree = run_git(self.repo, ["rev-parse", "HEAD^{tree}"],
                                  self.env).strip()
 
+    def sparse_checkout(self):
+        """A small checkout with one file at the top and one in a subdirectory."""
+        checkout = Path(tempfile.mkdtemp(prefix="bvh-sparse-"))
+        self.addCleanup(shutil.rmtree, checkout, ignore_errors=True)
+        run_git(checkout, ["init", "-q"], self.env)
+        write_and_commit(checkout, self.env,
+                         {"a.txt": b"a\n", "sub/b.txt": b"b\n"}, "one")
+        return checkout
+
     def with_env(self, **values):
         saved = {key: os.environ.get(key) for key in values}
         os.environ.update(values)
@@ -816,6 +825,39 @@ class TreeIdentity(Base):
                            self.repo)
         self.assertEqual(receipt_store.commit_tree(self.repo, "HEAD"),
                          self.head_tree)
+
+    def test_a_sparse_checkout_with_a_missing_file_is_refused(self):
+        """A sparse checkout's index carries skip-worktree, which `read-tree`
+        would copy into the fresh index and `add -A` would then honour."""
+        checkout = self.sparse_checkout()
+        run_git(checkout, ["sparse-checkout", "set", "--no-cone", "/a.txt"],
+                self.env)
+        self.assertFalse((checkout / "sub" / "b.txt").exists())
+        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                     receipt_store.tree_id, checkout)
+        self.assertIn("dirty", str(refused))
+
+    def test_a_sparse_checkout_with_an_altered_file_is_refused(self):
+        checkout = self.sparse_checkout()
+        run_git(checkout, ["sparse-checkout", "set", "--no-cone", "/a.txt"],
+                self.env)
+        (checkout / "sub").mkdir(exist_ok=True)
+        (checkout / "sub" / "b.txt").write_bytes(b"EVIL\n")
+        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                     receipt_store.tree_id, checkout)
+        self.assertIn("dirty", str(refused))
+
+    def test_a_sparse_configuration_alone_cannot_hide_an_edit(self):
+        """Only the config and the sparse file set: the disk still decides."""
+        checkout = self.sparse_checkout()
+        run_git(checkout, ["config", "core.sparseCheckout", "true"], self.env)
+        (checkout / ".git" / "info").mkdir(exist_ok=True)
+        (checkout / ".git" / "info" / "sparse-checkout").write_text(
+            "/a.txt\n", encoding="utf-8")
+        (checkout / "sub" / "b.txt").write_bytes(b"EVIL\n")
+        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                     receipt_store.tree_id, checkout)
+        self.assertIn("dirty", str(refused))
 
     def test_a_tree_with_a_submodule_is_refused_by_name(self):
         """A gitlink in HEAD's tree: the entry is another repository."""

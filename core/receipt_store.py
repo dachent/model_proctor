@@ -223,8 +223,12 @@ def _git(where, *args, env=None, data=None, text=True):
     base.update(env or {})
     try:
         result = subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(where)]
-            + [str(argument) for argument in args],
+            # a sparse checkout's index carries `skip-worktree`, which `read-tree`
+            # would copy into the fresh index and `add -A` would then honour, so a
+            # file missing or altered on disk would not be seen: sparse mode is
+            # switched off for every call, and the disk is what decides
+            ["git", "--no-replace-objects", "-c", "core.sparseCheckout=false",
+             "-C", str(where)] + [str(argument) for argument in args],
             input=data, capture_output=True, env=base, text=text, timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
         _refuse("git", ifc.RECEIPT_INCOMPLETE,
