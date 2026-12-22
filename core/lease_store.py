@@ -95,10 +95,8 @@ TIME_EXAMPLE = "2030-01-01T00:00:00Z"
 # bool, the call refuses rather than overflowing a date.
 MAX_TTL_SECONDS = 10 * 365 * 86400
 
-# Where a close moves a tree before deleting it: inside the same class root, so
-# the move is one rename on one volume and either happens or does not.
+# Where a close moves a tree: inside the class root, so it is one rename.
 TRASH_NAME = ".trash"
-CLOSING = "closing: "
 GIT_TIMEOUT = 120
 
 # A lease past its end pages after this long: the frozen signature's default
@@ -134,13 +132,9 @@ def _parse(value, call):
 
 
 
-# ---------------------------------------------------------------------------
-# git: only for a repository of a known shape, and only to read.
-# ---------------------------------------------------------------------------
-
-# The sections and keys a repository's config may hold. Anything else — an
-# include, a filter, an extension, a submodule, an alias, a promisor remote — is
-# a shape this store does not know, and a close refuses it rather than run it.
+# git: only for a known shape, only to read. A config may hold nothing but the
+# keys below; an include, a filter, an extension, a submodule, an alias or a
+# promisor is a shape this store does not know, refused rather than run.
 ALLOWED_CORE = {"repositoryformatversion", "filemode", "bare", "logallrefupdates",
                 "symlinks", "ignorecase", "autocrlf", "longpaths", "worktree"}
 ALLOWED_REMOTE = {"url", "fetch"}
@@ -170,50 +164,46 @@ def _git_env():
 
 def _machine_autocrlf():
     """The machine's own autocrlf, read once and passed with -c (C3)."""
-    if _AUTOCRLF:
-        return _AUTOCRLF[0]
-    value = "false"
-    exe = _git_exe()
-    if exe is not None:
-        try:
-            answer = subprocess.run([exe, "config", "--global", "core.autocrlf"],
-                                    capture_output=True, text=True, timeout=60,
-                                    encoding="utf-8", errors="replace")
-            if answer.returncode == 0 and answer.stdout.strip():
-                value = answer.stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
-    _AUTOCRLF.append(value)
-    return value
-
+    if not _AUTOCRLF:
+        value, exe = "false", _git_exe()
+        if exe is not None:
+            try:
+                answer = subprocess.run([exe, "config", "--global", "core.autocrlf"],
+                                        capture_output=True, text=True, timeout=60,
+                                        encoding="utf-8", errors="replace")
+                if answer.returncode == 0 and answer.stdout.strip():
+                    value = answer.stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
+        _AUTOCRLF.append(value)
+    return _AUTOCRLF[0]
 
 def _git(exe, cwd, *args, env=None, timeout=GIT_TIMEOUT):
     """One read-only git call: hooks, fsmonitor and lazy fetch off, no protocol."""
     try:
         return subprocess.run(
             [exe, "-c", "core.autocrlf=" + _machine_autocrlf(),
-             "-c", "core.hooksPath=" + os.devnull,
-             "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-             "-c", "protocol.allow=never", "-c", "gc.auto=0",
-             "-c", "maintenance.auto=false", "-c", "core.quotepath=false",
-             "-C", str(cwd), *args],
+             "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+             "-c", "core.untrackedCache=false", "-c", "protocol.allow=never",
+             "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+             "-c", "core.quotepath=false", "-C", str(cwd), *args],
             capture_output=True, text=True, encoding="utf-8",
             errors="surrogateescape", env=env or _git_env(), timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
 
+def _ok(answer):
+    """True when a git call ran and exited 0."""
+    return answer is not None and answer.returncode == 0
 
-# ---------------------------------------------------------------------------
-# The closed list: what a folder may hold, and what it must be able to prove.
-# ---------------------------------------------------------------------------
 
+# The closed list: what a folder may hold, and what it must prove.
 def name_is_bare(path):
     """True when `path` is the HEAD file of a bare git directory."""
     folder = Path(path).parent
     return (Path(path).name.upper() == "HEAD"
             and all(os.path.lexists(sweeper.extended_path(folder / part))
                     for part in ("objects", "config", "refs")))
-
 
 def _config_text(path):
     try:
@@ -223,43 +213,32 @@ def _config_text(path):
 
 
 def _config_shape(text):
-    """What this config is not allowed to hold, or None (C2).
-
-    Parsed as text, never by git: a section or key outside the allowlist is a
-    shape this store does not know, and the caller refuses it by name.
-    """
+    """What this config may not hold, or None (C2): read as text, never by git."""
     section = None
     for raw in text.splitlines():
         line = raw.strip()
-        if not line or line.startswith(("#", ";")):
+        if not line or line[0] in "#;":
             continue
         if line.startswith("["):
             match = re.match(r'\[\s*([A-Za-z0-9.-]+)(?:\s+"(.*)")?\s*\]', line)
-            if not match:
-                return f"an unreadable section line {line!r}"
+            if not match or match.group(1).lower() not in ALLOWED_SECTIONS:
+                return f"the section {line!r}"
             section = match.group(1).lower()
-            if section not in ALLOWED_SECTIONS:
-                return f"the section [{section}]"
-            continue
-        if section is None:
+        elif section is None:
             return f"a key outside any section: {line!r}"
-        if "=" not in line:
-            continue
-        key, value = (part.strip() for part in line.split("=", 1))
-        key = key.lower()
-        if section == "core":
-            if key not in ALLOWED_CORE:
-                return f"the key core.{key}"
-            if key == "repositoryformatversion" and value != "0":
-                return f"repositoryformatversion={value}"
-            if key == "bare" and value.lower() == "true":
-                return "a bare repository"
-        elif section == "remote":
-            if key not in ALLOWED_REMOTE:
+        elif "=" in line:
+            key, value = (part.strip() for part in line.split("=", 1))
+            key = key.lower()
+            if section == "core":
+                if key not in ALLOWED_CORE:
+                    return f"the key core.{key}"
+                if key == "repositoryformatversion" and value != "0":
+                    return f"repositoryformatversion={value}"
+                if key == "bare" and value.lower() == "true":
+                    return "a bare repository"
+            elif section == "remote" and key not in ALLOWED_REMOTE:
                 return f"the key remote.{key}"
-        # branch.* and user.* are the repository's own bookkeeping
     return None
-
 
 def _make_writable(tree):
     """Clear the read-only bit so the sweeper can remove; links are not walked."""
@@ -268,75 +247,53 @@ def _make_writable(tree):
         current = stack.pop()
         extended = sweeper.extended_path(current)
         try:
-            info = os.lstat(extended)
+            folder = stat.S_ISDIR(os.lstat(extended).st_mode)
         except OSError:
             continue
-        is_link = sweeper.is_reparse_point(current)
-        mode = stat.S_IWRITE | stat.S_IREAD
-        if stat.S_ISDIR(info.st_mode) and not is_link:
-            mode |= stat.S_IEXEC
         try:
-            os.chmod(extended, mode)
+            os.chmod(extended, stat.S_IWRITE | stat.S_IREAD
+                     | (stat.S_IEXEC if folder else 0))
         except OSError:
             pass
-        if not stat.S_ISDIR(info.st_mode) or is_link:
-            continue
-        try:
-            with os.scandir(extended) as entries:
-                for entry in entries:
-                    if not sweeper.is_reparse_point(entry.path):
-                        stack.append(entry.path)
-        except OSError:
-            continue
-
+        if folder and not sweeper.is_reparse_point(current):
+            try:
+                with os.scandir(extended) as listed:
+                    stack.extend(entry.path for entry in listed
+                                 if not sweeper.is_reparse_point(entry.path))
+            except OSError:
+                pass
 
 def _entries(folder):
-    """Every entry under `folder`, without following a link, and its own type.
-
-    Paths are kept in the plain form (no `\\?\` prefix), so every comparison
-    below sees one spelling (C).
-    """
-    found = []
-    stack = [Path(folder)]
-    seen = set()
+    """Every entry under `folder` in the plain path form, with its own type."""
+    found, stack = [], [Path(folder)]
     while stack:
         current = stack.pop()
-        key = os.path.normcase(str(current))
-        if key in seen:
-            continue
-        seen.add(key)
         try:
-            with os.scandir(sweeper.extended_path(current)) as entries:
-                listed = [entry.name for entry in entries]
+            with os.scandir(sweeper.extended_path(current)) as listed:
+                names = [entry.name for entry in listed]
         except OSError as exc:
-            raise _Unlisted(
-                f"{current} cannot be listed: {type(exc).__name__}: {exc}"
-            ) from None
-        for name in listed:
+            raise _Unlisted(f"{current} cannot be listed: "
+                            f"{type(exc).__name__}: {exc}") from None
+        for name in names:
             path = current / name
             if sweeper.is_reparse_point(path):
                 found.append((path, "link"))
                 continue
             try:
-                is_dir = os.lstat(sweeper.extended_path(path)).st_mode                     and (os.stat(sweeper.extended_path(path)).st_mode
-                         & 0o040000) != 0
+                here = stat.S_ISDIR(os.lstat(sweeper.extended_path(path)).st_mode)
             except OSError:
-                is_dir = False
-            if is_dir:
-                found.append((path, "dir"))
-                if name != ".git":
-                    stack.append(path)
-                continue
-            found.append((path, "file"))
+                here = False
+            found.append((path, "dir" if here else "file"))
+            if here and name != ".git":
+                stack.append(path)
     return found
-
 
 def _ignored_fact(facts):
     """The ignored count an entry records, always in one shape (C6)."""
-    if isinstance(facts, dict) and isinstance(facts.get("count"), int):
-        names = [str(one) for one in facts.get("named") or []]
-        return {"count": facts["count"], "named": names[:20]}
-    return {"count": 0, "named": []}
+    return ({"count": int(facts["count"]),
+             "named": [str(one) for one in facts.get("named") or []][:20]}
+            if isinstance(facts, dict) and isinstance(facts.get("count"), int)
+            else {"count": 0, "named": []})
 
 
 class _Unlisted(Exception):
@@ -344,151 +301,119 @@ class _Unlisted(Exception):
 
 
 def _shape_of(repo, leased):
-    """The known shape of one repository, or a refusal naming what was found.
-
-    Two shapes are known: a `.git` folder inside the leased folder, and a `.git`
-    file whose target is this workstation's central git dir (outside) with
-    `core.worktree` this very folder. A linked worktree is not a known shape.
-    """
+    """(kind, gitdir, config) for a known shape, or (None, why, None)."""
     marker = Path(repo) / ".git"
     if marker.is_dir():
         config = _config_text(marker / "config")
         if config is None:
-            return None, f"{repo}: its git config cannot be read"
-        worktree = re.search(r"(?im)^\s*worktree\s*=\s*(.+)$", config)
-        if worktree is not None:
-            named = os.path.normcase(os.path.abspath(worktree.group(1).strip()))
-            if named != os.path.normcase(os.path.abspath(str(repo))):
-                return None, (f"{repo}: core.worktree names {named}, not this "
-                              f"folder; the git data does not describe it")
-        return ("inside", marker), None
+            return None, f"{repo}: its git config cannot be read", None
+        named = re.search(r"(?im)^\s*worktree\s*=\s*(.+)$", config)
+        if named is not None and os.path.normcase(os.path.abspath(
+                named.group(1).strip())) != os.path.normcase(
+                os.path.abspath(str(repo))):
+            return None, f"{repo}: core.worktree names another folder", None
+        return "inside", marker, config
     if not os.path.lexists(sweeper.extended_path(marker)):
-        return None, f"{repo}: no .git, though it was found as a repository"
+        return None, f"{repo}: no .git, though it was found as a repository", None
     try:
         text = marker.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
-        return None, f"{repo}: its .git file cannot be read"
+        return None, f"{repo}: its .git file cannot be read", None
     if not text.lower().startswith("gitdir:"):
-        return None, f"{repo}: a .git file that does not name a git dir"
+        return None, f"{repo}: a .git file that does not name a git dir", None
     target = text.split(":", 1)[1].strip()
-    if not os.path.isabs(target):
-        target = os.path.join(str(repo), target)
-    target = Path(os.path.abspath(target))
-    if "modules" in [part.lower() for part in target.parts]:
-        return None, (f"{repo}: a gitlink (submodule) whose git dir is "
-                      f"{target}; not a known shape in this version")
-    if "worktrees" in [part.lower() for part in target.parts]:
-        return None, (f"{repo}: a linked worktree (.git points into "
-                      f"{target.parent.parent.name}/worktrees); not a known "
-                      f"shape in this version")
+    target = Path(os.path.abspath(target if os.path.isabs(target)
+                                 else os.path.join(str(repo), target)))
+    parts = [part.lower() for part in target.parts]
+    if "modules" in parts:
+        return None, f"{repo}: a gitlink (submodule) whose git dir is {target}", None
+    if "worktrees" in parts:
+        return None, f"{repo}: a linked worktree, not a known shape here", None
     leased_key = os.path.normcase(os.path.realpath(str(leased)))
-    if os.path.normcase(os.path.realpath(str(target))).startswith(
-            leased_key + os.sep):
-        return None, f"{repo}: a .git file pointing inside the leased folder"
-    if "gitdirs" not in [part.lower() for part in target.parts]:
-        return None, (f"{repo}: a .git file pointing outside the leased folder "
-                      f"but not into this workstation's central git dirs "
-                      f"({target})")
+    if os.path.normcase(os.path.realpath(str(target))).startswith(leased_key + os.sep):
+        return None, f"{repo}: a .git file pointing inside the leased folder", None
+    if "gitdirs" not in parts:
+        return None, (f"{repo}: a .git file outside the leased folder but not in "
+                      f"this workstation's central git dirs ({target})"), None
     config = _config_text(target / "config")
     if config is None:
-        return None, f"{repo}: its git config cannot be read"
+        return None, f"{repo}: its git config cannot be read", None
     if _config_shape(config):
-        return None, f"{repo}: its git config holds {_config_shape(config)}"
-    worktree = re.search(r"(?im)^\s*worktree\s*=\s*(.+)$", config)
-    if worktree is None or os.path.normcase(
-            os.path.realpath(worktree.group(1).strip())) != leased_key:
-        return None, (f"{repo}: core.worktree is not this folder; the git data "
-                      f"does not describe it")
-    return ("outside", target), None
-
+        return None, f"{repo}: its git config holds {_config_shape(config)}", None
+    named = re.search(r"(?im)^\s*worktree\s*=\s*(.+)$", config)
+    if named is None or os.path.normcase(
+            os.path.realpath(named.group(1).strip())) != leased_key:
+        return None, f"{repo}: core.worktree is not this folder", None
+    return "outside", target, config
 
 def _tree_matches_head(exe, repo, env, temp, gitdir=None, head=None):
-    """True when what is on disk equals HEAD, through a temporary index (C4).
+    """True when the disk equals HEAD, seen through a fresh temporary index.
 
-    A fresh index drops the assume-unchanged and skip-worktree bits, so a change
-    hidden by either is seen. `head` may carry an answer already given.
+    A fresh index drops the assume-unchanged and skip-worktree bits, so an edit
+    hidden by either is seen.
     """
-    objects = temp / "objects"
-    objects.mkdir(exist_ok=True)
-    index = temp / "index"
     gitdir = Path(gitdir) if gitdir is not None else (repo / ".git")
-    objects_dir = gitdir / "objects"
+    (temp / "objects").mkdir(exist_ok=True)
     scratch = dict(env, GIT_DIR=str(gitdir), GIT_WORK_TREE=str(repo),
-                   GIT_INDEX_FILE=str(index),
-                   GIT_OBJECT_DIRECTORY=str(objects),
-                   GIT_ALTERNATE_OBJECT_DIRECTORIES=str(objects_dir))
+                   GIT_INDEX_FILE=str(temp / "index"),
+                   GIT_OBJECT_DIRECTORY=str(temp / "objects"),
+                   GIT_ALTERNATE_OBJECT_DIRECTORIES=str(gitdir / "objects"))
     if head is None:
-        head = _git(exe, repo, "rev-parse", "--verify", "--quiet",
-                    "HEAD^{tree}", env=scratch)
-    if head is None or head.returncode != 0 or not head.stdout.strip():
+        head = _git(exe, repo, "rev-parse", "--verify", "--quiet", "HEAD^{tree}",
+                    env=scratch)
+    if not _ok(head) or not head.stdout.strip():
         try:
             text = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
         except OSError:
             return None
-        if not text.startswith("ref: ") and not (
-                len(text) >= 40 and all(ch in "0123456789abcdef"
-                                        for ch in text[:40].lower())):
-            return None
         if not text.startswith("ref: "):
-            return None
+            return None                   # a HEAD no ref can explain
         listed = _git(exe, repo, "ls-files", env=scratch)
-        return listed is not None and not listed.stdout.strip()
-    answer = _git(exe, repo, "read-tree", "HEAD", env=scratch)
-    if answer is None or answer.returncode != 0:
+        return _ok(listed) and not listed.stdout.strip()
+    if not _ok(_git(exe, repo, "read-tree", "HEAD", env=scratch)):
         return None
     dirty = _git(exe, repo, "status", "--porcelain", "-uall", "--ignored=no",
                  env=scratch)
-    if dirty is None or dirty.returncode != 0:
-        return None
-    return not dirty.stdout.strip()
-
+    return _ok(dirty) and not dirty.stdout.strip()
 
 def _unpushed(exe, repo, env, inside):
-    """None when nothing is lost by the move, or what would be. (C5)."""
+    """None when nothing is lost by the move, or what would be (C5)."""
     if inside:
         ahead = _git(exe, repo, "rev-list", "--count", "--all", "--not",
                      "--remotes", env=env)
-        if ahead is None or ahead.returncode != 0:
+        if not _ok(ahead):
             return "git did not answer whether its commits are pushed"
         try:
             count = int(ahead.stdout.strip() or "0")
         except ValueError:
             return f"git printed {ahead.stdout.strip()!r}"
-        if count:
-            return (f"{count} commit(s) reachable from a branch, tag, stash or "
-                    f"HEAD are on no remote-tracking branch")
-        return None
+        return (f"{count} commit(s) reachable from a branch, tag, stash or HEAD "
+                f"are on no remote-tracking branch") if count else None
     branch = _git(exe, repo, "symbolic-ref", "--quiet", "HEAD", env=env)
-    if branch is not None and branch.returncode == 0:
+    if _ok(branch):
         return None
-    held = _git(exe, repo, "for-each-ref", "--contains", "HEAD", "--format=%(refname)",
-                "refs/heads", env=env)
-    if held is not None and held.returncode == 0 and held.stdout.strip():
+    held = _git(exe, repo, "for-each-ref", "--contains", "HEAD",
+                "--format=%(refname)", "refs/heads", env=env)
+    if _ok(held) and held.stdout.strip():
         return None
     return ("a detached HEAD on no branch, and its git data lives outside the "
             "folder, so its commit would be the one lost")
-
 
 def _ignored(exe, repo, env):
     """Every ignored entry, and the first twenty named (C6)."""
     answer = _git(exe, repo, "ls-files", "--others", "--ignored",
                   "--exclude-standard", "--directory", env=env)
-    if answer is None or answer.returncode != 0:
+    if not _ok(answer):
         return None
     names = [line for line in answer.stdout.splitlines() if line.strip()]
     return {"count": len(names), "named": names[:20]}
 
-
 def _ruling(folder, exe=None):
-    """What a close that is not a discard may not lose: None, or a refusal.
-
-    Returns (kind, detail, facts) where facts carries the ignored count. `kind`
-    is None for a folder that may close; "unsaved" for work the ruling protects.
-    """
+    """The refusal a close that is not a discard faces: (kind, detail, facts)."""
     exe = exe or _git_exe()
     if exe is None:
         return ("unknown", "git is not on PATH, so the folder cannot be read", {})
-    _machine_autocrlf()  # once, before any parallel git call reads it
+    _machine_autocrlf()
     try:
         entries = _entries(folder)
     except _Unlisted as exc:
@@ -498,89 +423,69 @@ def _ruling(folder, exe=None):
     ignored = {"count": 0, "named": []}
     env = _git_env()
     temp = Path(tempfile.mkdtemp(prefix="close-index-"))
+
+    def no(text):
+        return ("unsaved", text, ignored)
+
+    def loose(path):
+        return os.path.lexists(sweeper.extended_path(path))
+
     try:
         for path, kind in entries:
             if kind == "file" and name_is_bare(path):
-                return ("unsaved",
-                        f"shape not known: {path.parent} holds a bare "
-                        f"repository", ignored)
-        for path, kind in entries:
+                return no(f"shape not known: {path.parent} holds a bare repository")
             if kind == "file" and not any(
                     os.path.normcase(str(path)).startswith(
                         os.path.normcase(str(repo)) + os.sep) for repo in repos):
-                return ("unsaved",
-                        f"{path} belongs to no repository; a close without a "
-                        f"discard does not move it", ignored)
+                return no(f"{path} belongs to no repository; a close without a "
+                          f"discard does not move it")
         for repo in repos:
-            shape, why = _shape_of(repo, folder)
+            shape, gitdir, config = _shape_of(repo, folder)
             if shape is None:
-                return ("unsaved", f"shape not known: {why}", ignored)
-            inside = shape[0] == "inside"
-            gitdir = shape[1]
+                return no(f"shape not known: {gitdir}")
+            inside = shape == "inside"
             for name in IN_PROGRESS:
-                if os.path.lexists(sweeper.extended_path(gitdir / name)):
-                    return ("unsaved",
-                            f"{repo}: {name.rstrip('_').replace('-', ' ')} in "
-                            f"progress", ignored)
-            for forbidden in ("config.worktree",):
-                if os.path.lexists(sweeper.extended_path(gitdir / forbidden)):
-                    return ("unsaved", f"shape not known: {repo} holds "
-                                       f"{forbidden}", ignored)
+                if loose(gitdir / name):
+                    return no(f"{repo}: {name.rstrip('_').replace('-', ' ')} in progress")
+            if loose(gitdir / "config.worktree"):
+                return no(f"shape not known: {repo} holds config.worktree")
             for folder_name in ("modules", "worktrees"):
-                held = gitdir / folder_name
                 try:
-                    content = os.listdir(sweeper.extended_path(held))
+                    content = os.listdir(sweeper.extended_path(gitdir / folder_name))
                 except OSError:
                     content = []
                 if content:
-                    named = ("a gitlink (submodule)" if folder_name == "modules"
-                             else f"{folder_name}/ with content")
-                    return ("unsaved",
-                            f"shape not known: {repo} holds {named}", ignored)
-            if os.path.lexists(sweeper.extended_path(
-                    gitdir / "objects" / "info" / "alternates")):
-                return ("unsaved", f"shape not known: {repo} uses "
-                                   f"objects/info/alternates", ignored)
-            config = _config_text(gitdir / "config")
+                    return no(f"shape not known: {repo} holds "
+                              + ("a gitlink (submodule)" if folder_name == "modules"
+                                 else f"{folder_name}/ with content"))
+            if loose(gitdir / "objects" / "info" / "alternates"):
+                return no(f"shape not known: {repo} uses objects/info/alternates")
             if config is None:
-                return ("unsaved", f"{repo}: its config cannot be read", ignored)
-            blame = _config_shape(config)
-            if blame:
-                return ("unsaved", f"shape not known: {repo} holds {blame}",
-                        ignored)
+                return no(f"{repo}: its config cannot be read")
+            if _config_shape(config):
+                return no(f"shape not known: {repo} holds {_config_shape(config)}")
             staged = _git(exe, repo, "ls-files", "--stage", env=env)
             sampled = _ignored(exe, repo, env)
-            head = _git(exe, repo, "rev-parse", "--verify", "--quiet",
-                        "HEAD^{tree}", env=env)
+            head = _git(exe, repo, "rev-parse", "--verify", "--quiet", "HEAD^{tree}",
+                        env=env)
             loss = _unpushed(exe, repo, env, inside)
-            if staged is None or staged.returncode != 0:
-                return ("unsaved", f"{repo}: git did not answer", ignored)
-            if any(line.startswith("160000")
-                   for line in staged.stdout.splitlines()):
-                return ("unsaved", f"shape not known: {repo} has a gitlink "
-                                   f"(submodule)", ignored)
-            if sampled is None:
-                return ("unsaved", f"{repo}: git did not answer", ignored)
+            if not _ok(staged) or sampled is None:
+                return no(f"{repo}: git did not answer")
+            if any(line.startswith("160000") for line in staged.stdout.splitlines()):
+                return no(f"shape not known: {repo} has a gitlink (submodule)")
             ignored = {"count": ignored["count"] + sampled["count"],
                        "named": (ignored["named"] + sampled["named"])[:20]}
-            same = _tree_matches_head(exe, repo, env, temp, shape[1], head=head)
+            same = _tree_matches_head(exe, repo, env, temp, gitdir, head=head)
             if same is None:
-                return ("unsaved", f"{repo}: git could not compare the folder "
-                                   f"with HEAD", ignored)
+                return no(f"{repo}: git could not compare the folder with HEAD")
             if not same:
-                return ("unsaved", f"{repo}: what is on disk is not what HEAD "
-                                   f"holds (a change, or assume-unchanged / "
-                                   f"skip-worktree)", ignored)
+                return no(f"{repo}: what is on disk is not what HEAD holds (a "
+                          f"change, or assume-unchanged / skip-worktree)")
             if loss is not None:
-                return ("unsaved", f"{repo}: {loss}", ignored)
+                return no(f"{repo}: {loss}")
     finally:
         shutil.rmtree(str(temp), ignore_errors=True)
     return (None, None, ignored)
-
-
-# ---------------------------------------------------------------------------
-# Paths: one spelling per folder, and the rule for what a close may touch.
-# ---------------------------------------------------------------------------
 
 def _text(value, call, what, paths_ok=False):
     """A string argument; a Path is accepted only where a path is asked for."""
@@ -1784,32 +1689,24 @@ class LeaseStore:
         return Path(root) / TRASH_NAME
 
     @staticmethod
-    def _closing_of(note):
-        """The trash entry a close recorded, from its own JSON note (A)."""
-        if not note:
-            return None
+    def _note_of(note):
+        """The JSON note as a dict, or an empty one."""
         try:
-            data = json.loads(note)
+            data = json.loads(note) if note else None
         except (TypeError, ValueError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        closing = data.get("closing")
-        if not isinstance(closing, dict):
-            return None
-        path = closing.get("trash")
+            data = None
+        return data if isinstance(data, dict) else {}
+
+    @classmethod
+    def _closing_of(cls, note):
+        """The trash entry a close recorded, from its own JSON note (A)."""
+        closing = cls._note_of(note).get("closing")
+        path = closing.get("trash") if isinstance(closing, dict) else None
         return path if isinstance(path, str) and path else None
 
-    @staticmethod
-    def _note_json(note, **values):
-        data = {}
-        if note:
-            try:
-                loaded = json.loads(note)
-            except (TypeError, ValueError):
-                loaded = None
-            if isinstance(loaded, dict):
-                data = loaded
+    @classmethod
+    def _note_json(cls, note, **values):
+        data = cls._note_of(note)
         data.update(values)
         return json.dumps(data, sort_keys=True)
 
@@ -1824,28 +1721,20 @@ class LeaseStore:
 
     def _worktree_checks(self, row, key, root, root_key, call):
         """The path facts a close depends on, and the leases around the folder."""
+        def no(why):
+            raise ifc.InterfaceRefused(INTERFACE, call, ifc.LEASE_INVALID, why)
+
         if key == root_key:
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.LEASE_INVALID,
-                f"{row['tmp_dir']} is the worktree class root itself, not a "
-                f"tree in it")
+            no(f"{row['tmp_dir']} is the worktree class root itself, not a tree in it")
         if not _within_key(key, root_key):
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.LEASE_INVALID,
-                f"{row['tmp_dir']} is not inside the worktree class root {root}")
+            no(f"{row['tmp_dir']} is not inside the worktree class root {root}")
         found = paths.root_of(Path(key), environ=self._environ)
         if found is None or found[0] != "wt":
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.LEASE_INVALID,
-                f"{row['tmp_dir']} resolves outside the worktree class root "
-                f"({found[0] if found else 'no declared root'})")
+            no(f"{row['tmp_dir']} resolves outside the worktree class root")
         link = _first_link(root, row["tmp_dir"])
         if link is not None:
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.LEASE_INVALID,
-                f"{row['tmp_dir'] if link == 'outside' else link} is a link "
-                f"between the worktree root and the tree; a close never moves "
-                f"through one")
+            no(f"{link if link != 'outside' else row['tmp_dir']} is a link between "
+               f"the worktree root and the tree; a close never moves through one")
         self._refuse_other_lease(key, row, call)
 
     def _refuse_other_lease(self, key, row, call, conn=None):
@@ -1863,29 +1752,23 @@ class LeaseStore:
 
     def close_worktree(self, lease_id, owner_id, reason=None,
                        discard_unsaved=False):
-        """Close a worktree lease: check, move the folder aside, release.
+        """Check, move the folder into `.trash` and release, in one transaction.
 
-        `lease_held` (another held lease on or inside the folder),
-        `lease_not_held` (not a held lease of this owner; the folder is held by
-        a process), `lease_child_alive` / `lease_child_unreadable` (a recorded
-        process, or a living descendant, is alive), `lease_unsaved` (the ruling
-        in `_ruling`: unsaved work, or a shape this store does not know),
-        `lease_invalid` (the folder is the class root or outside it, a link lies
-        between the root and the tree), `argument_missing` (`discard_unsaved`
-        without a reason), `lock_held`.
+        `lease_held` (another held lease on or inside the folder), `lease_not_held`
+        (not a held lease of this owner, or the folder could not be moved),
+        `lease_child_alive` / `lease_child_unreadable` (a recorded process or a
+        living descendant), `lease_unsaved` (the `_ruling`), `lease_invalid` (the
+        folder is the class root or outside it, a link between the root and the
+        tree), `argument_missing` (a discard without a reason), `lock_held`.
 
-        **A close never deletes.** It checks, moves the folder into
-        `<root>/.trash/<lease id>-<uuid>` and releases the lease, the last three
-        in one short `BEGIN IMMEDIATE`: the lease held by this owner on this
-        folder, no living recorded process, no other held lease on or inside the
-        folder, then the rename, then the release. The trash path goes into the
-        lease's JSON `note`; if the commit fails the folder is renamed back.
-        Nothing is pruned and nothing is deleted here — `sweep_trash` deletes,
-        after fourteen days.
-
-        **A kill is repeatable.** A kill between the rename and the commit leaves
-        the lease held and the folder gone; the repeated close finds the entry by
-        its lease id and finishes.
+        A close never deletes: the checks, the rename into
+        `<root>/.trash/<lease id>-<uuid>` and the release share one short
+        `BEGIN IMMEDIATE` that re-reads the lease, its processes and the leases
+        around the folder. A failed commit renames the folder back; a kill
+        between the rename and the commit is finished by the repeated close,
+        which finds the entry by its lease id. `sweep_trash` is the only
+        deletion. A link planted after the last component check and before the
+        rename is the one window left.
         """
         if not lease_id or not owner_id:
             raise ifc.InterfaceRefused(INTERFACE, "close_worktree",
@@ -1893,27 +1776,24 @@ class LeaseStore:
         if discard_unsaved and not (isinstance(reason, str) and reason.strip()):
             raise ifc.InterfaceRefused(
                 INTERFACE, "close_worktree", ifc.ARGUMENT_MISSING,
-                "discarding unsaved work needs an explicit reason, which is "
-                "recorded")
+                "discarding unsaved work needs an explicit reason, which is recorded")
         row = self._row(lease_id)
         if row is None or row["state"] != "held" or row["owner_id"] != owner_id:
             raise ifc.InterfaceRefused(INTERFACE, "close_worktree",
                                        ifc.LEASE_NOT_HELD,
                                        "not a held lease of this owner")
         if row["kind"] != "worktree" or not row["tmp_dir"]:
-            return self._finish_close(lease_id, owner_id, reason, None)
+            return self._finish_close(lease_id, owner_id, reason)
         root = self._root("close_worktree")
         key = _path_key(row["tmp_dir"], "close_worktree")
-        root_key = _path_key(root, "close_worktree")
-        already = self._closing_of(row["note"])
         facts = {}
-        if already is None:
-            self._worktree_checks(row, key, root, root_key, "close_worktree")
-            recorded = [ifc.ProcessIdentity(one["pid"], one["created_at"])
-                        for one in self._conn.execute(
-                            "SELECT pid, created_at FROM lease_processes "
-                            "WHERE lease_id=?", (lease_id,)).fetchall()]
-            self._refuse_living(recorded, (), "close_worktree")
+        if self._closing_of(row["note"]) is None:
+            self._worktree_checks(row, key, root,
+                                  _path_key(root, "close_worktree"),
+                                  "close_worktree")
+            self._refuse_living([ifc.ProcessIdentity(pid, created) for pid, created
+                                 in self._recorded(self._conn, lease_id)],
+                                (), "close_worktree")
             source = Path(row["tmp_dir"])
             if os.path.lexists(sweeper.extended_path(source)):
                 if not discard_unsaved:
@@ -1921,16 +1801,15 @@ class LeaseStore:
                     if kind is not None:
                         raise ifc.InterfaceRefused(
                             INTERFACE, "close_worktree", ifc.LEASE_UNSAVED,
-                            f"{detail}. The lead may discard it with an explicit "
-                            f"reason")
+                            f"{detail}. The lead may discard it with an explicit reason")
                 said = (f"discarded unsaved work: {reason}"
                         if discard_unsaved else reason)
-                self._move_aside(lease_id, owner_id, row, root, source, facts,
-                                 said)
+                self._move_aside(lease_id, owner_id, row, root, source, facts, said)
             else:
                 entries = self._trash_entries(root, lease_id)
                 if entries:
-                    self._adopt(lease_id, owner_id, entries[0], facts)
+                    return self._finish_close(lease_id, owner_id, reason, facts,
+                                              entry=entries[0])
         return self._finish_close(lease_id, owner_id, reason, facts,
                                   discarded=bool(discard_unsaved))
 
@@ -1943,8 +1822,7 @@ class LeaseStore:
         except OSError as exc:
             raise ifc.InterfaceRefused(
                 INTERFACE, "close_worktree", ifc.LEASE_NOT_HELD,
-                f"no trash folder under {root}: {exc}; nothing was moved"
-            ) from None
+                f"no trash folder under {root}: {exc}; nothing was moved") from None
         target = trash / ("%s-%s" % (lease_id, uuid.uuid4().hex))
         moved = False
         try:
@@ -1956,30 +1834,26 @@ class LeaseStore:
                         or again["tmp_dir"] != row["tmp_dir"]:
                     raise ifc.InterfaceRefused(
                         INTERFACE, "close_worktree", ifc.LEASE_NOT_HELD,
-                        "the lease changed while the folder was checked; "
-                        "nothing was moved")
+                        "the lease changed while the folder was checked; nothing moved")
                 self._refuse_other_lease(_path_key(again["tmp_dir"]), again,
                                          "close_worktree", conn=conn)
-                recorded = [ifc.ProcessIdentity(one["pid"], one["created_at"])
-                            for one in conn.execute(
-                                "SELECT pid, created_at FROM lease_processes "
-                                "WHERE lease_id=?", (lease_id,)).fetchall()]
-                self._refuse_living(recorded, (), "close_worktree")
+                self._refuse_living([ifc.ProcessIdentity(pid, created) for pid,
+                                     created in self._recorded(conn, lease_id)],
+                                    (), "close_worktree")
                 try:
                     os.rename(sweeper.extended_path(source),
                               sweeper.extended_path(target))
                 except OSError as exc:
                     raise ifc.InterfaceRefused(
                         INTERFACE, "close_worktree", ifc.LEASE_NOT_HELD,
-                        f"{source} could not be moved aside "
-                        f"({type(exc).__name__}: {exc}); it is held open or on "
-                        f"another volume, and nothing was changed") from None
+                        f"{source} could not be moved aside ({type(exc).__name__}: "
+                        f"{exc}); it is held open or on another volume, and "
+                        f"nothing was changed") from None
                 moved = True
                 now = self._now()
-                note = self._note_json(
-                    again["note"],
-                    closing={"trash": str(target), "at": now},
-                    ignored=_ignored_fact(facts))
+                note = self._note_json(again["note"],
+                                       closing={"trash": str(target), "at": now},
+                                       ignored=_ignored_fact(facts))
                 cursor = conn.execute(
                     "UPDATE leases SET state='released', released_at=?, "
                     "release_owner_id=?, release_reason=?, note=? "
@@ -2000,52 +1874,39 @@ class LeaseStore:
                     pass
             raise
 
-    def _adopt(self, lease_id, owner_id, entry, facts):
-        """A folder a killed close left in the trash: record it and release."""
-        now = self._now()
-        with self._writing("close_worktree") as conn:
-            again = conn.execute("SELECT * FROM leases WHERE id=?",
-                                 (lease_id,)).fetchone()
-            if again is None or again["state"] != "held" \
-                    or again["owner_id"] != owner_id:
-                return
-            note = self._note_json(
-                again["note"], closing={"trash": str(entry), "at": now},
-                ignored=_ignored_fact(facts))
-            conn.execute(
-                "UPDATE leases SET state='released', released_at=?, "
-                "release_owner_id=?, release_reason=?, note=? "
-                "WHERE id=? AND state='held'",
-                (now, owner_id, "worktree found in the trash and released", note,
-                 lease_id))
-
-    def _finish_close(self, lease_id, owner_id, reason, facts, discarded=False):
+    def _finish_close(self, lease_id, owner_id, reason=None, facts=None,
+                      discarded=False, entry=None):
+        """Release a lease whose folder is already gone (or not a worktree)."""
         now = self._now()
         if discarded and reason:
             reason = f"discarded unsaved work: {reason}"
         with self._writing("close_worktree") as conn:
-            row = conn.execute("SELECT state, owner_id FROM leases WHERE id=?",
+            row = conn.execute("SELECT * FROM leases WHERE id=?",
                                (lease_id,)).fetchone()
             if row is None or row["state"] != "held" \
                     or row["owner_id"] != owner_id:
                 return self._lease(lease_id)
+            note = row["note"]
+            if entry is not None:
+                note = self._note_json(note,
+                                       closing={"trash": str(entry), "at": now},
+                                       ignored=_ignored_fact(facts))
             conn.execute(
                 "UPDATE leases SET state='released', released_at=?, "
-                "release_owner_id=?, release_reason=? WHERE id=? "
-                "AND state='held'",
+                "release_owner_id=?, release_reason=?, note=? "
+                "WHERE id=? AND state='held'",
                 (now, owner_id, reason if reason is not None
-                 else "worktree closed", lease_id))
+                 else "worktree moved to the trash", note, lease_id))
         return self._lease(lease_id)
 
     def sweep_trash(self, older_than_days=14):
-        """Delete what only a close's trash holds, after the limit (B).
+        """Delete only what `.trash` holds for a released lease, after the limit.
 
-        An entry directly under `.trash` is deleted only when its **name and
-        recorded path** belong to a released or reclaimed lease of this store
-        (a close, or the lead ending a stale close), it is a real folder (no
-        link, no junction, not `.trash` itself) and it is older than
-        `older_than_days` (at least one). Everything else is kept and reported.
-        `lease_invalid` for a limit below one day.
+        An entry goes only when its **name and recorded path** belong to a
+        released or reclaimed lease of this store, it is a real folder (no link,
+        no junction, not `.trash` itself), and it is older than
+        `older_than_days` (at least one). The rest is kept and reported;
+        `lease_invalid` below one day.
         """
         self._require_open("sweep_trash")
         try:
@@ -2060,53 +1921,49 @@ class LeaseStore:
         root = self._root("sweep_trash")
         trash = self._trash_root(root)
         recorded = {}
-        for row in self._conn.execute(
-                "SELECT id, state, note FROM leases").fetchall():
+        for row in self._conn.execute("SELECT id, state, note FROM leases"):
             path = self._closing_of(row["note"])
             if path:
                 recorded[os.path.normcase(path)] = row
-        report = []
         try:
             entries = sorted(trash.iterdir()) if trash.is_dir() else []
         except OSError:
             entries = []
-        cutoff = time.time() - days * 86400
+        cutoff, report = time.time() - days * 86400, []
         for entry in entries:
-            outcome = {"path": str(entry), "action": "kept", "detail": ""}
-            key = os.path.normcase(str(entry))
-            row = recorded.get(key)
-            if os.path.normcase(str(entry)) == os.path.normcase(str(trash)):
-                outcome["detail"] = "the trash folder itself is never removed"
-            elif sweeper.is_reparse_point(entry):
-                outcome["detail"] = "a link or junction is never followed"
-            elif row is None or row["state"] not in ("released", "reclaimed"):
-                outcome["detail"] = ("no released lease of this store recorded "
-                                     "this entry")
-            elif not entry.is_dir():
-                outcome["detail"] = "not a folder"
-            elif not entry.name.startswith(row["id"] + "-"):
-                outcome["detail"] = "the name does not belong to its lease"
-            else:
-                try:
-                    age = os.lstat(sweeper.extended_path(entry)).st_mtime
-                except OSError:
-                    age = None
-                if age is None:
-                    outcome["detail"] = "its age cannot be read"
-                elif age > cutoff:
-                    outcome["detail"] = (f"younger than {days} day(s); kept "
-                                         f"until it is older")
-                else:
-                    _make_writable(entry)
-                    sweeper.apply({"removed": [{"path": str(entry)}]})
-                    if os.path.lexists(sweeper.extended_path(entry)):
-                        outcome["detail"] = "removed in part; run again"
-                    else:
-                        outcome["action"] = "removed"
-            report.append(outcome)
+            row = recorded.get(os.path.normcase(str(entry)))
+            why = self._untouchable(entry, trash, row, cutoff, days)
+            if why is None:
+                _make_writable(entry)
+                sweeper.apply({"removed": [{"path": str(entry)}]})
+                why = ("removed in part; run again"
+                       if os.path.lexists(sweeper.extended_path(entry)) else "")
+            report.append({"path": str(entry),
+                           "action": "kept" if why else "removed",
+                           "detail": why})
         return report
 
-    # -- slots ------------------------------------------------------------
+    @staticmethod
+    def _untouchable(entry, trash, row, cutoff, days):
+        """Why the sweep leaves this entry alone, or None when it may delete it."""
+        if os.path.normcase(str(entry)) == os.path.normcase(str(trash)):
+            return "the trash folder itself is never removed"
+        if sweeper.is_reparse_point(entry):
+            return "a link or junction is never followed"
+        if row is None or row["state"] not in ("released", "reclaimed"):
+            return "no released or reclaimed lease of this store recorded it"
+        if not entry.is_dir():
+            return "not a folder"
+        if not entry.name.startswith(row["id"] + "-"):
+            return "the name does not belong to its lease"
+        try:
+            age = os.lstat(sweeper.extended_path(entry)).st_mtime
+        except OSError:
+            return "its age cannot be read"
+        if age > cutoff:
+            return f"younger than {days} day(s); kept until it is older"
+        return None
+
     def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None):
         """One slot of the dynamic cap (GOV-6).
 

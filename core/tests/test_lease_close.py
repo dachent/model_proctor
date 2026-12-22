@@ -8,6 +8,7 @@ here touches a real checkout.
 """
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -303,6 +304,15 @@ class Execution(CloseCase):
         self.assertIn("linked worktree", error.detail)
         self.assertTrue((tree / "f.txt").is_file())
 
+    def test_a_gitlink_without_a_modules_folder_refuses(self):
+        tree = self.clone("rawlink")
+        head = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+        git("update-index", "--add", "--cacheinfo", "160000,%s,m" % head,
+            cwd=tree)
+        self.assertFalse((tree / ".gitmodules").exists())
+        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
+        self.assertIn("submodule", error.detail.lower())
+
     def test_a_gitlink_refuses(self):
         tree = self.clone("super")
         git("submodule", "add", "-q", str(self.bare), "m", cwd=tree)
@@ -349,7 +359,10 @@ class Trash(CloseCase):
         self.assertTrue(entry.is_dir())
 
     def test_an_old_entry_of_a_released_lease_is_removed(self):
-        tree = self.empty("old")
+        tree = self.clone("old")
+        (tree / "ign").mkdir()
+        (tree / "ign" / "readonly.txt").write_text("r", encoding="utf-8")
+        os.chmod(str(tree / "ign" / "readonly.txt"), stat.S_IREAD)
         closed = self.close_of(tree)
         entry = Path(__import__("json").loads(closed.note)["closing"]["trash"])
         old = time.time() - 15 * 86400
@@ -411,6 +424,79 @@ class Trash(CloseCase):
         report = {row["path"]: row for row in self.store.sweep_trash()}
         self.assertEqual(report[str(entry)]["action"], "removed")
         self.assertFalse(entry.exists())
+
+
+    def test_an_entry_whose_name_does_not_match_is_kept(self):
+        tree = self.empty("named")
+        lease = self.lease(tree, ttl=0)
+        moved = self.wt / ".trash" / "other-name"
+        moved.mkdir(parents=True)
+        self.store._conn.execute(
+            "UPDATE leases SET note=? WHERE id=?",
+            (__import__("json").dumps({"closing": {"trash": str(moved)}}),
+             lease.lease_id))
+        self.store.release_overdue(lease.lease_id, "lead-1", "stale", ())
+        old = time.time() - 30 * 86400
+        os.utime(sweeper.extended_path(moved), (old, old))
+        report = {row["path"]: row for row in self.store.sweep_trash()}
+        self.assertEqual(report[str(moved)]["action"], "kept")
+        self.assertIn("name", report[str(moved)]["detail"])
+        self.assertTrue(moved.is_dir())
+
+
+class Race(CloseCase):
+    """The transaction rechecks every fact the write depends on (A, N3)."""
+
+    def test_a_close_loses_the_lease_before_the_move(self):
+        tree = self.empty("stale")
+        lease = self.lease(tree, ttl=0)
+        real = lease_store._ruling
+
+        def race(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self.store.release_overdue(lease.lease_id, "lead-1", "stale", ())
+            self.store.acquire("worktree", "next", "B", (), 300, str(tree))
+            return answer
+
+        lease_store._ruling = race
+        try:
+            self.refuse(ifc.LEASE_NOT_HELD, self.store.close_worktree,
+                        lease.lease_id, "A")
+        finally:
+            lease_store._ruling = real
+        self.assertTrue(tree.exists(), "the next holder's tree is intact")
+        self.assertEqual([one.owner_id for one in self.store.held("next")],
+                         ["B"])
+
+    def test_a_link_planted_after_the_lease_refuses(self):
+        tree = self.empty("planted")
+        lease = self.lease(tree)
+        real = self.wt / "real"
+        real.mkdir()
+        (real / "keep").write_text("k", encoding="utf-8")
+        tree.rmdir()
+        junction(tree, real)
+        self.refuse(ifc.LEASE_INVALID, self.store.close_worktree,
+                    lease.lease_id, "A")
+        self.assertTrue((real / "keep").is_file(), "a link was followed")
+        self.assertTrue(os.path.lexists(str(tree)), "the link was moved")
+
+    def test_a_close_refuses_while_a_child_lease_holds(self):
+        tree = self.empty("parent")
+        child = tree / "child"
+        child.mkdir()
+        lease = self.lease(tree)
+        self.store.acquire("suite", "s1", "A", (), 300, str(child))
+        self.refuse(ifc.LEASE_HELD, self.store.close_worktree,
+                    lease.lease_id, "A")
+        self.assertTrue(child.exists())
+
+    def test_a_discard_needs_a_reason(self):
+        tree = self.empty("noreason")
+        lease = self.lease(tree)
+        self.refuse(ifc.ARGUMENT_MISSING, self.store.close_worktree,
+                    lease.lease_id, "A", discard_unsaved=True)
+        self.assertTrue(tree.exists())
 
 
 class Stop(BaseException):
