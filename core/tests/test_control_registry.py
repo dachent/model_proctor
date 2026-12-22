@@ -28,6 +28,30 @@ INVENTORY = json.dumps({"schema": "bvh.control-inventory/1",
                         "controls": [{"id": "ctl-x-one", "state": "live"}]})
 
 
+def write_controls(tmp, entries, exempt=(), retired=()):
+    """The one-file-per-module layout: registry/<module>.json, exempt/<module>.json."""
+    base = Path(tmp) / "docs" / "controls"
+    (base / "registry").mkdir(parents=True, exist_ok=True)
+    (base / "exempt").mkdir(parents=True, exist_ok=True)
+    grouped = {}
+    for row in entries:
+        grouped.setdefault(row.get("module", "tool.py"), []).append(row)
+    for mod, rows in grouped.items():
+        stem = str(mod).replace("/", "__").replace(".py", "")
+        (base / "registry" / (stem + ".json")).write_text(
+            json.dumps({"schema": "bvh.controls.registry/1", "module": mod,
+                        "controls": rows}, indent=2), encoding="utf-8", newline="")
+    for mod, reason in exempt:
+        stem = str(mod).replace("/", "__").replace(".py", "")
+        (base / "exempt" / (stem + ".json")).write_text(
+            json.dumps({"schema": "bvh.controls.exempt/1", "module": mod,
+                        "reason": reason}, indent=2), encoding="utf-8", newline="")
+    (base / "retired.json").write_text(
+        json.dumps({"schema": "bvh.controls.retired/1",
+                    "controls": list(retired)}, indent=2), encoding="utf-8",
+        newline="")
+
+
 def load():
     spec = importlib.util.spec_from_file_location("_control_registry_under_test", MODULE)
     mod = importlib.util.module_from_spec(spec)
@@ -64,27 +88,18 @@ class Base(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def write_registry(self, entries):
-        (self.tmp / "docs" / "controls" / "registry.json").write_text(
-            json.dumps({"schema": "bvh.controls/1", "controls": entries}, indent=2),
-            encoding="utf-8", newline="")
-        (self.tmp / "docs" / "controls" / "exempt.json").write_text(
-            EXEMPT, encoding="utf-8", newline="")
-        (self.tmp / "docs" / "controls" / "inventory.json").write_text(
-            INVENTORY, encoding="utf-8", newline="")
+    def write_registry(self, entries, exempt=(), retired=()):
+        write_controls(self.tmp, entries, exempt=exempt, retired=retired)
 
     def write_exempt(self, modules):
-        (self.tmp / "docs" / "controls" / "exempt.json").write_text(
-            json.dumps({"schema": "bvh.control-exempt/1", "modules": modules}),
-            encoding="utf-8", newline="")
+        write_controls(self.tmp, [entry()], exempt=[(row["path"], row["reason"])
+                                                    for row in modules])
 
-    def write_inventory(self, rows):
-        (self.tmp / "docs" / "controls" / "inventory.json").write_text(
-            json.dumps({"schema": "bvh.control-inventory/1", "controls": rows}),
-            encoding="utf-8", newline="")
+    def write_retired(self, rows):
+        write_controls(self.tmp, [entry()], retired=rows)
 
     def check(self):
-        return self.mod.check(root=self.tmp)
+        return self.mod.check(root=self.tmp, local=True)
 
     def module(self, name, text):
         (self.tmp / name).parent.mkdir(parents=True, exist_ok=True)
@@ -105,8 +120,7 @@ class SetEquality(Base):
 
     def test_a_registered_control_with_no_marker_turns_it_red(self):
         self.write_registry([entry(), entry("ctl-x-two", module="tool.py")])
-        self.write_inventory([{"id": "ctl-x-one", "state": "live"},
-                              {"id": "ctl-x-two", "state": "live"}])
+
         report = self.check()
         self.assertEqual(report["code"], "control_registry_dangling")
         self.assertEqual(report["dangling"], ["ctl-x-two"])
@@ -256,17 +270,10 @@ class Shape(unittest.TestCase):
             (tmp / "tool.py").write_text(MODULE_TEXT, encoding="utf-8", newline="")
             (tmp / "core" / "tests" / "test_stub.py").write_text(
                 STUB_TEST, encoding="utf-8", newline="")
-            (tmp / "docs" / "controls").mkdir(parents=True)
             broken = entry()
             del broken["seed"]
-            (tmp / "docs" / "controls" / "registry.json").write_text(
-                json.dumps({"schema": "bvh.controls/1", "controls": [broken]}),
-                encoding="utf-8", newline="")
-            (tmp / "docs" / "controls" / "exempt.json").write_text(
-                EXEMPT, encoding="utf-8", newline="")
-            (tmp / "docs" / "controls" / "inventory.json").write_text(
-                INVENTORY, encoding="utf-8", newline="")
-            report = mod.check(root=tmp)
+            write_controls(tmp, [broken])
+            report = mod.check(root=tmp, local=True)
             self.assertEqual(report["code"], "control_registry_shape")
             self.assertIn("missing field(s) ['seed']",
                           [row["detail"] for row in report["problems"]])
@@ -300,41 +307,94 @@ class MergeBase(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class ShallowClone(unittest.TestCase):
+    """B1: a base that is not in the history is a refusal, not a silent skip."""
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_depth_one_clone_refuses_until_the_base_is_fetched(self):
+        mod = load()
+        origin = Path(tempfile.mkdtemp(prefix="ctl1-origin-"))
+        shallow = Path(tempfile.mkdtemp(prefix="ctl1-shallow-"))
+        outside = Path(tempfile.mkdtemp(prefix="ctl1-outside-"))
+        try:
+            git = lambda args, cwd: subprocess.run(  # noqa: E731
+                ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                 *args], cwd=cwd, capture_output=True, text=True)
+            (origin / "docs" / "controls" / "registry").mkdir(parents=True)
+            (origin / "docs" / "controls" / "exempt").mkdir(parents=True)
+            (origin / "docs" / "controls" / "registry" / "tool.json").write_text(
+                json.dumps({"schema": "bvh.controls.registry/1", "module": "tool.py",
+                            "controls": [entry()]}), encoding="utf-8")
+            (origin / "docs" / "controls" / "retired.json").write_text(
+                json.dumps({"schema": "bvh.controls.retired/1", "controls": []}),
+                encoding="utf-8")
+            git(["init", "-q", "-b", "main", "."], origin)
+            git(["add", "-A"], origin)
+            git(["commit", "-qm", "the registry"], origin)
+            base = git(["rev-parse", "HEAD"], origin).stdout.strip()
+            git(["commit", "-q", "--allow-empty", "-m", "a later head"], origin)
+            head = git(["rev-parse", "HEAD"], origin).stdout.strip()
+            # `--depth` is honoured only for a URL, not for a local path.
+            git(["clone", "-q", "--depth", "1", origin.as_uri(), str(shallow)],
+                outside)
+            # the base is not in the shallow clone: the check refuses and says so
+            with self.assertRaises(mod.RegistryRefused) as ctx:
+                mod._base_ids(str(shallow), base)
+            self.assertEqual(ctx.exception.code, "base_unreadable")
+            # fetching exactly that sha makes the comparison possible
+            run = git(["fetch", "-q", "--depth=1", "origin", base], shallow)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(mod._base_ids(str(shallow), base), {"ctl-x-one"})
+        finally:
+            for path in (origin, shallow, outside):
+                shutil.rmtree(path, ignore_errors=True)
+
+
 class MissingFiles(unittest.TestCase):
-    def test_a_missing_exempt_file_is_a_refusal_with_a_code(self):
+    def test_a_missing_exempt_directory_is_a_refusal_with_a_code(self):
         mod = load()
         tmp = Path(tempfile.mkdtemp(prefix="ctl1-exempt-"))
         try:
             (tmp / "tool.py").write_text(MODULE_TEXT, encoding="utf-8", newline="")
-            (tmp / "docs" / "controls").mkdir(parents=True)
-            (tmp / "docs" / "controls" / "registry.json").write_text(
-                json.dumps({"schema": "bvh.controls/1", "controls": [entry()]}),
-                encoding="utf-8", newline="")
-            report = mod.check(root=tmp)
+            (tmp / "core" / "tests").mkdir(parents=True)
+            (tmp / "core" / "tests" / "test_stub.py").write_text(
+                STUB_TEST, encoding="utf-8", newline="")
+            write_controls(tmp, [entry()])
+            shutil.rmtree(tmp / "docs" / "controls" / "exempt")
+            report = mod.check(root=tmp, local=True)
             self.assertFalse(report["ok"])
-            self.assertEqual(report["code"], "inputs_incomplete")
-            self.assertIn("exempt", report["detail"])
+            self.assertEqual(report["code"], "control_exempt_shape")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-class Inventory(Base):
-    def test_a_control_outside_the_inventory_is_refused(self):
-        self.write_inventory([])
-        self.assertEqual(self.check()["code"], "control_inventory_shape")
+class Retirement(Base):
+    def test_a_control_recorded_as_retired_may_not_stay_registered(self):
+        write_controls(self.tmp, [entry()],
+                       retired=[{"id": "ctl-x-one", "reason": "was replaced"}])
+        self.assertEqual(self.check()["code"], "control_retired_shape")
 
     def test_a_retired_control_with_a_reason_is_listed(self):
-        self.write_inventory([{"id": "ctl-x-one", "state": "live"},
-                              {"id": "ctl-x-old", "state": "retired",
-                               "reason": "replaced by ctl-x-one"}])
+        write_controls(self.tmp, [entry()],
+                       retired=[{"id": "ctl-x-old", "reason": "replaced"}])
         report = self.check()
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["retired"][0]["id"], "ctl-x-old")
 
     def test_a_retired_control_without_a_reason_is_refused(self):
-        self.write_inventory([{"id": "ctl-x-one", "state": "live"},
-                              {"id": "ctl-x-old", "state": "retired"}])
-        self.assertEqual(self.check()["code"], "control_inventory_shape")
+        write_controls(self.tmp, [entry()], retired=[{"id": "ctl-x-old"}])
+        self.assertEqual(self.check()["code"], "control_retired_shape")
+
+    def test_a_deferred_control_needs_its_reason(self):
+        self.write_registry([entry(state="deferred")])
+        self.assertEqual(self.check()["code"], "control_demoted_without_reason")
+
+    def test_a_deferred_control_with_its_reason_is_green(self):
+        self.write_registry([entry(state="deferred",
+                                   defer_reason="its owner lands it in wave 2")],
+                            retired=[])
+        report = self.check()
+        self.assertEqual(report["deferred"], 1)
 
 
 class Cli(Base):
@@ -342,7 +402,7 @@ class Cli(Base):
         self.module("mod_b.py", 'CONTROLS = ("ctl-x-two",)\n')
         run = subprocess.run(
             [sys.executable, str(MODULE), "--check", "--root", str(self.tmp),
-             "--registry", "docs/controls/registry.json"],
+             "--local"],
             capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertEqual(json.loads(run.stdout)["code"], "control_unregistered")
@@ -351,7 +411,7 @@ class Cli(Base):
 class RealRegistry(unittest.TestCase):
     def test_this_repository_registry_matches_the_tree(self):
         mod = load()
-        report = mod.check(root=ROOT)
+        report = mod.check(root=ROOT, local=True)
         self.assertTrue(report["ok"], json.dumps(report, indent=2))
         self.assertGreaterEqual(report["registered"], 60)
         self.assertEqual(report["unregistered_count"], 0)

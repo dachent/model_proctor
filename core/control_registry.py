@@ -28,13 +28,18 @@ a refusal:
   * seeds use `args` appended to that command (never their own `argv`), name an
     exact `expect_code`, and a twin exits 0 with inputs that differ from the
     seed's;
-  * `docs/controls/inventory.json` is the history: every registered control is in
-    it as `live`, every non-live one has a reason, and — when a base commit is
-    given — a control in the base registry that is gone now must be `retired` in
-    the inventory and is printed by name.
+  * the files are **one per module** — `docs/controls/registry/<module>.json` and
+    `docs/controls/exempt/<module>.json` — so two packages that add a control or an
+    exemption touch different files and never conflict. Each registry file names
+    its module and holds only that module's controls;
+  * the **base** is required: a control that was live at the base and is gone now
+    must be recorded in `docs/controls/retired.json` with a reason, a control that
+    is now `deferred` must carry its own `defer_reason`, and a run without a base
+    is `base_missing` unless it says `--local` (the report then says `base: local`).
+    A base that is not a commit is `base_unreadable`.
 
-The registry, exemptions and inventory are read through `core/gate_base.py`, so
-an empty, missing, unreadable or wrongly shaped one fails with the counts.
+The files are read through `core/gate_base.py`, so an empty, missing, unreadable
+or wrongly shaped one fails with the counts.
 
 Stdlib only, Python 3.10.
 
@@ -67,10 +72,12 @@ CONTROLS = (
     "ctl-1-twin-not-distinct",
 )
 
-SCHEMA = "bvh.controls/1"
-REGISTRY_PATH = "docs/controls/registry.json"
-EXEMPT_PATH = "docs/controls/exempt.json"
-INVENTORY_PATH = "docs/controls/inventory.json"
+SCHEMA = "bvh.controls.registry/1"
+EXEMPT_SCHEMA = "bvh.controls.exempt/1"
+RETIRED_SCHEMA = "bvh.controls.retired/1"
+REGISTRY_DIR = "docs/controls/registry"
+EXEMPT_DIR = "docs/controls/exempt"
+RETIRED_PATH = "docs/controls/retired.json"
 MARKER = "CONTROLS"
 STATES = ("live", "deferred")
 ENTRY_FIELDS = ("id", "requirement", "owner_step", "module", "state",
@@ -141,7 +148,7 @@ def _inside(path, root):
 
 def registry_path(root, path=None):
     if path is None:
-        return os.path.join(repo_root(root), *REGISTRY_PATH.split("/"))
+        return os.path.join(repo_root(root), *REGISTRY_DIR.split("/"))
     return path if os.path.isabs(path) else os.path.join(repo_root(root), path)
 
 
@@ -420,139 +427,175 @@ def validate_entry(entry, root, marked):
 
 
 def _load_exempt(root):
-    document = _load_json(root, EXEMPT_PATH, "exempt")
-    if document.get("schema") != "bvh.control-exempt/1":
+    directory = os.path.join(repo_root(root), *EXEMPT_DIR.split("/"))
+    if not os.path.isdir(directory):
         raise RegistryRefused("control_exempt_shape",
-                              f"exempt schema must be bvh.control-exempt/1")
-    modules = document.get("modules")
-    if not isinstance(modules, list):
-        raise RegistryRefused("control_exempt_shape", "modules must be an array")
+                              f"{EXEMPT_DIR} does not exist")
     out = {}
-    for row in modules:
-        if not isinstance(row, dict) or not isinstance(row.get("path"), str) \
-                or not isinstance(row.get("reason"), str) or not row["reason"]:
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(directory, name)
+        document = _load_json(directory, path, "exempt")
+        if document.get("schema") != EXEMPT_SCHEMA:
             raise RegistryRefused("control_exempt_shape",
-                                  f"{row!r} needs a path and a reason")
-        out[row["path"].replace("\\", "/")] = row["reason"]
+                                  f"{name}: schema must be {EXEMPT_SCHEMA!r}")
+        module = document.get("module")
+        reason = document.get("reason")
+        if not isinstance(module, str) or not module or not isinstance(reason, str)                 or not reason:
+            raise RegistryRefused("control_exempt_shape",
+                                  f"{name} needs a module and a reason")
+        out[module.replace("\\", "/")] = reason
     return out
 
 
-def _load_inventory(root):
-    document = _load_json(root, INVENTORY_PATH, "inventory")
-    if document.get("schema") != "bvh.control-inventory/1":
-        raise RegistryRefused("control_inventory_shape",
-                              "inventory schema must be bvh.control-inventory/1")
-    rows = document.get("controls")
-    if not isinstance(rows, list) or not rows:
-        raise RegistryRefused("control_inventory_shape",
-                              "controls must be a non-empty array")
+def _load_retired(root):
+    """Ids that left the registry since the base, each with its reason."""
+    document = _load_json(root, RETIRED_PATH, "retired")
+    if document.get("schema") != RETIRED_SCHEMA:
+        raise RegistryRefused("control_retired_shape",
+                              f"retired schema must be {RETIRED_SCHEMA!r}")
+    rows = document.get("controls") or []
+    if not isinstance(rows, list):
+        raise RegistryRefused("control_retired_shape", "controls must be an array")
     out = {}
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
-            raise RegistryRefused("control_inventory_shape", f"{row!r} names no id")
-        state = row.get("state")
-        if state not in ("live", "deferred", "retired"):
-            raise RegistryRefused("control_inventory_shape",
-                                  f"{row['id']!r} has state {state!r}")
-        if state != "live" and not row.get("reason"):
-            raise RegistryRefused("control_inventory_shape",
-                                  f"{row['id']!r} is {state} without a reason")
-        out[row["id"]] = dict(row)
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str)                 or not isinstance(row.get("reason"), str) or not row["reason"]:
+            raise RegistryRefused("control_retired_shape",
+                                  f"{row!r} needs an id and a reason")
+        out[row["id"]] = row["reason"]
     return out
+
+
+def _registry_files(root):
+    directory = os.path.join(repo_root(root), *REGISTRY_DIR.split("/"))
+    if not os.path.isdir(directory):
+        raise RegistryRefused("registry_dir_missing",
+                              f"{REGISTRY_DIR} does not exist; a control is a file "
+                              f"per module")
+    files = sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    if not files:
+        raise RegistryRefused("registry_dir_missing",
+                              f"{REGISTRY_DIR} holds no registry file")
+    return [os.path.join(directory, name) for name in files]
 
 
 def load(root, path=None, strict=True):
-    """Every entry plus notes, validated statically against the tree."""
-    resolved = registry_path(root, path)
+    """Every entry from every per-module file, validated against the tree."""
     root = repo_root(root)
-    document = _load_json(root, resolved, "registry")
-    if document.get("schema") != SCHEMA:
-        raise RegistryRefused("control_registry_shape",
-                              f"schema must be {SCHEMA!r}, found "
-                              f"{document.get('schema')!r}")
-    raw = document.get("controls")
-    if not isinstance(raw, list) or not raw:
-        raise RegistryRefused("control_registry_shape",
-                              "controls must be a non-empty array")
+    if path is not None:
+        files = [path if os.path.isabs(path) else os.path.join(root, path)]
+    else:
+        files = _registry_files(root)
     marked, scan_problems, _clis = scan_modules(root)
     entries = []
     problems = list(scan_problems)
     notes = []
     seen = set()
     duplicates = []
-    for item in raw:
-        if isinstance(item, dict):
-            entries.append(Entry(item))
-            if item.get("id") in seen:
-                duplicates.append(item["id"])
-                problems.append({"id": item["id"],
-                                 "code": "control_registry_duplicate",
-                                 "detail": "two entries share this id"})
-            seen.add(item.get("id"))
-        for row in validate_entry(item, root, marked):
-            code, detail = row[0], row[1]
-            fatal = row[2] if len(row) > 2 else True
-            target = problems if (fatal or strict) else notes
-            target.append({"id": (item or {}).get("id"), "code": code,
-                           "detail": detail})
-    for control, files in sorted(marked.items()):
-        if len(set(files)) > 1:
+    for name in files:
+        document = _load_json(os.path.dirname(name) or root, name, "registry")
+        if document.get("schema") != SCHEMA:
+            raise RegistryRefused("control_registry_shape",
+                                  f"{name}: schema must be {SCHEMA!r}")
+        module = str(document.get("module", "")).replace("\\", "/")
+        raw = document.get("controls")
+        if not isinstance(raw, list) or not raw:
+            raise RegistryRefused("control_registry_shape",
+                                  f"{name}: controls must be a non-empty array")
+        for item in raw:
+            if isinstance(item, dict) and module and                     str(item.get("module", "")).replace("\\", "/") != module:
+                problems.append({"id": item.get("id"),
+                                 "code": "control_registry_shape",
+                                 "detail": f"{name} is the file of {module!r} but "
+                                           f"holds {item.get('module')!r}"})
+            if isinstance(item, dict):
+                entries.append(Entry(item))
+                if item.get("id") in seen:
+                    duplicates.append(item["id"])
+                    problems.append({"id": item["id"],
+                                     "code": "control_registry_duplicate",
+                                     "detail": "two entries share this id"})
+                seen.add(item.get("id"))
+            for row in validate_entry(item, root, marked):
+                code, detail = row[0], row[1]
+                fatal = row[2] if len(row) > 2 else True
+                target = problems if (fatal or strict) else notes
+                target.append({"id": (item or {}).get("id"), "code": code,
+                               "detail": detail})
+    for control, locations in sorted(marked.items()):
+        if len(set(locations)) > 1:
             problems.append({"id": control, "code": "control_marker_duplicate",
-                             "detail": f"declared by {sorted(set(files))}"})
+                             "detail": f"declared by {sorted(set(locations))}"})
     if problems:
         code = "control_registry_duplicate" if duplicates else "control_registry_shape"
-        raise RegistryRefused(code, f"{len(problems)} problem(s) in {resolved}",
+        raise RegistryRefused(code, f"{len(problems)} problem(s) in {REGISTRY_DIR}",
                               problems=problems)
     return tuple(entries), notes
 
 
 def _base_ids(root, base):
-    """The control ids of the merge base's registry, read from git."""
+    """The control ids in the base's registry files, read from git."""
     if not base:
         return None
-    verify = None
+    root = repo_root(root)
     try:
+        # `rev-parse --verify` accepts a full sha that is not in the history (a
+        # shallow clone); `cat-file -e` asks whether the object is really here.
         verify = subprocess.run(
-            ["git", "-C", repo_root(root), "rev-parse", "--verify", "--quiet",
-             base + "^{commit}"], capture_output=True, text=True, timeout=120)
+            ["git", "-C", root, "cat-file", "-e", base + "^{commit}"],
+            capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RegistryRefused("base_unreadable", f"{type(exc).__name__}: {exc}")
     if verify.returncode != 0:
         raise RegistryRefused("base_unreadable",
                               f"{base!r} is not a commit in this repository")
-    try:
-        run = subprocess.run(
-            ["git", "-C", repo_root(root), "show",
-             f"{base}:{REGISTRY_PATH}"],
-            capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RegistryRefused("base_unreadable", f"{type(exc).__name__}: {exc}")
-    if run.returncode != 0:
-        detail = (run.stderr or run.stdout).strip()
-        # The base is a real commit (verified above); if it has no registry file,
-        # no control existed then, so there is nothing to retire.
+    listing = subprocess.run(
+        ["git", "-C", root, "ls-tree", "-r", "--name-only", base, "--",
+         REGISTRY_DIR], capture_output=True, text=True, timeout=120)
+    if listing.returncode != 0:
+        detail = (listing.stderr or listing.stdout).strip()
         if "does not exist" in detail or "exists on disk" in detail:
             return set()
         raise RegistryRefused("base_unreadable", detail[-300:])
-    try:
-        document = json.loads(run.stdout)
-    except ValueError as exc:
-        raise RegistryRefused("base_unreadable", f"{REGISTRY_PATH} at base: {exc}")
-    return {row["id"] for row in document.get("controls", [])
-            if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    ids = set()
+    for name in [line.strip() for line in (listing.stdout or "").splitlines()
+                 if line.strip().endswith(".json")]:
+        run = subprocess.run(["git", "-C", root, "show", f"{base}:{name}"],
+                             capture_output=True, text=True, timeout=120)
+        if run.returncode != 0:
+            raise RegistryRefused("base_unreadable",
+                                  (run.stderr or run.stdout).strip()[-300:])
+        try:
+            document = json.loads(run.stdout)
+        except ValueError as exc:
+            raise RegistryRefused("base_unreadable", f"{name} at base: {exc}")
+        ids.update(row["id"] for row in document.get("controls", [])
+                   if isinstance(row, dict) and isinstance(row.get("id"), str))
+    return ids
 
 
-def check(root=None, path=None, base=None):
+def check(root=None, path=None, base=None, local=False):
     """The CI answer: set equality, the shape, the exemptions and the inventory."""
     root = repo_root(root)
     resolved = registry_path(root, path)
     marked, scan_problems, check_clis = scan_modules(root)
+    if base is None and not local:
+        base = base_from_environment()
     report = {"ok": False, "root": root, "registry": resolved,
-              "problems": list(scan_problems), "retired": [], "base": base}
+              "problems": list(scan_problems), "retired": [],
+              "base": base or ("local" if local else None)}
+    if base is None and not local:
+        # A comparison without a base proves nothing; it is never skipped.
+        report.update(code="base_missing",
+                      detail="no base to compare with (pass --base, set "
+                             "BVH_BASE_SHA/BVH_BASE_SHA_PUSH, or --local for a "
+                             "run that says it compared nothing)")
+        return report
     try:
         entries, notes = load(root, path, strict=False)
         exempt = _load_exempt(root)
-        inventory = _load_inventory(root)
+        retired = _load_retired(root)
     except gate_base.InputRefused as exc:
         # An absent or unreadable exempt/inventory file is a refusal with its
         # code, never a traceback out of the CLI.
@@ -589,36 +632,33 @@ def check(root=None, path=None, base=None):
         report["problems"].append({"code": "control_exempt_stale",
                                    "detail": stale})
 
-    # The inventory is the history; nothing may vanish from it silently.
-    missing_inventory = sorted(registered - set(inventory))
-    if missing_inventory:
-        report["problems"].append({"code": "control_inventory_missing",
-                                   "detail": missing_inventory})
-    for control in sorted(registered):
-        row = inventory.get(control)
-        if row is not None and row["state"] != "live":
-            report["problems"].append({"code": "control_inventory_state",
-                                       "id": control,
-                                       "detail": f"the inventory says "
-                                                 f"{row['state']!r} but the "
-                                                 f"registry lists it live"})
-    for control, row in sorted(inventory.items()):
-        if row["state"] == "retired":
-            report["retired"].append({"id": control, "reason": row.get("reason")})
+    # A control recorded as retired may not also be registered.
+    for control in sorted(set(retired) & registered):
+        report["problems"].append({"code": "control_retired_shape", "id": control,
+                                   "detail": "recorded as retired and still "
+                                             "registered"})
+    for control, reason in sorted(retired.items()):
+        report["retired"].append({"id": control, "reason": reason})
+    # A deferred control says why it was demoted.
+    for entry in entries:
+        if entry.state == "deferred" and not (entry.data.get("defer_reason") or "").strip():
+            report["problems"].append({"code": "control_demoted_without_reason",
+                                       "id": entry.id,
+                                       "detail": "a deferred control names the "
+                                                 "reason it is not live"})
+
     try:
         base_ids = _base_ids(root, base)
     except RegistryRefused as exc:
         report.update(code=exc.code, detail=exc.detail)
         return report
     if base_ids is not None:
-        gone = sorted(base_ids - registered)
-        for control in gone:
-            row = inventory.get(control)
-            if row is None or row["state"] != "retired":
+        for control in sorted(base_ids - registered):
+            if control not in retired:
                 report["problems"].append({
                     "code": "control_retired_unrecorded", "id": control,
                     "detail": f"{control} was in the base registry and is gone; "
-                              f"record it as retired with a reason"})
+                              f"record it in {RETIRED_PATH} with a reason"})
 
     if unregistered:
         report["code"] = "control_unregistered"
@@ -642,12 +682,14 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", required=True)
     parser.add_argument("--root", default=None)
     parser.add_argument("--registry", default=None)
-    parser.add_argument("--base", default=os.environ.get("BVH_BASE_SHA") or None,
-                        help="the merge base commit (default: $BVH_BASE_SHA); a "
-                             "control that left the registry must be retired with "
-                             "a reason")
+    parser.add_argument("--base", default=None,
+                        help="the base commit to compare with (default: "
+                             "$BVH_BASE_SHA, else $BVH_BASE_SHA_PUSH)")
+    parser.add_argument("--local", action="store_true",
+                        help="compare nothing, and say so in the report")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
-    report = check(root=args.root, path=args.registry, base=args.base)
+    report = check(root=args.root, path=args.registry, base=args.base,
+                   local=args.local)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

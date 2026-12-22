@@ -28,7 +28,7 @@
         "heading": "Commands",
         "quote": "the one write-path source (STO-1)"
       },
-      "text": "`core/paths.py` \u2014 the one write-path source (STO-1)",
+      "text": "`core/paths.py` — the one write-path source (STO-1)",
       "config_key": null,
       "required_value": null,
       "default_source": null
@@ -104,6 +104,10 @@
       }
     }
   ],
+  "rule_ids": [
+    "CTL-8",
+    "STO-1"
+  ],
   "control_ids": [
     "ctl-2-input-empty",
     "ctl-2-input-missing",
@@ -167,7 +171,9 @@
     "ctl-4-hook-did-not-refuse",
     "ctl-4-hook-refused-clean",
     "ctl-4-probe-flag-missing",
-    "ctl-4-include-not-read"
+    "ctl-4-include-not-read",
+    "ctl-8-rule-in-a-list",
+    "ctl-8-rule-in-a-table"
   ],
   "records": [
     {

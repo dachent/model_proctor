@@ -104,39 +104,59 @@ def rules():
 
 def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-latest",
             comment_version=None, comment_runs_on=None, drop=None,
-            conditional=None, comment_out_baseline=False):
+            conditional=None, comment_out_baseline=False, trigger=True,
+            command_shape=None):
+    """A workflow in the required shape: one command per step, two lines each."""
     suites = suite_list or SUITES
-    suite_lines = "\n".join('            "%s",' % s for s in suites)
-    out = "name: CI\n\non:\n  push:\n    branches: [main]\n\njobs:\n  suites:\n"
+    suite_lines = chr(10).join('            "%s",' % s for s in suites)
+    out = "name: CI" + chr(10) + chr(10) + "on:" + chr(10) + "  push:" + chr(10) + \
+          "    branches: [main]" + chr(10)
+    if trigger:
+        out += "  pull_request:" + chr(10) + '    branches: [main, "integration/**"]' + chr(10)
+    out += chr(10) + "jobs:" + chr(10) + "  suites:" + chr(10)
     if job_name:
-        out += "    name: %s\n" % job_name
+        out += "    name: %s" % job_name + chr(10)
     if comment_runs_on:
-        out += "    # runs-on: %s\n" % comment_runs_on
-    out += "    runs-on: %s\n    timeout-minutes: 20\n    steps:\n" % runs_on
-    out += ("      - uses: actions/checkout@v4\n"
-            "      - uses: actions/setup-python@v5\n"
-            "        with:\n")
+        out += "    # runs-on: %s" % comment_runs_on + chr(10)
+    out += "    runs-on: %s" % runs_on + chr(10) + "    timeout-minutes: 20" + chr(10)
+    out += "    steps:" + chr(10)
+    out += "      - uses: actions/checkout@v4" + chr(10)
+    out += "      - uses: actions/setup-python@v5" + chr(10) + "        with:" + chr(10)
     if comment_version:
-        out += '          # was python-version: "%s"\n' % comment_version
-    out += '          python-version: "%s"\n' % version
-    out += ("      - name: Suite matrix\n        shell: pwsh\n        run: |\n"
-            "          $suites = @(\n" + suite_lines + "\n          )\n")
-    commands = ["python core/control_registry.py --check",
-                "python core/rule_register.py --check",
-                "python core/placement.py --check"]
-    if drop in commands:
-        commands.remove(drop)
-    out += "      - name: Controls\n        shell: pwsh\n"
-    if conditional in commands:
-        out += "        if: always()\n"
-    out += "        run: |\n" + "\n".join("          " + c for c in commands) + "\n"
-    if drop != "python core/seed_runner.py --all":
-        out += ("      - name: Seed runner\n        shell: pwsh\n        run: |\n"
-                "          python core/seed_runner.py --all\n")
-    out += "      - name: Baseline\n        shell: pwsh\n        run: |\n"
-    prefix = "          # " if comment_out_baseline else "          "
-    out += (prefix + "python scripts/check_baseline.py --baseline "
-            "docs/baseline/baseline.json --current current-counts.json\n")
+        out += '          # was python-version: "%s"' % comment_version + chr(10)
+    out += '          python-version: "%s"' % version + chr(10)
+    out += ("      - name: Suite matrix" + chr(10) + "        shell: pwsh" + chr(10) +
+            "        run: |" + chr(10) + "          $suites = @(" + chr(10) +
+            suite_lines + chr(10) + "          )" + chr(10))
+    check = "          if ($LASTEXITCODE -ne 0) { exit 1 }" + chr(10)
+    steps = [
+        ("Control registry", "python core/control_registry.py --check", True),
+        ("Rule register", "python core/rule_register.py --check", False),
+        ("Placement", "python core/placement.py --check", False),
+        ("Seed runner", "python core/seed_runner.py --all", False),
+        ("Baseline floor", "python scripts/check_baseline.py --baseline "
+                           "docs/baseline/baseline.json --current current-counts.json",
+         False),
+    ]
+    for name, command, wants_base in steps:
+        if command == drop:
+            continue
+        if command == comment_out_baseline:
+            continue
+        out += "      - name: %s" % name + chr(10) + "        shell: pwsh" + chr(10)
+        if wants_base:
+            out += "        env:" + chr(10)
+            out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
+                    + chr(10))
+        if command == conditional:
+            out += "        if: always()" + chr(10)
+        out += "        run: |" + chr(10)
+        if command_shape == "bare" and command == steps[0][1]:
+            out += "          " + command + chr(10)
+            continue
+        out += "          " + command + chr(10) + check
+    if comment_out_baseline is True:
+        pass
     return out
 
 
@@ -159,8 +179,12 @@ class Base(unittest.TestCase):
         (self.tmp / "core" / "paths.py").write_text(PATHS, encoding="utf-8",
                                                     newline="")
         (self.tmp / "AGENTS.md").write_text(AGENTS, encoding="utf-8", newline="")
-        (self.tmp / "docs" / "controls" / "registry.json").write_text(
-            REGISTRY, encoding="utf-8", newline="")
+        (self.tmp / "docs" / "controls" / "registry").mkdir(parents=True)
+        (self.tmp / "docs" / "controls" / "registry" / "tool.json").write_text(
+            json.loads(REGISTRY)["controls"] and json.dumps(
+                {"schema": "bvh.controls.registry/1", "module": "tool.py",
+                 "controls": json.loads(REGISTRY)["controls"]}, indent=2),
+            encoding="utf-8", newline="")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -172,6 +196,7 @@ class Base(unittest.TestCase):
         (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
             json.dumps({"schema": "bvh.rules/1",
                         "rules": rules_ if rules_ is not None else rules(),
+                        "rule_ids": ["CTL-8", "STO-1"],
                         "control_ids": ["ctl-x-one"], "records": []}, indent=2),
             encoding="utf-8", newline="")
 
@@ -248,7 +273,10 @@ class Workflow(Base):
         self.assertEqual(report["code"], "ci_command_conditional")
 
     def test_a_commented_out_baseline_is_ci_red(self):
-        report = self.check(ci=ci_text(comment_out_baseline=True))
+        text = ci_text().replace(
+            "          python scripts/check_baseline.py",
+            "          # python scripts/check_baseline.py", 1)
+        report = self.check(ci=text)
         self.assertEqual(report["code"], "ci_command_missing")
 
     def test_core_tests_must_be_in_the_suite_list(self):

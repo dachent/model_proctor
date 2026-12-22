@@ -26,7 +26,7 @@ commit that added it, two distinct 64-hex log digests and a reason. Then:
 | no alone run | **undecided** `serial_run_alone` |
 | alone run reuses the red or green run id | quarantine `alone_run_not_new` |
 | alone run on another commit than the entry's | quarantine `alone_run_other_commit` |
-| alone run on another tree | quarantine `alone_run_other_tree` |
+
 | `run_alone` is not `true` | quarantine `alone_run_not_alone` |
 | alone run failed | failed `fails_alone` |
 | alone run passed, marked, same commit, same tree | allow `serial_passed` |
@@ -198,10 +198,9 @@ def decide(test, red, green, alone=None, serial_entries=()):
                 "code": "alone_run_other_commit", "ticket": entry["ticket"],
                 "detail": f"the alone-run is on {alone['sha']}, the entry names "
                           f"{entry['commit']}"}
-    if alone["tree"] != red["tree"]:
-        return {"test": test, "action": "quarantine",
-                "code": "alone_run_other_tree", "ticket": entry["ticket"],
-                "detail": "the alone-run is on another tree"}
+    # No tree comparison against the red run here: the alone run is made on the
+    # commit that carries the serial entry, whose tree includes that file and can
+    # never equal the red run's tree. The commit identity carries the tree.
     if alone.get("run_alone") is not True:
         return {"test": test, "action": "quarantine",
                 "code": "alone_run_not_alone", "ticket": entry["ticket"],

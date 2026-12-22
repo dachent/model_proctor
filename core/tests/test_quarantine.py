@@ -141,11 +141,15 @@ class Serial(Base):
                               alone=run("alone", "passed", sha="d" * 40, alone=True))
         self.assertEqual(verdict["code"], "alone_run_other_commit")
 
-    def test_an_alone_run_on_another_tree_is_not_evidence(self):
-        verdict = self.decide(entries=[serial_entry()],
-                              alone=run("alone", "passed", sha=C, tree="t9",
-                                        alone=True))
-        self.assertEqual(verdict["code"], "alone_run_other_tree")
+    def test_the_whole_serial_sequence_decides_on_the_entry_commit(self):
+        """Red on the code tree, the entry commit carries the list, the alone run
+        decides there; the alone run's tree is never compared with the red tree."""
+        entry = serial_entry()
+        verdict = self.decide(entries=[entry],
+                              alone=run("alone", "passed", sha=entry["commit"],
+                                        tree="t2", alone=True))
+        self.assertEqual(verdict["action"], "allow")
+        self.assertEqual(verdict["code"], "serial_passed")
 
     def test_an_alone_run_that_reuses_a_run_id_is_not_evidence(self):
         verdict = self.decide(entries=[serial_entry()],

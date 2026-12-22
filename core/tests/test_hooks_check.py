@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -189,6 +190,52 @@ class Probe(Base):
         self.assertTrue(report.ok, report.as_dict())
         self.assertFalse((self.repo / "PWNED").exists(),
                          "the hook ran inside the target repository")
+
+    def test_a_hook_that_sources_a_sibling_works(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("_lib.sh", "refuse() { exit 1; }" + chr(10))
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        '. "$(dirname "$0")/_lib.sh"' + chr(10) +
+                        "in=$(cat)" + chr(10) +
+                        'case "$in" in *SEEDED*) refuse;; esac' + chr(10) +
+                        "exit 0" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=30)
+        self.assertTrue(report.ok, report.as_dict())
+
+    def test_the_probe_runs_with_an_isolated_environment(self):
+        self.set_hooks_path(".git/hooks")
+        marker = self.tmp / "seen.txt"
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        'printf "GIT_DIR=%s\nHOME=%s\n" "${GIT_DIR:-none}" '
+                        '"${HOME:-none}" > "' + str(marker) + '"' + chr(10) +
+                        "in=$(cat)" + chr(10) +
+                        'case "$in" in *SEEDED*) exit 1;; esac' + chr(10) +
+                        "exit 0" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=30)
+        self.assertTrue(report.ok, report.as_dict())
+        seen = marker.read_text(encoding="utf-8")
+        self.assertNotIn(str(self.repo), seen)
+        self.assertIn("GIT_DIR=none", seen)
+
+    def test_a_killed_hooks_children_are_gone(self):
+        self.set_hooks_path(".git/hooks")
+        late = self.tmp / "late.txt"
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        "( sleep 8; touch '" + str(late) + "' ) &" + chr(10) +
+                        "sleep 60" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=3)
+        self.assertEqual(report.code, "probe_timeout")
+        time.sleep(9)
+        self.assertFalse(late.exists(), "a child of the killed hook survived it")
 
     def test_a_hanging_hook_is_killed_with_its_tree(self):
         self.set_hooks_path(".git/hooks")

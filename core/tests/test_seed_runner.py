@@ -76,6 +76,30 @@ EXEMPT = json.dumps({"schema": "bvh.control-exempt/1", "modules": []})
 FROZEN = [{"id": "ctl-x-one", "reason": "fixture", "owner": "S4"}]
 
 
+def write_controls(tmp, entries, exempt=(), retired=()):
+    """The one-file-per-module layout: registry/<module>.json, exempt/<module>.json."""
+    base = Path(tmp) / "docs" / "controls"
+    (base / "registry").mkdir(parents=True, exist_ok=True)
+    (base / "exempt").mkdir(parents=True, exist_ok=True)
+    grouped = {}
+    for row in entries:
+        grouped.setdefault(row.get("module", "tool.py"), []).append(row)
+    for mod, rows in grouped.items():
+        stem = str(mod).replace("/", "__").replace(".py", "")
+        (base / "registry" / (stem + ".json")).write_text(
+            json.dumps({"schema": "bvh.controls.registry/1", "module": mod,
+                        "controls": rows}, indent=2), encoding="utf-8", newline="")
+    for mod, reason in exempt:
+        stem = str(mod).replace("/", "__").replace(".py", "")
+        (base / "exempt" / (stem + ".json")).write_text(
+            json.dumps({"schema": "bvh.controls.exempt/1", "module": mod,
+                        "reason": reason}, indent=2), encoding="utf-8", newline="")
+    (base / "retired.json").write_text(
+        json.dumps({"schema": "bvh.controls.retired/1",
+                    "controls": list(retired)}, indent=2), encoding="utf-8",
+        newline="")
+
+
 def load():
     spec = importlib.util.spec_from_file_location("_seed_runner_under_test", MODULE)
     mod = importlib.util.module_from_spec(spec)
@@ -134,14 +158,9 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def write(self):
-        target = self.tmp / "docs" / "controls"
-        (target / "registry.json").write_text(registry(self.entries),
-                                              encoding="utf-8", newline="")
-        (target / "inert.json").write_text(freeze(self.frozen),
-                                           encoding="utf-8", newline="")
-        (target / "exempt.json").write_text(EXEMPT, encoding="utf-8", newline="")
-        (target / "inventory.json").write_text(inventory(["ctl-x-one"]),
-                                               encoding="utf-8", newline="")
+        write_controls(self.tmp, self.entries)
+        (self.tmp / "docs" / "controls" / "inert.json").write_text(
+            freeze(self.frozen), encoding="utf-8", newline="")
 
     def run_all(self, run_at_tests=True):
         self.write()

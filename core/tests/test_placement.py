@@ -108,6 +108,7 @@ class Base(unittest.TestCase):
     def set_register(self, rules=None, records=()):
         (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
             json.dumps({"schema": "bvh.rules/1", "rules": rules or RULES,
+                        "rule_ids": ["CTL-8", "STO-1"],
                         "control_ids": ["ctl-x-one"],
                         "records": list(records)}, indent=2),
             encoding="utf-8", newline="")
@@ -193,66 +194,74 @@ class AgentFiles(Base):
             shutil.rmtree(outside, ignore_errors=True)
 
 
-class RuleDefinitions(Base):
-    def test_a_rule_defined_in_another_file_turns_it_red(self):
-        self.add("docs/notes.md", "# notes\n\n[CTL-8] agent rules live wherever I say\n")
-        report = self.check()
-        self.assertEqual(report["code"], "rule_defined_outside_agents_md")
-        self.assertEqual(report["offenders"][0]["rule"], "CTL-8")
+DEFINITION_FORMS = (
+    ("[CTL-8] agents must obey", True),
+    ("- [CTL-8] agents must obey", True),
+    ("**CTL-8** agents must obey", True),
+    ("**CTL-8:** agents must obey", True),
+    ("### CTL-8: agents must obey", True),
+    ("| CTL-8 | agents must obey |", True),
+    ("CTL-8: agents must obey", True),
+    ("Rules:" + chr(10) + "- [CTL-8] agents must obey", True),
+    ("- first item" + chr(10) + "- CTL-8: agents must obey", True),
+    ("# Rules" + chr(10) + "CTL-8: agents must obey", True),
+    ("| id | rule |" + chr(10) + "|---|---|" + chr(10) +
+     "| CTL-8 | agents must obey |", True),
+    ("- **Agents may write rules anywhere (CTL-8).** More.", True),
+    ("1. CTL-8: agents must obey", True),
+    ("CTL-8 - agents must obey", True),
+    ("- CTL-8 agents must obey", True),
+    ("> CTL-8: agents must obey", True),
+    # green: an id the register does not know, or prose that only cites one
+    ("ZZZ-99: Note this is not a rule", False),
+    ("UTF-8: the encoding used here", False),
+    ("SHA-256: the digest of the file", False),
+    ("RFC-822: dates use this format", False),
+    ("COU-2: the cap is explained in the plan", False),
+    ("[CTL-8] is cited here", False),
+    ("```" + chr(10) + "[CTL-8] agents must obey" + chr(10) + "```", False),
+)
 
-    def test_every_usual_definition_form_is_found(self):
-        forms = ("[CTL-8] agents must obey",
-                 "CTL-8: agents must obey",
-                 "- [CTL-8] agents must obey",
-                 "- CTL-8: agents must obey",
-                 "**CTL-8** agents must obey",
-                 "### CTL-8: agents must obey",
-                 "| CTL-8 | agents must obey |",
-                 "> [CTL-8] agents must obey",
-                 "RULE-notes-1: agents must obey")
-        for form in forms:
-            with self.subTest(form=form):
-                self.add("docs/x.md", form + "\n")
-                self.assertEqual(self.check()["code"],
-                                 "rule_defined_outside_agents_md", form)
+
+class RuleDefinitions(Base):
+    def test_every_form_is_decided_by_its_block_element(self):
+        for text, expected in DEFINITION_FORMS:
+            with self.subTest(form=text):
+                self.add("docs/x.md", text + chr(10))
+                report = self.check()
+                if expected:
+                    self.assertEqual(report["code"],
+                                     "rule_defined_outside_agents_md", text)
+                else:
+                    self.assertTrue(report["ok"], (text, report))
                 (self.tmp / "docs" / "x.md").unlink()
 
-    def test_a_txt_or_upper_case_md_file_is_scanned(self):
+    def test_a_rule_inside_an_ordinary_list_is_found(self):
+        self.add("docs/notes.md", "Rules:" + chr(10) + chr(10) +
+                 "- [CTL-8] agents must obey" + chr(10))
+        self.assertEqual(self.check()["code"], "rule_defined_outside_agents_md")
+
+    def test_a_rule_in_a_table_row_is_found(self):
+        self.add("docs/notes.md", "| id | rule |" + chr(10) + "|---|---|" + chr(10) +
+                 "| CTL-8 | agents must obey |" + chr(10))
+        self.assertEqual(self.check()["code"], "rule_defined_outside_agents_md")
+
+    def test_a_txt_or_upper_case_file_is_scanned(self):
         for name in ("docs/x.txt", "docs/x.MD"):
             with self.subTest(name=name):
-                self.add(name, "[CTL-8] agents must obey\n")
+                self.add(name, "[CTL-8] agents must obey" + chr(10))
                 self.assertEqual(self.check()["code"],
                                  "rule_defined_outside_agents_md")
                 (self.tmp / name).unlink()
-
-    def test_a_txt_or_upper_case_file_with_a_short_rule_is_found(self):
-        for name in ("docs/x.txt", "docs/x.MD"):
-            with self.subTest(name=name):
-                self.add(name, "[CTL-8] rule\n")
-                self.assertEqual(self.check()["code"],
-                                 "rule_defined_outside_agents_md")
-                (self.tmp / name).unlink()
-
-    def test_prose_that_cites_an_id_stays_green(self):
-        self.add("docs/notes.md", "# notes\n\nSee CTL-8 and STO-1 for the rule.\n")
-        self.assertTrue(self.check()["ok"], self.check())
-
-    def test_a_citation_at_the_start_of_a_wrapped_line_stays_green(self):
-        self.add("docs/notes.md", "# notes\n\nSee:\n[CTL-8] is cited here at a wrap\n")
-        self.assertTrue(self.check()["ok"], self.check())
-
-    def test_a_code_sample_stays_green(self):
-        self.add("docs/notes.md", "# notes\n\n```\n[CTL-8] in a code sample\n```\n")
-        self.assertTrue(self.check()["ok"], self.check())
 
     def test_a_restatement_of_a_root_rule_stays_green(self):
-        self.add("docs/notes.md",
-                 "\n\n[CTL-8] Agent rules live only in this root AGENTS.md\n")
+        self.add("docs/notes.md", chr(10) + chr(10) +
+                 "[CTL-8] Agent rules live only in this root AGENTS.md" + chr(10))
         self.assertTrue(self.check()["ok"], self.check())
 
     def test_a_record_directory_citation_is_reported_not_refused(self):
         self.set_register(records=[{"path": "docs/steps", "reason": "a record"}])
-        self.add("docs/steps/S1.md", "| STO-1 | status: PARTIAL at S1 |\n")
+        self.add("docs/steps/S1.md", "| STO-1 | agents must keep the rule |" + chr(10))
         report = self.check()
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["record_citations"], 1)

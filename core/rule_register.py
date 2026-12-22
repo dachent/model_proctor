@@ -61,7 +61,7 @@ CONTROLS = (
 
 SCHEMA = "bvh.rules/1"
 REGISTER_PATH = "docs/controls/rule-register.json"
-REGISTRY_PATH = "docs/controls/registry.json"
+REGISTRY_DIR = "docs/controls/registry"
 AGENTS = "AGENTS.md"
 CI_PATH = ".github/workflows/ci.yml"
 FIELDS = ("id", "rank", "cites", "locator", "text", "config_key",
@@ -69,14 +69,6 @@ FIELDS = ("id", "rank", "cites", "locator", "text", "config_key",
 RULE_IDS = ("agent-rules-single-file", "one-write-path", "python-version",
             "required-check-name", "baseline-floor", "windows-runner")
 REQUIRED_JOB = "suites"
-REQUIRED_COMMANDS = (
-    "python core/control_registry.py --check",
-    "python core/rule_register.py --check",
-    "python core/placement.py --check",
-    "python core/seed_runner.py --all",
-    "python scripts/check_baseline.py --baseline docs/baseline/baseline.json "
-    "--current current-counts.json",
-)
 REQUIRED_SUITES = ("packages/arguspilot/tests",
                    "harnesses/kimi-code/delegate/tests",
                    "harnesses/kimi-code/runner/tests",
@@ -164,6 +156,8 @@ def _scalar(value, number):
             raise RuleRefused("ci_unreadable", f"line {number}: unterminated flow list")
         return _flow_list(text, number)
     if text[0] == "{":
+        if text.replace(" ", "") == "{}":
+            return {}
         raise RuleRefused("ci_unreadable", f"line {number}: flow mapping")
     if text[0] in ('"', "'"):
         if len(text) < 2 or text[-1] != text[0]:
@@ -302,9 +296,50 @@ def _conditional(unit):
     return None
 
 
+REQUIRED_COMMANDS = (
+    "python core/control_registry.py --check",
+    "python core/rule_register.py --check",
+    "python core/placement.py --check",
+    "python core/seed_runner.py --all",
+    "python scripts/check_baseline.py --baseline docs/baseline/baseline.json "
+    "--current current-counts.json",
+)
+REQUIRED_TRIGGERS = ("push", "pull_request")
+CHECK_LINE = "if ($LASTEXITCODE -ne 0) { exit 1 }"
+
+
+def _step_lines(step):
+    run = step.get("run")
+    if not isinstance(run, str):
+        return []
+    return [line.strip() for line in run.splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+
+
+def _conditional(unit, where):
+    """Any form of `if` or `continue-on-error`, expressions included."""
+    if not isinstance(unit, dict):
+        return f"{where} is not a mapping"
+    if "if" in unit:
+        return f"{where} carries an if"
+    if "continue-on-error" in unit:
+        return f"{where} carries continue-on-error"
+    return None
+
+
 def evaluate_ci(document):
     """(values, problems) from the workflow's structure."""
     problems = []
+    triggers = document.get("on")
+    if isinstance(triggers, str):
+        triggers = [triggers]
+    if isinstance(triggers, dict):
+        triggers = list(triggers)
+    if not isinstance(triggers, list):
+        triggers = []
+    absent = [trigger for trigger in REQUIRED_TRIGGERS if trigger not in triggers]
+    if absent:
+        problems.append({"code": "ci_trigger_missing", "detail": absent})
     jobs = document.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         raise RuleRefused("ci_unreadable", "the workflow names no jobs")
@@ -312,10 +347,9 @@ def evaluate_ci(document):
         raise RuleRefused("ci_job_missing",
                           f"the required job {REQUIRED_JOB!r} is not in jobs")
     job = jobs[REQUIRED_JOB]
-    job_problem = _conditional(job)
+    job_problem = _conditional(job, f"job {REQUIRED_JOB!r}")
     if job_problem:
-        problems.append({"code": "ci_job_conditional",
-                         "detail": f"job {REQUIRED_JOB!r} carries {job_problem}"})
+        problems.append({"code": "ci_job_conditional", "detail": job_problem})
     if isinstance(job, dict) and "name" in job:
         problems.append({"code": "ci_job_renamed",
                          "detail": f"job {REQUIRED_JOB!r} sets name {job.get('name')!r}; "
@@ -329,26 +363,39 @@ def evaluate_ci(document):
               "ci.python_version": None,
               "ci.suite_list": None,
               "ci.commands": None}
-
     for step in steps:
         if not isinstance(step, dict):
             raise RuleRefused("ci_unreadable", "a step is not a mapping")
         with_ = step.get("with")
         if isinstance(with_, dict) and "python-version" in with_:
             values["ci.python_version"] = with_["python-version"]
-        commands = _step_commands(step)
+        lines = _step_lines(step)
+        joined = chr(10).join(lines)
+        # The suite list may live wherever the step hands it to a runner script.
+        if "$suites" in joined or "run_suites" in joined:
+            found = re.findall(r'^\s*"([^"]+)",?\s*$', joined, re.M)
+            if found:
+                values["ci.suite_list"] = found
         for command in REQUIRED_COMMANDS:
-            if command in commands:
-                problem = _conditional(step)
-                if problem:
-                    problems.append({"code": "ci_command_conditional",
-                                     "detail": f"{command!r} runs under {problem}"})
-                values.setdefault("_found", set()).add(command)
-        joined = "\n".join(commands)
-        if "$suites = @(" in joined:
-            suites = re.findall(r'^\s*"([^"]+)",?\s*$', joined, re.M)
-            values["ci.suite_list"] = suites
-
+            if command not in lines:
+                continue
+            problem = _conditional(step, f"the step of {command!r}")
+            if problem:
+                problems.append({"code": "ci_command_conditional",
+                                 "detail": problem})
+            # The command is the plain content of its own step: two lines, the
+            # command and one failure check, and nothing else.
+            if lines != [command, CHECK_LINE]:
+                problems.append({"code": "ci_command_not_alone",
+                                 "detail": f"{command!r} shares its step with "
+                                           f"{[line for line in lines if line != command]}"})
+            if command == REQUIRED_COMMANDS[0]:
+                env = step.get("env")
+                if not isinstance(env, dict) or "BVH_BASE_SHA" not in env:
+                    problems.append({"code": "ci_base_env_missing",
+                                     "detail": f"{command!r} needs BVH_BASE_SHA on "
+                                               f"its step"})
+            values.setdefault("_found", set()).add(command)
     found = values.pop("_found", set())
     missing = [command for command in REQUIRED_COMMANDS if command not in found]
     if missing:
@@ -359,9 +406,9 @@ def evaluate_ci(document):
         problems.append({"code": "ci_suite_missing",
                          "detail": "the suite list is not in the job"})
     else:
-        absent = [suite for suite in REQUIRED_SUITES if suite not in suites]
-        if absent:
-            problems.append({"code": "ci_suite_missing", "detail": absent})
+        absent_suites = [suite for suite in REQUIRED_SUITES if suite not in suites]
+        if absent_suites:
+            problems.append({"code": "ci_suite_missing", "detail": absent_suites})
     return values, problems
 
 
@@ -583,6 +630,19 @@ def check(root=None, path=None):
         if code is not None:
             report["problems"].append({"id": rule["id"], "code": code,
                                        "detail": detail})
+    rule_ids = document.get("rule_ids") or []
+    if (not isinstance(rule_ids, list) or not rule_ids
+            or not all(isinstance(ident, str) and CITATION.fullmatch(ident)
+                       for ident in rule_ids)):
+        report["problems"].append({"code": "rule_register_shape",
+                                   "detail": "rule_ids must list the rule ids "
+                                             "placement may flag"})
+        rule_ids = []
+    for ident in rule_ids:
+        if ident not in cited:
+            report["problems"].append({"code": "rule_id_outside_agents_md",
+                                       "detail": f"rule id {ident!r} is not named "
+                                                 f"in the root {AGENTS}"})
     ids = {rule["id"] for rule in rules}
     missing = [rule for rule in RULE_IDS if rule not in ids]
     extra = sorted(ids - set(RULE_IDS))
@@ -597,6 +657,7 @@ def check(root=None, path=None):
                                    "detail": "records must be path/reason objects"})
         records = []
     report["records"] = [row["path"] for row in records]
+    report["rule_ids"] = sorted(rule_ids)
     keyed = [rule for rule in rules if rule.get("config_key")]
     report.update(rules=len(rules), keyed=len(keyed),
                   ranks=sorted(rule["rank"] for rule in rules))
@@ -610,10 +671,20 @@ def check(root=None, path=None):
 
 
 def _registry_controls(root):
-    path = os.path.join(os.path.abspath(root), *REGISTRY_PATH.split("/"))
-    document = gate_base.read_required(
-        [gate_base.Source("registry", path, kind="json-object")]).value("registry")
-    return [row for row in document.get("controls", []) if isinstance(row, dict)]
+    """Every registered control, from the one file per module."""
+    directory = os.path.join(os.path.abspath(root), *REGISTRY_DIR.split("/"))
+    if not os.path.isdir(directory):
+        return []
+    rows = []
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith(".json"):
+            continue
+        document = gate_base.read_required(
+            [gate_base.Source("registry", os.path.join(directory, name),
+                              kind="json-object")]).value("registry")
+        rows.extend(row for row in document.get("controls", [])
+                    if isinstance(row, dict))
+    return rows
 
 
 def main(argv=None):

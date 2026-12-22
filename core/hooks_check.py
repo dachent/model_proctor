@@ -17,10 +17,13 @@ repository's effective configuration is not the file `.git/config`:
     whitespace and a shebang (`hook_empty`);
   * `probe()` needs **both** a seeded and a clean file (`probe_flag_missing`) and
     runs the hook in a **throwaway repository**, never inside the target: the
-    hook's own relative writes land there and are deleted. The hook must refuse
-    the seeded file (`hook_did_not_refuse`) and pass the clean one
-    (`hook_refused_clean`); a hook that hangs is killed with its whole process
-    tree (`probe_timeout`).
+    **whole hooks folder is copied** (a hook that sources a sibling works), every
+    `GIT_*` variable is removed and `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`, the
+    global config and the system config point at the throwaway folder, so the hook
+    reaches neither the target repository nor the user's configuration. The hook
+    must refuse the seeded file (`hook_did_not_refuse`) and pass the clean one
+    (`hook_refused_clean`); the timeout is injectable and a hook that hangs is
+    killed with its whole process tree (`probe_timeout`).
 
 Stdlib only, Python 3.10.
 
@@ -88,10 +91,10 @@ class Report:
                 "code": self.code, "detail": self.detail}
 
 
-def _git(argv, cwd=None, timeout=PROBE_TIMEOUT):
+def _git(argv, cwd=None, timeout=PROBE_TIMEOUT, env=None):
     try:
         return subprocess.run(["git", *argv], cwd=cwd, capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HookRefused("git_unavailable", f"{type(exc).__name__}: {exc}")
 
@@ -104,7 +107,7 @@ def _kill_tree(process):
         process.kill()
 
 
-def _git_tree(argv, cwd, timeout=PROBE_TIMEOUT):
+def _git_tree(argv, cwd, timeout=PROBE_TIMEOUT, env=None):
     """Run git so a hang kills the hook's whole tree, not the check."""
     kwargs = {}
     if os.name == "nt":
@@ -112,7 +115,7 @@ def _git_tree(argv, cwd, timeout=PROBE_TIMEOUT):
     try:
         process = subprocess.Popen(["git", *argv], cwd=cwd, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   **kwargs)
+                                   env=env, **kwargs)
     except OSError as exc:
         raise HookRefused("git_unavailable", f"{type(exc).__name__}: {exc}")
     try:
@@ -204,11 +207,39 @@ def check(repo, hook="pre-push"):
                   hooks_dir=hooks_dir, hook_file=hook_file)
 
 
-def probe(repo, hook, seeded, clean):
-    """Run the hook in a throwaway repository over one seeded and one clean file."""
+ISOLATION_KEYS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG",
+                  "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_NAMESPACE",
+                  "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
+
+
+def _probe_env(area, config):
+    """A hook sees this throwaway folder and no other repository or config."""
+    env = dict(os.environ)
+    for key in ISOLATION_KEYS:
+        env.pop(key, None)
+    env["HOME"] = area
+    env["USERPROFILE"] = area
+    env["XDG_CONFIG_HOME"] = os.path.join(area, "xdg")
+    env["GIT_CONFIG_GLOBAL"] = config
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    os.makedirs(env["XDG_CONFIG_HOME"], exist_ok=True)
+    return env
+
+
+def probe(repo, hook, seeded, clean, timeout=None):
+    """Run the hook in a throwaway repository over one seeded and one clean file.
+
+    The whole hooks folder is copied, so a hook that sources a sibling still
+    works; the environment is stripped of every GIT_* variable and points HOME,
+    USERPROFILE and the global/system config at the throwaway folder, so the hook
+    cannot reach the target repository or the user's configuration. The timeout is
+    injectable and kills the hook's whole tree.
+    """
     if not seeded or not clean:
         raise HookRefused("probe_flag_missing",
                           "a probe needs --probe-seeded and --probe-clean")
+    limit = PROBE_TIMEOUT if timeout is None else timeout
     report = check(repo, hook=hook)
     if not report.ok:
         return report
@@ -226,27 +257,26 @@ def probe(repo, hook, seeded, clean):
                           code="probe_area_failed",
                           detail=(run.stdout + run.stderr).strip()[-300:])
         hooks = os.path.join(area, ".git", "hooks")
-        os.makedirs(hooks, exist_ok=True)
-        # The hook is executed from the throwaway repository, never from the
-        # target: its relative writes land here and are deleted with the area.
-        copy = os.path.join(hooks, hook)
-        shutil.copyfile(report.hook_file, copy)
+        shutil.rmtree(hooks, ignore_errors=True)
+        shutil.copytree(report.hooks_dir, hooks)
+        config = os.path.join(area, "gitconfig")
+        with open(config, "w", encoding="utf-8") as handle:
+            handle.write("")
+        env = _probe_env(area, config)
         bad = os.path.join(area, "seeded.txt")
         good = os.path.join(area, "clean.txt")
-        with open(seeded, encoding="utf-8", errors="replace") as source:
-            with open(bad, "w", encoding="utf-8") as target:
-                target.write(source.read())
-        with open(clean, encoding="utf-8", errors="replace") as source:
-            with open(good, "w", encoding="utf-8") as target:
-                target.write(source.read())
+        for source, target in ((seeded, bad), (clean, good)):
+            with open(source, encoding="utf-8", errors="replace") as handle:
+                with open(target, "w", encoding="utf-8") as out:
+                    out.write(handle.read())
         seeded_code, _out, _err, problem = _git_tree(
             ["-c", f"core.hooksPath={hooks}", "hook", "run", hook,
-             f"--to-stdin={bad}"], cwd=area)
+             f"--to-stdin={bad}"], cwd=area, timeout=limit, env=env)
         if problem == "timeout":
             return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
                           report.hooks_dir, report.hook_file, code="probe_timeout",
-                          detail=f"the hook ran longer than {PROBE_TIMEOUT}s and was "
-                                 f"killed with its tree")
+                          detail=f"the hook ran longer than {limit}s and was killed "
+                                 f"with its tree")
         if seeded_code == 0:
             return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
                           report.hooks_dir, report.hook_file,
@@ -254,12 +284,12 @@ def probe(repo, hook, seeded, clean):
                           detail="the seeded file was accepted by the hook")
         clean_code, out, err, problem = _git_tree(
             ["-c", f"core.hooksPath={hooks}", "hook", "run", hook,
-             f"--to-stdin={good}"], cwd=area)
+             f"--to-stdin={good}"], cwd=area, timeout=limit, env=env)
         if problem == "timeout":
             return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
                           report.hooks_dir, report.hook_file, code="probe_timeout",
-                          detail=f"the hook ran longer than {PROBE_TIMEOUT}s and was "
-                                 f"killed with its tree")
+                          detail=f"the hook ran longer than {limit}s and was killed "
+                                 f"with its tree")
         if clean_code != 0:
             return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
                           report.hooks_dir, report.hook_file,

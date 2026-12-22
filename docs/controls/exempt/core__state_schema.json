@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/state_schema.py",
+  "reason": "frozen at S2-IF; the schema-version refusal is S2's"
+}
