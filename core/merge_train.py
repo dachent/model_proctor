@@ -696,6 +696,13 @@ class ScratchRepo:
             return False, f"the patch cannot be read: {exc}"
         touched = []
         for line in text.splitlines():
+            if line.startswith("diff --git "):
+                for name in line[len("diff --git "):].split(" ")[-1:]:
+                    if name[:2] in ("a/", "b/"):
+                        name = name[2:]
+                    if name and name not in touched:
+                        touched.append(name)
+                continue
             for marker in ("--- ", "+++ "):
                 if not line.startswith(marker):
                     continue
@@ -704,18 +711,21 @@ class ScratchRepo:
                     name = name[2:]
                 if name and name != "/dev/null" and name not in touched:
                     touched.append(name)
-        for extra in ([], ["--3way"]):
+        for extra in (["--index"], [], ["--3way"]):
             check = _git(["apply", "--check"] + extra + [str(patch_path)], cwd=self.path)
-            if check.returncode == 0:
-                out = _git(["apply"] + extra + [str(patch_path)], cwd=self.path)
-                if out.returncode != 0:
-                    return False, (out.stderr or "").strip()[:400]
+            if check.returncode != 0:
+                continue
+            out = _git(["apply"] + extra + [str(patch_path)], cwd=self.path)
+            if out.returncode != 0:
+                return False, (out.stderr or "").strip()[:400]
+            if "--index" not in extra:
+                # the worktree half of the resolution: stage what it touched
                 if not touched:
                     return False, "the patch names no path to stage"
                 add = _git(["add", "--"] + touched, cwd=self.path)
                 if add.returncode != 0:
                     return False, (add.stderr or "").strip()[:400]
-                return True, ""
+            return True, ""
         return False, (check.stderr or "").strip()[:400]
 
     def commit_all(self, message):

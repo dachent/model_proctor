@@ -1335,7 +1335,11 @@ class DerivedTest(TrainCase):
         }
         for name, files in cases.items():
             with self.subTest(case=name):
-                base_files = dict(files, **{"counts.txt": "base.txt:4\n"})
+                base_files = dict(files, **{
+                    "counts.txt": "base.txt:4\n",
+                    "derived.json": json.dumps({"derived": [{
+                        "path": "counts.txt", "inputs": ["inputs/"],
+                        "command": [sys.executable, "tools/count.py"]}]})})
                 fx = self.fixture(derived=False, base_files=base_files)
                 host, runner, repo = self.setup(fx)
                 base = fx.head(BASE_REF)
