@@ -20,6 +20,7 @@ if os.path.dirname(_HERE) not in sys.path:
     sys.path.insert(0, os.path.dirname(_HERE))
 
 import contract_suite  # noqa: E402
+import interfaces as ifc  # noqa: E402
 import sqlite_doubles  # noqa: E402
 
 
@@ -39,12 +40,59 @@ class DoublesPassTheSuite(unittest.TestCase):
                                        sqlite_doubles.SqliteLeaseStore(),
                                        expect="implemented")
 
+    def test_the_sqlite_receipt_store_passes_the_contract(self):
+        contract_suite.check_interface(_Inner(), "ReceiptStore",
+                                       sqlite_doubles.SqliteReceiptStore(),
+                                       expect="implemented")
+
+    def test_the_sqlite_authority_register_passes_the_contract(self):
+        contract_suite.check_interface(_Inner(), "AuthorityRegister",
+                                       sqlite_doubles.SqliteAuthorityRegister(),
+                                       expect="implemented")
+
+    def test_a_register_that_accepts_only_the_registered_script_passes(self):
+        """S1: `seed` keeps D-1's registered script, so the suite's own case is
+        the registered one and a strict register still passes."""
+        class Registered(sqlite_doubles.SqliteAuthorityRegister):
+            def record_measurement(self, measurement):
+                row = self.connection().execute(
+                    "SELECT measurement_script_path, measurement_script_sha256 "
+                    "FROM definitional_rulings WHERE id=?",
+                    (measurement.definitional_id,)).fetchone()
+                if row is not None and (measurement.script_path,
+                                        measurement.script_sha256) != tuple(row):
+                    raise ifc.InterfaceRefused(
+                        "AuthorityRegister", "record_measurement",
+                        ifc.MEASUREMENT_UNREGISTERED,
+                        measurement.script_path)
+                return super().record_measurement(measurement)
+
+        contract_suite.check_interface(_Inner(), "AuthorityRegister",
+                                       Registered(), expect="implemented")
+
+    def test_the_seed_and_the_measurement_call_do_not_collide(self):
+        """Item 1: `seed` and `record_measurement` on D-1 are two rows, not one."""
+        store = sqlite_doubles.SqliteAuthorityRegister()
+        contract_suite.seed(store)
+        measurement = contract_suite._measurement()
+        stored = store.record_measurement(measurement)
+        self.assertEqual(stored.measurement_id, measurement.measurement_id)
+        rows = store.connection().execute(
+            "SELECT COUNT(*) FROM measurements WHERE definitional_id='D-1'"
+        ).fetchone()[0]
+        self.assertEqual(rows, 2)
+
     def test_the_suite_runs_twice_in_one_process(self):
         for _round in range(2):
             contract_suite.check_interface(_Inner(), "Ledger",
                                            sqlite_doubles.SqliteLedger())
             contract_suite.check_interface(_Inner(), "LeaseStore",
                                            sqlite_doubles.SqliteLeaseStore())
+            contract_suite.check_interface(_Inner(), "ReceiptStore",
+                                           sqlite_doubles.SqliteReceiptStore())
+            contract_suite.check_interface(
+                _Inner(), "AuthorityRegister",
+                sqlite_doubles.SqliteAuthorityRegister())
 
     def test_each_instance_stores_its_own_rows(self):
         one = sqlite_doubles.SqliteLeaseStore()

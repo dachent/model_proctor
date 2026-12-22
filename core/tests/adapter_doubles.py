@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""adapter_doubles — TEST CODE ONLY: a strict CodeHost and a strict tracker.
+
+They exist for one reason: the contract suite's success calls must not lean on
+bench data. Each double starts **empty** — one base branch, one blob on it, one
+run and one ticket, all declared through the documented `contract_seed()` hook —
+and everything else the suite reads it builds through the interface itself. The
+host uses 40-character SHAs, refuses a SHA it does not know, and pins both the
+head and the base on a merge and an approval.
+
+Not S5's and not S-PLN's implementation: no git, no network, no policy.
+"""
+import hashlib
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_CORE = os.path.dirname(_HERE)
+if _CORE not in sys.path:
+    sys.path.insert(0, _CORE)
+
+import interfaces as ifc  # noqa: E402
+
+BASE_REF = "integration/s1"
+TICKET = "PROJ-1"
+
+
+def sha_of(text):
+    """A real 40-character SHA the host can look up and refuse."""
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+BASE_SHA = sha_of("the base commit")
+RUN_ID = "run-1"
+
+
+class StrictCodeHost:
+    """A host that knows only what the seed declares until a call creates more."""
+
+    def __init__(self):
+        self.refs = {BASE_REF: BASE_SHA}
+        self.shas = {BASE_SHA}
+        self.blobs = {(BASE_SHA, "AGENTS.md"): b"the base blob"}
+        self.trees = {sha: "tree-" + sha[:12] for sha in self.shas}
+        self.prs = {}
+        self.keys = {}
+        self.comments = {}
+        self.runs = {RUN_ID: ifc.RunView(RUN_ID, BASE_SHA, "success",
+                                        jobs=("suites",))}
+        self._number = 0
+
+    def contract_seed(self):
+        return {"base_ref": BASE_REF, "base_sha": BASE_SHA,
+                "blob_path": "AGENTS.md", "run_id": RUN_ID,
+                "repo": "example/repo"}
+
+    # -- refs -------------------------------------------------------------
+    def _known(self, rev):
+        return rev in self.refs or rev in self.shas
+
+    def read_head(self, ref):
+        if not ref:
+            raise ifc.InterfaceRefused("CodeHost", "read_head",
+                                       ifc.ARGUMENT_MISSING)
+        if ref not in self.refs:
+            raise ifc.InterfaceRefused("CodeHost", "read_head",
+                                       ifc.ADAPTER_UNKNOWN, ref)
+        return self.refs[ref]
+
+    def tree_of(self, rev):
+        if not rev:
+            raise ifc.InterfaceRefused("CodeHost", "tree_of",
+                                       ifc.ARGUMENT_MISSING)
+        if not self._known(rev):
+            raise ifc.InterfaceRefused("CodeHost", "tree_of",
+                                       ifc.ADAPTER_UNKNOWN, rev)
+        return self.trees[rev if rev in self.shas else self.refs[rev]]
+
+    def read_blob(self, rev, path):
+        if not rev or not path:
+            raise ifc.InterfaceRefused("CodeHost", "read_blob",
+                                       ifc.ARGUMENT_MISSING)
+        if not self._known(rev):
+            raise ifc.InterfaceRefused("CodeHost", "read_blob",
+                                       ifc.ADAPTER_UNKNOWN, rev)
+        sha = rev if rev in self.shas else self.refs[rev]
+        if (sha, path) not in self.blobs:
+            raise ifc.InterfaceRefused("CodeHost", "read_blob",
+                                       ifc.ADAPTER_UNKNOWN, path)
+        return self.blobs[(sha, path)]
+
+    def compare(self, base_ref, head_ref):
+        if not base_ref or not head_ref:
+            raise ifc.InterfaceRefused("CodeHost", "compare",
+                                       ifc.ARGUMENT_MISSING)
+        for ref in (base_ref, head_ref):
+            if ref not in self.refs:
+                raise ifc.InterfaceRefused("CodeHost", "compare",
+                                           ifc.ADAPTER_UNKNOWN, ref)
+        return ifc.Compare(base_ref, head_ref,
+                           self.refs[base_ref] == self.refs[head_ref])
+
+    def create_branch(self, name, rev, intent_key):
+        if not name or not rev:
+            raise ifc.InterfaceRefused("CodeHost", "create_branch",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "create_branch",
+                                       ifc.INTENT_KEY_REQUIRED)
+        if not self._known(rev):
+            raise ifc.InterfaceRefused("CodeHost", "create_branch",
+                                       ifc.ADAPTER_UNKNOWN, rev)
+        if name in self.refs:
+            raise ifc.InterfaceRefused("CodeHost", "create_branch",
+                                       ifc.BRANCH_EXISTS, name)
+        sha = rev if rev in self.shas else self.refs[rev]
+        self.refs[name] = sha
+        self.keys[intent_key] = ifc.Found(intent_key, name, "branch")
+        return ifc.RefWrite(name, sha, True, intent_key)
+
+    def update_branch(self, name, rev, expected_sha, intent_key):
+        if not name or not rev or not expected_sha:
+            raise ifc.InterfaceRefused("CodeHost", "update_branch",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "update_branch",
+                                       ifc.INTENT_KEY_REQUIRED)
+        if name not in self.refs:
+            raise ifc.InterfaceRefused("CodeHost", "update_branch",
+                                       ifc.BRANCH_MISSING, name)
+        if not self._known(rev):
+            raise ifc.InterfaceRefused("CodeHost", "update_branch",
+                                       ifc.ADAPTER_UNKNOWN, rev)
+        if self.refs[name] != expected_sha:
+            raise ifc.InterfaceRefused("CodeHost", "update_branch",
+                                       ifc.HEAD_MOVED, self.refs[name])
+        sha = rev if rev in self.shas else self.refs[rev]
+        self.refs[name] = sha
+        return ifc.RefWrite(name, sha, False, intent_key)
+
+    # -- pull requests ----------------------------------------------------
+    def open_pr(self, head_ref, base_ref, title, body, intent_key):
+        if not head_ref or not base_ref or not title:
+            raise ifc.InterfaceRefused("CodeHost", "open_pr",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "open_pr",
+                                       ifc.INTENT_KEY_REQUIRED)
+        for ref in (head_ref, base_ref):
+            if ref not in self.refs:
+                raise ifc.InterfaceRefused("CodeHost", "open_pr",
+                                           ifc.ADAPTER_UNKNOWN, ref)
+        self._number += 1
+        view = ifc.PrView("example/repo", self._number, head_ref,
+                          self.refs[head_ref], base_ref, self.refs[base_ref],
+                          "author", "open", True)
+        self.prs[self._number] = view
+        self.comments[self._number] = []
+        self.keys[intent_key] = ifc.Found(intent_key, str(self._number), "pr")
+        return self._number
+
+    def pr_state(self, number):
+        if not number:
+            raise ifc.InterfaceRefused("CodeHost", "pr_state",
+                                       ifc.ARGUMENT_MISSING)
+        if number not in self.prs:
+            raise ifc.InterfaceRefused("CodeHost", "pr_state",
+                                       ifc.ADAPTER_UNKNOWN, number)
+        return self.prs[number]
+
+    def merge(self, number, expected_head, expected_base, message, intent_key):
+        if not expected_head or not expected_base:
+            raise ifc.InterfaceRefused("CodeHost", "merge",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "merge",
+                                       ifc.INTENT_KEY_REQUIRED)
+        view = self.pr_state(number)
+        if view.base_sha != expected_base:
+            raise ifc.InterfaceRefused("CodeHost", "merge", ifc.BASE_MOVED,
+                                       f"composed on {expected_base}, found "
+                                       f"{view.base_sha}")
+        if view.head_sha != expected_head:
+            raise ifc.InterfaceRefused("CodeHost", "merge", ifc.HEAD_MOVED,
+                                       f"expected {expected_head}, found "
+                                       f"{view.head_sha}")
+        self.refs[view.base_ref] = view.head_sha
+        self.keys[intent_key] = ifc.Found(intent_key, str(number), "merge")
+        return view.head_sha
+
+    def post_check(self, sha, name, state, summary, intent_key):
+        if not sha or not name:
+            raise ifc.InterfaceRefused("CodeHost", "post_check",
+                                       ifc.ARGUMENT_MISSING)
+        if state not in ("success", "failure", "pending"):
+            raise ifc.InterfaceRefused("CodeHost", "post_check",
+                                       ifc.CHECK_REFUSED, state)
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "post_check",
+                                       ifc.INTENT_KEY_REQUIRED)
+        if not self._known(sha):
+            raise ifc.InterfaceRefused("CodeHost", "post_check",
+                                       ifc.CHECK_REFUSED, sha)
+        self.keys[intent_key] = ifc.Found(intent_key, "check-" + name, "check")
+        return ifc.Delivery("written", key=intent_key,
+                            remote_id="check-" + name)
+
+    def approve(self, number, expected_head, intent_key):
+        if not number or not expected_head:
+            raise ifc.InterfaceRefused("CodeHost", "approve",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "approve",
+                                       ifc.INTENT_KEY_REQUIRED)
+        view = self.pr_state(number)
+        if view.head_sha != expected_head:
+            raise ifc.InterfaceRefused("CodeHost", "approve", ifc.HEAD_MOVED,
+                                       f"expected {expected_head}, found "
+                                       f"{view.head_sha}")
+        self.keys[intent_key] = ifc.Found(intent_key, "approval-%d" % number,
+                                          "approval")
+        return ifc.Delivery("written", key=intent_key,
+                            remote_id="approval-%d" % number)
+
+    def revoke_approval(self, number, intent_key):
+        if not number:
+            raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
+                                       ifc.INTENT_KEY_REQUIRED)
+        self.pr_state(number)
+        return ifc.Delivery("written", key=intent_key)
+
+    def lookup_by_key(self, intent_key):
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
+                                       ifc.ARGUMENT_MISSING)
+        if intent_key not in self.keys:
+            raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
+        return self.keys[intent_key]
+
+    def list_prs(self, base_ref):
+        if not base_ref:
+            raise ifc.InterfaceRefused("CodeHost", "list_prs",
+                                       ifc.ARGUMENT_MISSING)
+        return [view for view in self.prs.values() if view.base_ref == base_ref]
+
+    def read_pr_comments(self, number):
+        self.pr_state(number)
+        return list(self.comments.get(number, []))
+
+    def required_checks(self, ref):
+        if not ref:
+            raise ifc.InterfaceRefused("CodeHost", "required_checks",
+                                       ifc.ARGUMENT_MISSING)
+        return ["pinned-check", "suites"]
+
+    def runs_for_commit(self, repo, sha):
+        if not repo or not sha:
+            raise ifc.InterfaceRefused("CodeHost", "runs_for_commit",
+                                       ifc.ARGUMENT_MISSING)
+        return [run for run in self.runs.values() if run.sha == sha]
+
+    def read_run(self, run_id):
+        if not run_id:
+            raise ifc.InterfaceRefused("CodeHost", "read_run",
+                                       ifc.ARGUMENT_MISSING)
+        if run_id not in self.runs:
+            raise ifc.InterfaceRefused("CodeHost", "read_run",
+                                       ifc.ADAPTER_UNKNOWN, run_id)
+        return self.runs[run_id]
+
+    def validate_delivery(self, repo, number, expected):
+        if not repo or not number or expected is None:
+            raise ifc.InterfaceRefused("CodeHost", "validate_delivery",
+                                       ifc.ARGUMENT_MISSING)
+        self.pr_state(number)
+        return expected
+
+
+class StrictTracker:
+    """A tracker whose only preloaded row is the seeded ticket."""
+
+    def __init__(self):
+        self.tickets = {TICKET: ifc.TicketView(TICKET, "CODING", 0,
+                                               title="the seeded ticket",
+                                               body="the body")}
+        self.comments = {}
+        self.plans = {}
+        self.keys = {}
+        self._comment = 0
+
+    def contract_seed(self):
+        return {"ticket_key": TICKET}
+
+    def _ticket(self, key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                       ifc.ARGUMENT_MISSING)
+        ticket = self.tickets.get(key)
+        if ticket is None:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                       ifc.ADAPTER_UNKNOWN, key)
+        return ticket
+
+    def read_ticket(self, key):
+        return self._ticket(key)
+
+    def list_ready(self, query):
+        if not query or not query.get("keys"):
+            raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "no selection in the query")
+        return [self.tickets[key] for key in query["keys"]
+                if key in self.tickets]
+
+    def comment(self, key, body, intent_key):
+        if not key or not body:
+            raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                       ifc.INTENT_KEY_REQUIRED)
+        self._ticket(key)
+        self._comment += 1
+        comment = ifc.Comment("c-%d" % self._comment, "author", "2026-12-22T"
+                              "00:00:00", body=body, key=key)
+        self.comments.setdefault(key, []).append(comment)
+        self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
+                                          "comment")
+        return ifc.Delivery("read_back", key=intent_key,
+                            remote_id=comment.comment_id, read_back=body)
+
+    def transition(self, key, state, source_id, intent_key):
+        if not key or not source_id:
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ARGUMENT_MISSING)
+        if state not in _TICKET_STATES:
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ILLEGAL_TRANSITION, state)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.INTENT_KEY_REQUIRED)
+        ticket = self._ticket(key)
+        self.tickets[key] = ifc.TicketView(
+            ticket.key, state, ticket.revision + 1, title=ticket.title,
+            body=ticket.body, dependencies=ticket.dependencies)
+        self.keys[intent_key] = ifc.Found(intent_key, "transition-" + key,
+                                          "transition")
+        return ifc.Delivery("read_back", key=intent_key,
+                            read_back=state)
+
+    def lookup_by_key(self, intent_key):
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.ARGUMENT_MISSING)
+        if intent_key not in self.keys:
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
+        return self.keys[intent_key]
+
+    def read_comments(self, key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
+                                       ifc.ARGUMENT_MISSING)
+        return list(self.comments.get(key, ()))
+
+    def publish_plan(self, key, plan, expected_version, intent_key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
+                                       ifc.INTENT_KEY_REQUIRED)
+        self._ticket(key)
+        current = self.plans.get(key)
+        if current is not None and current.version != expected_version:
+            raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
+                                       ifc.VERSION_CONFLICT,
+                                       f"the tracker is at {current.version}")
+        self.plans[key] = plan
+        self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
+        return ifc.Delivery("read_back", key=intent_key,
+                            read_back=plan.digest)
+
+    def read_plan(self, key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                       ifc.ARGUMENT_MISSING)
+        plan = self.plans.get(key)
+        if plan is None:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                       ifc.ADAPTER_UNKNOWN, key)
+        return plan
+
+    def validate_delivery(self, key, expected):
+        if not key or expected is None:
+            raise ifc.InterfaceRefused("TrackerAdapter", "validate_delivery",
+                                       ifc.ARGUMENT_MISSING)
+        found = self.lookup_by_key(expected.key) if expected.key else None
+        if found is None or (expected.remote_id
+                             and found.remote_id != expected.remote_id):
+            raise ifc.InterfaceRefused("TrackerAdapter", "validate_delivery",
+                                       ifc.ADAPTER_UNKNOWN, key)
+        return expected
+
+
+_TICKET_STATES = ("PLAN_DRAFT", "PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING",
+                  "VERIFY", "REVIEW", "INTEGRATE", "DONE")

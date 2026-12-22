@@ -319,7 +319,7 @@ def _suite_definitions():
     change to what a consumer runs, so all three are inside the freeze.
     """
     calls = [f"{call.interface}.{call.method}:{_stable(call.args)}:"
-             f"{_stable(call.prepare)}:"
+             f"{_stable(call.prepare)}:{_source_of(call.prepare)}:"
              f"{getattr(call.returns, '__name__', '')}"
              for call in contract_suite.CALLS]
     cases = [f"{case.interface}.{case.method}:{_stable(sorted(case.codes))}:"
@@ -334,6 +334,12 @@ def _suite_definitions():
         _source_of(contract_suite.check_interface),
         "check_scenarios" + _signature_text(contract_suite.check_scenarios),
         _source_of(contract_suite.check_scenarios),
+        "check_return_types"
+        + _signature_text(contract_suite.check_return_types),
+        _source_of(contract_suite.check_return_types),
+        "memory_connection"
+        + _signature_text(contract_suite.memory_connection),
+        _source_of(contract_suite.memory_connection),
         "seed" + _signature_text(contract_suite.seed),
         _source_of(contract_suite.seed),
         _stable(sorted(calls)), _stable(sorted(cases)),
