@@ -1023,7 +1023,7 @@ HOME_SEED_RECORD = "home-seed.json"
 
 
 def create_isolated_home(path=None, dispatch_id=None, pins=None,
-                         pins_source=None, role="worker"):
+                         pins_source=None, role="worker", pins_note=None):
     """Create an isolated KIMI_CODE_HOME. Returns the path, or None
     when isolation is disabled (DELEGATE_NO_HOME_ISOLATION=1).
 
@@ -1077,6 +1077,12 @@ def create_isolated_home(path=None, dispatch_id=None, pins=None,
         pin_record = _core_module("skill_pins").seed(
             home, role, pins_source, pins)
         record["skills_pinned"] = pin_record["skills"]
+    else:
+        # Recorded, not silent: a reader of the home sees that no skill was
+        # pinned and why. Whether that is allowed is the launch preflight's
+        # decision (RUN-1), not this wrapper's.
+        record["skills_pinned"] = None
+        record["skills_pin_note"] = pins_note or "not_requested"
     with open(os.path.join(home, HOME_SEED_RECORD), "w", encoding="utf-8") as f:
         json.dump(record, f, indent=2, sort_keys=True)
     return home
@@ -1089,7 +1095,7 @@ def skill_pins_source():
 
 
 def skill_pins_context():
-    """(pins, source) from the shipped lock, or None.
+    """(pins, source, note) from the shipped lock; pins is None when absent.
 
     None has two causes, both recorded in the home's `home-seed.json` by the
     absence of `skills_pinned`: no `versions.lock.json`, or no installed
@@ -1102,11 +1108,11 @@ def skill_pins_context():
     pin_mod = _core_module("skill_pins")
     lock_path = pin_mod.shipped_lock_path()
     if lock_path is None:
-        return None
+        return None, None, "lock_missing"
     source = skill_pins_source()
     if not os.path.isdir(source):
-        return None
-    return pin_mod.load_pins(pin_mod.load_lock(lock_path)), source
+        return None, None, "source_unavailable"
+    return pin_mod.load_pins(pin_mod.load_lock(lock_path)), source, None
 
 
 # ---------------------------------------------------------------------------
@@ -1731,8 +1737,8 @@ def _run_delegate_inner(args, start_time, agent_name):
     try:
         child_home = create_isolated_home(
             args.child_home, getattr(args, "dispatch_id", None),
-            pins=pin_context[0] if pin_context else None,
-            pins_source=pin_context[1] if pin_context else None)
+            pins=pin_context[0], pins_source=pin_context[1],
+            pins_note=pin_context[2])
     except _core_module("skill_pins").PinRefused as e:
         # RUN-4: no pinned skills, no dispatch. A pin drift is a config
         # refusal; any other failure stays an internal error (below).

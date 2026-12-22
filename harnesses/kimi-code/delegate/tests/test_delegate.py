@@ -1823,7 +1823,8 @@ class TestSkillPinsAbsent(DelegateTestBase):
         with open(os.path.join(result["child_home"], "home-seed.json"),
                   encoding="utf-8") as f:
             record = json.load(f)
-        self.assertNotIn("skills_pinned", record)
+        self.assertIsNone(record["skills_pinned"])
+        self.assertEqual(record["skills_pin_note"], "source_unavailable")
         self.assertFalse(os.path.isdir(os.path.join(result["child_home"], "skills")))
 
 
