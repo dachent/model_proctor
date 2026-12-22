@@ -1,0 +1,109 @@
+{
+  "schema": "bvh.rules/1",
+  "rules": [
+    {
+      "id": "agent-rules-single-file",
+      "rank": 1,
+      "cites": "CTL-8",
+      "locator": {
+        "heading": "Conventions",
+        "quote": "Agent rules live only in this root `AGENTS.md`"
+      },
+      "text": "harness agent rules live only in the repository-root AGENTS.md; no CLAUDE.md, no global or target rule file",
+      "config_key": "agent_rules.scanned_names",
+      "required_value": [
+        "AGENTS.MD",
+        "CLAUDE.MD"
+      ],
+      "default_source": {
+        "module": "core/paths.py",
+        "attr": "AGENT_RULE_NAMES",
+        "expect": [
+          "AGENTS.MD",
+          "CLAUDE.MD"
+        ]
+      }
+    },
+    {
+      "id": "one-write-path",
+      "rank": 2,
+      "cites": "STO-1",
+      "locator": {
+        "heading": "Commands",
+        "quote": "the one write-path source (STO-1)"
+      },
+      "text": "every harness write path comes from one resolver",
+      "config_key": null,
+      "required_value": null,
+      "default_source": null
+    },
+    {
+      "id": "python-version",
+      "rank": 3,
+      "cites": null,
+      "locator": {
+        "heading": "Conventions",
+        "quote": "Python 3.10, standard library only for control-plane logic"
+      },
+      "text": "the control plane runs on Python 3.10",
+      "config_key": "ci.python_version",
+      "required_value": "3.10",
+      "default_source": {
+        "file": ".github/workflows/ci.yml",
+        "pattern": "python-version: \"([0-9.]+)\"",
+        "expect": "3.10"
+      }
+    },
+    {
+      "id": "required-check-name",
+      "rank": 4,
+      "cites": null,
+      "locator": {
+        "heading": "Commands",
+        "quote": "CI: GitHub Actions runs every suite on `windows-latest` on push/PR to main"
+      },
+      "text": "the required check is the suites job; renaming it silently drops the required status",
+      "config_key": "ci.required_job",
+      "required_value": "suites",
+      "default_source": {
+        "file": ".github/workflows/ci.yml",
+        "pattern": "(?m)^jobs:[ \\t]*\\r?\\n[ \\t]+(\\w+):",
+        "expect": "suites"
+      }
+    },
+    {
+      "id": "baseline-floor",
+      "rank": 5,
+      "cites": null,
+      "locator": {
+        "heading": "Ported rules (argus-pilot, S-IMP)",
+        "quote": "Every test directory is listed in"
+      },
+      "text": "the suite list is CI's and the baseline file carries the floor; CI runs that floor",
+      "config_key": "ci.baseline_command",
+      "required_value": "present",
+      "default_source": {
+        "file": ".github/workflows/ci.yml",
+        "pattern": "check_baseline\\.py --baseline docs/baseline/baseline\\.json",
+        "expect": "present"
+      }
+    },
+    {
+      "id": "windows-runner",
+      "rank": 6,
+      "cites": null,
+      "locator": {
+        "heading": "Commands",
+        "quote": "the control plane is"
+      },
+      "text": "the suites run on the Windows runner; a green run on another OS would lie about a Windows-native control plane",
+      "config_key": "ci.runs_on",
+      "required_value": "windows-latest",
+      "default_source": {
+        "file": ".github/workflows/ci.yml",
+        "pattern": "runs-on:[ \t]+(\\S+)",
+        "expect": "windows-latest"
+      }
+    }
+  ]
+}

@@ -57,6 +57,27 @@ jobs:
           }
           $current | ConvertTo-Json | Set-Content current-counts.json -Encoding utf8
           if ($failed -eq 1) { exit 1 }
+      - name: Control registry and rule placement (CTL-1, CTL-7, CTL-8)
+        shell: pwsh
+        run: |
+          # One registry of every control, the ranked rule register checked
+          # against the root AGENTS.md, and the placement check: an agent rule
+          # file or a rule outside the root AGENTS.md is red here.
+          python core/control_registry.py --check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python core/rule_register.py --check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python core/placement.py --check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Seed runner: every seed fails on its violation, its twin passes (CTL-1)
+        shell: pwsh
+        run: |
+          # A control counts only when its own acceptance test, fed the seeded
+          # violation through the shipped entry point, fails with the expected
+          # code, and its clean twin passes. The inert set is frozen with
+          # tolerance 0 (docs/controls/inert.json).
+          python core/seed_runner.py --all
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Test counts must not fall below the committed baseline
         shell: pwsh
         run: |

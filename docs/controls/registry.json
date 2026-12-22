@@ -1,0 +1,1241 @@
+{
+  "schema": "bvh.controls/1",
+  "frozen_inert": "docs/controls/inert.json",
+  "controls": [
+    {
+      "id": "ctl-2-input-empty",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {
+          "data.json": ""
+        },
+        "expect_exit": 1,
+        "expect_code": "input_empty"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "files_bytes": {},
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::EmptyInput::test_an_empty_file_fails_with_its_counts",
+      "note": "an empty input is a failure with its counts, never an empty document"
+    },
+    {
+      "id": "ctl-2-input-missing",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {},
+        "expect_exit": 1,
+        "expect_code": "input_missing"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "files_bytes": {},
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::MissingInput::test_a_required_input_that_is_absent_fails",
+      "note": "a required input that does not exist fails"
+    },
+    {
+      "id": "ctl-2-input-unreadable",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {},
+        "files_bytes": {
+          "data.json": [
+            255,
+            254,
+            0,
+            120
+          ]
+        },
+        "expect_exit": 1,
+        "expect_code": "input_unreadable"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "files_bytes": {},
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::UnreadableInput::test_a_file_that_cannot_be_decoded_is_unreadable",
+      "note": "a file that exists but cannot be read is not empty"
+    },
+    {
+      "id": "ctl-2-input-shape",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {
+          "data.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "input_shape"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "files_bytes": {},
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::ShapeInput::test_an_array_where_an_object_is_required_fails",
+      "note": "a JSON array where an object is required fails"
+    },
+    {
+      "id": "ctl-2-long-path",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--check-path",
+        "{tree}/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json"
+      ],
+      "seed": {
+        "files": {},
+        "expect_exit": 1,
+        "expect_code": "input_long_path"
+      },
+      "twin": {
+        "files": {},
+        "expect_exit": 0,
+        "argv": [
+          "python",
+          "{repo}/core/gate_base.py",
+          "--check-path",
+          "{long}/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json"
+        ]
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::LongPath::test_an_unprefixed_long_path_fails_before_any_io",
+      "note": "a path at or past MAX_PATH fails before any I/O; the \\\\?\\ prefix passes"
+    },
+    {
+      "id": "ctl-2-one-readable-among-unreadable",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "good={tree}/good.json",
+        "--input",
+        "bad={tree}/bad.json",
+        "--kind",
+        "good=json-object",
+        "--kind",
+        "bad=json-object"
+      ],
+      "seed": {
+        "files": {
+          "good.json": "{\"a\": 1}"
+        },
+        "files_bytes": {
+          "bad.json": [
+            255,
+            254
+          ]
+        },
+        "expect_exit": 1,
+        "expect_code": "input_unreadable",
+        "expect_text": "\"failed\": 1"
+      },
+      "twin": {
+        "files": {
+          "good.json": "{\"a\": 1}",
+          "bad.json": "{\"b\": 2}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::CountsTest::test_one_readable_file_among_unreadable_ones_fails_with_the_counts",
+      "note": "one readable file among unreadable ones fails with found/read/failed"
+    },
+    {
+      "id": "ctl-1-unregistered-control",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--registry",
+        "docs/controls/registry.json"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "mod_b.py": "CONTROLS = (\"ctl-x-unknown\",)\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_unregistered"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::SetEquality::test_an_unregistered_control_turns_the_check_red",
+      "note": "a module that declares a control the registry does not list is CI red"
+    },
+    {
+      "id": "ctl-1-control-without-module",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--registry",
+        "docs/controls/registry.json"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    },\n    {\n      \"id\": \"ctl-x-two\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_registry_dangling"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::SetEquality::test_a_registered_control_with_no_marker_turns_it_red",
+      "note": "an entry no module declares is CI red"
+    },
+    {
+      "id": "ctl-1-entry-shape",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--registry",
+        "docs/controls/registry.json"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_registry_shape"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::Shape::test_an_entry_missing_its_seed_is_refused",
+      "note": "an entry missing a required field is refused with the field named"
+    },
+    {
+      "id": "ctl-1-seed-passes-on-violation",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/seed_runner.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/seed_runner.py",
+        "--all",
+        "--root",
+        "{tree}",
+        "--no-at-tests"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "seed_passed_on_violation"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_seed_runner.py::BrokenSeed::test_a_seed_that_passes_on_its_violation_is_not_live",
+      "note": "a seed that passes on its own violation is not live"
+    },
+    {
+      "id": "ctl-1-clean-twin-fails",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/seed_runner.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/seed_runner.py",
+        "--all",
+        "--root",
+        "{tree}",
+        "--no-at-tests"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "clean_twin_failed"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_seed_runner.py::BrokenSeed::test_a_clean_twin_that_fails_is_not_live",
+      "note": "a control whose clean twin fails is not live (it refuses everything)"
+    },
+    {
+      "id": "ctl-1-entry-point-not-shipped",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/seed_runner.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/seed_runner.py",
+        "--all",
+        "--root",
+        "{tree}",
+        "--no-at-tests"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"-c\",\n        \"from tool import main\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "entry_point_not_shipped"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_seed_runner.py::ShippedEntry::test_a_seed_that_calls_the_gate_function_is_refused",
+      "note": "a seed enters through the shipped CLI, not the gate function"
+    },
+    {
+      "id": "ctl-1-acceptance-test-fails",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/seed_runner.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/seed_runner.py",
+        "--all",
+        "--root",
+        "{tree}",
+        "--allow-nested"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_red\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "acceptance_test_failed"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_seed_runner.py::BrokenSeed::test_an_acceptance_test_that_fails_is_not_live",
+      "note": "the control's own acceptance test is run and must pass"
+    },
+    {
+      "id": "ctl-1-inert-unfrozen",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/seed_runner.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/seed_runner.py",
+        "--all",
+        "--root",
+        "{tree}",
+        "--no-at-tests"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "inert_unfrozen"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "seed_passed_on_violation"
+      },
+      "acceptance_test": "core/tests/test_seed_runner.py::Freeze::test_an_inert_control_that_is_not_frozen_is_refused",
+      "note": "the inert set is frozen: an unfrozen inert control is red (tolerance 0)"
+    },
+    {
+      "id": "ctl-1-inert-stale",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/seed_runner.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/seed_runner.py",
+        "--all",
+        "--root",
+        "{tree}",
+        "--no-at-tests"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"reason\": \"known inert: fixture\",\n      \"owner\": \"S4\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "inert_stale"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_seed_runner.py::Freeze::test_a_frozen_control_that_is_live_is_refused",
+      "note": "a frozen control that became live needs its freeze entry removed"
+    },
+    {
+      "id": "ctl-1-freeze-unreadable",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/seed_runner.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/seed_runner.py",
+        "--all",
+        "--root",
+        "{tree}",
+        "--no-at-tests"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "inputs_incomplete",
+        "expect_text": "freeze"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main():\n    text = open(\"data.json\", encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry.json": "{\n  \"schema\": \"bvh.controls/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/inert.json": "{\n  \"schema\": \"bvh.inert-freeze/1\",\n  \"frozen_at\": \"2026-12-22T00:00:00\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_seed_runner.py::Freeze::test_a_missing_freeze_is_refused_with_the_counts",
+      "note": "a missing freeze is refused with the counts, never read as empty"
+    },
+    {
+      "id": "ctl-5-same-tree-flip",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "same_tree_flip"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c9\",\n        \"tree\": \"t9\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Flip::test_a_same_tree_flip_is_quarantined",
+      "note": "a test that fails then passes on one tree quarantines the gate"
+    },
+    {
+      "id": "ctl-5-retrigger-not-a-pass",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "retrigger_not_a_pass"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"c2\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Retrigger::test_a_second_run_of_the_same_commit_is_not_a_pass",
+      "note": "re-running the same commit cannot satisfy the gate"
+    },
+    {
+      "id": "ctl-5-unproven-alone-run",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"c2\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "serial_passed_unproven"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"c2\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Serial::test_an_alone_run_not_marked_alone_is_not_evidence",
+      "note": "an alone-run that does not say it ran alone is not evidence"
+    },
+    {
+      "id": "ctl-5-fails-alone",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"c2\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "fails_alone"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"c2\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Serial::test_a_test_that_also_fails_alone_stays_a_failure",
+      "note": "a test that also fails alone stays a failure"
+    },
+    {
+      "id": "ctl-5-serial-entry-incomplete",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[{\"test\": \"pkg/tests/test_x.py::T::t\", \"ticket\": \"PROJ-7\", \"commit\": \"c2\", \"logs\": [], \"reason\": \"load-sensitive\"}]"
+        },
+        "expect_exit": 1,
+        "expect_code": "serial_entry_incomplete"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"c2\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Serial::test_an_entry_without_its_ticket_or_logs_is_refused",
+      "note": "the exception needs its ticket and both logs"
+    },
+    {
+      "id": "ctl-8-claude-md",
+      "requirement": "CTL-8",
+      "owner_step": "S4",
+      "module": "core/placement.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/placement.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}",
+          "pkg/CLAUDE.md": "# rules\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "agent_rule_file_outside"
+      },
+      "twin": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_placement.py::AgentFiles::test_an_added_claude_md_turns_the_check_red",
+      "note": "an added CLAUDE.md turns CI red"
+    },
+    {
+      "id": "ctl-8-agent-rule-file-name",
+      "requirement": "CTL-8",
+      "owner_step": "S4",
+      "module": "core/placement.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/placement.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}",
+          ".cursorrules": "do as I say\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "agent_rule_file_outside"
+      },
+      "twin": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}",
+          "notes.txt": "prose\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_placement.py::AgentFiles::test_an_added_cursorrules_turns_it_red",
+      "note": "the other instruction-file names a host reads are refused too"
+    },
+    {
+      "id": "ctl-8-rule-defined-outside",
+      "requirement": "CTL-8",
+      "owner_step": "S4",
+      "module": "core/placement.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/placement.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}",
+          "docs/notes.md": "# notes\n\n[CTL-8] agent rules live wherever I say\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "rule_defined_outside_agents_md"
+      },
+      "twin": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}",
+          "docs/notes.md": "# notes\n\nSee CTL-8 for the rule.\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_placement.py::RuleDefinitions::test_a_rule_defined_in_another_file_turns_it_red",
+      "note": "a rule defined outside the root AGENTS.md turns CI red"
+    },
+    {
+      "id": "ctl-7-keyed-default",
+      "requirement": "CTL-7",
+      "owner_step": "S4",
+      "module": "core/rule_register.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/rule_register.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    },\n    {\n      \"id\": \"python-version\",\n      \"rank\": 2,\n      \"cites\": null,\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Python 3.10, standard library only\"\n      },\n      \"text\": \"the control plane runs on Python 3.10\",\n      \"config_key\": \"ci.python_version\",\n      \"required_value\": \"3.10\",\n      \"default_source\": {\n        \"file\": \".github/workflows/ci.yml\",\n        \"pattern\": \"python-version: \\\"([0-9.]+)\\\"\",\n        \"expect\": \"3.10\"\n      }\n    }\n  ]\n}",
+          ".github/workflows/ci.yml": "name: CI\n\non:\n  push:\n    branches: [main]\n\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.11\"\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "default_contradicts_rule"
+      },
+      "twin": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    },\n    {\n      \"id\": \"python-version\",\n      \"rank\": 2,\n      \"cites\": null,\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Python 3.10, standard library only\"\n      },\n      \"text\": \"the control plane runs on Python 3.10\",\n      \"config_key\": \"ci.python_version\",\n      \"required_value\": \"3.10\",\n      \"default_source\": {\n        \"file\": \".github/workflows/ci.yml\",\n        \"pattern\": \"python-version: \\\"([0-9.]+)\\\"\",\n        \"expect\": \"3.10\"\n      }\n    }\n  ]\n}",
+          ".github/workflows/ci.yml": "name: CI\n\non:\n  push:\n    branches: [main]\n\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.10\"\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_rule_register.py::KeyedDefault::test_a_default_that_contradicts_the_key_is_refused",
+      "note": "a shipped default that contradicts a keyed register rule is CI red"
+    },
+    {
+      "id": "ctl-7-rule-outside-agents-md",
+      "requirement": "CTL-7",
+      "owner_step": "S4",
+      "module": "core/rule_register.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/rule_register.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"a rule nobody wrote in the root file\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "rule_outside_agents_md"
+      },
+      "twin": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_rule_register.py::Locator::test_a_rule_whose_quote_is_missing_is_outside_the_root_file",
+      "note": "a rule the root AGENTS.md does not carry is CI red"
+    },
+    {
+      "id": "ctl-7-rule-id-outside-agents-md",
+      "requirement": "CTL-7",
+      "owner_step": "S4",
+      "module": "core/rule_register.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/rule_register.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"GOV-9\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "rule_id_outside_agents_md"
+      },
+      "twin": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    }\n  ]\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_rule_register.py::Locator::test_a_rule_citing_an_id_the_root_file_never_names_is_outside",
+      "note": "a rule that names an id the root AGENTS.md never names is CI red"
+    },
+    {
+      "id": "ctl-7-rank-duplicate",
+      "requirement": "CTL-7",
+      "owner_step": "S4",
+      "module": "core/rule_register.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/rule_register.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    },\n    {\n      \"id\": \"python-version\",\n      \"rank\": 1,\n      \"cites\": null,\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Python 3.10, standard library only\"\n      },\n      \"text\": \"the control plane runs on Python 3.10\",\n      \"config_key\": \"ci.python_version\",\n      \"required_value\": \"3.10\",\n      \"default_source\": {\n        \"file\": \".github/workflows/ci.yml\",\n        \"pattern\": \"python-version: \\\"([0-9.]+)\\\"\",\n        \"expect\": \"3.10\"\n      }\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "rule_register_shape",
+        "expect_text": "rule_rank_duplicate"
+      },
+      "twin": {
+        "files": {
+          "AGENTS.md": "# model_proctor\n\n## Commands\n\nCI runs every suite on the Windows runner.\n\n## Conventions\n\n- **Agent rules live only in this root `AGENTS.md` (CTL-8).**\n- Python 3.10, standard library only for control-plane logic.\n",
+          "docs/controls/rule-register.json": "{\n  \"schema\": \"bvh.rules/1\",\n  \"rules\": [\n    {\n      \"id\": \"agent-rules-single-file\",\n      \"rank\": 1,\n      \"cites\": \"CTL-8\",\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Agent rules live only in this root `AGENTS.md`\"\n      },\n      \"text\": \"harness agent rules live only in the repository-root AGENTS.md\",\n      \"config_key\": null,\n      \"required_value\": null,\n      \"default_source\": null\n    },\n    {\n      \"id\": \"python-version\",\n      \"rank\": 2,\n      \"cites\": null,\n      \"locator\": {\n        \"heading\": \"Conventions\",\n        \"quote\": \"Python 3.10, standard library only\"\n      },\n      \"text\": \"the control plane runs on Python 3.10\",\n      \"config_key\": \"ci.python_version\",\n      \"required_value\": \"3.10\",\n      \"default_source\": {\n        \"file\": \".github/workflows/ci.yml\",\n        \"pattern\": \"python-version: \\\"([0-9.]+)\\\"\",\n        \"expect\": \"3.10\"\n      }\n    }\n  ]\n}",
+          ".github/workflows/ci.yml": "name: CI\n\non:\n  push:\n    branches: [main]\n\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.10\"\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_rule_register.py::Shape::test_duplicate_ranks_are_refused",
+      "note": "the register is ranked: two rules on one rank are refused"
+    },
+    {
+      "id": "ctl-6-uncalibrated-gate",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": []\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "gate_uncalibrated"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\"\n      }\n    ]\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Blocking::test_a_gate_with_no_record_is_refused",
+      "note": "only a calibrated blocking gate may block"
+    },
+    {
+      "id": "ctl-6-local-passes-platform-rejected",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"accepted\"\n      }\n    ]\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "calibration_missed_rejection"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\"\n      }\n    ]\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Samples::test_a_local_check_that_passes_a_platform_rejected_sample_is_not_calibrated",
+      "note": "a local validator that passes a platform-rejected fixture is not calibrated"
+    },
+    {
+      "id": "ctl-6-no-agreed-sample",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"rejected\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\"\n      }\n    ]\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "calibration_no_agreement"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\"\n      }\n    ]\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Samples::test_a_check_that_rejects_everything_is_not_calibrated",
+      "note": "a check that rejects everything is not calibrated"
+    },
+    {
+      "id": "ctl-6-claim-without-evidence",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"calibrated\": true,\n    \"samples\": []\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "calibration_claim_without_evidence"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\"\n      }\n    ]\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Blocking::test_a_record_that_claims_calibration_without_samples_is_refused",
+      "note": "a claim of calibration with no samples is refused"
+    },
+    {
+      "id": "ctl-4-hooks-path-unset",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hooks_path_unset"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Config::test_an_unset_hooks_path_is_refused",
+      "note": "an unset core.hooksPath is refused, not read as 'no hooks'"
+    },
+    {
+      "id": "ctl-4-hook-missing",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hook_missing"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Hook::test_a_missing_hook_is_refused",
+      "note": "a hook directory without the hook is refused"
+    },
+    {
+      "id": "ctl-4-config-unreadable",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "garbage [core\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "config_unreadable"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Config::test_a_corrupt_config_is_unreadable_not_unset",
+      "note": "a config that cannot be read is not 'unset' and not 'allowed'"
+    },
+    {
+      "id": "ctl-4-hook-did-not-refuse",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}",
+        "--hook",
+        "pre-commit",
+        "--probe-seeded",
+        "{tree}/seeded.txt",
+        "--probe-clean",
+        "{tree}/clean.txt"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hook_did_not_refuse"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Probe::test_a_hook_that_accepts_the_seeded_file_is_refused",
+      "note": "the hook is shown to refuse a seeded file (the seeded bad commit)"
+    },
+    {
+      "id": "ctl-4-hook-refused-clean",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}",
+        "--hook",
+        "pre-commit",
+        "--probe-seeded",
+        "{tree}/seeded.txt",
+        "--probe-clean",
+        "{tree}/clean.txt"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nexit 1\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "hook_refused_clean"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
+          "seeded.txt": "SEEDED token here\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Probe::test_a_hook_that_refuses_everything_is_refused",
+      "note": "a hook that refuses the clean file is not calibrated either"
+    }
+  ]
+}
