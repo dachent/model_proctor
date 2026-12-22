@@ -197,6 +197,15 @@ class Locator(Base):
         report = self.check(rules_=[rule(cites="GOV-9")] + rules()[1:])
         self.assertEqual(report["code"], "rule_id_outside_agents_md")
 
+    def test_two_headings_with_the_same_name_are_ambiguous(self):
+        body = (self.tmp / "AGENTS.md").read_text(encoding="utf-8")
+        extra = chr(10) + "## Conventions" + chr(10) + chr(10) + \
+                "- Python 3.10, standard library only for control-plane logic." \
+                + chr(10)
+        (self.tmp / "AGENTS.md").write_text(body + extra, encoding="utf-8",
+                                            newline="")
+        self.assertEqual(self.check()["code"], "rule_outside_agents_md")
+
     def test_the_register_text_must_be_the_root_files_wording(self):
         report = self.check(rules_=[rule(text="agent rules may live anywhere")]
                             + rules()[1:])
