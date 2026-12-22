@@ -1,26 +1,37 @@
 #!/usr/bin/env python3
 """state_commands — the governor's side of the spool (P01: LED-1, LED-2, AUT-1).
 
-One request is one unit: `BEGIN IMMEDIATE` on the ledger's connection, the
-request row, the verb's effect and its ledger event, then `COMMIT`; the answer
-file is written afterwards and is derived again from the row when it is missing,
-so a kill between the commit and the file loses nothing and a restart finds the
-answer. The same request id with the same content gets the stored answer; the
-same id with other content is `request_id_reused`.
+`take()` is the real entrance: each request file is handled by itself, so one
+bad request never stops another (R1); any fault becomes a refused answer file,
+or a named row in the result when no answer is possible. A request that was
+stored but has no answer file gets it on the next tick (R2), because the answer
+is derived from its row. One tick publishes one snapshot (R10).
 
-The verbs are `init`, `reconcile` and `next`. Only the governor role may apply
-one: an agent's request is refused, and because all agents share one Windows
-login the direct file write is *possible* (S1a probes and reports it, 3.1).
+A request is applied in three phases when its verb needs the outside world
+(R6): a short unit claims it, the network work runs **outside** any
+transaction, and a second short unit writes the ledger event and the answer. A
+kill between the phases is repaired by the next tick, which repeats the safe
+part (a remote-write reconcile looks up by key).
 
-The snapshot rendered for `status`/`next`/`doctor` comes from the ledger alone;
-a tracker that disagrees is reported as a deviation and never rendered as state.
+Every part `next`, `reconcile`, the snapshot and the pack read is `read`,
+`unreadable` (with the code) or `not_given` — never "none" (R3). `next` takes
+only *which tickets* the request asks about; the ticket's state comes from the
+ledger, the lane from the imported session, and gating from the register's
+holds (R4). Incidents are read from `incidents_store` on this connection, never
+the JSON file (R5). Rows and events are UTC; the snapshot file keeps the shape
+`state_service` parses (R9).
 """
 import hashlib
 import json
+import os
 import sqlite3
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
+import grant_register
+import incidents_store
 import interfaces as ifc
 import ledger as ledger_module
 import state_service
@@ -29,12 +40,12 @@ INTERFACE = "StateCommands"
 VERBS = ("init", "reconcile", "next")
 GOVERNOR_ROLE = "governor"
 GOVERNOR_ACTOR = "governor"
-SPOOL_STATES = ("received", "answered", "refused", "expired")
-EVENT_OF = {"init": "decision", "reconcile": "decision", "next": "decision"}
+OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
+WORK_STATES = ("CODING", "VERIFY", "REVIEW", "INTEGRATE")
 
 
-def _now(at=None):
-    return at or time.strftime("%Y-%m-%dT%H:%M:%S")
+def _utc(at=None):
+    return str(at) if at is not None else grant_register.utc_now()
 
 
 class CommandsRefused(RuntimeError):
@@ -50,25 +61,32 @@ class CommandsRefused(RuntimeError):
                          + (f": {detail}" if detail else ""))
 
 
-def _digest(request):
+def _part(read=False, unreadable=None, value=None):
+    return {"state": ("read" if read else
+                      "unreadable" if unreadable else "not_given"),
+            "code": unreadable, "value": value}
+
+
+def _canonical(request):
     body = state_service.request_body(request)
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return json.dumps(body, sort_keys=True, separators=(",", ":"))
+
+
+def _digest_of(body_text):
+    return hashlib.sha256(body_text.encode("utf-8")).hexdigest()
 
 
 class StateCommands:
-    """Applies spool requests once each and publishes the ledger's snapshot."""
-
     def __init__(self, db_path, spool_root, state_root, *, role=GOVERNOR_ROLE,
                  actor=GOVERNOR_ACTOR, ledger=None, register=None, leases=None,
-                 writer=None, adapter=None, tracker=None, incidents_dir=None,
-                 clock=None):
+                 writer=None, adapter=None, tracker=None, clock=None,
+                 incidents_dir=None):
         self.db_path = Path(db_path)
         self.spool_root = Path(spool_root)
         self.state_root = Path(state_root)
         self.role = role
         self.actor = actor
-        self._clock = clock or _now
+        self._clock = clock or grant_register.utc_now
         self._ledger = ledger or ledger_module.Ledger.open(self.db_path)
         self._owns_ledger = ledger is None
         self._conn = self._ledger.connection()
@@ -77,8 +95,11 @@ class StateCommands:
         self._writer = writer
         self._adapter = adapter
         self._tracker = tracker
-        self._incidents_dir = incidents_dir
-        self._tick = 0
+        # `incidents_dir` is accepted for callers of the earlier shape; the
+        # incidents are read from the store on this connection (R5), never from
+        # a directory or the JSON file.
+        self.incidents_dir = incidents_dir
+        self._tick = None
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -97,11 +118,9 @@ class StateCommands:
                 f"only the governor role applies a state request; this caller "
                 f"is {self.role!r}")
 
-    # -- one unit ----------------------------------------------------------
     class _Unit:
         def __init__(self, conn, call):
-            self.conn = conn
-            self.call = call
+            self.conn, self.call = conn, call
 
         def __enter__(self):
             try:
@@ -131,106 +150,234 @@ class StateCommands:
         self._require_open(call)
         return self._Unit(self._conn, call)
 
-    # -- requests ----------------------------------------------------------
+    # -- the entrance ------------------------------------------------------
     def take(self):
-        """Apply every readable request file; returns (answered, unreadable)."""
+        """Handle every request file by itself; publish one snapshot per tick."""
         self._require_governor("take")
-        answers, unreadable = [], []
+        answers, named = [], []
+        self._recover(named)
+        for sid, request_id, path in self._request_files():
+            try:
+                answers.append(self._apply_file(sid, request_id, path))
+            except CommandsRefused as exc:
+                answers.append(self._refused_file(sid, request_id, exc.code,
+                                                  exc.detail))
+            except BaseException as exc:
+                answers.append(self._refused_file(
+                    sid, request_id, ifc.REQUEST_INVALID,
+                    f"{type(exc).__name__}: {exc}"))
+            if answers and answers[-1] is None:
+                answers.pop()
+                named.append({"path": str(path),
+                              "why": "no answer could be written"})
+        self.publish()
+        return [one for one in answers if one is not None], named
+
+    def _request_files(self):
         if not self.spool_root.is_dir():
-            return answers, unreadable
+            return []
+        found = []
         for session in sorted(one for one in self.spool_root.iterdir()
                               if one.is_dir()):
             for path in sorted(session.glob("req-*.json")):
-                try:
-                    request = state_service.read_request(path)
-                except ifc.InterfaceRefused as exc:
-                    unreadable.append({"path": str(path), "code": exc.code})
-                    continue
-                answers.append(self.apply(request))
-        return answers, unreadable
+                request_id = path.name[len("req-"):-len(".json")]
+                found.append((session.name, request_id, path))
+        return found
 
-    def apply(self, request):
-        """One request, one unit; returns its StateAnswer."""
+    def _recover(self, named):
+        """A stored request with no answer file gets it now (R2)."""
+        for row in self._conn.execute(
+                "SELECT * FROM spool_requests WHERE state IN ('received', "
+                "'answered', 'refused') ORDER BY received_at").fetchall():
+            answer = self._answer_from(json.loads(row["answer"] or "{}"))
+            if row["state"] == "received" or not answer.request_id:
+                continue
+            try:
+                self._write_answer(row["sid"], answer)
+            except Exception as exc:
+                named.append({"sid": row["sid"],
+                              "request_id": row["request_id"],
+                              "why": f"{type(exc).__name__}: {exc}"})
+
+    def _refused_file(self, sid, request_id, code, detail=None):
+        answer = ifc.StateAnswer(request_id=request_id, ok=False, code=code,
+                                 payload={"sid": sid, "detail": detail or ""},
+                                 answered_at=_utc(self._clock()))
+        path = state_service.answer_path(self.spool_root, sid,
+                                         answer.request_id)
+        try:
+            if path.is_file():
+                return state_service.read_answer(self.spool_root, sid,
+                                                 answer.request_id)
+            self._write_answer(sid, answer)
+        except Exception:
+            return None
+        return answer
+
+    def _apply_file(self, sid, request_id, path):
+        raw = Path(path).read_bytes()
+        digest = _digest_of(raw.decode("utf-8", "replace"))
+        try:
+            request = state_service.read_request(path)
+        except ifc.InterfaceRefused as exc:
+            return self._refused_file(sid, request_id, exc.code, str(exc))
+        if request.sid != sid or request.request_id != request_id:
+            return self._refused_file(sid, request_id, ifc.REQUEST_INVALID,
+                                      "the file names another request")
+        return self.apply(request, digest=digest)
+
+    # -- one request -------------------------------------------------------
+    def apply(self, request, digest=None):
+        """A request applied once: claim, work outside the lock, record."""
         self._require_governor("apply")
+        self._validate(request)
+        digest = digest or _digest_of(_canonical(request))
+        try:
+            claimed = self._claim(request, digest)
+        except CommandsRefused as exc:
+            return self._refused(request, digest, exc.code, exc.detail)
+        if claimed["answer"] is not None:
+            answer = self._answer_from(claimed["answer"])
+            self._write_answer(request.sid, answer)
+            return answer
+        try:
+            payload = self._dispatch(request)
+            ok, code = True, None
+        except CommandsRefused as exc:
+            payload, ok, code = {"detail": exc.detail or ""}, False, exc.code
+        except ifc.InterfaceRefused as exc:
+            payload, ok, code = {"detail": str(exc)}, False, exc.code
+        except BaseException as exc:
+            payload = {"detail": f"{type(exc).__name__}: {exc}"}
+            ok, code = False, ifc.REQUEST_INVALID
+        if not ok and request.verb == "next":
+            payload.setdefault("action", None)
+            payload.setdefault("reason", code)
+            payload.setdefault("named", [])
+            payload.setdefault("hold", None)
+            payload.setdefault("blocked", [])
+        answer = self._record(request, claimed["revision"], payload, ok, code)
+        self._write_answer(request.sid, answer)
+        return answer
+
+    def _validate(self, request):
         if not isinstance(request, ifc.StateRequest):
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "not a StateRequest")
         if request.verb not in VERBS:
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   f"{request.verb!r} is not one of {VERBS}")
-        if request.register_revision is None or isinstance(
-                request.register_revision, bool) or not isinstance(
-                    request.register_revision, int):
+        for name in ("request_id", "sid"):
+            value = getattr(request, name)
+            if not isinstance(value, str) or not value.strip():
+                raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                      f"no {name}")
+        if request.ticket_key is not None:
+            if not isinstance(request.ticket_key, str) \
+                    or not request.ticket_key.strip():
+                raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                      "a ticket key is text")
+        if not isinstance(request.payload, dict):
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  "a request carries the register revision it "
-                                  "loaded, as a whole number")
-        digest = _digest(request)
+                                  "the payload is an object")
+        revision = request.register_revision
+        if isinstance(revision, bool) or not isinstance(revision, int) \
+                or revision < 0:
+            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                  "the register revision is a whole number")
+        try:
+            _canonical(request)
+        except Exception as exc:
+            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                  f"the request cannot be stored: {exc}") \
+                from None
+
+    def _claim(self, request, digest):
+        """Phase (a): the row, the revision checks, the digest — one unit."""
         with self._unit("apply") as conn:
             stored = conn.execute(
                 "SELECT * FROM spool_requests WHERE sid=? AND request_id=?",
                 (request.sid, request.request_id)).fetchone()
             if stored is not None:
                 kept = json.loads(stored["answer"] or "{}")
-                if kept.get("request_sha256") != digest:
+                if stored["state"] == "received":
+                    kept = {}
+                elif kept.get("request_sha256") not in (None, digest):
                     raise CommandsRefused(
                         "apply", ifc.REQUEST_ID_REUSED,
-                        f"{request.request_id} was used by another request; "
-                        f"an id is used once")
-                return self._answer_from(kept)
+                        f"{request.request_id} was used by another request")
+                if kept:
+                    return {"answer": kept, "revision": None}
             current = self._revision(request.ticket_key)
+            if request.register_revision > current:
+                raise CommandsRefused(
+                    "apply", ifc.REQUEST_INVALID,
+                    f"the request carries revision {request.register_revision}, "
+                    f"newer than the register's {current}")
             if request.register_revision < current:
-                answer = ifc.StateAnswer(
-                    request_id=request.request_id, ok=False,
-                    code=ifc.STALE_REVISION,
+                answer = self._answer(
+                    request, ok=False, code=ifc.STALE_REVISION,
                     payload={"carried": request.register_revision,
-                             "current": current},
-                    answered_at=_now(self._clock()), register_revision=current)
-                self._record(conn, request, answer, digest, "refused")
-                stored_answer = answer
+                             "current": current})
+                self._store(conn, request, answer, digest, "refused")
+                return {"answer": dict(state_service.answer_body(answer),
+                                       request_sha256=digest),
+                        "revision": current}
+            resumed = self._issued_resume(conn, request.sid)
+            if resumed is not None and request.resume_hash != resumed:
+                answer = self._answer(
+                    request, ok=False, code=ifc.STALE_REVISION,
+                    payload={"resume_hash_required": True,
+                             "current": current})
+                self._store(conn, request, answer, digest, "refused")
+                return {"answer": dict(state_service.answer_body(answer),
+                                       request_sha256=digest),
+                        "revision": current}
+            if stored is None:
+                conn.execute(
+                    "INSERT INTO spool_requests(request_id, sid, verb, "
+                    "register_revision, ticket_key, resume_hash, received_at, "
+                    "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, 'received', "
+                    "?)", (request.request_id, request.sid, request.verb,
+                           request.register_revision, request.ticket_key,
+                           request.resume_hash, _utc(self._clock()),
+                           json.dumps({"request_sha256": digest})))
             else:
-                try:
-                    payload = self._dispatch(request)
-                except CommandsRefused as exc:
-                    answer = ifc.StateAnswer(
-                        request_id=request.request_id, ok=False, code=exc.code,
-                        payload={"detail": exc.detail} if exc.detail else {},
-                        answered_at=_now(self._clock()),
-                        register_revision=current)
-                    self._record(conn, request, answer, digest, "refused")
-                    stored_answer = answer
-                else:
-                    self._event(conn, request, payload)
-                    answer = ifc.StateAnswer(
-                        request_id=request.request_id, ok=True, payload=payload,
-                        answered_at=_now(self._clock()),
-                        register_revision=current)
-                    self._record(conn, request, answer, digest, "answered")
-                    stored_answer = answer
-        self._publish_answer(request, stored_answer)
-        self.publish()
-        return stored_answer
+                conn.execute(
+                    "UPDATE spool_requests SET state='received' WHERE sid=? "
+                    "AND request_id=?", (request.sid, request.request_id))
+            return {"answer": None, "revision": current}
 
-    def _revision(self, ticket_key):
-        if self._register is None:
-            return 0
-        return int(self._register.revision(ticket_key))
-
-    def _record(self, conn, request, answer, digest, state):
-        body = dict(state_service.answer_body(answer))
-        body["request_sha256"] = digest
-        try:
+    def _record(self, request, revision, payload, ok, code):
+        """Phase (c): the ledger event and the answer row, one unit."""
+        answer = self._answer(request, ok=ok, code=code, payload=payload,
+                              revision=revision)
+        digest = None
+        with self._unit("apply") as conn:
+            row = conn.execute(
+                "SELECT answer FROM spool_requests WHERE sid=? AND "
+                "request_id=?", (request.sid, request.request_id)).fetchone()
+            if row is not None:
+                digest = json.loads(row["answer"] or "{}").get("request_sha256")
+            self._event(conn, request, payload, ok)
+            body = dict(state_service.answer_body(answer))
+            body["request_sha256"] = digest or _digest_of(_canonical(request))
             conn.execute(
-                "INSERT INTO spool_requests(request_id, sid, verb, "
-                "register_revision, ticket_key, resume_hash, received_at, "
-                "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (request.request_id, request.sid, request.verb,
-                 request.register_revision, request.ticket_key,
-                 request.resume_hash, _now(self._clock()), state,
-                 json.dumps(body, sort_keys=True)))
-        except sqlite3.IntegrityError:
-            raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
-                                  "another writer recorded this request") \
-                from None
+                "UPDATE spool_requests SET state=?, answer=? WHERE sid=? AND "
+                "request_id=?",
+                ("answered" if ok else "refused",
+                 json.dumps(body, sort_keys=True), request.sid,
+                 request.request_id))
+        return answer
+
+    def _answer(self, request, *, ok, code, payload, revision=None):
+        body = dict(payload or {})
+        body["sid"] = request.sid
+        return ifc.StateAnswer(
+            request_id=request.request_id, ok=ok, code=code, payload=body,
+            answered_at=_utc(self._clock()),
+            register_revision=(self._revision(request.ticket_key)
+                               if revision is None else revision))
 
     @staticmethod
     def _answer_from(body):
@@ -240,34 +387,96 @@ class StateCommands:
             answered_at=body.get("answered_at") or "",
             register_revision=body.get("register_revision"))
 
-    def _publish_answer(self, request, answer):
-        """The answer file, for a request that came through the spool.
-
-        A direct `apply` has no request file, so there is no session to answer
-        in; the answer is in the row either way.
-        """
-        if not state_service.request_path(self.spool_root, request.sid,
-                                          request.request_id).exists():
-            return None
-        path = state_service.answer_path(self.spool_root, request.sid,
-                                         request.request_id)
+    def _write_answer(self, sid, answer):
+        """The answer file, written once; the answer names its session."""
+        path = state_service.answer_path(self.spool_root, sid,
+                                         answer.request_id)
         if path.exists():
             return path
-        return state_service.write_answer(self.spool_root, answer)
+        body = state_service.answer_body(answer)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=".ans-", dir=str(path.parent))
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                json.dump(body, stream, indent=2, sort_keys=True)
+            os.replace(temporary, str(path))
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+        return path
 
-    def _event(self, conn, request, payload):
+    def _refused(self, request, digest, code, detail=None):
+        """A refusal that had to be decided before the row existed."""
+        row = self._conn.execute(
+            "SELECT * FROM spool_requests WHERE sid=? AND request_id=?",
+            (request.sid, request.request_id)).fetchone()
+        if row is not None and row["answer"]:
+            kept = json.loads(row["answer"])
+            if kept.get("request_sha256") not in (None, digest):
+                return self._answer_from(kept)
+        answer = self._answer(request, ok=False, code=code,
+                              payload={"detail": detail or "",
+                                       "sid": request.sid})
+        with self._unit("apply") as conn:
+            if row is None:
+                self._store(conn, request, answer, digest, "refused")
+            else:
+                body = dict(state_service.answer_body(answer))
+                body["request_sha256"] = digest
+                conn.execute(
+                    "UPDATE spool_requests SET state='refused', answer=? "
+                    "WHERE sid=? AND request_id=?",
+                    (json.dumps(body, sort_keys=True), request.sid,
+                     request.request_id))
+        self._write_answer(request.sid, answer)
+        return answer
+
+    def _store(self, conn, request, answer, digest, state):
+        body = dict(state_service.answer_body(answer))
+        body["request_sha256"] = digest
+        try:
+            conn.execute(
+                "INSERT INTO spool_requests(request_id, sid, verb, "
+                "register_revision, ticket_key, resume_hash, received_at, "
+                "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (request.request_id, request.sid, request.verb,
+                 request.register_revision, request.ticket_key,
+                 request.resume_hash, _utc(self._clock()), state,
+                 json.dumps(body, sort_keys=True)))
+        except sqlite3.IntegrityError:
+            raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
+                                  "another writer recorded this request") \
+                from None
+
+    def _event(self, conn, request, payload, ok):
         entity = f"{request.sid}/{request.request_id}"
         event = ifc.Event(
             event_id="spool-" + hashlib.sha256(
                 (entity + ":" + request.verb).encode("utf-8")).hexdigest()[:24],
-            kind=EVENT_OF[request.verb], entity_type="spool_request",
-            entity_id=entity, at=_now(self._clock()), actor=self.actor,
+            kind="decision" if ok else "refusal", entity_type="spool_request",
+            entity_id=entity, at=_utc(self._clock()), actor=self.actor,
             actor_role=self.role, ticket_key=request.ticket_key,
             register_revision=request.register_revision,
-            payload={"verb": request.verb, "answer": payload})
+            payload={"verb": request.verb, "ok": ok,
+                     "answer": {k: payload.get(k) for k in
+                                ("intents", "deviations", "action", "reason",
+                                 "complete") if k in payload}})
         self._ledger.append(conn, event,
                             self._ledger.current_revision(
                                 conn, "spool_request", entity))
+
+    def _revision(self, ticket_key):
+        if self._register is None:
+            return 0
+        return int(self._register.revision(ticket_key))
+
+    def _issued_resume(self, conn, sid):
+        row = conn.execute("SELECT resume_issued_hash FROM sessions WHERE "
+                           "sid=?", (sid,)).fetchone()
+        return row["resume_issued_hash"] if row is not None else None
 
     # -- the verbs ---------------------------------------------------------
     def _dispatch(self, request):
@@ -279,36 +488,65 @@ class StateCommands:
 
     def _init(self, request):
         holder = f"{self.actor}:{request.sid}:{request.request_id}"
+        before = state_service.read_snapshot(self.state_root)
         try:
-            with state_service.init_lock(self.state_root, holder,
-                                         now=_now(self._clock())):
+            with state_service.init_lock(self.state_root, holder):
                 pass
         except ifc.InterfaceRefused as exc:
             raise CommandsRefused("init", exc.code, str(exc)) from None
         return {"initialized": True, "holder": holder,
-                "store": str(self.db_path)}
+                "store": str(self.db_path),
+                "checked": {"snapshot_reason": before.reason,
+                            "snapshot_stale": before.stale,
+                            "snapshot_tick": before.tick}}
 
     def _reconcile(self, request):
-        payload = {"intents": [], "leases": [], "deviations": []}
+        """Phase (b) of a reconcile: no transaction is open here (R6)."""
+        payload = {"intents": [], "leases": _part(), "deviations": [],
+                   "settled": True, "complete": True}
         if self._writer is not None and self._adapter is not None:
-            for outcome in self._writer.reconcile(self._adapter):
+            try:
+                outcomes = self._writer.reconcile(self._adapter)
+            except Exception as exc:
+                payload["intents"] = _part(unreadable=ifc.ADAPTER_UNKNOWN)
+                payload["settled"] = False
+                payload["complete"] = False
+                payload["detail"] = f"{type(exc).__name__}: {exc}"
+                outcomes = []
+            for outcome in outcomes:
                 payload["intents"].append({
                     "key": outcome.intent.key, "state": outcome.intent.state,
                     "why": outcome.why})
+                if outcome.intent.state in OPEN_STATES:
+                    payload["settled"] = False
         if self._leases is not None:
-            for lease in self._leases.held():
-                payload["leases"].append({
-                    "lease_id": lease.lease_id, "kind": lease.kind,
-                    "scope": lease.scope, "ends_at": lease.ends_at})
+            try:
+                held = self._leases.held()
+            except Exception as exc:
+                payload["leases"] = _part(
+                    unreadable=getattr(exc, "code", None)
+                    or ifc.SCHEMA_REFUSED)
+            else:
+                payload["leases"] = _part(True, value=[
+                    {"lease_id": one.lease_id, "kind": one.kind,
+                     "scope": one.scope, "ends_at": one.ends_at}
+                    for one in held])
+        else:
+            payload["leases"] = _part()
         for key in (request.payload or {}).get("tickets") or ():
             payload["deviations"].extend(self._deviations(key))
+        if not payload["settled"]:
+            payload["complete"] = False
         return payload
 
     def _deviations(self, ticket_key):
+        if not isinstance(ticket_key, str):
+            return [{"ticket": str(ticket_key), "why": "not a ticket key"}]
         ledger_state = self._ledger.current_state(self._conn, "ticket",
                                                   ticket_key)
         if self._tracker is None:
-            return []
+            return [{"ticket": ticket_key, "ledger": ledger_state,
+                     "tracker": "not_given"}]
         try:
             view = self._tracker.read_ticket(ticket_key)
         except Exception as exc:
@@ -319,91 +557,241 @@ class StateCommands:
                      "tracker": view.state}]
         return []
 
+    # -- next --------------------------------------------------------------
     def _next(self, request):
-        import incidents
-        import resume
-        holds = []
-        if self._register is not None:
+        """One legal action from the ledger, or a named reason (R4)."""
+        holds_part, active_holds = self._read_holds()
+        incidents_part, open_rows = self._read_incidents()
+        lane, why = self._session_lane(request.sid)
+        if lane is None:
+            raise CommandsRefused("next", ifc.POLICY_REFUSED, why)
+        asks = (request.payload or {}).get("tickets") or ()
+        if not isinstance(asks, (list, tuple)):
+            raise CommandsRefused("next", ifc.REQUEST_INVALID,
+                                  "tickets is a list of keys")
+        if holds_part["state"] != "read" or incidents_part["state"] != "read":
+            reason = ("holds_" + holds_part["state"]
+                      if holds_part["state"] != "read"
+                      else "incidents_" + incidents_part["state"])
+            return {"action": None, "reason": reason, "gated": True,
+                    "hold": None, "tickets": list(asks), "named": [],
+                    "parts": {"holds": holds_part,
+                              "incidents": incidents_part,
+                              "leases": _part()}}
+        named, chosen = [], None
+        leases_part, held = self._held_leases()
+        for ticket in asks:
+            if not isinstance(ticket, str) or not ticket.strip():
+                named.append({"ticket": str(ticket), "why": "not a ticket key"})
+                continue
+            state = self._ledger.current_state(self._conn, "ticket", ticket)
+            if state is None:
+                named.append({"ticket": ticket,
+                              "why": "no ticket in the ledger"})
+                continue
+            if state not in WORK_STATES:
+                named.append({"ticket": ticket, "why": f"the ticket is {state}"})
+                continue
+            blocker = self._other_session_lease(ticket, request.sid,
+                                                leases_part, held)
+            if blocker is not None:
+                named.append({"ticket": ticket, "why": blocker})
+                continue
+            gated = self._gating_hold(ticket, lane, holds_part, active_holds)
+            if gated is not None:
+                named.append({"ticket": ticket,
+                              "why": f"gated_by_hold:{gated}"})
+                continue
+            blocked = self._lane_blocked(lane, incidents_part, open_rows)
+            if blocked is not None:
+                named.append({"ticket": ticket, "why": blocked})
+                continue
             try:
-                holds = list(self._register.holds())
-            except Exception:
-                holds = []
-        leases = list(self._leases.held()) if self._leases is not None else []
-        items, blocked = [], []
-        for item in (request.payload or {}).get("items") or ():
-            lane = item.get("lane") if isinstance(item, dict) else None
-            if lane and self._incidents_dir is not None:
-                try:
-                    incidents.require_lane(self._incidents_dir, lane)
-                except incidents.LaneBlocked as exc:
-                    blocked.append({"lane": lane, "incidents": list(exc.incident_ids),
-                                    "why": exc.reason})
-                    continue
-            items.append(item)
-        action = resume.plan_next(self._conn, holds=holds, leases=leases,
-                                  items=items, at=_now(self._clock()))
-        chosen = action.get("action") or {}
-        if chosen.get("custody") and self._incidents_dir is not None:
-            try:
-                incidents.require_custody(self._incidents_dir,
-                                          lane=chosen.get("lane"),
-                                          target=chosen.get("custody"))
+                incidents_store.require_custody(self._conn, lane=lane,
+                                                target=ticket)
             except Exception as exc:
-                blocked.append({"lane": chosen.get("lane"),
-                                "custody": chosen.get("custody"),
-                                "why": str(exc)})
-                action = {"action": None, "hold": action.get("hold"),
-                          "gated": action.get("gated"),
-                          "reason": "custody_refused"}
-        action["blocked"] = blocked
-        return action
+                named.append({"ticket": ticket,
+                              "why": "custody_refused:%s" % (
+                                  getattr(exc, "code", None)
+                                  or type(exc).__name__)})
+                continue
+            chosen = {"ticket": ticket, "lane": lane, "state": state,
+                      "gated": False}
+            break
+        parts = {"holds": holds_part, "incidents": incidents_part,
+                 "leases": leases_part}
+        hold_id = None
+        if active_holds and chosen is None:
+            hold_id = active_holds[0].hold_id
+        if chosen is not None:
+            return {"action": chosen, "reason": None, "gated": False,
+                    "hold": None, "tickets": list(asks), "named": named,
+                    "blocked": [one for one in named
+                                if "lane_blocked" in str(one.get("why"))],
+                    "parts": parts}
+        reason = "nothing_to_do"
+        if holds_part["state"] != "read":
+            reason = "holds_" + holds_part["state"]
+        elif incidents_part["state"] != "read":
+            reason = "incidents_" + incidents_part["state"]
+        return {"action": None, "reason": reason, "gated": True,
+                "hold": hold_id, "tickets": list(asks), "named": named,
+                "blocked": [one for one in named
+                            if "lane_blocked" in str(one.get("why"))],
+                "parts": parts}
+
+    def _read_holds(self):
+        if self._register is None:
+            return _part(), []
+        try:
+            active = [one for one in self._register.holds()
+                      if getattr(one, "state", None) in ("held", "active",
+                                                         "pending")]
+        except Exception as exc:
+            return _part(unreadable=getattr(exc, "code", None)
+                         or ifc.SCHEMA_REFUSED), []
+        return _part(True, value=[{"hold_id": one.hold_id, "scope": one.scope,
+                                   "state": one.state} for one in active]),             active
+
+    def _read_incidents(self):
+        """In the store on this connection; the JSON file is no fallback (R5)."""
+        try:
+            rows = incidents_store.open_incidents(self._conn)
+        except Exception as exc:
+            return _part(unreadable=getattr(exc, "code", None)
+                         or ifc.INCIDENTS_UNMIGRATED), []
+        return _part(True, value=[{"id": row["id"], "lane": row["lane"]}
+                                  for row in rows]), rows
+
+    def _session_lane(self, sid):
+        row = self._conn.execute("SELECT lane FROM sessions WHERE sid=?",
+                                 (sid,)).fetchone()
+        if row is None:
+            return None, f"session {sid!r} is not imported"
+        if not row["lane"]:
+            return None, f"session {sid!r} names no lane"
+        return row["lane"], None
+
+    def _held_leases(self):
+        if self._leases is None:
+            return _part(), []
+        try:
+            return _part(True, value=[one.lease_id for one in
+                                      self._leases.held()]),                 list(self._leases.held())
+        except Exception as exc:
+            return _part(unreadable=getattr(exc, "code", None)
+                         or ifc.SCHEMA_REFUSED), []
+
+    def _other_session_lease(self, ticket, sid, leases_part, held):
+        if leases_part["state"] == "not_given":
+            return None      # no lease store is no evidence of a lease
+        if leases_part["state"] == "unreadable":
+            return "leases_unreadable"
+        for lease in held:
+            if lease.scope == ticket and lease.owner_id != sid:
+                if str(lease.ends_at) > _utc(self._clock()):
+                    return f"leased_by:{lease.owner_id}"
+        return None
+
+    def _gating_hold(self, ticket, lane, holds_part, active_holds):
+        if holds_part["state"] != "read":
+            return None
+        for one in active_holds:
+            if one.scope in (ticket, lane):
+                return one.hold_id
+        return None
+
+    def _lane_blocked(self, lane, incidents_part, open_rows):
+        if incidents_part["state"] != "read":
+            return "incidents_" + incidents_part["state"]
+        for row in open_rows:
+            if row["lane"] == lane:
+                return f"lane_blocked:{row['id']}"
+        return None
 
     # -- the snapshot ------------------------------------------------------
-    def publish(self, at=None):
-        """Write the snapshot from the ledger; returns it."""
+    def publish(self):
+        """One snapshot per tick; the tick and its hash live in `snapshots`.
+
+        The tick is claimed by the insert itself (inside one unit), so two
+        governors at once take different ticks and neither raises.
+        """
         self._require_open("publish")
-        self._tick += 1
         self.state_root.mkdir(parents=True, exist_ok=True)
         payload = self.payload()
-        state_service.write_snapshot(self.state_root, payload, self._tick,
-                                     at=_now(self._clock() if at is None else at))
-        return payload
+        path = str(state_service.snapshot_path(self.state_root))
+        for _attempt in range(5):
+            with self._unit("publish") as conn:
+                row = conn.execute("SELECT MAX(tick) FROM snapshots").fetchone()
+                tick = (int(row[0]) if row and row[0] is not None else 0) + 1
+                try:
+                    conn.execute(
+                        "INSERT INTO snapshots(tick, tick_at, path, sha256) "
+                        "VALUES(?, ?, ?, ?)",
+                        (tick, _utc(self._clock()), path, "pending"))
+                except sqlite3.IntegrityError:
+                    continue
+            written = state_service.write_snapshot(self.state_root, payload,
+                                                   tick)
+            digest = hashlib.sha256(Path(written).read_bytes()).hexdigest()
+            with self._unit("publish") as conn:
+                conn.execute("UPDATE snapshots SET sha256=? WHERE tick=?",
+                             (digest, tick))
+            return payload
+        raise CommandsRefused("publish", ifc.SCHEMA_REFUSED,
+                              "the tick would not settle")
 
     def payload(self):
-        """What the board renders: the ledger's own state, and nothing else."""
+        """What the board renders: the register and the ledger, read or named."""
         tickets = {}
-        rows = self._conn.execute(
-            "SELECT DISTINCT entity_id FROM events WHERE entity_type='ticket' "
-            "ORDER BY entity_id").fetchall()
-        for row in rows:
+        for row in self._conn.execute(
+                "SELECT DISTINCT entity_id FROM events WHERE "
+                "entity_type='ticket' ORDER BY entity_id"):
             tickets[row["entity_id"]] = self._ledger.current_state(
                 self._conn, "ticket", row["entity_id"])
-        holds = []
-        grants = 0
-        if self._register is not None:
-            try:
-                holds = [{"hold_id": one.hold_id, "scope": one.scope,
-                          "state": one.state} for one in self._register.holds()]
-                grants = len(self._register.grants())
-            except Exception as exc:
-                holds = [{"unreadable": type(exc).__name__}]
+        holds_part, active_holds = self._read_holds()
+        incidents_part, open_rows = self._read_incidents()
+        grants_part = self._read_grants()
         pending = self._conn.execute(
             "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
             "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0]
+        last = self._conn.execute(
+            "SELECT payload FROM events WHERE entity_type='spool_request' "
+            "ORDER BY seq DESC LIMIT 1").fetchone()
         deviations = []
-        try:
-            last = self._conn.execute(
-                "SELECT payload FROM events WHERE entity_type='spool_request' "
-                "ORDER BY seq DESC LIMIT 1").fetchone()
-            if last is not None:
-                body = json.loads(last["payload"] or "{}")
-                deviations = (body.get("answer") or {}).get("deviations") or []
-        except (sqlite3.Error, ValueError):
-            deviations = [{"unreadable": "the last reconcile event"}]
-        return {"tickets": tickets, "holds": holds, "grants": grants,
-                "open_remote_writes": int(pending), "deviations": deviations,
-                "ledger_head": self._ledger.chain_head(self._conn),
-                "store": str(self.db_path)}
+        if last is not None:
+            try:
+                deviations = (json.loads(last["payload"] or "{}").get("answer")
+                              or {}).get("deviations") or []
+            except ValueError:
+                deviations = [{"unreadable": "the last reconcile event"}]
+        return {
+            "tickets": tickets,
+            "register_revision": self._revision(None),
+            "holds": holds_part,
+            "incidents": incidents_part,
+            "grants": grants_part,
+            "open_remote_writes": int(pending),
+            "deviations": deviations,
+            "ledger_head": self._ledger.chain_head(self._conn),
+            "store": str(self.db_path)}
+
+    def _read_grants(self):
+        if self._register is None:
+            return _part()
+        scopes = [row[0] for row in self._conn.execute(
+            "SELECT DISTINCT scope FROM grants ORDER BY scope")]
+        found, unreadable = [], None
+        for scope in scopes:
+            try:
+                for one in self._register.grants(scope, at=_utc(self._clock())):
+                    found.append({"grant_id": one.grant_id, "scope": scope,
+                                  "state": one.state,
+                                  "expires_at": one.expires_at})
+            except Exception as exc:
+                unreadable = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
+        return _part(unreadable is None, value=found) if unreadable is None \
+            else _part(unreadable=unreadable)
 
 
 def _operational(call, exc):

@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
 """resume — the resume pack and the one legal next action (LED-2, AUT-1).
 
-The pack is read from the stores at the moment of the resume: grants,
-directives, commitments, holds, leases, open remote writes and unresolved
-items, each with its source and revision, and one hash over the rendered text.
-A row that cannot be read is named in the pack; it never disappears.
+The pack is read from the stores at the moment of the resume, and every part
+says whether it was `read`, `unreadable` (with the code) or `not_given` — never
+"none" (R3). Grants, holds and relay conflicts go through the register's own
+checks, rows are never read beside it (R7); directives and holds carry their
+full text and reason. The pack states the register revision the next request
+has to carry. A row that cannot be read is named; the readable ones stay.
 
-`plan_next` returns exactly one legal action, or a named reason why there is
-none. During an owner hold the gated work waits and the lead-owned work goes on
-(AUT-1), so `next` returns a lead-owned item and names the hold.
+Time is injected (`at=`), and a grant past its expiry reads `expired` (R9).
 """
 import hashlib
-import json
 
 import interfaces as ifc
-import ledger as ledger_module
 
 INTERFACE = "Resume"
-OPEN_INTENT_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
+WORK_TICKET_STATES = ("CODING", "VERIFY", "REVIEW", "INTEGRATE")
 
 
 class ResumeRefused(RuntimeError):
@@ -59,23 +57,33 @@ class Entry:
 
 
 class Pack:
-    def __init__(self, entries, unreadable):
+    def __init__(self, entries, unreadable, register_revision=0, at=""):
         self.entries = tuple(entries)
         self.unreadable = tuple(unreadable)
-        self.text = _render(self.entries, self.unreadable)
+        self.register_revision = int(register_revision)
+        self.at = at
+        self.text = _render(self.entries, self.unreadable,
+                            self.register_revision)
         self.sha256 = hashlib.sha256(self.text.encode("utf-8")).hexdigest()
 
     def as_dict(self):
-        return {"sha256": self.sha256, "entries": [one.as_dict()
-                                                   for one in self.entries],
+        return {"sha256": self.sha256, "at": self.at,
+                "register_revision": self.register_revision,
+                "entries": [one.as_dict() for one in self.entries],
                 "unreadable": list(self.unreadable)}
 
 
-def _render(entries, unreadable):
-    lines = [one.line() for one in entries]
+def _render(entries, unreadable, register_revision):
+    lines = ["REGISTER | revision=%d" % register_revision]
+    lines.extend(one.line() for one in entries)
     for missing in unreadable:
         lines.append("UNREADABLE | %s | %s" % (missing["kind"], missing["why"]))
-    return "\n".join(lines) + ("\n" if lines else "")
+    return "\n".join(lines) + "\n"
+
+
+def _utc(at=None):
+    import grant_register
+    return str(at) if at is not None else grant_register.utc_now()
 
 
 def _revision(conn, entity_type, entity_id):
@@ -85,38 +93,73 @@ def _revision(conn, entity_type, entity_id):
     return int(row[0]) if row is not None and row[0] is not None else 0
 
 
-def _grants(conn):
-    out = []
-    rows = conn.execute("SELECT id, scope, state, expires_at, source_kind, "
-                        "source_id FROM grants ORDER BY id").fetchall()
-    for row in rows:
-        out.append(Entry("grant", row["id"], f"{row['source_kind']}:"
-                         f"{row['source_id']}", _revision(conn, "grant",
-                                                          row["id"]),
-                         row["state"], f"scope={row['scope']} "
-                                       f"expires={row['expires_at']}"))
-    return out
+def _expired(expires_at, at):
+    return bool(expires_at) and str(expires_at) <= str(at)
 
 
-def _directives(conn):
+def _grant_entries(register, conn, at):
+    """Grants through the register, scope by scope; a damaged scope is named."""
+    scopes = [row[0] for row in conn.execute(
+        "SELECT DISTINCT scope FROM grants ORDER BY scope")]
+    entries, unreadable = [], []
+    for scope in scopes:
+        try:
+            found = register.grants(scope)
+        except Exception as exc:
+            unreadable.append({"kind": "grants", "scope": scope,
+                               "why": f"{getattr(exc, 'code', None) or type(exc).__name__}: "
+                                      f"{exc}"})
+            continue
+        for one in found:
+            entries.append(Entry(
+                "grant", one.grant_id, f"{one.source_kind}:{one.source_id}",
+                _revision(conn, "grant", one.grant_id),
+                "expired" if _expired(one.expires_at, at) else one.state,
+                f"scope={one.scope} expires={one.expires_at}"))
+    return entries, unreadable
+
+
+def _hold_entries(register, at):
+    entries = []
+    for one in register.holds():
+        predicates = ",".join(getattr(p, "predicate", "")
+                              or getattr(p, "kind", "") or "?"
+                              for p in one.predicates)
+        entries.append(Entry("hold", one.hold_id, f"owner:{one.source_id}",
+                             register.revision(None), one.state,
+                             f"scope={one.scope} reason={one.reason!r} "
+                             f"predicates={predicates or 'none'}"))
+    return entries
+
+
+def _conflict_entries(register, conn):
+    entries = []
+    for one in register.conflicts(open_only=False):
+        key = one.get("id") or one.get("conflict_id") or "?"
+        entries.append(Entry("relay_conflict", key, "register",
+                             _revision(conn, "relay_conflict", key),
+                             one.get("state"),
+                             "scope=%s reason=%r" % (one.get("scope"),
+                                                     one.get("reason"))))
+    return entries
+
+
+def _directive_entries(conn):
+    """Directives carry their full text (R7); the table is their only store."""
     out = []
     for row in conn.execute("SELECT id, ruling_id, ticket_key, text, "
                             "created_at FROM directives ORDER BY id"):
         out.append(Entry("directive", row["id"],
                          f"ruling:{row['ruling_id']}",
                          _revision(conn, "directive", row["id"]),
-                         row["ticket_key"],
-                         "text_sha256=" + hashlib.sha256(
-                             row["text"].encode("utf-8")).hexdigest()[:16]))
+                         row["ticket_key"], "text=%r" % (row["text"],)))
     return out
 
 
-def _commitments(conn):
-    """Tickets the ledger says are not done: the open commitments."""
+def _commitment_entries(conn):
     out = []
-    rows = conn.execute("SELECT DISTINCT entity_id FROM events WHERE "
-                        "entity_type='ticket' ORDER BY entity_id").fetchall()
-    for row in rows:
+    for row in conn.execute("SELECT DISTINCT entity_id FROM events WHERE "
+                            "entity_type='ticket' ORDER BY entity_id"):
         state = _last_state(conn, "ticket", row["entity_id"])
         if state is None or state == "DONE":
             continue
@@ -133,20 +176,7 @@ def _last_state(conn, entity_type, entity_id):
     return row[0] if row is not None else None
 
 
-def _holds(register):
-    out = []
-    for one in register.holds():
-        out.append(Entry("hold", one.hold_id, f"owner:{one.source_id}",
-                         register.revision(None), one.state,
-                         f"scope={one.scope} predicates="
-                         f"{len(one.predicates)}"))
-    return out
-
-
-def _leases(leases):
-    """Held leases. A lease carries no ledger event yet (P05's call site is
-    held), so its revision is 0 and the entry says so rather than inventing one.
-    """
+def _lease_entries(leases):
     out = []
     for one in leases.held():
         out.append(Entry("lease", one.lease_id, f"lease:{one.kind}", 0,
@@ -156,23 +186,22 @@ def _leases(leases):
     return out
 
 
-def _remote_writes(conn):
+def _remote_write_entries(conn):
     out = []
-    marks = ",".join("?" * len(OPEN_INTENT_STATES))
     for row in conn.execute(
             "SELECT intent_id, key, kind, state, target FROM "
-            "remote_write_intents WHERE state IN (%s) ORDER BY created_at"
-            % marks, OPEN_INTENT_STATES):
+            "remote_write_intents WHERE state IN "
+            "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN') ORDER BY created_at"):
         out.append(Entry("remote_write", row["key"], f"intent:{row['kind']}",
                          _revision(conn, "remote_write", row["intent_id"]),
                          row["state"], f"target={row['target']}"))
     return out
 
 
-def _incidents(conn):
+def _incident_entries(conn):
+    import incidents_store
     out = []
-    for row in conn.execute("SELECT id, lane, target, status, opened_at FROM "
-                            "incidents WHERE status='open' ORDER BY id"):
+    for row in incidents_store.open_incidents(conn):
         out.append(Entry("incident", row["id"], "incidents",
                          _revision(conn, "incident", row["id"]),
                          row["status"], f"lane={row['lane']} "
@@ -180,40 +209,59 @@ def _incidents(conn):
     return out
 
 
-def build(conn, *, register=None, leases=None, at=None):
-    """The pack, read again from the stores; unreadable rows are named."""
+def build(conn, *, register=None, leases=None, at=None, session_sid=None):
+    """The pack, read again from the stores; unreadable parts are named (R3)."""
+    at = _utc(at)
     entries, unreadable = [], []
 
     def collect(kind, reader, *args):
         try:
-            entries.extend(reader(*args))
+            got = reader(*args)
         except Exception as exc:
-            unreadable.append({"kind": kind,
-                               "why": f"{type(exc).__name__}: {exc}"})
+            unreadable.append({
+                "kind": kind,
+                "why": f"{getattr(exc, 'code', None) or type(exc).__name__}: "
+                       f"{exc}"})
+            return
+        if isinstance(got, tuple):
+            entries.extend(got[0])
+            unreadable.extend(got[1])
+        else:
+            entries.extend(got)
 
-    collect("grants", _grants, conn)
-    collect("directives", _directives, conn)
-    collect("commitments", _commitments, conn)
-    if register is not None:
-        collect("holds", _holds, register)
-    if leases is not None:
-        collect("leases", _leases, leases)
-    collect("remote_writes", _remote_writes, conn)
-    collect("incidents", _incidents, conn)
-    return Pack(entries, unreadable)
+    if register is None:
+        unreadable.append({"kind": "register", "why": "not_given"})
+    else:
+        collect("grants", _grant_entries, register, conn, at)
+        collect("holds", _hold_entries, register, at)
+        collect("relay_conflicts", _conflict_entries, register, conn)
+    collect("directives", _directive_entries, conn)
+    collect("commitments", _commitment_entries, conn)
+    if leases is None:
+        unreadable.append({"kind": "leases", "why": "not_given"})
+    else:
+        collect("leases", _lease_entries, leases)
+    collect("remote_writes", _remote_write_entries, conn)
+    collect("incidents", _incident_entries, conn)
+    revision = register.revision(None) if register is not None else 0
+    pack = Pack(entries, unreadable, register_revision=revision, at=at)
+    if session_sid:
+        issued = pack.sha256
+        conn.execute("UPDATE sessions SET resume_issued_hash=?, "
+                     "resume_issued_at=? WHERE sid=?",
+                     (issued, at, session_sid))
+    return pack
 
 
 def lead_owned(item):
-    """An item the hold does not gate: the lead's own work."""
-    if not isinstance(item, dict):
-        return False
-    return item.get("owner") == "lead" or item.get("gated") is False
+    """An item a hold does not cover: work outside its scope."""
+    return isinstance(item, dict) and item.get("gated") is False
 
 
 def plan_next(conn, *, holds=(), leases=(), items=(), at=None):
-    """Exactly one legal action, or a named reason there is none (AUT-1)."""
+    """One legal action for the given items, or a named reason (AUT-1)."""
     active = [one for one in holds
-              if getattr(one, "state", None) in ("active", "held", "pending")]
+              if getattr(one, "state", None) in ("held", "active", "pending")]
     if active:
         lead = [one for one in items if lead_owned(one)]
         if lead:

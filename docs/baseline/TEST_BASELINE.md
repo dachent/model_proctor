@@ -7,11 +7,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
 | packages/arguspilot/tests | 34 | 0 | 0 |
-<<<<<<< HEAD
-| core/tests | 1282 | 0 | 0 |
-=======
-| core/tests | 1537 | 0 | 0 |
->>>>>>> origin/integration/s1
+| core/tests | 1583 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
 | harnesses/kimi-code/delegate/tests | 252 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
@@ -19,11 +15,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-<<<<<<< HEAD
-| **Total** | 2099 | **4** | **0** |
-=======
-| **Total** | 2354 | **4** | **0** |
->>>>>>> origin/integration/s1
+| **Total** | 2400 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)

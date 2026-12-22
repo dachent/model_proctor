@@ -47,63 +47,81 @@ def split_name(name):
 
 
 def import_bootstrap(conn, entries, reader, *, at=None):
-    """Check each id against the host, write its row, name every miss.
+    """Check the whole list first, then write it in one transaction (R11).
 
-    `reader(host_session_id)` is the host's own read: it returns a dict with
-    at least `session_id`, or raises (or returns None) when the host does not
-    have it. Nothing is written from the caller's list alone.
+    `reader(host_session_id)` is the host's own read. A row already imported
+    with the same data is reported and skipped, so repeating a list works; a
+    host that gives no name is imported with read_back "name not checked".
     """
     if not callable(reader):
         raise ImportRefused("import", ifc.ARGUMENT_MISSING,
                             "the host reader is not callable")
     stamp = _now(at)
-    imported, missing, unreadable = [], [], []
-    seen = set()
+    checked, seen, unreadable = [], set(), []
     for entry in entries or ():
         if not isinstance(entry, dict):
             raise ImportRefused("import", ifc.REQUEST_INVALID,
-                               "a bootstrap entry is an object")
+                                "a bootstrap entry is an object")
         name = _text(entry.get("name"), "import", "name")
         host_id = _text(entry.get("host_session_id"), "import",
                         "host_session_id")
         if host_id in seen:
             raise ImportRefused("import", ifc.REQUEST_ID_REUSED,
-                               f"{host_id} is listed twice")
+                                f"{host_id} is listed twice; nothing was written")
         seen.add(host_id)
         try:
             found = reader(host_id)
         except LookupError:
-            missing.append({"host_session_id": host_id, "name": name,
-                            "why": "the host does not have this session"})
+            unreadable.append({"host_session_id": host_id, "name": name,
+                               "why": "the host does not have this session"})
             continue
         except Exception as exc:
             unreadable.append({"host_session_id": host_id, "name": name,
                                "why": f"{type(exc).__name__}: {exc}"})
             continue
         if not isinstance(found, dict) or found.get("session_id") != host_id:
-            missing.append({"host_session_id": host_id, "name": name,
-                            "why": "the host does not have this session"})
+            unreadable.append({"host_session_id": host_id, "name": name,
+                               "why": "the host does not have this session"})
             continue
         read_back = found.get("name") or found.get("title") or ""
         if read_back and read_back != name:
-            missing.append({"host_session_id": host_id, "name": name,
-                            "why": f"the host calls it {read_back!r}"})
+            unreadable.append({"host_session_id": host_id, "name": name,
+                               "why": f"the host calls it {read_back!r}"})
             continue
-        sprint, lane = split_name(name)
-        try:
+        checked.append((entry, name, host_id, read_back))
+    imported, skipped = [], []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for entry, name, host_id, read_back in checked:
+            row = conn.execute(
+                "SELECT name, sprint, lane, bootstrap_line FROM sessions "
+                "WHERE sid=?", (host_id,)).fetchone()
+            if row is not None:
+                same = (row["name"] == name
+                        and row["bootstrap_line"] == entry.get("bootstrap_line"))
+                if same:
+                    skipped.append({"sid": host_id, "name": name})
+                    continue
+                raise ImportRefused(
+                    "import", ifc.REQUEST_ID_REUSED,
+                    f"{host_id} is already imported with other data")
+            sprint, lane = split_name(name)
             conn.execute(
                 "INSERT INTO sessions(sid, name, lane, sprint, "
                 "host_instance_id, host_session_id, agent_id, parent_sid, "
                 "lease_id, bootstrap_line, imported_at, read_back, state) "
                 "VALUES(?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, "
                 "'imported')",
-                (host_id, name, lane, sprint,
-                 entry.get("host_instance_id"), host_id,
-                 entry.get("bootstrap_line"), stamp,
-                 read_back or "read_back"))
-        except sqlite3.IntegrityError:
-            raise ImportRefused("import", ifc.REQUEST_ID_REUSED,
-                               f"{host_id} is already imported") from None
-        imported.append({"sid": host_id, "name": name})
-    return {"imported": imported, "missing": missing,
+                (host_id, name, lane, sprint, entry.get("host_instance_id"),
+                 host_id, entry.get("bootstrap_line"), stamp,
+                 read_back or "name not checked"))
+            imported.append({"sid": host_id, "name": name})
+        conn.execute("COMMIT")
+    except BaseException:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    return {"imported": imported, "skipped": skipped,
             "unreadable": unreadable, "at": stamp}

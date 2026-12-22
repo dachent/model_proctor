@@ -59,7 +59,7 @@ class Bootstrap(_Base):
         result = session_import.import_bootstrap(self.conn, entries, host)
         self.assertEqual([one["sid"] for one in result["imported"]],
                          ["hs-lane-1", "hs-child-1"])
-        self.assertEqual([one["host_session_id"] for one in result["missing"]],
+        self.assertEqual([one["host_session_id"] for one in result["unreadable"]],
                          ["hs-gone"])
         self.assertEqual(host.asked,
                          ["hs-lane-1", "hs-child-1", "hs-gone"])
@@ -76,7 +76,7 @@ class Bootstrap(_Base):
         result = session_import.import_bootstrap(
             self.conn, entries, Host({"hs-1": ">> s1/other"}))
         self.assertEqual(result["imported"], [])
-        self.assertIn("the host calls it", result["missing"][0]["why"])
+        self.assertIn("the host calls it", result["unreadable"][0]["why"])
         self.assertEqual(self.rows(), [])
 
     def test_a_name_alone_is_never_a_key(self):

@@ -63,7 +63,7 @@ def _is_reparse(path):
 
 class _Base(unittest.TestCase):
     def setUp(self):
-        # resolved: an 8.3 TEMP (BORISV~1) makes every path in this file short,
+        # resolved: an 8.3 TEMP (LONGNA~1) makes every path in this file short,
         # and a junction's target would then never equal the path compared
         self.tmp = Path(tempfile.mkdtemp(
             prefix="bvh-incident-migrate-")).resolve()
