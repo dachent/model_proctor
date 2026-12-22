@@ -603,19 +603,21 @@ class ScratchRepo:
         if not paths:
             return {}
         self.ensure(rev)
-        out = _git(["ls-tree", "-r", "-z", "--full-name", rev, "--"] + paths,
-                   cwd=self.path)
-        if out.returncode != 0:
-            raise TrainRefused(f"the tree at {rev[:12]} cannot be read: "
-                               f"{out.stderr.strip()[:200]}")
         found = {}
-        for record in out.stdout.split("\0"):
-            if not record:
-                continue
-            meta, _, path = record.partition("\t")
-            parts = meta.split()
-            if len(parts) == 3:
-                found[path] = (parts[0], parts[2])
+        for start in range(0, len(paths), 200):
+            chunk = paths[start:start + 200]
+            out = _git(["ls-tree", "-r", "-z", "--full-name", rev, "--"] + chunk,
+                       cwd=self.path)
+            if out.returncode != 0:
+                raise TrainRefused(f"the tree at {rev[:12]} cannot be read: "
+                                   f"{out.stderr.strip()[:200]}")
+            for record in out.stdout.split("\0"):
+                if not record:
+                    continue
+                meta, _, path = record.partition("\t")
+                parts = meta.split()
+                if len(parts) == 3:
+                    found[path] = (parts[0], parts[2])
         return found
 
     def tree_index(self, rev):
@@ -775,18 +777,21 @@ class ScratchRepo:
             raise TrainRefused(f"read-tree of {str(rev)[:12]} failed: "
                                f"{out.stderr.strip()[:300]}")
         prefix = dest.resolve().as_posix().rstrip("/") + "/"
-        args = ["checkout-index", "-f", f"--prefix={prefix}"]
         if paths is None:
-            args.insert(1, "-a")
-        else:
-            paths = sorted(paths)
-            if not paths:
-                return dest
-            args += ["--"] + paths
-        out = _git(args, cwd=self.path, extra_env=env)
-        if out.returncode != 0:
-            raise TrainRefused(f"checkout of {str(rev)[:12]} failed: "
-                               f"{out.stderr.strip()[:300]}")
+            out = _git(["checkout-index", "-a", "-f", f"--prefix={prefix}"],
+                       cwd=self.path, extra_env=env)
+            if out.returncode != 0:
+                raise TrainRefused(f"checkout of {str(rev)[:12]} failed: "
+                                   f"{out.stderr.strip()[:300]}")
+            return dest
+        paths = sorted(paths)
+        for start in range(0, len(paths), 200):
+            chunk = paths[start:start + 200]
+            out = _git(["checkout-index", "-f", f"--prefix={prefix}", "--"] + chunk,
+                       cwd=self.path, extra_env=env)
+            if out.returncode != 0:
+                raise TrainRefused(f"checkout of {str(rev)[:12]} failed: "
+                                   f"{out.stderr.strip()[:300]}")
         return dest
 
     def worktree_index(self, root, index_path):
