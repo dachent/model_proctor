@@ -337,38 +337,122 @@ class Source(Base):
         store = self.make()
         register = register_module.AuthorityRegister(store)
         conn = store.connection()
-        register.record_ruling(_ruling(ruling_id="C-1", source_id="C-11"))
-        register.record_relay(_relay("C-2", "sid-9"))
-        hold = register.place_hold("h", "why", "C-12",
-                                   (ifc.HoldPredicate("at_green", at_id="A"),))
-        directive = register.record_directive("C-1", "do the thing")
-        conn.execute("INSERT INTO sessions(sid, name) VALUES('C-5', 'n')")
-        register.record_definitional(ifc.DefinitionalRuling(
-            "DD", "q", "v", ("a", "b"), None, "OPEN", None, "p", "h", "c"))
-        register.record_measurement(ifc.Measurement(
-            "C-9", "DD", 1, "p", "h", "c", "me", NOW, LATER, {"a": 1, "b": 2}))
-        register.record_grant(_grant(grant_id="C-4", scope="four",
-                                     source_id="C-13"))
-        cases = {
-            "a ruling id": "C-1",
-            "a relay id": "C-2",
-            "a hold id": hold.hold_id,
-            "a directive id": directive["id"],
-            "a session id": "C-5",
-            "a measurement id": "C-9",
-            "a grant id": "C-4",
-        }
-        for why, source in cases.items():
+        # ids the register did not mint: a session, a relay's session id, and rows
+        # written by hand (a row's own id that looks like a source is refused at
+        # record time now, so the store cannot be made to block a source that way)
+        conn.execute("INSERT INTO sessions(sid, name) VALUES('C-105', 'n')")
+        register.record_relay(ifc.Relay("RL-1", "C-106", "n", 1, "Z", "go", ""))
+        conn.execute("INSERT INTO rulings(id, kind, text, text_hash, source_id, "
+                     "author_kind, created_at) VALUES('C-107', 'grant', 't', 'h', "
+                     "'C-901', 'owner', 't')")
+        forms = register_module.SOURCE_FORMS["owner_comment"]
+        for why, source in {"a session": "C-105",
+                            "a relay's session id": "C-106",
+                            "a ruling written by hand": "C-107"}.items():
             with self.subTest(why=why):
-                # a store id that also matches a form is refused as a source;
-                # one that does not match a form is refused as 'not a source id'
-                forms = register_module.SOURCE_FORMS["owner_comment"]
                 code = (ifc.TRANSCRIPT_NOT_APPROVAL
                         if any(form.fullmatch(source) for form in forms)
                         else ifc.ARGUMENT_MISSING)
                 self.assertRefused(code, register.record_grant,
-                                   _grant(grant_id="X-" + why[:4], scope="x",
+                                   _grant(grant_id="X-" + source, scope="x",
                                           source_id=source))
+
+    def test_a_hold_whose_scope_moved_is_refused_before_the_filter(self):
+        """Round 4: rows are compared with their events before any filter."""
+        register = self.register()
+        hold = register.place_hold("hs", "why", "C-1",
+                                   (ifc.HoldPredicate("at_green", at_id="A"),))
+        conn = register.connection()
+        conn.execute("UPDATE owner_holds SET scope='other' WHERE id=?",
+                     (hold.hold_id,))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.holds, "hs")
+        self.assertIn("scope", str(refused))
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.holds)
+        # the same rule for a grant read through its scope
+        register.record_grant(_grant(grant_id="G-1", scope="gs", source_id="C-2"))
+        conn.execute("UPDATE grants SET scope='other' WHERE id='G-1'")
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.grants, "gs")
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.require_grant, "gs")
+
+    def test_a_conflict_row_is_compared_with_its_events(self):
+        """Round 4: the ruling, both relays and the state, against the events."""
+        register = self.register()
+        register.record_relay(_relay("RL-1", "sid-1"))
+        register.record_relay(_relay("RL-2", "sid-2", text="stop"))
+        conflict = register.conflicts()[0]
+        conn = register.connection()
+        # resolved without the owner's resolution event
+        conn.execute("UPDATE relay_conflicts SET state='resolved', "
+                     "resolved_at='t', resolution_source_id='C-9' WHERE id=?",
+                     (conflict["id"],))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED,
+                                     register.relay_conflict_for, "D-13")
+        self.assertIn("resolution", str(refused))
+        conn.execute("UPDATE relay_conflicts SET state='open', resolved_at=NULL, "
+                     "resolution_source_id=NULL WHERE id=?", (conflict["id"],))
+        # the ruling it claims
+        conn.execute("UPDATE relay_conflicts SET ruling_claimed='D-99' WHERE id=?",
+                     (conflict["id"],))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.conflicts)
+        self.assertIn("ruling_claimed", str(refused))
+        conn.execute("UPDATE relay_conflicts SET ruling_claimed='D-13' WHERE id=?",
+                     (conflict["id"],))
+        # one of its two relays: a relay that exists, but not the one recorded
+        register.record_relay(_relay("RL-3", "sid-3", text="wait"))
+        conn.execute("UPDATE relay_conflicts SET relay_b='RL-3' WHERE id=?",
+                     (conflict["id"],))
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.relay_conflict_for,
+                           "D-13")
+        conn.execute("UPDATE relay_conflicts SET relay_b='RL-2' WHERE id=?",
+                     (conflict["id"],))
+        self.assertTrue(register.relay_conflict_for("D-13"))
+
+    def test_the_71_form_is_a_fullmatch_and_the_owner_may_use_it(self):
+        """Round 4: D-<n> in full; a non-owner is refused; the owner's D-17 is not."""
+        register = self.register()
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.record_ruling,
+                           _ruling(ruling_id="D-9", author_kind="harness",
+                                   text="mine", source_id="prompt:1"))
+        # the owner's own later ruling outside the pin is accepted, with a twin
+        self.assertEqual(register.record_ruling(
+            _ruling(ruling_id="D-17", source_id="C-301")).ruling_id, "D-17")
+        self.assertEqual(register.record_ruling(
+            _ruling(ruling_id="D-9-note", source_id="C-302")).ruling_id,
+            "D-9-note")
+        # once the pin holds D-9, no later ruling may take it, owner or not
+        register2, record = Manifest.pin(self, register=self.register())
+        self.assertRefused(ifc.SCHEMA_REFUSED, register2.record_ruling,
+                           _ruling(ruling_id="D-9", source_id="C-303"))
+
+    def test_the_case_twin_ignores_a_source_that_is_not_an_accepted_form(self):
+        """Round 4: a harness word's own origin is data, not a source."""
+        register = self.register()
+        register.record_ruling(_ruling(ruling_id="RU-H", author_kind="harness",
+                                       text="k", source_id="c-400"))
+        granted = register.record_grant(_grant(grant_id="G-400", scope="h3",
+                                               source_id="C-400"))
+        self.assertEqual(granted.state, "active")
+
+    def test_a_source_shaped_id_is_refused_at_record_time(self):
+        """Round 4: a record must not block its own source."""
+        register = self.register()
+        for why, call in {
+            "a grant": lambda: register.record_grant(
+                _grant(grant_id="C-300", scope="h1", source_id="C-300",
+                       state="pending")),
+            "a ruling": lambda: register.record_ruling(
+                _ruling(ruling_id="github:comment:7",
+                        source_id="github:comment:7")),
+            "a relay": lambda: register.record_relay(
+                _relay("C-202", "sid-9")),
+        }.items():
+            with self.subTest(why=why):
+                refused = self.assertRefused(ifc.ARGUMENT_MISSING, call)
+                self.assertIn("form of an approval source", str(refused))
+        # and the source itself is usable (the twin)
+        self.assertEqual(register.record_grant(
+            _grant(grant_id="G-7", scope="h2",
+                   source_id="github:comment:7")).state, "active")
 
     def test_a_scope_is_exact_and_has_one_case(self):
         register = self.register()

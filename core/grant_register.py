@@ -467,6 +467,7 @@ def _refuse_store_id(conn, source, call):
         ("grants", "id", "a grant"),
         ("owner_holds", "id", "a hold"),
         ("sessions", "sid", "a session"),
+        ("relays", "session_id", "a session"),
         ("measurements", "id", "a measurement"),
     )
     for table, column, what in checks:
@@ -481,15 +482,37 @@ def _refuse_store_id(conn, source, call):
 
 def _refuse_case_twin(conn, source, call):
     """One source in another case is not a second source."""
+    forms = [form for group in SOURCE_FORMS.values() for form in group]
     for table, column in (("rulings", "source_id"), ("grants", "source_id"),
                           ("owner_holds", "source_id")):
         rows = _readable(conn, "SELECT %s FROM %s WHERE lower(%s)=lower(?) "
                                "AND %s<>?" % (column, table, column, column),
                          (source, source), call)
-        if rows:
+        for row in rows:
+            stored = row[0]
+            # only an accepted source id can have a case twin: a harness word's
+            # own origin (a prompt, a transcript) is data, not a source
+            if not any(form.fullmatch(stored) for form in forms):
+                continue
             _refuse(call, ifc.GRANT_CONSUMED,
-                    f"{source!r} is the source {rows[0][0]!r} in another case; "
-                    f"one source is one approval")
+                    f"{source!r} is the source {stored!r} in another case; one "
+                    f"source is one approval")
+
+
+def _refuse_source_shaped_id(conn, value, what, call):
+    """A new row's own id must not look like an approval source.
+
+    Otherwise the record would block its own source: `_refuse_store_id` refuses
+    any id the store holds, so a grant with id `C-300` would make the comment
+    `C-300` unusable.
+    """
+    if value is None:
+        return
+    forms = [form for group in SOURCE_FORMS.values() for form in group]
+    if any(form.fullmatch(value) for form in forms):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{value!r} is the {what} id and also the form of an approval "
+                f"source; an id that looks like a source would block it")
 
 
 def _scope(call, scope):
@@ -688,6 +711,8 @@ class AuthorityRegister:
         if not isinstance(ruling, ifc.Ruling):
             _refuse("record_ruling", ifc.ARGUMENT_MISSING, "a Ruling is required")
         _text("record_ruling", "ruling_id", ruling.ruling_id, required=True)
+        _refuse_source_shaped_id(self.connection(), ruling.ruling_id, "ruling",
+                                 "record_ruling")
         _text("record_ruling", "text", ruling.text, required=True)
         _text("record_ruling", "source_id", ruling.source_id, required=True)
         if ruling.kind not in schema.RULING_KINDS:
@@ -717,11 +742,16 @@ class AuthorityRegister:
                 source = "%s:%s" % (PIN_PREFIX, pin["sha"])
             else:
                 reserved = self._reserved_ruling_ids(conn)
-                if ruling.ruling_id in reserved or RULING_71_ID.match(
-                        ruling.ruling_id):
+                if ruling.ruling_id in reserved:
                     _refuse("record_ruling", ifc.SCHEMA_REFUSED,
                             f"{ruling.ruling_id!r} is a 7.1 ruling: it comes from "
                             f"the pinned manifest and from nowhere else")
+                if RULING_71_ID.fullmatch(ruling.ruling_id) \
+                        and ruling.author_kind != "owner":
+                    _refuse("record_ruling", ifc.SCHEMA_REFUSED,
+                            f"{ruling.ruling_id!r} has the 7.1 form (D-<n>) and "
+                            f"is {ruling.author_kind}-authored: only the owner's "
+                            f"own ruling may take that form")
                 if ruling.author_kind == "owner":
                     source = canonical_source(conn, "owner_comment",
                                               ruling.source_id,
@@ -770,6 +800,8 @@ class AuthorityRegister:
         if not isinstance(relay, ifc.Relay):
             _refuse("record_relay", ifc.ARGUMENT_MISSING, "a Relay is required")
         _text("record_relay", "relay_id", relay.relay_id, required=True)
+        _refuse_source_shaped_id(self.connection(), relay.relay_id, "relay",
+                                 "record_relay")
         _text("record_relay", "session_id", relay.session_id, required=True)
         _text("record_relay", "ruling_claimed", relay.ruling_claimed,
               required=True)
@@ -826,20 +858,23 @@ class AuthorityRegister:
 
     def relays(self, ruling_claimed: Optional[str] = None) -> List[ifc.Relay]:
         conn = self.connection()
+        rows = _readable(conn, "SELECT * FROM relays ORDER BY created_at, id", (),
+                         "relays")
+        everything = [_as_relay(row) for row in rows]
         if ruling_claimed is None:
-            rows = _readable(conn, "SELECT * FROM relays ORDER BY created_at, id",
-                             (), "relays")
-        else:
-            rows = _readable(conn, "SELECT * FROM relays WHERE ruling_claimed=? "
-                                   "ORDER BY created_at, id", (ruling_claimed,),
-                             "relays")
-        return [_as_relay(row) for row in rows]
+            return everything
+        return [one for one in everything if one.ruling_claimed == ruling_claimed]
 
     def conflicts(self, open_only: bool = True) -> List[Dict[str, Any]]:
-        sql = ("SELECT * FROM relay_conflicts%s ORDER BY created_at, id"
-               % (" WHERE state='open'" if open_only else ""))
-        rows = _readable(self.connection(), sql, (), "conflicts")
+        """Every conflict, verified against its events first, then the filter."""
+        conn = self.connection()
         self._refuse_orphan_conflicts()
+        rows = _readable(conn, "SELECT * FROM relay_conflicts ORDER BY "
+                               "created_at, id", (), "conflicts")
+        for row in rows:
+            _verified_conflict(conn, row, "conflicts")
+        if open_only:
+            rows = [row for row in rows if row["state"] == "open"]
         return [dict(row) for row in rows]
 
     def _refuse_orphan_conflicts(self):
@@ -855,14 +890,25 @@ class AuthorityRegister:
                     f"on that ruling is held, not free")
 
     def relay_conflict_for(self, ruling_claimed: str) -> bool:
+        """Is the work that depends on this ruling held?
+
+        Every conflict row is compared with its events before the ruling filter:
+        a conflict whose `ruling_claimed`, relays or state were changed behind the
+        register's back is refused by name; a `resolved` row without the owner's
+        resolution event is refused too.
+        """
         _text("relay_conflict_for", "ruling_claimed", ruling_claimed,
               required=True)
-        rows = _readable(self.connection(),
-                         "SELECT 1 FROM relay_conflicts WHERE ruling_claimed=? "
-                         "AND state='open'", (ruling_claimed,),
-                         "relay_conflict_for")
+        conn = self.connection()
         self._refuse_orphan_conflicts()
-        return bool(rows)
+        rows = _readable(conn, "SELECT * FROM relay_conflicts", (),
+                         "relay_conflict_for")
+        open_here = False
+        for row in rows:
+            _verified_conflict(conn, row, "relay_conflict_for")
+            if row["ruling_claimed"] == ruling_claimed and row["state"] == "open":
+                open_here = True
+        return open_here
 
     def _resolved_winner(self, conn, ruling_claimed):
         """The text hash of the side an owner's resolution said holds, or None."""
@@ -1039,6 +1085,8 @@ class AuthorityRegister:
         if not isinstance(grant, ifc.Grant):
             _refuse("record_grant", ifc.ARGUMENT_MISSING, "a Grant is required")
         _text("record_grant", "grant_id", grant.grant_id, required=True)
+        _refuse_source_shaped_id(self.connection(), grant.grant_id, "grant",
+                                 "record_grant")
         _text("record_grant", "scope", grant.scope, required=True)
         _text("record_grant", "source_id", grant.source_id, required=True)
         if grant.source_kind not in schema.SOURCE_KINDS:
@@ -1139,8 +1187,6 @@ class AuthorityRegister:
             _refuse("grants", ifc.ARGUMENT_MISSING, "grants names its scope")
         when = _utc("grants", "at", at) or self.now()
         conn = self.connection()
-        rows = _readable(conn, "SELECT * FROM grants WHERE scope=? ORDER BY "
-                               "created_at, id", (scope,), "grants")
         orphans = _readable(conn, "SELECT entity_id FROM events WHERE "
                                   "entity_type='grant' AND entity_id NOT IN "
                                   "(SELECT id FROM grants) AND entity_id NOT IN "
@@ -1152,9 +1198,13 @@ class AuthorityRegister:
                     f"the ledger holds a grant event whose row is gone (%s); an "
                     f"authority that no row can check is not no authority"
                     % [row[0] for row in orphans[:3]])
-        return [_verified_grant(conn, row, "grants") for row in rows
-                if row["state"] == "active" and row["consumed_at"] is None
-                and (row["expires_at"] is None or row["expires_at"] > when)]
+        rows = _readable(conn, "SELECT * FROM grants ORDER BY created_at, id", (),
+                         "grants")
+        checked = [_verified_grant(conn, row, "grants") for row in rows]
+        return [one for one in checked
+                if one.scope == scope and one.state == "active"
+                and one.consumed_at is None
+                and (one.expires_at is None or one.expires_at > when)]
 
     def require_grant(self, scope: str, at: Optional[str] = None) -> ifc.Grant:
         if not scope:
@@ -1162,9 +1212,12 @@ class AuthorityRegister:
                     "a grant is required for a named scope")
         when = _utc("require_grant", "at", at) or self.now()
         conn = self.connection()
-        rows = _readable(conn, "SELECT * FROM grants WHERE scope=? ORDER BY "
-                               "created_at, id", (scope,), "require_grant")
-        live = [_verified_grant(conn, row, "require_grant") for row in rows
+        everything = _readable(conn, "SELECT * FROM grants ORDER BY created_at, "
+                                     "id", (), "require_grant")
+        for candidate in everything:
+            _verified_grant(conn, candidate, "require_grant")
+        rows = [row for row in everything if row["scope"] == scope]
+        live = [_as_grant(row) for row in rows
                 if row["state"] == "active" and row["consumed_at"] is None
                 and (row["expires_at"] is None or row["expires_at"] > when)]
         if live:
@@ -1385,15 +1438,20 @@ class AuthorityRegister:
             return self._hold(conn, hold_id, "place_hold")
 
     def holds(self, scope: Optional[str] = None) -> List[ifc.Hold]:
+        """Every hold, verified against its events first, then the scope filter.
+
+        A row is compared with its ledger event **before** any filter: a hold
+        whose scope was changed behind the register's back is refused by name,
+        never dropped out of the answer.
+        """
         conn = self.connection()
-        if scope is None:
-            rows = _readable(conn, "SELECT id FROM owner_holds ORDER BY "
-                                   "created_at, id", (), "holds")
-        else:
-            rows = _readable(conn, "SELECT id FROM owner_holds WHERE scope=? "
-                                   "ORDER BY created_at, id", (scope,), "holds")
         self._refuse_orphan_events(conn, "hold", "owner_holds", "id", "holds")
-        return [self._hold(conn, row["id"], "holds") for row in rows]
+        rows = _readable(conn, "SELECT id FROM owner_holds ORDER BY created_at, "
+                               "id", (), "holds")
+        holds = [self._hold(conn, row["id"], "holds") for row in rows]
+        if scope is None:
+            return holds
+        return [one for one in holds if one.scope == scope]
 
     def _refuse_orphan_events(self, conn, entity_type, table, column, call):
         """A recorded row that has gone, with no event that explains it."""
@@ -1955,6 +2013,57 @@ def _as_predicate(row):
     return ifc.HoldPredicate(row["predicate_type"], row["ticket_key"],
                              row["ticket_state"], row["repo"], row["pr_number"],
                              row["at_id"], row["ruling_id"], row["due_at"])
+
+
+def _verified_conflict(conn, row, call):
+    """A conflict row must be the register's: its events say the same thing.
+
+    The ruling, both relays and the state are compared; a row marked `resolved`
+    without the owner's resolution event behind it is refused, so a direct UPDATE
+    cannot free the work a conflict holds.
+    """
+    events = conn.execute("SELECT * FROM events WHERE "
+                          "entity_type='relay_conflict' AND entity_id=? "
+                          "ORDER BY seq", (row["id"],)).fetchall()
+    if not events:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"relay conflict {row['id']!r} has no ledger event: the row is "
+                f"not the register's")
+    opened = _payload(events[0])
+    for name in ("ruling_claimed", "relay_a", "relay_b"):
+        if opened.get(name) != row[name]:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"relay conflict {row['id']!r}: its row says "
+                    f"{name}={row[name]!r}, its ledger event says "
+                    f"{opened.get(name)!r}")
+    for side in (row["relay_a"], row["relay_b"]):
+        found = conn.execute("SELECT 1 FROM relays WHERE id=?",
+                             (side,)).fetchone()
+        if found is None:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"relay conflict {row['id']!r} names the relay {side!r}, "
+                    f"which the store does not hold")
+    resolved = [event for event in events if _payload(event).get("holds")]
+    if row["state"] == "resolved":
+        if not resolved:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"relay conflict {row['id']!r} is 'resolved' but its ledger "
+                    f"holds no owner's resolution event")
+        last = _payload(resolved[-1])
+        if last.get("source") != row["resolution_source_id"]:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"relay conflict {row['id']!r}: the resolution's source is "
+                    f"{row['resolution_source_id']!r}, the event says "
+                    f"{last.get('source')!r}")
+        if last.get("holds") not in (row["relay_a"], row["relay_b"]):
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"relay conflict {row['id']!r}: the event's holding side "
+                    f"{last.get('holds')!r} is not one of the two relays")
+    elif resolved:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"relay conflict {row['id']!r} is {row['state']!r} but its "
+                f"ledger holds a resolution event: the row lost the outcome")
+    return True
 
 
 def _verified_grant(conn, row, call):
