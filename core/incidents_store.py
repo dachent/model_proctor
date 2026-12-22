@@ -73,6 +73,16 @@ class StoreUnreadable(RuntimeError):
         super().__init__(f"incidents_store_unreadable: {detail or ''}".strip())
 
 
+def read_source(path):
+    """S1b's JSON store at `path`, as its list of rows.
+
+    Public because a migration tool (P11) and a doctor read the same store the
+    import reads, and neither should reach a private helper. A missing or
+    unreadable source raises `ImportRefused` (never an empty list).
+    """
+    return _read_source(path)
+
+
 def _read_source(path):
     """S1b's JSON store at `path`; a missing or unreadable one refuses (F6)."""
     path = Path(path)

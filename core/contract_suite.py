@@ -41,17 +41,23 @@ import interfaces as ifc  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 
-# The one thing an adapter is allowed to have before the suite runs: the base
-# branch it builds on, one blob on it, one run, and one ticket. `contract_seed()`
-# on the implementation supplies them; everything else a success call needs it
-# creates through the interface. A call that cannot be satisfied without a seed
-# the implementation did not declare is **skipped with its reason**, never faked.
+# The one thing an implementation is allowed to have before the suite runs: the
+# base branch it builds on and a second commit, one blob, one run, and one
+# ticket. `contract_seed()` supplies them; everything else a success call needs
+# it creates through the interface. A call that cannot be satisfied without a
+# seed the implementation did not declare **fails**, never skips silently.
 SEED_DEFAULTS = {"base_ref": "integration/s1", "ticket_key": "PROJ-1",
                  "repo": "example/repo"}
 
 
 class SkipCall(Exception):
-    """This success call needs a seed the implementation did not declare."""
+    """This success call needs a seed the implementation did not declare.
+
+    A consumer runs the suite in `implemented` mode, and there a skip is a
+    **failure**: an implementation that cannot answer a success call is not
+    compliant, and a silent skip would hide it. The only mode where a skip is
+    tolerated is `stub`, and stubs refuse every call anyway.
+    """
 
 
 def seed_values(impl):
@@ -165,6 +171,10 @@ CASES: Tuple[Case, ...] = (
          (ifc.ARGUMENT_MISSING,), "a lease names its owner"),
     Case("LeaseStore", "add_process", ("", ifc.ProcessIdentity(1, "1"), None),
          (ifc.ARGUMENT_MISSING,), "add_process names the lease"),
+    Case("LeaseStore", "add_process",
+         ("L-1", ifc.ProcessIdentity(-1), "a pid that is not a process"),
+         (ifc.LEASE_INVALID, ifc.LEASE_NOT_HELD),
+         "a pid that is not a process is invalid, not a live child"),
     Case("LeaseStore", "release", ("", "run-1", None), (ifc.ARGUMENT_MISSING,),
          "release names the lease"),
     Case("LeaseStore", "release", ("no-such-lease", "run-1", None),
@@ -189,6 +199,8 @@ CASES: Tuple[Case, ...] = (
          "a slot release names the slot"),
     Case("LeaseStore", "release_slot", ("no-such-slot", "sid"),
          (ifc.LEASE_NOT_HELD,), "a slot only its holder releases"),
+    Case("LeaseStore", "overdue", ("yesterday",), (ifc.LEASE_INVALID,),
+         "an overdue scan names its time in the one UTC shape"),
     # --- ReceiptStore
     Case("ReceiptStore", "issue", (_receipt(artifact_hash=""),),
          (ifc.RECEIPT_INCOMPLETE,), "an evidence field may not be empty"),
@@ -737,7 +749,7 @@ def _scenario_ledger_cas(impl):
 
 def _scenario_lookup_and_prs(impl):
     base = seed_values(impl)["base_ref"]
-    rev = impl.read_head(base)
+    rev = _head_rev(impl)
     impl.create_branch("topic-9", rev, "bvh:91")
     number = impl.open_pr("topic-9", base, "t", "bvh:90", "bvh:90")
     found = impl.lookup_by_key("bvh:90")
@@ -752,7 +764,7 @@ def _scenario_lookup_and_prs(impl):
 
 def _scenario_branch_and_merge(impl):
     base = seed_values(impl)["base_ref"]
-    rev = impl.read_head(base)          # the host's own head, never a made-up SHA
+    rev = _head_rev(impl)               # a second commit, not the base's head
     written = impl.create_branch("topic-1", rev, "bvh:1")
     if not isinstance(written, ifc.RefWrite):
         raise ContractError(f"create_branch returned {written!r}")
@@ -817,7 +829,7 @@ def _scenario_release_overdue(impl):
 def _scenario_merge_is_pinned(impl):
     """F5: a merge that ignores a moved head or base would pass everything else."""
     base = seed_values(impl)["base_ref"]
-    rev = impl.read_head(base)
+    rev = _head_rev(impl)
     impl.create_branch("pinned", rev, "bvh:p1")
     number = impl.open_pr("pinned", base, "t", "b", "bvh:p2")
     state = impl.pr_state(number)
@@ -915,6 +927,10 @@ def _call_lease_release_overdue(impl):
     return (lease.lease_id, "lead-1", "past its end", ())
 
 
+def _call_overdue(impl):
+    return (None, 0)
+
+
 def _call_lease_reclaim(impl):
     lease = impl.acquire("worktree", "wt-5", "run-1", (), 0, None)
     return (lease.lease_id, ())
@@ -964,24 +980,39 @@ def _call_receipt_validate(impl):
 
 
 def _host_branch(impl, suffix):
-    """A branch off the base ref's real head, and its SHA."""
+    """A branch whose head is a *second* commit, not the base's.
+
+    A real host refuses (or cannot merge) a pull request whose head is its base,
+    so the branch is created at the seeded `head_sha` when the host declares one
+    and at the base head otherwise (a host that allows it is still exercised).
+    """
     seed = seed_values(impl)
     base = seed["base_ref"]
     base_sha = impl.read_head(base)
+    rev = seed.get("head_sha") or base_sha
+    if rev != base_sha:
+        impl.tree_of(rev)          # the commit must exist; refuse otherwise
     name = "bvh/suite-" + suffix
     try:
-        impl.create_branch(name, base_sha, "bvh:suite-branch-" + suffix)
+        impl.create_branch(name, rev, "bvh:suite-branch-" + suffix)
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.BRANCH_EXISTS:
             raise
-    return name, base_sha, base
+    return name, rev, base
 
 
 def _host_pr(impl, suffix):
     """A branch and a PR from it; the PR's number and its view."""
     name, _sha, base = _host_branch(impl, suffix)
-    number = impl.open_pr(name, base, "the suite", "body",
-                          "bvh:suite-pr-" + suffix)
+    try:
+        number = impl.open_pr(name, base, "the suite", "body",
+                              "bvh:suite-pr-" + suffix)
+    except ifc.InterfaceRefused:
+        if seed_values(impl).get("head_sha"):
+            raise
+        raise SkipCall("the host refuses a pull request whose head is its "
+                       "base; declare `head_sha` (a second commit) in "
+                       "contract_seed()") from None
     return number, impl.pr_state(number), base
 
 
@@ -1007,9 +1038,7 @@ def _call_compare(impl):
 
 
 def _call_create_branch(impl):
-    seed = seed_values(impl)
-    return ("bvh/suite-create", impl.read_head(seed["base_ref"]),
-            "bvh:suite-create")
+    return ("bvh/suite-create", _head_rev(impl), "bvh:suite-create")
 
 
 def _call_update_branch(impl):
@@ -1017,11 +1046,11 @@ def _call_update_branch(impl):
     base_sha = impl.read_head(seed["base_ref"])
     name = "bvh/suite-update"
     try:
-        impl.create_branch(name, base_sha, "bvh:suite-update-0")
+        impl.create_branch(name, _head_rev(impl), "bvh:suite-update-0")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.BRANCH_EXISTS:
             raise
-    return (name, base_sha, base_sha, "bvh:suite-update")
+    return (name, base_sha, _head_rev(impl), "bvh:suite-update")
 
 
 def _call_open_pr(impl):
@@ -1093,6 +1122,18 @@ def _call_host_validate(impl):
             ifc.Delivery("written", key="bvh:suite-pr-validate"))
 
 
+def _head_rev(impl):
+    """The commit a suite branch is created at: the seed's second commit.
+
+    A real host refuses a pull request whose head is its base, so the seed
+    should name a second commit (`head_sha`). A host that declares none is
+    exercised at the base head — its `open_pr` then has to accept that, which
+    is exactly the behaviour a real host must not have.
+    """
+    seed = seed_values(impl)
+    return seed.get("head_sha") or impl.read_head(seed["base_ref"])
+
+
 def _ticket(impl):
     return seed_values(impl)["ticket_key"]
 
@@ -1110,7 +1151,8 @@ def _call_comment(impl):
 
 
 def _call_transition(impl):
-    return (_ticket(impl), "REVIEW", "C-1", "bvh:suite-transition")
+    # CODING -> REVIEW is not in TICKET_TRANSITIONS; VERIFY is
+    return (_ticket(impl), "VERIFY", "C-1", "bvh:suite-transition")
 
 
 def _call_tracker_lookup(impl):
@@ -1209,9 +1251,8 @@ def seed(target):
         conn.execute("INSERT OR IGNORE INTO measurements(id, definitional_id, "
                      "attempt_no, script_path, script_sha256, script_commit, "
                      "run_by, started_at, ended_at, discriminating) VALUES(?, "
-                     "?, 1, 'scripts/measure.py', ?, ?, 'governor', 't', "
-                     "'t', 1)", ("M-" + ruling_id, ruling_id,
-                                 "seed-measurement-" + ruling_id, "0" * 40))
+                     "?, 0, 'scripts/measure.py', 'abc', ?, 'governor', 't', "
+                     "'t', 1)", ("M-" + ruling_id, ruling_id, "0" * 40))
     return conn
 
 
@@ -1233,6 +1274,7 @@ CALLS: Tuple[Call, ...] = (
          prepare=_call_lease_release_overdue),
     Call("LeaseStore", "reclaim", None, ifc.Lease,
          prepare=_call_lease_reclaim),
+    Call("LeaseStore", "overdue", None, list, prepare=_call_overdue),
     Call("LeaseStore", "release_slot", None, ifc.SlotLease,
          prepare=_call_release_slot),
     Call("LeaseStore", "acquire_slot", ("s1/a", "sid-1", None, 60), ifc.SlotLease),
@@ -1429,7 +1471,10 @@ def check_return_types(tc, interface, impl, expect="implemented"):
                     args = call.args
                 value = getattr(impl, call.method)(*args)
             except SkipCall as exc:
-                tc.skipTest(f"{interface}.{call.method}: {exc}")
+                if expect == "stub":
+                    tc.skipTest(f"{interface}.{call.method}: {exc}")
+                tc.fail(f"{interface}.{call.method} needs a seed the "
+                        f"implementation does not declare: {exc}")
             except ifc.InterfaceRefused as exc:
                 if expect == "stub":
                     tc.assertEqual(exc.code, ifc.NOT_IMPLEMENTED)
