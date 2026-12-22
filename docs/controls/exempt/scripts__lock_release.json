@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "scripts/lock_release.py",
+  "reason": "S1a's release lock; wave 2"
+}

@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/preflight.py",
+  "reason": "S1b's launch preflight; wave 2"
+}
