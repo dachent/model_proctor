@@ -21,6 +21,7 @@ Run: python -m unittest discover -s core/tests -v
 import dataclasses
 import inspect
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -1038,8 +1039,8 @@ class LaneIdentityTest(_WriteCase):
 
     def test_an_odd_lane_is_refused_rather_than_read_as_another(self):
         self.open_incident(lane="s1/a")
-        for lane in ("S1/A", "s1/a ", " s1/a", "s1/a\n", "s1\\a", "s1//a",
-                     "/s1/a", "s1/a/", "s1/a/../b", "s1/A"):
+        for lane in ("s1/a ", " s1/a", "s1/a\n", "s1/a b", "s1/\ta",
+                     "s1\\a", "s1//a", "/s1/a", "s1/a/", "s1/a/../b"):
             with self.subTest(lane=lane):
                 with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
                     self.write("TrackerAdapter", "comment",
@@ -1047,11 +1048,39 @@ class LaneIdentityTest(_WriteCase):
                 self.assertEqual(caught.exception.code, "lane_invalid",
                                  str(caught.exception))
                 self.assertNotIn("INC-1", str(caught.exception))
-        for lane in ("s1/a",):
-            with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
-                self.write("TrackerAdapter", "comment", kwargs_for("comment"),
-                           lane=lane)
-            self.assertEqual(caught.exception.code, "lane_blocked")
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs_for("comment"),
+                       lane="s1/a")
+        self.assertEqual(caught.exception.code, "lane_blocked")
+
+    def test_every_lane_name_this_sprint_uses_is_accepted(self):
+        """Upper case is a lane name, not a fault (round 3, the lead's wording)."""
+        names = ("s1/S2-P10", "s1/S2-IF", "s1/S2-MT", "s1/S-PLN", "s1/S-E2Ea",
+                 "s1/S1a", "s1/S1b", "s1/S0", "s1/S-FX", "s1/S-FX-2", "s1/V1",
+                 "s1/S11-inc", "s1/P01", "s1/P10", "r23/governor", "flash",
+                 "k3", "s1/a", "s1/b", "s1/c", "s1/ledger", "s1/other",
+                 "s1/scanner", "s1/x")
+        for lane in names:
+            with self.subTest(lane=lane):
+                _, inner = self.write("TrackerAdapter", "comment",
+                                      kwargs_for("comment"), lane=lane)
+                self.assertEqual(len(inner.calls), 1)
+
+    def test_a_case_twin_of_a_blocked_lane_is_refused_and_says_so(self):
+        self.open_incident(lane="s1/S2-P10")
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs_for("comment"),
+                       lane="s1/s2-p10")
+        self.assertEqual(caught.exception.code, "lane_case_ambiguous")
+        self.assertIn("s1/S2-P10", str(caught.exception))
+        self.assertIn("s1/s2-p10", str(caught.exception))
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs_for("comment"),
+                       lane="s1/S2-P10")
+        self.assertEqual(caught.exception.code, "lane_blocked")
+        _, inner = self.write("TrackerAdapter", "comment",
+                              kwargs_for("comment"), lane="s1/S2-P11")
+        self.assertEqual(len(inner.calls), 1)
 
     def test_a_lane_that_is_not_a_string_is_refused(self):
         for lane in (None, 5, b"s1/a", "", "   "):
@@ -1162,6 +1191,263 @@ class DocumentPointersTest(_Base):
                                                      method, None)),
                                     f"{label} names {class_name}.{method}")
         self.assertGreater(found, 0)
+
+
+class StoreCostTest(_WriteCase):
+    """S2: one full verification per gate object; each check reads cheaply."""
+
+    def big_store(self, rows):
+        conn = store.open_store(self.db, create=True)
+        self.addCleanup(conn.close)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO incidents(id, lane, target, rules, status, opened_at, "
+            "closed_at, close_record, close_source_id) VALUES(?, 'closed', ?, "
+            "'[]', 'closed', 't', 't', ?, 'C-1')",
+            ((f"B{i}", f"t{i}", "record " * 120) for i in range(rows)))
+        conn.execute("COMMIT")
+        return conn
+
+    def fresh_gate(self):
+        return self.gate(policy=FAIL_CLOSED)
+
+    def count_full_opens(self):
+        import incidents_store as incident_store
+        real = incident_store.open_store
+        calls = {"n": 0}
+
+        def counted(*args, **kwargs):
+            calls["n"] += 1
+            return real(*args, **kwargs)
+
+        incident_store.open_store = counted
+        self.addCleanup(setattr, incident_store, "open_store", real)
+        return calls
+
+    def test_the_store_is_fully_verified_once_per_gate(self):
+        calls = self.count_full_opens()
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        for index in range(20):
+            tracker.comment("PROJ-1", "body", f"bvh:{index}")
+        self.assertEqual(calls["n"], 1)
+
+    def test_a_replaced_store_is_verified_again(self):
+        other = self.tmp / "other" / "control.db"
+        conn = store.open_store(other, create=True)
+        (self.tmp / "other" / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": []}),
+            encoding="utf-8")
+        import incidents_migrate as migrate
+        migrate.import_json(conn)
+        conn.close()
+        calls = self.count_full_opens()
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        tracker.comment("PROJ-1", "body", "bvh:1")
+        self.assertEqual(calls["n"], 1)
+        self.conn.close()
+        for side in ("-wal", "-shm"):
+            side_path = Path(str(self.db) + side)
+            if side_path.exists():
+                side_path.unlink()
+        shutil.copyfile(other, self.db)
+        tracker.comment("PROJ-1", "body", "bvh:2")
+        self.assertEqual(calls["n"], 2)
+
+    def test_a_store_whose_schema_version_is_not_this_one_is_refused(self):
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        tracker.comment("PROJ-1", "body", "bvh:1")
+        self.conn.execute("UPDATE schema_meta SET value='2' WHERE "
+                          "key='schema_version'")
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            tracker.comment("PROJ-1", "body", "bvh:2")
+        self.assertEqual(caught.exception.code, "lane_blocked")
+        self.assertIn("schema_newer", str(caught.exception))
+
+    def test_a_replaced_store_that_is_not_a_store_is_refused(self):
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        tracker.comment("PROJ-1", "body", "bvh:1")
+        self.conn.close()
+        self.db.write_bytes(b"not a database" * 40)
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            tracker.comment("PROJ-1", "body", "bvh:2")
+        self.assertEqual(caught.exception.code, "lane_blocked")
+
+    def test_the_cost_of_a_write_does_not_follow_the_store_size(self):
+        small_gate = self.fresh_gate()
+        small = small_gate.gated_tracker(RecordingTracker())
+        started = time.perf_counter()
+        small.comment("PROJ-1", "body", "bvh:small")
+        small_seconds = time.perf_counter() - started
+
+        big_conn = self.big_store(40000)
+        big_gate = gate_mod.OutboundGate(conn=big_conn, lane="s1/a",
+                                         policy=FAIL_CLOSED)
+        big = big_gate.gated_tracker(RecordingTracker())
+        started = time.perf_counter()
+        big.comment("PROJ-1", "body", "bvh:big")
+        big_seconds = time.perf_counter() - started
+        self.assertLess(big_seconds, 1.0,
+                        f"one write on a big store took {big_seconds:.2f}s")
+        self.assertLess(big_seconds, small_seconds * 20 + 0.5)
+
+    def test_no_fresh_handle_is_left_behind(self):
+        if os.name != "nt":
+            return
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+
+        def handles():
+            count = ctypes.c_ulong()
+            kernel.GetProcessHandleCount(
+                ctypes.c_void_p(kernel.GetCurrentProcess()),
+                ctypes.byref(count))
+            return count.value
+
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        tracker.comment("PROJ-1", "body", "bvh:0")
+        before = handles()
+        for index in range(50):
+            tracker.comment("PROJ-1", "body", f"bvh:{index}")
+        self.assertLessEqual(handles() - before, 2)
+
+        self.open_incident()
+        refused_gate = self.fresh_gate()
+        blocked = refused_gate.gated_tracker(RecordingTracker())
+        before = handles()
+        for index in range(50):
+            with self.assertRaises(gate_mod.OutboundGateRefused):
+                blocked.comment("PROJ-1", "body", f"bvh:{index}")
+        self.assertLessEqual(handles() - before, 2)
+
+    def test_every_handle_the_gate_opens_is_closed(self):
+        class RecordingConnection:
+            def __init__(self, handle):
+                object.__setattr__(self, "_handle", handle)
+                object.__setattr__(self, "closed", False)
+
+            def __getattr__(self, name):
+                return getattr(object.__getattribute__(self, "_handle"), name)
+
+            def __setattr__(self, name, value):
+                if name in ("_handle", "closed"):
+                    object.__setattr__(self, name, value)
+                else:
+                    setattr(object.__getattribute__(self, "_handle"), name,
+                            value)
+
+            def close(self):
+                object.__setattr__(self, "closed", True)
+                object.__getattribute__(self, "_handle").close()
+
+        class RecordingSQLite:
+            def __init__(self, real):
+                self._real = real
+                self.opened = []
+
+            def __getattr__(self, name):
+                return getattr(object.__getattribute__(self, "_real"), name)
+
+            def connect(self, *args, **kwargs):
+                proxy = RecordingConnection(
+                    object.__getattribute__(self, "_real").connect(*args,
+                                                                   **kwargs))
+                object.__getattribute__(self, "opened").append(proxy)
+                return proxy
+
+        shim = RecordingSQLite(gate_mod.sqlite3)
+        gate_mod.sqlite3 = shim
+        self.addCleanup(setattr, gate_mod, "sqlite3", shim._real)
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        for index in range(5):
+            tracker.comment("PROJ-1", "body", f"bvh:{index}")
+        self.open_incident()
+        for index in range(5):
+            with self.assertRaises(gate_mod.OutboundGateRefused):
+                tracker.comment("PROJ-1", "body", f"bvh:blocked{index}")
+        self.assertTrue(shim.opened)
+        self.assertTrue(all(handle.closed for handle in shim.opened),
+                        [handle.closed for handle in shim.opened])
+
+    def test_an_error_in_the_fresh_read_refuses_the_write(self):
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        tracker.comment("PROJ-1", "body", "bvh:1")
+        self.conn.execute("DROP TABLE incidents")
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            tracker.comment("PROJ-1", "body", "bvh:2")
+        self.assertEqual(caught.exception.code, "lane_blocked")
+
+    def test_an_error_in_the_policy_check_refuses_the_write(self):
+        real = outbound_scan.scanner_for
+        outbound_scan.scanner_for = lambda policy: (_ for _ in ()).throw(
+            RuntimeError("the engine registry vanished"))
+        self.addCleanup(setattr, outbound_scan, "scanner_for", real)
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs_for("comment"))
+        self.assertEqual(caught.exception.code, "policy_refused")
+        self.assertNotIn("vanished", str(caught.exception) + caught.exception.reason)
+
+
+class ScanBudgetTest(_WriteCase):
+    """S3 and S4: the budget is the elapsed time, and a stuck scan holds the gate."""
+
+    def test_a_scan_that_holds_the_interpreter_past_its_budget_is_refused(self):
+        import re
+
+        class GilHolding:
+            def scan(self, op, target, body=None, policy=None):
+                re.match(r"(a+)+$", "a" * 23 + "b")
+                return outbound_scan.Verdict(True, "")
+
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("CodeHost", "approve", kwargs_for("approve"),
+                       scanner=GilHolding(), scan_timeout=0.05)
+        self.assertEqual(caught.exception.code, "policy_refused")
+        self.assertIn("scan_timeout", str(caught.exception))
+
+    def test_a_timed_out_scan_holds_the_gate_until_it_ends(self):
+        import threading
+
+        class Slow:
+            def scan(self, op, target, body=None, policy=None):
+                time.sleep(2.0)
+                return outbound_scan.Verdict(True, "")
+
+        gate = self.gate(policy=FAIL_CLOSED, scanner=Slow(), scan_timeout=0.05)
+        proxy = gate.gated_code_host(RecordingCodeHost())
+        before = threading.active_count()
+        for _ in range(5):
+            with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                proxy.approve(7, "head", "bvh:1")
+            self.assertEqual(caught.exception.code, "policy_refused")
+        self.assertLessEqual(threading.active_count() - before, 1)
+
+        deadline = time.time() + 5
+        sent = False
+        while time.time() < deadline:
+            try:
+                self.write("CodeHost", "approve", kwargs_for("approve"),
+                           scanner=None)
+                sent = True
+                break
+            except gate_mod.OutboundGateRefused:
+                time.sleep(0.1)
+        self.assertTrue(sent, "the gate never recovered after the scan ended")
+
+    def test_a_budget_that_is_not_a_positive_number_is_refused(self):
+        for value in (None, float("inf"), float("nan"), 0, -1, "5"):
+            with self.subTest(value=value):
+                with self.assertRaises((ValueError, TypeError)):
+                    gate_mod.OutboundGate(conn=self.conn, lane="s1/a",
+                                          policy=FAIL_CLOSED,
+                                          scan_timeout=value)
 
 
 class RefusalTextTest(_WriteCase):

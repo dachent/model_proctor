@@ -5,11 +5,16 @@ An outbound write is a tracker comment, a transition, a published plan, and a
 code-host branch, PR, merge, check or approval. Each goes through two checks
 before it leaves, in this order:
 
-  1. **The incident gate** (STO-4). `incidents_store.require_lane` answers for
-     the lane that is writing, on a **fresh read**: the gate opens the store for
-     itself (`open_store`, the shipped opener) rather than trusting a caller's
-     connection, so a long-lived read transaction, a stale snapshot or an
-     incident opened while the body was being scanned is still seen.
+  1. **The incident gate** (STO-4). `incidents_store` answers for the lane that
+     is writing, on a **fresh read**: the gate opens the store for itself, not
+     the caller's connection, so a long-lived read transaction, a stale snapshot
+     or an incident opened while the body was being scanned is still seen. The
+     store is verified in full **once per gate object** (`open_store`, the
+     shipped opener); each check then opens a read-only handle and confirms
+     cheaply that it is the same, unchanged store — the file's identity,
+     `user_version` and the recorded `schema_version`. A store that was changed,
+     replaced or unreadable is verified in full again. The cost of one write is
+     therefore the size of the *incidents*, not of the store.
   2. **The project's `data_policy`** (STO-6, STO-7), through the one call
      `outbound_scan.require_allowed` and the one engine behind it.
 
@@ -37,10 +42,17 @@ Fail closed on every path: no connection, no lane, no adapter, no `data_policy`
 (even with an injected scanner — `gate_unwired`), a policy naming an unwired
 scan or of the wrong shape (`policy_refused`), an argument that is not `str`
 exactly or cannot be encoded as UTF-8 (`text_invalid`), a scanner that raises,
-answers an unexpected shape or does not answer within `scan_timeout`
-(`policy_refused`), and a lane whose string is not the one the store compares
-(`lane_invalid`: surrounding or inner whitespace, a backslash, upper case, an
-empty path segment or `..`, so `S1/A` cannot be read as `s1/a`).
+answers an unexpected shape, does not answer within `scan_timeout` or answers
+*after* it (`policy_refused` — the budget is the elapsed time, so a scanner that
+held the interpreter is over it too), and a lane whose string is not one the
+store can be asked about (`lane_invalid`: surrounding or inner whitespace, a
+backslash, an empty path segment or `..`).
+
+A lane is never normalised. Upper case is a lane name, not a fault: this sprint
+runs `s1/S2-P10`, `s1/S1a`, `s1/V1` and their like. The store compares the lane
+exactly, so one case is refused rather than read as another: when a stored lane
+with **an open incident** matches case-insensitively but not exactly, the write
+is refused (`lane_case_ambiguous`) and the message names both strings.
 
 A refusal names the operation and the field, never the value: the scanner's own
 reason is not passed on (it may quote the body), only a closed kind —
@@ -57,14 +69,28 @@ The window that remains between the second incident read and the adapter's own
 network call is also real: nothing locks the store for that instant, so an
 incident opened in it is seen by the next write, not by this one.
 
+An incident that is **not committed** on the caller's own connection is not
+seen at all: the fresh read is a separate connection, so it reads committed
+state only. A caller that opens an incident must commit it before the write it
+wants blocked.
+
+A scan that times out cannot be cancelled in a thread. The gate keeps the
+timed-out scan and refuses every later write with `scan_timeout` while that scan
+is still running, so timed-out scanners cannot pile up; once it ends the gate
+proceeds again.
+
 Stdlib only, Python 3.10.
 """
 import dataclasses
 import inspect
+import math
 import os
+import sqlite3
 import sys
 import threading
+import time
 import typing
+from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -80,9 +106,11 @@ WRITE = "write"
 GATE_UNWIRED = "gate_unwired"
 LANE_INVALID = "lane_invalid"
 LANE_BLOCKED = "lane_blocked"
+LANE_CASE = "lane_case_ambiguous"
 POLICY_REFUSED = "policy_refused"
 TEXT_INVALID = "text_invalid"
-CODES = (GATE_UNWIRED, LANE_INVALID, LANE_BLOCKED, POLICY_REFUSED, TEXT_INVALID)
+CODES = (GATE_UNWIRED, LANE_INVALID, LANE_BLOCKED, LANE_CASE, POLICY_REFUSED,
+         TEXT_INVALID)
 
 # The kinds a scan's answer may be reported as. Anything else is "refused": the
 # scanner's own words never reach a refusal (they may quote the outbound text).
@@ -127,9 +155,13 @@ class OutboundGateRefused(PermissionError):
 class _ScanTimeout(RuntimeError):
     """The scanner did not answer inside the gate's budget."""
 
+    def __init__(self, thread):
+        self.thread = thread
+        super().__init__("the scan did not answer inside the budget")
+
 
 def _run_with_timeout(function, seconds):
-    """Run `function` in a thread and refuse if it is still running after `seconds`."""
+    """Run `function` in a thread; hand the thread back, or raise on the budget."""
     box = {}
 
     def run():
@@ -142,7 +174,7 @@ def _run_with_timeout(function, seconds):
     thread.start()
     thread.join(seconds)
     if thread.is_alive():
-        raise _ScanTimeout()
+        raise _ScanTimeout(thread)
     if "error" in box:
         raise box["error"]
     return box.get("value")
@@ -324,8 +356,6 @@ def _lane_problem(lane):
         return LANE_INVALID, "the lane carries whitespace"
     if "\\" in lane:
         return LANE_INVALID, "the lane carries a backslash"
-    if lane != lane.lower():
-        return LANE_INVALID, "the lane is not lower case, so it is not the one stored"
     if lane.startswith("/") or lane.endswith("/") or "//" in lane:
         return LANE_INVALID, "the lane has an empty path segment"
     if ".." in lane.split("/"):
@@ -338,12 +368,22 @@ class OutboundGate:
 
     def __init__(self, conn=None, lane=None, policy=None, scanner=None,
                  scan_timeout=10.0):
+        if isinstance(scan_timeout, bool) or not isinstance(scan_timeout,
+                                                           (int, float)):
+            raise ValueError("scan_timeout must be a number of seconds, not "
+                             f"{scan_timeout!r}")
+        timeout = float(scan_timeout)
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("scan_timeout must be a positive, finite number of "
+                             f"seconds, not {scan_timeout!r}")
         self._conn = conn
         self._lane = lane
         self._policy = policy
         self._scanner = scanner
-        self._scan_timeout = float(scan_timeout)
+        self._scan_timeout = timeout
         self._path = _UNSET
+        self._verified = None
+        self._stuck = None
 
     # -- what has to be wired before anything can be written -------------------
     def _require_wired(self, op, target, field=None):
@@ -394,46 +434,109 @@ class OutboundGate:
         self._path = path
         return path
 
-    def _require_lane(self, op, target, field=None):
-        """One fresh read of the incident store; any error blocks."""
-        path = self._store_path(op, target)
-        if path is None:
-            try:
-                store.require_lane(self._conn, self._lane)
-            except incidents.LaneBlocked as exc:
-                raise OutboundGateRefused(op, target, LANE_BLOCKED, str(exc),
-                                          field=field,
-                                          incident_ids=exc.incident_ids) from None
-            except Exception as exc:
-                raise OutboundGateRefused(
-                    op, target, LANE_BLOCKED,
-                    f"the incident store could not be read "
-                    f"({type(exc).__name__})", field=field) from None
-            return
+    def _open_read(self, path, op, target):
+        """A read-only handle: no write lock, so a busy store does not block it."""
         try:
-            fresh = store.open_store(path)
+            conn = sqlite3.connect(
+                Path(path).as_uri() + "?mode=ro", uri=True, timeout=5.0,
+                isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            return conn
+        except Exception as exc:
+            raise OutboundGateRefused(
+                op, target, LANE_BLOCKED,
+                f"the incident store could not be read ({type(exc).__name__})"
+            ) from None
+
+    @staticmethod
+    def _identity(path):
+        info = os.stat(str(path))
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+    def _cheap_signature(self, path, conn):
+        """The store's identity and versions from an open handle; None if unreadable."""
+        try:
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            row = conn.execute("SELECT value FROM schema_meta WHERE "
+                               "key='schema_version'").fetchone()
+            identity = self._identity(path)
+        except Exception:
+            return None
+        return (identity, user_version, row[0] if row is not None else None)
+
+    def _verify(self, path, op, target):
+        """The full verification, once per store; records the cheap signature."""
+        try:
+            verified = store.open_store(path)
         except Exception as exc:
             code = getattr(exc, "code", None) or type(exc).__name__
             raise OutboundGateRefused(
                 op, target, LANE_BLOCKED,
-                f"the incident store could not be opened ({code})",
-                field=field) from None
+                f"the incident store could not be verified ({code})") from None
         try:
-            store.require_lane(fresh, self._lane)
-        except incidents.LaneBlocked as exc:
-            raise OutboundGateRefused(op, target, LANE_BLOCKED, str(exc),
-                                      field=field,
-                                      incident_ids=exc.incident_ids) from None
+            self._verified = self._cheap_signature(path, verified)
+        finally:
+            verified.close()
+
+    def _lane_on(self, conn, op, target, field):
+        """The lane's answer from one open store: blocked, a case twin, or clear."""
+        try:
+            rows = store.open_incidents(conn)
         except Exception as exc:
             raise OutboundGateRefused(
                 op, target, LANE_BLOCKED,
-                f"the incident store could not be read ({type(exc).__name__})",
-                field=field) from None
+                f"the incident store could not be read ({type(exc).__name__}: "
+                f"{exc})", field=field) from None
+        mine = [row for row in rows if row["lane"] == self._lane]
+        if mine:
+            ids = [row["id"] for row in mine]
+            raise OutboundGateRefused(
+                op, target, LANE_BLOCKED,
+                f"lane {self._lane!r} is blocked: open incident(s) {ids}; only "
+                f"the owner closes one", field=field, incident_ids=ids)
+        twins = [row for row in rows
+                 if row["lane"] != self._lane
+                 and row["lane"].lower() == self._lane.lower()]
+        if twins:
+            twin = twins[0]["lane"]
+            raise OutboundGateRefused(
+                op, target, LANE_CASE,
+                f"lane {self._lane!r} differs only in case from {twin!r}, which "
+                f"has an open incident ({twins[0]['id']}); the store compares "
+                f"the lane exactly, so this is refused rather than read as "
+                f"another lane", field=field,
+                incident_ids=[row["id"] for row in twins])
+
+    def _require_lane(self, op, target, field=None):
+        """One fresh read of the incident store; any error blocks."""
+        path = self._store_path(op, target)
+        if path is None:
+            self._lane_on(self._conn, op, target, field)
+            return
+        conn = self._open_read(path, op, target)
+        try:
+            signature = self._cheap_signature(path, conn)
+            if signature is None or signature != self._verified:
+                conn.close()
+                conn = None
+                self._verify(path, op, target)
+                conn = self._open_read(path, op, target)
+            self._lane_on(conn, op, target, field)
         finally:
-            fresh.close()
+            if conn is not None:
+                conn.close()
 
     # -- the scan --------------------------------------------------------------
     def _scan(self, op, target, field, text):
+        if self._stuck is not None:
+            if self._stuck.is_alive():
+                raise OutboundGateRefused(
+                    op, target, POLICY_REFUSED,
+                    f"the data_policy scan refused field {field!r} "
+                    f"({SCAN_TIMEOUT}: an earlier scan has not ended; the gate "
+                    f"refuses until it does)", field=field)
+            self._stuck = None
+        started = time.perf_counter()
         try:
             _run_with_timeout(
                 lambda: outbound_scan.require_allowed(
@@ -445,18 +548,26 @@ class OutboundGate:
                 op, target, POLICY_REFUSED,
                 f"the data_policy scan refused field {field!r} "
                 f"({_scan_kind(exc.reason)})", field=field) from None
-        except _ScanTimeout:
+        except _ScanTimeout as exc:
+            self._stuck = exc.thread
             raise OutboundGateRefused(
                 op, target, POLICY_REFUSED,
-                f"the data_policy scan refused field {field!r} ({SCAN_TIMEOUT}: "
-                f"it did not answer within {self._scan_timeout:g}s)",
-                field=field) from None
+                f"the data_policy scan refused field {field!r} "
+                f"({SCAN_TIMEOUT}: it did not answer within "
+                f"{self._scan_timeout:g}s)", field=field) from None
         except Exception as exc:  # fail closed; never the scanner's message
             raise OutboundGateRefused(
                 op, target, POLICY_REFUSED,
                 f"the data_policy scan refused field {field!r} "
                 f"({outbound_scan.SCANNER_ERROR}: {type(exc).__name__})",
                 field=field) from None
+        elapsed = time.perf_counter() - started
+        if elapsed > self._scan_timeout:
+            raise OutboundGateRefused(
+                op, target, POLICY_REFUSED,
+                f"the data_policy scan refused field {field!r} "
+                f"({SCAN_TIMEOUT}: it answered after {elapsed:.2f}s, over the "
+                f"{self._scan_timeout:g}s budget)", field=field)
 
     # -- the one call every write makes ---------------------------------------
     def check_write(self, interface, method, args):

@@ -39,12 +39,19 @@ has no column for) are all kept in the import record's `note`.
 
 What this cannot tell: a file deleted *before* the import is indistinguishable
 from a store that never existed. There is no marker S1b left behind, so the
-default refuses and the explicit act carries who said so. Two open incidents on
-one lane and target could not both be held either: `table:incidents` has one
-open row per pair, so the import merges them and records the id it merged — a
-close of the surviving row would then unblock the lane while its sibling was
-open at import. The smallest fix is a schema change (a merge table the close
-path consults); it is named in the lane report, not made here.
+default refuses and the explicit act carries who said so.
+
+**Two open incidents on one lane and target are refused, never merged.**
+`table:incidents` holds one open row per pair, so importing both would lose one
+of them and a close of the survivor would unblock the lane while its sibling
+was open at import. The import refuses the source (`import_open_pair_duplicate`)
+and names both ids; the owner closes one in the JSON store and imports again.
+A *closed* row and an open one on the same pair are both held and both import:
+closed rows are inserted first, so their order in the source does not matter.
+
+The source is the store's own `incidents.json`, beside the `control.db` the
+connection has open: `path` may name it, and nothing else (the import is not a
+tool for loading a file from elsewhere).
 
 Held, and why: `core/incidents.py` is outside the approved S2 scope, so its call
 sites are not routed here yet (the owner's ruling is open, AUT-4). The import
@@ -346,7 +353,7 @@ def _document(document, path):
     unknown_row_fields = set()
     seen_ids = set()
     close_roles = {}
-    carried = {}
+    open_pairs = {}
     out = []
     for index, row in enumerate(rows):
         normalised, unknown, role = _row(index, row)
@@ -357,13 +364,21 @@ def _document(document, path):
         unknown_row_fields.update(unknown)
         if role is not None:
             close_roles[normalised["id"]] = role
-        if normalised.get("opened_by"):
-            carried[normalised["id"]] = {"opened_by": normalised["opened_by"]}
+        if normalised["status"] == "open":
+            pair = (normalised["lane"], normalised["target"])
+            if pair in open_pairs:
+                _refused(
+                    "import_open_pair_duplicate",
+                    f"{path}: rows {open_pairs[pair]!r} and "
+                    f"{normalised['id']!r} are both open on lane "
+                    f"{normalised['lane']!r}, target {normalised['target']!r}; "
+                    f"the table holds one open incident per pair, so the owner "
+                    f"closes one in the JSON store and imports again")
+            open_pairs[pair] = normalised["id"]
         out.append(normalised)
     return out, {"unknown_document_keys": unknown_document,
                  "unknown_row_fields": sorted(unknown_row_fields),
-                 "close_roles": close_roles,
-                 "carried_fields": carried}
+                 "close_roles": close_roles}
 
 
 # ---------------------------------------------------------------------------
@@ -408,28 +423,14 @@ def _rollback(conn):
         pass
 
 
-def _merge_open_pair(conn, row):
-    """The id of an open incident already held for this (lane, target), or None."""
-    held = conn.execute(
-        "SELECT id FROM incidents WHERE lane=? AND target=? AND status='open'",
-        (row["lane"], row["target"])).fetchone()
-    return held[0] if held is not None else None
-
-
 def _insert(conn, rows):
-    """Insert the rows, merge an open pair, and return the merged ids."""
-    merged_ids = []
-    for row in rows:
-        if row["status"] == "open":
-            held = _merge_open_pair(conn, row)
-            if held is not None:
-                merged_ids.append(row["id"])
-                continue
+    """Insert the rows, closed ones first, so a pair may be closed and open."""
+    for row in sorted(rows, key=lambda item: 0 if item["status"] == "closed"
+                      else 1):
         try:
             store._insert_incident(conn, row)
         except sqlite3.IntegrityError as exc:
             _refused("import_row_invalid", f"row {row['id']!r}: {exc}")
-    return merged_ids
 
 
 def _write_record(conn, source, path, sha256, imported, skipped, merged, note,
@@ -477,7 +478,7 @@ def import_json(conn, path=None, at=None):
     at once leave one record, a writer holding the store refuses, and a process
     killed between two statements leaves the store unmigrated.
     """
-    source_path = _resolve(conn, path)
+    source_path = _resolve(conn, path, derived_only=True)
     _require_tables(conn)
     _begin(conn)
     try:
@@ -486,11 +487,10 @@ def import_json(conn, path=None, at=None):
         digest = hashlib.sha256(raw).hexdigest()
         document = _parse(raw, source_path)
         rows, note = _document(document, source_path)
-        note["merged_ids"] = _insert(conn, rows)
-        merged_ids = note["merged_ids"]
-        note.update({"kind": "json", "merged_ids": merged_ids})
-        _write_record(conn, JSON, source_path, digest, len(rows), 0,
-                      len(merged_ids), note, at)
+        _insert(conn, rows)
+        note["kind"] = "json"
+        _write_record(conn, JSON, source_path, digest, len(rows), 0, 0, note,
+                      at)
         schema.set_incidents_source(conn, "control.db")
         _commit(conn)
     except BaseException:

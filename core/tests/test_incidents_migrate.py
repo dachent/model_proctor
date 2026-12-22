@@ -400,7 +400,10 @@ class SourceDocument(_Base):
                               ("lone surrogate target", {"target": "\ud800x"}),
                               ("closed without a record", {"status": "closed"}),
                               ("closed with a bad record",
-                               {"status": "closed", "closed": {"at": "t"}})):
+                               {"status": "closed", "closed": {"at": "t"}}),
+                              ("open with a close record",
+                               {"closed": {"at": "t", "record": "INC-1 closed",
+                                           "source_id": "C-1"}})):
             row = dict(base)
             row.update(change)
             bad.append((label, row))
@@ -453,13 +456,56 @@ class RecordContent(_Base):
         self.assertEqual(recorded["import_note"]["close_roles"],
                          {"INC-1": "owner"})
 
-    def test_merged_incidents_are_named_in_the_record(self):
+    def test_two_open_incidents_on_one_pair_are_refused_naming_both(self):
         rows = [self.row("INC-1", rules=("r1",)),
                 self.row("INC-2", rules=("r2",))]
-        recorded = migrate.import_json(self.conn, self.write_source(rows))
-        self.assertEqual((recorded["imported"], recorded["merged"]), (2, 1))
-        self.assertEqual(recorded["import_note"]["merged_ids"], ["INC-2"])
-        self.assertEqual(len(store.open_incidents(self.conn)), 1)
+        with self.assertRaises(store.ImportRefused) as caught:
+            migrate.import_json(self.conn, self.write_source(rows))
+        self.assertEqual(caught.exception.code, "import_open_pair_duplicate")
+        self.assertIn("INC-1", str(caught.exception))
+        self.assertIn("INC-2", str(caught.exception))
+        self.assertEqual(store.source(self.conn), "unmigrated")
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+        self.assertEqual(migrate.imports(self.conn), [])
+
+    def test_an_open_and_a_closed_row_on_one_pair_import_in_both_orders(self):
+        closed = self.row("INC-2", rules=("r2",), status="closed")
+        closed["closed"]["record"] = "INC-2 closed by the owner"
+        for label, rows in (("open first", [self.row("INC-1"), closed]),
+                            ("closed first", [closed, self.row("INC-1")])):
+            with self.subTest(label):
+                self.conn.close()
+                directory = self.tmp / ("pair-" + label.replace(" ", "-"))
+                directory.mkdir()
+                db = directory / "control.db"
+                self.conn = store.open_store(db, create=True)
+                self.addCleanup(self.conn.close)
+                path = directory / "incidents.json"
+                path.write_text(json.dumps({"schema": "bvh.incidents/v1",
+                                            "incidents": rows}),
+                                encoding="utf-8")
+                recorded = migrate.import_json(self.conn, path)
+                self.assertEqual((recorded["imported"], recorded["merged"]), (2, 0))
+                statuses = sorted(row["status"] for row in self.conn.execute(
+                    "SELECT status FROM incidents").fetchall())
+                self.assertEqual(statuses, ["closed", "open"])
+                self.assertEqual(
+                    [row["id"] for row in self.conn.execute(
+                        "SELECT id FROM incidents ORDER BY rowid").fetchall()],
+                    ["INC-2", "INC-1"])
+                self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+
+    def test_opened_by_reaches_its_column(self):
+        rows = [self.row("INC-1")]
+        doc = {"schema": "bvh.incidents/v1",
+               "incidents": [dict(rows[0], opened_by="governor")]}
+        path = self.tmp / "state" / "incidents.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        recorded = migrate.import_json(self.conn, path)
+        self.assertEqual(self.conn.execute(
+            "SELECT opened_by FROM incidents").fetchone()[0], "governor")
+        self.assertEqual(recorded["import_note"].get("carried_fields", {}), {})
 
     def test_the_frozen_index_holds_one_open_row_per_pair(self):
         """The base limit S3 asks about: two open rows for one pair cannot exist."""
@@ -586,7 +632,7 @@ def trace(statement):
         os._exit(9)
 conn.set_trace_callback(trace)
 try:
-    M.import_json(conn, src)
+    M.import_json(conn)
     print("done")
 except BaseException as exc:
     print(type(exc).__name__, getattr(exc, "code", ""))
@@ -597,13 +643,15 @@ except BaseException as exc:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
                    TEMP=str(self.tmp), TMP=str(self.tmp))
         seen = {"unmigrated": 0, "control.db": 0}
-        for kill_at in range(0, 18):
+        for kill_at in range(0, 17):
             with self.subTest(kill_at=kill_at):
-                db = self.tmp / ("crash-%d" % kill_at) / "control.db"
-                db.parent.mkdir(parents=True, exist_ok=True)
+                directory = self.tmp / ("crash-%d" % kill_at)
+                directory.mkdir(parents=True, exist_ok=True)
+                db = directory / "control.db"
+                shutil.copyfile(source, directory / "incidents.json")
                 subprocess.run(
                     [sys.executable, "-B", "-c", self.CHILD, str(ROOT / "core"),
-                     str(db), str(source), str(kill_at)],
+                     str(db), str(directory / "incidents.json"), str(kill_at)],
                     capture_output=True, text=True, env=env, timeout=120)
                 conn = store.open_store(db, create=True)
                 self.addCleanup(conn.close)
@@ -703,17 +751,37 @@ class NoSourcePath(_Base):
                                      source_id="C-1")
         self.assertEqual(caught.exception.code, "import_source_invalid")
 
-    def test_a_missing_parent_is_refused(self):
-        with self.assertRaises(store.ImportRefused) as caught:
-            migrate.import_json(self.conn,
-                                self.tmp / "nope" / "incidents.json")
-        self.assertEqual(caught.exception.code, "import_source_parent")
-
-    def test_a_parent_that_is_a_file_is_refused(self):
+    def test_a_path_elsewhere_is_refused_whatever_it_looks_like(self):
         (self.tmp / "f").write_text("x", encoding="utf-8")
+        for path in (self.tmp / "nope" / "incidents.json",
+                     self.tmp / "f" / "incidents.json",
+                     self.tmp / "other.json"):
+            with self.subTest(path=path):
+                with self.assertRaises(store.ImportRefused) as caught:
+                    migrate.import_json(self.conn, path)
+                self.assertEqual(caught.exception.code,
+                                 "import_path_not_the_store")
+        self.assertEqual(store.source(self.conn), "unmigrated")
+
+    def test_import_json_takes_the_store_beside_the_database(self):
+        self.write_source([self.row("INC-1")])
+        recorded = migrate.import_json(self.conn)
+        self.assertEqual(recorded["path"], str(migrate.store_path(self.conn)))
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+
+    def test_a_parent_junction_is_refused(self):
+        real = self.tmp / "real-state"
+        real.mkdir()
+        link = self.tmp / "joined-state"
+        self.assertTrue(_make_junction(link, real), "junction not created")
+        conn = store.open_store(link / "control.db", create=True)
+        self.addCleanup(conn.close)
+        (real / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": []}),
+            encoding="utf-8")
         with self.assertRaises(store.ImportRefused) as caught:
-            migrate.import_json(self.conn, self.tmp / "f" / "incidents.json")
-        self.assertEqual(caught.exception.code, "import_source_parent")
+            migrate.import_json(conn)
+        self.assertEqual(caught.exception.code, "import_source_link")
 
     def test_a_store_with_no_file_cannot_derive_a_path(self):
         conn = contract_suite.memory_connection()
