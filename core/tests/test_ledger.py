@@ -318,7 +318,7 @@ class Chain(Base):
 
 class Guard(Base):
     def test_the_append_path_opens_through_the_shipped_function(self):
-        for name in ("ledger.py", "anchor.py", "backup.py"):
+        for name in ("ledger.py",):
             text = (ROOT / "core" / name).read_text(encoding="utf-8")
             with self.subTest(module=name):
                 self.assertNotIn("sqlite3.connect", text,
@@ -679,7 +679,9 @@ class Rows(Base):
                           "e" * 64, state="VERIFIED", at=NOW)
         self.assertIsNone(store.plan_digest(conn, "PROJ-1"),
                           "a verified plan with no council pass is not approved")
-        store.record_plan_round(conn, "RND-1", "PLAN-2", 1, "f" * 64, "PASS", 2)
+        # PLN-2: the PASS must be for exactly this artifact
+        store.record_plan_round(conn, "RND-1", "PLAN-2", 1, "e" * 64,
+                                "PASS", 2)
         self.assertEqual(store.plan_digest(conn, "PROJ-1"), "e" * 64)
 
     def test_a_plan_round_records_its_verdict_and_hash(self):

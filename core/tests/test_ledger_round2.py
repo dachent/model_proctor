@@ -23,8 +23,8 @@ first; the red reasons are in the pull request.
   * `AbRules`   — should-fix: no PASS on a failed B, unequal manifests or after
                   a FAIL on the same trees; no item after the verdict; a waiver
                   needs a real source and a changed item;
-  * `Duplicates`— should-fix: a duplicate mission or backup id is a documented
-                  refusal.
+  * `Duplicates`— should-fix: a duplicate mission is a documented refusal
+                  (the backup half lives with `core/backup.py`, PR B).
 
 Run: python -m unittest discover -s core/tests -v
 """
@@ -565,7 +565,7 @@ class PlanDigest(Base):
         conn = store.connection()
         store.record_plan(conn, "P-1", "PROJ-1", "loc", "d1" * 32,
                           state="PUBLISHED")
-        store.record_plan_round(conn, "RND-1", "P-1", 1, "h" * 64, "FAIL", 2)
+        store.record_plan_round(conn, "RND-1", "P-1", 1, "d1" * 32, "FAIL", 2)
         self.assertIsNone(store.plan_digest(conn, "PROJ-1"),
                           "a plan whose council failed is not approved")
         store.record_plan(conn, "P-2", "PROJ-1", "loc", "d2" * 32,
@@ -574,7 +574,7 @@ class PlanDigest(Base):
                           "a published plan that never passed is not approved")
         store.record_plan(conn, "P-3", "PROJ-1", "loc", "d3" * 32,
                           state="VERIFIED")
-        store.record_plan_round(conn, "RND-3", "P-3", 1, "h" * 64, "PASS", 2)
+        store.record_plan_round(conn, "RND-3", "P-3", 1, "d3" * 32, "PASS", 2)
         self.assertEqual(store.plan_digest(conn, "PROJ-1"), "d3" * 32)
         store.record_plan(conn, "P-4", "PROJ-1", "loc", "d4" * 32,
                           state="SUPERSEDED")
@@ -821,11 +821,34 @@ class Duplicates(Base):
             store.create_mission(conn, "M-1", "again")
         self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
 
-    def test_a_duplicate_backup_id_is_a_documented_refusal(self):
-        import backup
+class CreationTwice(Base):
+    def test_a_second_creation_is_refused_and_logged_whatever_revision(self):
         store = self.make()
-        backup.take(store, self.tmp / "b1.db", at=NOW, backup_id="B")
+        conn = store.connection()
+        store.append(conn, _event("create-first", kind="state",
+                                  entity_type="ticket", entity_id="T-1",
+                                  state_to="PLAN_DRAFT"), 0)
+        for expected in (0, 1):
+            with self.subTest(expected=expected):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    store.append(conn, _event(
+                        "create-again-%d" % expected, kind="state",
+                        entity_type="ticket", entity_id="T-1",
+                        state_to="PLAN_DRAFT",
+                        payload={"request_id": "REQ-%d" % expected}), expected)
+                self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+        rows = conn.execute("SELECT entity_type, ticket_key FROM events WHERE "
+                            "kind='refusal'").fetchall()
+        self.assertEqual(len(rows), 2, "the refusals are logged")
+        self.assertEqual({tuple(row) for row in rows}, {("request", None)})
+
+
+class Duplicates(Base):
+    def test_a_duplicate_mission_is_a_documented_refusal(self):
+        store = self.make()
+        conn = store.connection()
+        store.create_mission(conn, "M-1", "a mission")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            backup.take(store, self.tmp / "b2.db", at=NOW, backup_id="B")
+            store.create_mission(conn, "M-1", "again")
         self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
-        self.assertFalse((self.tmp / "b2.db").exists())
+

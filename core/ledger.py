@@ -126,13 +126,15 @@ INITIAL_STATES = {
 # so the order is here and is checked by `advance_ab_run`.
 AB_RUN_TRANSITIONS = {
     "queued": ("running", "aborted", "incomplete"),
-    "running": ("complete", "failed", "aborted"),
+    "running": ("complete", "failed", "aborted", "incomplete"),
     "incomplete": ("running", "aborted"),
     "complete": (),
     "failed": (),
     "aborted": (),
 }
 FINAL_VERDICTS = ("PASS", "FAIL", "NO OUTPUT CHANGE")
+# PLN-2: an existing owner-authored plan is used as-is, with no plan council.
+OWNER_PLAN_SOURCES = ("owner_comment", "owner_plan")
 _INT_MIN, _INT_MAX = -2 ** 63, 2 ** 63 - 1
 _SEQ_RETRIES = 5
 _UNIT_COUNTER = [0]
@@ -227,6 +229,11 @@ def _refuse(call, code, detail=None):
 # Types: checked, never coerced.
 # ---------------------------------------------------------------------------
 
+def _has_surrogate(text):
+    """A lone surrogate cannot be encoded as UTF-8, so it cannot be stored."""
+    return any(0xD800 <= ord(character) <= 0xDFFF for character in text)
+
+
 def _check_text(call, name, value, required=False):
     if value is None:
         if required:
@@ -235,6 +242,10 @@ def _check_text(call, name, value, required=False):
     if type(value) is not str:
         _refuse(call, ifc.ARGUMENT_MISSING,
                 f"{name} must be a string, not {type(value).__name__}")
+    if _has_surrogate(value):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{name} holds a lone surrogate, which is not text a store can "
+                f"hold")
     if required and not value:
         _refuse(call, ifc.ARGUMENT_MISSING, f"{name} is required")
 
@@ -254,7 +265,12 @@ def _check_int(call, name, value, minimum=0):
 
 def _check_json(call, name, value, path=""):
     where = path or name
-    if value is None or type(value) is bool or type(value) is str:
+    if value is None or type(value) is bool:
+        return
+    if type(value) is str:
+        if _has_surrogate(value):
+            _refuse(call, ifc.ARGUMENT_MISSING,
+                    f"{where} holds a lone surrogate, which is not JSON")
         return
     if type(value) is int:
         if not _INT_MIN <= value <= _INT_MAX:
@@ -275,6 +291,9 @@ def _check_json(call, name, value, path=""):
             if type(key) is not str:
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"{where} has a {type(key).__name__} key")
+            if _has_surrogate(key):
+                _refuse(call, ifc.ARGUMENT_MISSING,
+                        f"{where} has a key with a lone surrogate")
             _check_json(call, name, item, "%s.%s" % (where, key))
         return
     _refuse(call, ifc.ARGUMENT_MISSING,
@@ -307,8 +326,35 @@ def _check_event(event):
 # One unit of work.
 # ---------------------------------------------------------------------------
 
+def _store_refusal(call, error):
+    """A raw sqlite error, said in words the caller can act on."""
+    message = str(error)
+    lowered = message.lower()
+    if "readonly" in lowered or "read-only" in lowered:
+        detail = ("the store is not writable (a read-only handle or volume); "
+                  "retrying does not help")
+    elif "locked" in lowered or "busy" in lowered:
+        detail = ("another writer holds the store, or this transaction's "
+                  "snapshot is stale: end the transaction and begin it again")
+    elif "disk i/o" in lowered or "disk full" in lowered:
+        detail = ("the store's write failed on disk; the transaction was rolled "
+                  "back and nothing of it is visible")
+    elif "no transaction is active" in lowered:
+        detail = "there is no transaction to end; begin one and retry"
+    else:
+        detail = f"the store refused the write: {message}"
+    return ifc.InterfaceRefused("Ledger", call, ifc.STALE_REVISION, detail)
+
+
 class _Unit:
-    """The caller's transaction, or its own; a refusal rolls back to here."""
+    """The caller's transaction, or its own; a refusal rolls back to here.
+
+    Success is reported only after COMMIT (or the savepoint's RELEASE) returned:
+    a commit that fails is a refusal, never a silent success, because the row
+    the caller thinks it wrote is not there. Every raw store error raised inside
+    the unit is turned into a documented refusal with the thing that helps
+    (`begin again`, `not writable`), so a row writer behaves like `append`.
+    """
 
     def __init__(self, conn):
         self.conn = conn
@@ -320,28 +366,51 @@ class _Unit:
             try:
                 self.conn.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
-                raise ifc.InterfaceRefused(
-                    "Ledger", "append", ifc.STALE_REVISION,
-                    f"the store is busy, retry: {exc}") from None
+                raise _store_refusal("append", exc) from None
         else:
             _UNIT_COUNTER[0] += 1
             self.name = "bvh_unit_%d" % _UNIT_COUNTER[0]
-            self.conn.execute("SAVEPOINT %s" % self.name)
+            try:
+                self.conn.execute("SAVEPOINT %s" % self.name)
+            except sqlite3.OperationalError as exc:
+                raise _store_refusal("append", exc) from None
         return self
 
     def __exit__(self, kind, exc, trace):
         if self.own:
-            try:
-                self.conn.execute("COMMIT" if exc is None else "ROLLBACK")
-            except sqlite3.OperationalError:
-                pass
+            if exc is None:
+                try:
+                    self.conn.execute("COMMIT")
+                except sqlite3.OperationalError as error:
+                    self._rollback()
+                    raise _store_refusal("commit", error) from None
+            else:
+                self._rollback()
         elif self.name is not None:
             if exc is None:
-                self.conn.execute("RELEASE %s" % self.name)
+                try:
+                    self.conn.execute("RELEASE %s" % self.name)
+                except sqlite3.OperationalError as error:
+                    self._rollback_nested()
+                    raise _store_refusal("release", error) from None
             else:
-                self.conn.execute("ROLLBACK TO %s" % self.name)
-                self.conn.execute("RELEASE %s" % self.name)
+                self._rollback_nested()
+        if isinstance(exc, sqlite3.OperationalError):
+            raise _store_refusal("append", exc) from None
         return False
+
+    def _rollback(self):
+        try:
+            self.conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+
+    def _rollback_nested(self):
+        try:
+            self.conn.execute("ROLLBACK TO %s" % self.name)
+            self.conn.execute("RELEASE %s" % self.name)
+        except sqlite3.Error:
+            pass
 
 
 class Ledger:
@@ -398,8 +467,7 @@ class Ledger:
         try:
             return self._insert(conn, event, expected_revision)
         except sqlite3.OperationalError as exc:
-            _refuse("append", ifc.STALE_REVISION,
-                    f"the store refused the append and it can be retried: {exc}")
+            raise _store_refusal("append", exc) from None
 
     def events(self, entity_type, entity_id):
         if not entity_type or not entity_id:
@@ -790,7 +858,8 @@ class Ledger:
             return made
 
     def record_plan(self, conn, plan_id, ticket_key, locator, digest,
-                    state="DRAFT", digest_source="read_back", at=""):
+                    state="DRAFT", digest_source="read_back",
+                    owner_source_id=None, at=""):
         at = _clock(at)
         _check_text("record_plan", "plan", plan_id, required=True)
         _check_text("record_plan", "ticket", ticket_key, required=True)
@@ -798,6 +867,12 @@ class Ledger:
         if state not in schema.PLAN_STATES:
             _refuse("record_plan", ifc.ILLEGAL_TRANSITION,
                     f"{state!r} is not a plan state")
+        _check_text("record_plan", "digest_source", digest_source)
+        _check_text("record_plan", "owner_source_id", owner_source_id)
+        if digest_source in OWNER_PLAN_SOURCES and not owner_source_id:
+            _refuse("record_plan", ifc.ARGUMENT_MISSING,
+                    "an owner-authored plan is used as-is, with no council, so "
+                    "it carries the owner source it came from (PLN-2)")
         walk = state_path("plan", INITIAL_STATES["plan"], state)
         if walk is None:
             _refuse("record_plan", ifc.ILLEGAL_TRANSITION,
@@ -814,9 +889,11 @@ class Ledger:
                 conn, "plan", plan_id, None, INITIAL_STATES["plan"], 0,
                 self._event_id("plan", plan_id, "create", 1), at=at,
                 ticket_key=ticket_key, evidence_hash=digest,
-                payload={"locator": locator, "digest_source": digest_source})
+                payload={"locator": locator, "digest_source": digest_source,
+                         "owner_source_id": owner_source_id})
             revision = made.revision_after
             previous = INITIAL_STATES["plan"]
+            published = None
             for step in walk[1:]:
                 made = self._step(
                     conn, "plan", plan_id, previous, step, revision,
@@ -824,10 +901,15 @@ class Ledger:
                     at=at, ticket_key=ticket_key, evidence_hash=digest)
                 revision = made.revision_after
                 previous = step
-                conn.execute("UPDATE plans SET state=?, published_at=? "
-                             "WHERE id=?",
-                             (step, at if step == "PUBLISHED" else None,
-                              plan_id))
+                if step == "PUBLISHED":
+                    published = at
+                kept = published or conn.execute(
+                    "SELECT published_at FROM plans WHERE id=?",
+                    (plan_id,)).fetchone()[0]
+                conn.execute("UPDATE plans SET state=?, published_at=?, "
+                             "verified_at=? WHERE id=?",
+                             (step, kept,
+                              at if step == "VERIFIED" else None, plan_id))
             return made
 
     def advance_plan(self, conn, plan_id, state, expected_revision, at=""):
@@ -843,30 +925,55 @@ class Ledger:
                 self._event_id("plan", plan_id, state, expected_revision + 1),
                 at=at, ticket_key=row["ticket_key"],
                 evidence_hash=row["digest"])
-            conn.execute("UPDATE plans SET state=?, published_at=? WHERE id=?",
-                         (state,
-                          at if state == "PUBLISHED" else row["published_at"],
+            published = at if state == "PUBLISHED" else row["published_at"]
+            conn.execute("UPDATE plans SET state=?, published_at=?, "
+                         "verified_at=? WHERE id=?",
+                         (state, published,
+                          at if state == "VERIFIED" else row["verified_at"],
                           plan_id))
             return made
 
     def plan_digest(self, conn, ticket_key):
         """The digest of the ticket's approved plan, for `check_plan` (S5).
 
-        "Approved" is the plan document's: published to the ticket and read back
-        before any coding (PLN-3), and, where a council ran, carrying its round
-        record — a *PASS* bound to the plan (PLN-2). In this store that is a
-        plan in state VERIFIED (`core/state_schema.py:167`, the state after the
-        council) with at least one PASS round, and not superseded. A draft, a
-        plan only PUBLISHED, a plan whose council failed and a SUPERSEDED plan
-        are all not approved, and a newer unapproved plan does not replace an
-        approved one.
+        "Approved" is PLN-2's (`design/HARNESS_V3_PLAN.md:189`): an existing
+        **owner-authored** plan is used as-is, with no plan council, but only
+        with its recorded owner source; any other plan is approved only when the
+        council's **latest round for exactly this artifact hash** is PASS, so a
+        later FAIL withdraws the approval. The newest VERIFIED plan decides: a
+        draft, a published-but-unverified plan and a superseded one are not
+        candidates, and a newer VERIFIED plan that is not approved leaves the
+        ticket with no approved plan rather than falling back to an older one.
         """
         row = conn.execute(
-            "SELECT p.digest FROM plans p WHERE p.ticket_key=? AND "
-            "p.state = 'VERIFIED' AND EXISTS (SELECT 1 FROM plan_rounds r "
-            "WHERE r.plan_id = p.id AND r.verdict = 'PASS') "
-            "ORDER BY p.rowid DESC LIMIT 1", (ticket_key,)).fetchone()
-        return row[0] if row is not None else None
+            "SELECT * FROM plans WHERE ticket_key=? AND state = 'VERIFIED' "
+            "ORDER BY rowid DESC LIMIT 1", (ticket_key,)).fetchone()
+        if row is None:
+            return None
+        source = self._plan_facts(conn, row["id"])
+        if row["digest_source"] in OWNER_PLAN_SOURCES:
+            return row["digest"] if source.get("owner_source_id") else None
+        latest = conn.execute(
+            "SELECT verdict FROM plan_rounds WHERE plan_id=? AND "
+            "artifact_hash=? ORDER BY round_no DESC LIMIT 1",
+            (row["id"], row["digest"])).fetchone()
+        if latest is not None and latest[0] == "PASS":
+            return row["digest"]
+        return None
+
+    @staticmethod
+    def _plan_facts(conn, plan_id):
+        """What the plan's creation event recorded: its source and owner id."""
+        row = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='plan' AND "
+            "entity_id=? AND state_from IS NULL ORDER BY seq LIMIT 1",
+            (plan_id,)).fetchone()
+        if row is None:
+            return {}
+        try:
+            return json.loads(row[0] or "{}")
+        except ValueError:
+            return {}
 
     def record_plan_round(self, conn, round_id, plan_id, round_no, artifact_hash,
                           verdict, reviewer_count, at=""):
@@ -975,20 +1082,39 @@ class Ledger:
             _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                     f"the plan's scopes {missing} are missing from the blob")
         with _Unit(conn):
+            pin = conn.execute("SELECT * FROM g0_manifest ORDER BY rowid LIMIT 1"
+                               ).fetchone()
             existing = conn.execute(
                 "SELECT id FROM g0_manifest WHERE repo=? AND ref=? AND sha=?",
                 (repo, ref, sha)).fetchone()
-            if existing is not None:
-                recorded = self.manifest_scopes(conn, existing[0])
-                if recorded == digests:
-                    return ManifestImport(
-                        existing[0], repo, ref, sha, len(digests),
-                        len(rulings), digests, tuple(sorted(rulings)),
-                        pusher is not None, False)
-                _refuse("import_manifest", ifc.SCHEMA_REFUSED,
-                        f"the pin {repo}@{sha} is already recorded with other "
-                        f"scope hashes")
-            manifest_id = manifest_id or "g0-" + sha[:12]
+            if pin is not None:
+                # AUT-2 (R21, design/HARNESS_V3_PLAN.md:162): the manifest that
+                # counts is the one blob at the repo, ref and SHA the code host
+                # recorded; a later commit that replaces a scope text together
+                # with its hash is not that blob and approves nothing.
+                if repo != pin["repo"]:
+                    _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                            f"another repo {repo!r} is not the pin "
+                            f"({pin['repo']!r} at {pin['sha']}); a repo of its "
+                            f"own needs its own approval, which P07 does not "
+                            f"have yet")
+                pinned = self.manifest_scopes(conn, pin["id"])
+                if existing is not None:
+                    if self.manifest_scopes(conn, existing["id"]) == digests:
+                        return ManifestImport(
+                            existing["id"], repo, ref, sha, len(digests),
+                            len(rulings), digests, tuple(sorted(rulings)),
+                            pusher is not None, False)
+                    _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                            f"the pin {repo}@{sha} is already recorded with "
+                            f"other scope hashes")
+                if pinned != digests:
+                    _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                            f"a later revision {sha} would replace the pinned "
+                            f"scopes of {pin['sha']}; that is an approval, and "
+                            f"no approval path exists yet (P07)")
+            # the full sha, so two revisions never share an id
+            manifest_id = manifest_id or "g0-" + sha
             conn.execute(
                 "INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
                 "scope_count, ruling_count, imported_at) "
@@ -1010,7 +1136,8 @@ class Ledger:
     def manifest_scopes(self, conn, manifest_id=None):
         """{scope id: canonical sha256} for the pin, read from its import event."""
         if manifest_id is None:
-            row = conn.execute("SELECT id FROM g0_manifest ORDER BY rowid DESC "
+            # the pin is the first import (AUT-2 R21), never the newest
+            row = conn.execute("SELECT id FROM g0_manifest ORDER BY rowid "
                                "LIMIT 1").fetchone()
         else:
             row = conn.execute("SELECT id FROM g0_manifest WHERE id=?",
@@ -1136,20 +1263,24 @@ class Ledger:
                             "not comparable")
                 if a_repeat_run is not None:
                     repeat = self._row(conn, "ab_runs", "id", a_repeat_run)
-                    if repeat is None or repeat["manifest_hash"] != \
-                            a_row["manifest_hash"]:
+                    if repeat is None or repeat["manifest_hash"] != a_row["manifest_hash"]:
                         _refuse("record_verdict", ifc.ARGUMENT_MISSING,
-                                "the repeated A does not share A's manifest")
-                if verdict == "PASS":
+                                "the repeated A does not share A's manifest, so "
+                                "the noise floor is not this run's")
+                    if verdict == "PASS" and repeat["status"] != "complete":
+                        _refuse("record_verdict", ifc.STALE_REVISION,
+                                f"the repeated A is {repeat['status']!r}, not "
+                                f"complete; a PASS needs the noise floor it "
+                                f"measured")
+                if verdict in ("PASS", "NO OUTPUT CHANGE"):
                     flip = conn.execute(
                         "SELECT 1 FROM ab_verdicts WHERE verdict='FAIL' AND "
-                        "a_tree_sha=? AND b_tree_sha=?", (a_tree_sha,
-                                                          b_tree_sha)
-                    ).fetchone()
+                        "a_tree_sha=? AND b_tree_sha=?",
+                        (a_tree_sha, b_tree_sha)).fetchone()
                     if flip is not None:
                         _refuse("record_verdict", ifc.STALE_REVISION,
                                 "the same two trees already recorded a FAIL; a "
-                                "same-tree flip is not a PASS (CTL-5)")
+                                f"same-tree flip is not a {verdict} (CTL-5)")
             conn.execute(
                 "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
                 "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
