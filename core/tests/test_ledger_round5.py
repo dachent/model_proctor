@@ -122,6 +122,12 @@ class Table(Base):
                     made = self.verdict(store, conn, verdict, items,
                                         waivers=[("p", "C-1", "owner ok")])
                     self.assertTrue(made.event_id)
+                    # a waiver for one item does not cover another changed path
+                    store, conn = self.store()
+                    with self.assertRaises(ifc.InterfaceRefused):
+                        self.verdict(store, conn, verdict,
+                                     [("i", "p", result), ("j", "q", result)],
+                                     waivers=[("q", "C-1", "ok")])
 
     def test_missing_and_not_measured(self):
         for verdict in self.BOTH:
@@ -134,6 +140,15 @@ class Table(Base):
                     made = self.verdict(store, conn, verdict, items,
                                         waivers=[("p", "C-1", "owner ok")])
                     self.assertTrue(made.event_id)
+                    self.assertIsNotNone(store.waiver_for(conn, "V", "p"),
+                                         "the waiver the verdict relied on was "
+                                         "not stored")
+                    # a waiver for one unmeasured path leaves the other open
+                    store, conn = self.store()
+                    with self.assertRaises(ifc.InterfaceRefused):
+                        self.verdict(store, conn, verdict,
+                                     [("i", "p", result), ("j", "q", result)],
+                                     waivers=[("q", "C-1", "ok")])
 
     def test_a_declared_change_without_an_item_is_refused(self):
         for verdict in self.BOTH:
@@ -208,6 +223,8 @@ class Repeat(Base):
                                  [("i", "p", "same"), ("j", "q", "same")],
                                  repeat=repeat)
                 self.assertEqual(caught.exception.code, code)
+                if repeat is None:
+                    self.assertIn("repeated A", str(caught.exception))
 
 
 class Shapes(Base):
