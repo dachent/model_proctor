@@ -211,6 +211,22 @@ def state_path(kind, start, target):
     return None
 
 
+def _as_list(call, name, value):
+    """A list of things; a string, a number or None is refused by name."""
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)):
+        raise ifc.InterfaceRefused(
+            "Ledger", call, ifc.ARGUMENT_MISSING,
+            f"{name} must be a list, not a {type(value).__name__}")
+    try:
+        return list(value)
+    except TypeError:
+        raise ifc.InterfaceRefused(
+            "Ledger", call, ifc.ARGUMENT_MISSING,
+            f"{name} must be a list, not a {type(value).__name__}") from None
+
+
 def _clock(at):
     """The time an event carries: the caller's, or now (never an empty string)."""
     return at if isinstance(at, str) and at.strip() else         __import__("time").strftime("%Y-%m-%dT%H:%M:%S")
@@ -1011,11 +1027,14 @@ class Ledger:
         if row["digest_source"] in OWNER_PLAN_SOURCES:
             return row["digest"] if source.get("owner_source_id") else None
         latest = conn.execute(
-            "SELECT verdict FROM plan_rounds WHERE plan_id=? AND "
-            "artifact_hash=? AND reviewer_count > 0 "
-            "ORDER BY round_no DESC LIMIT 1",
+            "SELECT verdict, reviewer_count FROM plan_rounds WHERE plan_id=? "
+            "AND artifact_hash=? ORDER BY round_no DESC LIMIT 1",
             (row["id"], row["digest"])).fetchone()
-        if latest is not None and latest[0] == "PASS":
+        if latest is None:
+            return None
+        # only a PASS needs reviewers; a later FAIL or NOT CONVERGED withdraws
+        # the approval whatever its count
+        if latest[0] == "PASS" and latest[1]:
             return row["digest"]
         return None
 
@@ -1049,6 +1068,7 @@ class Ledger:
         if verdict == "PASS" and not reviewer_count:
             _refuse("record_plan_round", ifc.ARGUMENT_MISSING,
                     "a PASS with no reviewer is nobody's verdict")
+        _check_int("record_plan_round", "reviewer_count", reviewer_count)
         with _Unit(conn):
             conn.execute(
                 "INSERT INTO plan_rounds(id, plan_id, round_no, artifact_hash, "
@@ -1116,6 +1136,9 @@ class Ledger:
             if type(ruling_id) is not str or type(text) is not str:
                 _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                         f"a ruling is not an id and a text: {ruling_id!r}")
+            if _has_surrogate(ruling_id) or _has_surrogate(text):
+                _refuse("import_manifest", ifc.ARGUMENT_MISSING,
+                        f"ruling {ruling_id!r} holds a lone surrogate")
             ruling_hashes[ruling_id] = text_hash(text)
         if len(rulings) != MANIFEST_RULING_COUNT:
             _refuse("import_manifest", ifc.SCHEMA_REFUSED,
@@ -1170,9 +1193,34 @@ class Ledger:
                 pinned = self.manifest_scopes(conn, pin["id"])
                 pinned_rulings = self.manifest_rulings(conn, pin["id"])
                 if existing is not None:
+                    recorded_rulings = self.manifest_rulings(conn, existing["id"])
+                    if not recorded_rulings:
+                        # an import from before the hashes were stored: the same
+                        # commit again fills them in, with its scopes unchanged
+                        if self.manifest_scopes(conn, existing["id"]) != digests:
+                            _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                                    f"the pin {repo}@{sha} is already recorded "
+                                    f"with other scopes")
+                        self.append(conn, ifc.Event(
+                            event_id=self._event_id("manifest", existing["id"],
+                                                    "rulings", self.current_revision(
+                                                        conn, "manifest",
+                                                        existing["id"]) + 1),
+                            kind="import", entity_type="manifest",
+                            entity_id=existing["id"], at=at,
+                            payload={"repo": repo, "ref": ref, "sha": sha,
+                                     "scopes": digests,
+                                     "rulings": sorted(rulings),
+                                     "ruling_hashes": ruling_hashes,
+                                     "filled_in": True}),
+                            self.current_revision(conn, "manifest",
+                                                  existing["id"]))
+                        return ManifestImport(
+                            existing["id"], repo, ref, sha, len(digests),
+                            len(rulings), digests, tuple(sorted(rulings)),
+                            pusher is not None, False)
                     if self.manifest_scopes(conn, existing["id"]) == digests \
-                            and self.manifest_rulings(
-                                conn, existing["id"]) == ruling_hashes:
+                            and recorded_rulings == ruling_hashes:
                         return ManifestImport(
                             existing["id"], repo, ref, sha, len(digests),
                             len(rulings), digests, tuple(sorted(rulings)),
@@ -1318,15 +1366,24 @@ class Ledger:
                        a_repeat_run=None, planted_checked=0, noise_floor=None,
                        declared_changes=None, attempt_no=1, items=(),
                        waivers=(), at=""):
-        at = _clock(at)
         """One recorded verdict, with its per-path items, inside one unit.
 
-        AB-1's comparability rules are refused here rather than recorded: a PASS
-        or a FAIL needs both runs complete, the two arms' manifests equal and
-        the trees the runs recorded; a FAIL on the same two trees is not turned
-        into a PASS (CTL-5's same-tree flip); and a final verdict takes no item
-        afterwards, so the items are written with it.
+        The four collections are turned into lists **once**, at the top: a
+        generator would otherwise be consumed by the first reader and lost while
+        the call reported success (round 5). Everything that decides is then one
+        table, `_verdict_table`, whose rows are AB-1's (plan line 183) and are
+        written out in `docs/steps/S2-P02.md`.
         """
+        at = _clock(at)
+        paths = _as_list("record_verdict", "compared_paths", compared_paths)
+        items = _as_list("record_verdict", "items", items)
+        waivers = _as_list("record_verdict", "waivers", waivers)
+        declared = _as_list("record_verdict", "declared_changes",
+                            declared_changes)
+        items = [list(entry) if isinstance(entry, (list, tuple)) else entry
+                 for entry in items]
+        waivers = [list(entry) if isinstance(entry, (list, tuple)) else entry
+                   for entry in waivers]
         _check_text("record_verdict", "verdict id", verdict_id, required=True)
         _check_text("record_verdict", "sprint", sprint, required=True)
         _check_text("record_verdict", "a_run", a_run, required=True)
@@ -1335,10 +1392,15 @@ class Ledger:
             _refuse("record_verdict", ifc.ILLEGAL_TRANSITION,
                     f"{verdict!r} is not a verdict; known: "
                     f"{list(schema.VERDICTS)}")
-        paths = list(compared_paths)
-        if not paths or any(type(path) is not str or not path for path in paths):
+        if not paths:
             _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                     "compared_paths is a list of paths")
+        for path in paths:
+            _check_text("record_verdict", "a compared path", path,
+                        required=True)
+        for path in declared:
+            _check_text("record_verdict", "a declared change", path,
+                        required=True)
         with _Unit(conn):
             a_row = self._row(conn, "ab_runs", "id", a_run)
             if a_row is None:
@@ -1362,32 +1424,18 @@ class Ledger:
                     _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                             "the two arms ran different manifests, so they are "
                             "not comparable")
-                if a_repeat_run is not None:
-                    repeat = self._row(conn, "ab_runs", "id", a_repeat_run)
-                    if repeat is None or repeat["manifest_hash"] != a_row["manifest_hash"]:
-                        _refuse("record_verdict", ifc.ARGUMENT_MISSING,
-                                "the repeated A does not share A's manifest, so "
-                                "the noise floor is not this run's")
-                    if repeat["tree_sha"] != a_row["tree_sha"]:
-                        _refuse("record_verdict", ifc.ARGUMENT_MISSING,
-                                "the repeated A ran on another tree, so it is "
-                                "not this run's noise floor")
-                    if verdict in ("PASS", "NO OUTPUT CHANGE") \
-                            and repeat["status"] != "complete":
-                        _refuse("record_verdict", ifc.STALE_REVISION,
-                                f"the repeated A is {repeat['status']!r}, not "
-                                f"complete; a {verdict} needs the noise floor "
-                                f"it measured")
-                self._check_items(conn, verdict, items, waivers)
                 if verdict in ("PASS", "NO OUTPUT CHANGE"):
-                    flip = conn.execute(
-                        "SELECT 1 FROM ab_verdicts WHERE verdict='FAIL' AND "
-                        "a_tree_sha=? AND b_tree_sha=?",
-                        (a_tree_sha, b_tree_sha)).fetchone()
-                    if flip is not None:
-                        _refuse("record_verdict", ifc.STALE_REVISION,
-                                "the same two trees already recorded a FAIL; a "
-                                f"same-tree flip is not a {verdict} (CTL-5)")
+                    self._check_repeat(conn, a_row, a_run, a_repeat_run, verdict)
+            if verdict in ("PASS", "NO OUTPUT CHANGE"):
+                flip = conn.execute(
+                    "SELECT 1 FROM ab_verdicts WHERE verdict='FAIL' AND "
+                    "a_tree_sha=? AND b_tree_sha=?",
+                    (a_tree_sha, b_tree_sha)).fetchone()
+                if flip is not None:
+                    _refuse("record_verdict", ifc.STALE_REVISION,
+                            "the same two trees already recorded a FAIL; a "
+                            f"same-tree flip is not a {verdict} (CTL-5)")
+            self._verdict_table(verdict, paths, items, waivers, declared)
             conn.execute(
                 "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
                 "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
@@ -1396,56 +1444,164 @@ class Ledger:
                 (verdict_id, sprint, a_run, a_repeat_run, b_run, a_tree_sha,
                  b_tree_sha, attempt_no, verdict, planted_checked, noise_floor,
                  json.dumps(paths, separators=(",", ":")),
-                 json.dumps(declared_changes, separators=(",", ":"))
-                 if declared_changes is not None else None, at))
+                 json.dumps(declared, separators=(",", ":"))
+                 if declared else None, at))
             made = self.append(conn, ifc.Event(
                 event_id=self._event_id("ab_verdict", verdict_id, "create", 1),
                 kind="ab", entity_type="ab_verdict", entity_id=verdict_id,
                 at=at, evidence_hash=a_tree_sha,
                 payload={"sprint": sprint, "verdict": verdict, "a_run": a_run,
-                         "b_run": b_run, "paths": paths}), 0)
-            for item_id, path, result in items:
-                self._record_item(conn, item_id, verdict_id, path, result, None,
-                                  at=at)
+                         "b_run": b_run, "paths": paths,
+                         "declared_changes": declared,
+                         "a_repeat_run": a_repeat_run}), 0)
+            for number, entry in enumerate(items, 1):
+                item_id, path, result = entry
+                self._record_item(conn, item_id or "I-%s-%d" % (verdict_id,
+                                                                number),
+                                  verdict_id, path, result, None, at=at)
             for number, entry in enumerate(waivers, 1):
                 item, source, text = entry
                 self._record_waiver(conn, "W-%s-%d" % (verdict_id, number),
                                     verdict_id, item, source, text, at=at)
             return made
 
-    @staticmethod
-    def _check_items(conn, verdict, items, waivers):
-        """AB-1: what a PASS and a NO OUTPUT CHANGE may carry.
+    def _check_repeat(self, conn, a_row, a_run, a_repeat_run, verdict):
+        """AB-1: both verdicts need a finished repeat A of this very run."""
+        if a_repeat_run is None:
+            _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                    f"a {verdict} needs the repeated A that measured its noise "
+                    f"floor")
+        if a_repeat_run == a_run:
+            _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                    "the repeated A is A itself, so it measures nothing")
+        repeat = self._row(conn, "ab_runs", "id", a_repeat_run)
+        if repeat is None or repeat["arm"] != "A":
+            _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                    f"{a_repeat_run!r} is not an A run")
+        if repeat["manifest_hash"] != a_row["manifest_hash"]:
+            _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                    "the repeated A does not share A's manifest, so the noise "
+                    "floor is not this run's")
+        if repeat["tree_sha"] != a_row["tree_sha"]:
+            _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                    "the repeated A ran on another tree, so it is not this "
+                    "run's noise floor")
+        if repeat["status"] != "complete":
+            _refuse("record_verdict", ifc.STALE_REVISION,
+                    f"the repeated A is {repeat['status']!r}, not complete; a "
+                    f"{verdict} needs the noise floor it measured")
 
-        A `not_measured` or `missing` item is covered only by the owner's
-        waiver for exactly that item, recorded with the verdict (never carried
-        over from another); a NO OUTPUT CHANGE has no changed item at all.
+    @staticmethod
+    def _verdict_table(verdict, paths, items, waivers, declared):
+        """AB-1's table, one place, no special cases (plan line 183).
+
+        | item result        | PASS                                   | NO OUTPUT CHANGE |
+        |--------------------|----------------------------------------|------------------|
+        | `same`             | yes, unless declared (a declared change | yes              |
+        |                    | must be present: refused)               |                  |
+        | `changed`, `added` | only if declared for this item, or      | refused          |
+        |                    | waived for it                           |                  |
+        | `missing`,         | only if waived for exactly this item    | only if waived   |
+        | `not_measured`     |                                         |                  |
+
+        Common rows: every compared path has exactly one item, every item names
+        a compared path and there is at least one; a declared change names a
+        path with an item; a NO OUTPUT CHANGE declares nothing; a waiver names an
+        item of this verdict that is not `same`, carries a source and a text, and
+        is one per item.
         """
-        if verdict not in ("PASS", "NO OUTPUT CHANGE"):
-            return
-        waived = set()
-        for entry in waivers:
-            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
-                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
-                        "a waiver is (item, owner source, text)")
-            waived.add(entry[0])
+        full = verdict in ("PASS", "NO OUTPUT CHANGE")
+        by_path = {}
         for entry in items:
             if not isinstance(entry, (list, tuple)) or len(entry) != 3:
                 _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                         "an item is (id, path, result)")
             _item_id, path, result = entry
-            if verdict == "NO OUTPUT CHANGE" and result == "changed":
-                _refuse("record_verdict", ifc.STALE_REVISION,
-                        f"path {path!r} changed, so this is not a NO OUTPUT "
-                        f"CHANGE")
-            if result in ("not_measured", "missing") and path not in waived:
-                _refuse("record_verdict", ifc.STALE_REVISION,
-                        f"path {path!r} is {result}; a {verdict} needs the "
-                        f"owner's waiver for that item (AB-1)")
-            if result not in ("same", "added", "changed", "not_measured",
-                              "missing"):
+            _check_text("record_verdict", "an item's path", path,
+                        required=True)
+            if path not in paths:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        f"item path {path!r} is not a compared path")
+            if path in by_path:
+                _refuse("record_verdict", ifc.DUPLICATE_EVENT,
+                        f"two items for {path!r}; a compared path has exactly "
+                        f"one")
+            if result not in schema.AB_ITEM_RESULTS:
                 _refuse("record_verdict", ifc.ILLEGAL_TRANSITION,
                         f"{result!r} is not an item result")
+            by_path[path] = result
+        if full:
+            if not items:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        f"a {verdict} carries at least one item")
+            missing = [path for path in paths if path not in by_path]
+            if missing:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        f"no item for {missing}; every compared path has one")
+            for path in declared:
+                if path not in paths:
+                    _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                            f"declared change {path!r} is not a compared path")
+                if path not in by_path:
+                    _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                            f"declared change {path!r} has no item")
+        covered = {}
+        for entry in waivers:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        "a waiver is (item, owner source, text)")
+            item, source, text = entry
+            _check_text("record_verdict", "a waiver's item", item,
+                        required=True)
+            _check_text("record_verdict", "a waiver's owner source", source)
+            _check_text("record_verdict", "a waiver's text", text)
+            if not isinstance(source, str) or not source.strip():
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        "a waiver carries the owner's source id")
+            if not isinstance(text, str) or not text.strip():
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        "a waiver carries its text")
+            if item not in by_path:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        f"waiver item {item!r} is not an item of this verdict")
+            if by_path[item] == "same":
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        f"item {item!r} did not change; there is nothing to "
+                        f"waive")
+            if item in covered:
+                _refuse("record_verdict", ifc.DUPLICATE_EVENT,
+                        f"two waivers for {item!r}; a waiver covers one item")
+            covered[item] = True
+        if verdict == "NO OUTPUT CHANGE" and declared:
+            _refuse("record_verdict", ifc.STALE_REVISION,
+                    "a NO OUTPUT CHANGE declares no change")
+        if verdict not in ("PASS", "NO OUTPUT CHANGE"):
+            # FAIL, NOT_MEASURED and INCOMPLETE are stored with any item
+            # results, a not_measured or missing one included and without a
+            # waiver: only the two verdicts above judge a result row
+            return
+        for path, result in by_path.items():
+            if result == "same":
+                if verdict == "PASS" and path in declared:
+                    _refuse("record_verdict", ifc.STALE_REVISION,
+                            f"{path!r} is declared changed and is the same: the "
+                            f"declared change is not present")
+                continue
+            if result in ("changed", "added"):
+                if verdict == "NO OUTPUT CHANGE":
+                    _refuse("record_verdict", ifc.STALE_REVISION,
+                            f"{path!r} is {result}, so this is not a NO OUTPUT "
+                            f"CHANGE")
+                if verdict == "PASS" and path not in declared \
+                        and path not in covered:
+                    _refuse("record_verdict", ifc.STALE_REVISION,
+                            f"{path!r} changed without being declared; a PASS "
+                            f"names every change (AB-1)")
+                continue
+            if path not in covered:
+                _refuse("record_verdict", ifc.STALE_REVISION,
+                        f"{path!r} is {result}; a {verdict} needs the owner's "
+                        f"waiver for exactly that item (AB-1)")
 
     def record_ab_item(self, conn, item_id, verdict_id, path, result,
                        detail=None, at=None):

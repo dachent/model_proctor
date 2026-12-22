@@ -419,7 +419,8 @@ class Ab3(Base):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             store.record_verdict(conn, "V-2", "s", "A-1", "t",
                                  "NO OUTPUT CHANGE", ["p"], b_run="B-1",
-                                 b_tree_sha="t2", planted_checked=1)
+                                 b_tree_sha="t2", planted_checked=1,
+                                 a_repeat_run="A-2", items=[("i", "p", "same")])
         self.assertEqual(caught.exception.code, ifc.STALE_REVISION)
 
     def test_a_pass_needs_a_finished_repeat_a(self):

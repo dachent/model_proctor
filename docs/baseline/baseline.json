@@ -1,50 +1,38 @@
 {
   "core/tests": {
     "failed": 0,
-<<<<<<< HEAD
-    "ran": 885,
-=======
-    "ran": 859,
->>>>>>> step/S2-P02
+    "ran": 1136,
     "skipped": 0
   },
   "evals/tests": {
-    "failed": 0,
     "ran": 26,
     "skipped": 1
   },
   "harnesses/kimi-code/delegate/tests": {
-    "failed": 0,
     "ran": 252,
     "skipped": 0
   },
   "harnesses/kimi-code/loop/tests": {
-    "failed": 0,
     "ran": 53,
     "skipped": 0
   },
   "harnesses/kimi-code/replay/tests": {
-    "failed": 0,
     "ran": 145,
     "skipped": 1
   },
   "harnesses/kimi-code/runner/tests": {
-    "failed": 0,
     "ran": 157,
     "skipped": 0
   },
   "harnesses/kimi-code/wirewatch/tests": {
-    "failed": 0,
     "ran": 15,
     "skipped": 0
   },
   "packages/arguspilot/tests": {
-    "failed": 0,
     "ran": 34,
     "skipped": 0
   },
   "scripts/tests": {
-    "failed": 0,
     "ran": 135,
     "skipped": 2
   }

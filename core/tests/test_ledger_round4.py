@@ -100,15 +100,18 @@ class Verdict4(Base):
         store = self.make()
         conn = self.runs(store)
         with self.assertRaises(ifc.InterfaceRefused):
-            self.verdict(store, conn, "V-1", "PASS", [("i1", "p", "missing")])
-        self.verdict(store, conn, "V-2", "PASS", [("i2", "p", "missing")],
+            self.verdict(store, conn, "V-1", "PASS",
+                         [("i1", "p", "missing"), ("i2", "q", "same")])
+        self.verdict(store, conn, "V-2", "PASS",
+                     [("i3", "p", "missing"), ("i4", "q", "same")],
                      waivers=[("p", "C-77", "waived")])
 
     def test_a_pass_with_a_repeat_a_on_another_tree_is_refused(self):
         store = self.make()
         conn = self.runs(store)
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            self.verdict(store, conn, "V-1", "PASS", [("i1", "p", "same")],
+            self.verdict(store, conn, "V-1", "PASS",
+                         [("i1", "p", "same"), ("i2", "q", "same")],
                          repeat="AX")
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
@@ -117,16 +120,16 @@ class Verdict4(Base):
         conn = self.runs(store)
         with self.assertRaises(ifc.InterfaceRefused):
             self.verdict(store, conn, "V-1", "NO OUTPUT CHANGE",
-                         [("i1", "p", "changed")])
+                         [("i1", "p", "changed"), ("i2", "q", "same")])
 
     def test_no_output_change_takes_the_same_waiver_rule(self):
         store = self.make()
         conn = self.runs(store)
         with self.assertRaises(ifc.InterfaceRefused):
             self.verdict(store, conn, "V-1", "NO OUTPUT CHANGE",
-                         [("i1", "p", "not_measured")])
+                         [("i1", "p", "not_measured"), ("i2", "q", "same")])
         self.verdict(store, conn, "V-2", "NO OUTPUT CHANGE",
-                     [("i2", "p", "not_measured"), ("i3", "q", "same")],
+                     [("i3", "p", "not_measured"), ("i4", "q", "same")],
                      waivers=[("p", "C-77", "waived")])
 
     def test_no_output_change_needs_a_finished_repeat_a(self):
