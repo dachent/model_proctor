@@ -50,7 +50,8 @@ import sweeper  # noqa: E402
 
 INTERFACE = "LeaseStore"
 
-# One UTC format, the one `state_schema` writes. A recorded time outside it is
+# One time format: the one `state_schema` writes (local time, second
+# resolution, no zone marker, as `_now` there). A recorded time outside it is
 # refused, never compared as text or read as "not expired" (CARRY, S2-IF r4).
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 TIME_EXAMPLE = "2030-01-01T00:00:00"
@@ -68,8 +69,8 @@ _WAIT_TIMEOUT = 0x00000102
 _ERROR_ACCESS_DENIED = 5
 
 
-def utc_now():
-    """The wall clock in the one format the ledger and the schema use."""
+def wall_clock():
+    """The wall clock in the one format the ledger and the schema write."""
     return datetime.now().strftime(TIME_FORMAT)
 
 
@@ -132,7 +133,7 @@ class LeaseStore:
 
     def __init__(self, path, create=False, clock=None, environ=None):
         self.path = Path(path)
-        self._clock = clock or utc_now
+        self._clock = clock or wall_clock
         self._environ = environ
         self._conn = schema.open_control(self.path, create=create)
         try:
