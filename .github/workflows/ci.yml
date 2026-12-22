@@ -13,7 +13,10 @@ jobs:
     # regression (#92) shipped precisely because nothing ran the installed
     # layout anywhere. Ubuntu would green-light code that cannot run here.
     runs-on: windows-latest
-    timeout-minutes: 20
+    # 30, not 20 (S4): a clean run of this step took 16m16s (run 51142424675) and
+    # the merge train's was cancelled at 20. No test or check changes here; the
+    # slowest suite is being made faster separately.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
