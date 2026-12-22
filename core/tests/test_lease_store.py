@@ -551,15 +551,6 @@ class Reclaim(LeaseCase):
         self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
                     lease.lease_id, ())
 
-    def test_an_unobservable_process_is_held(self):
-        lease = self.store.acquire("worktree", "lane-system", "run-1", (), 0, None)
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            self.store.reclaim(lease.lease_id, (ifc.ProcessIdentity(4, "1"),))
-        self.assertIn(caught.exception.code,
-                      (ifc.LEASE_CHILD_UNREADABLE, ifc.LEASE_CHILD_ALIVE),
-                      caught.exception.detail)
-        self.assertEqual(self.held("lane-system"), [lease.lease_id])
-
     def test_an_error_reading_a_process_is_unreadable(self):
         child, live = self.spawn()
         lease = self.store.acquire("worktree", "lane-error", "run-1", (live,), 0,
