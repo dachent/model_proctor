@@ -57,6 +57,7 @@ class StrictCodeHost:
                                         jobs=("suites",))}
         self._number = 0
         self._commit = 0
+        self.open_pairs = set()
 
     def _commit_of(self, rev):
         if rev in self.shas:
@@ -188,6 +189,13 @@ class StrictCodeHost:
                                        ifc.ADAPTER_REFUSED,
                                        "no commits between the base and the "
                                        "head")
+        pair = (head_ref, base_ref)
+        if pair in self.open_pairs:
+            raise ifc.InterfaceRefused("CodeHost", "open_pr",
+                                       ifc.ADAPTER_REFUSED,
+                                       "a pull request is already open for "
+                                       "this head and base branch")
+        self.open_pairs.add(pair)
         self._number += 1
         view = ifc.PrView("example/repo", self._number, head_ref,
                           self.refs[head_ref], base_ref, self.refs[base_ref],

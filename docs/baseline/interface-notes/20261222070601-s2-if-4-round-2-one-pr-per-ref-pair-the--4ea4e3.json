@@ -1,11 +1,11 @@
 {
-  "at": "2026-12-22T06:07:16",
+  "at": "2026-12-22T07:06:01",
   "consumer_tests": [],
   "definitions": {
     "interface:LeaseStore": "fed26cb0c2badd50dd3fc36b658b857328e14d66ed310360b2145842670c13dc",
     "refusals:LeaseStore": "7eac11af51fb58b366e36aae0e6f7b04956797b1e6e862037a173567988fadc7",
     "refusals:Ledger": "6d5d58a5008e98beff1eba389db3430f34fef042a624a22fd0a1e10f383f94b2",
-    "suite:contract": "341ffe0261f95db32f4b8e539fa9706ec3a802f52d54d16bfb7a3a06448aa288",
+    "suite:contract": "dc94b1212f02df1a94db4f9086ee43f13e6c55716daf639dd4de20b6a2c82c48",
     "table:ab_items": "7ac5e9c4811ba1cc4fd1467568bd9984cc739d06ad8e2878e94477598ae83567",
     "table:ab_verdicts": "9c560ed55d79fda7a73a08be289beee5c6a27fde9a2f542cc4a5cfafcd668105",
     "table:anchors": "b4e04e3481ed3993679024843cdec59a77bc3d3e8e03292ad18cbb8172d8c0e9",
@@ -21,8 +21,8 @@
     "table:ruling_candidates": "522a7b108f373e9baa6a727a860e424dad555d5c2b6ff92827a0dd2db4fc9861",
     "table:waivers": "60e7e1d896635feb327693e001b9063d3b321e0855fdc6053700f5442be559ff"
   },
-  "hash": "d732dcc9e3c1331b24fa59fe0a3b080d98bbb446e0d312dade2c8a9e3d506ac7",
+  "hash": "b23fc224a73d2a90526daadc5a5b79b0cd3e97426360659cc001b369ef8c7265",
   "lead": "lead session, 2026-12-22",
-  "reason": "S2-IF-4: the ancestry-faithful host calls, the note ledger guard and the document corrections",
+  "reason": "S2-IF-4 round 2: one PR per ref pair, the merge-base note ledger and the note tests",
   "removed": []
 }

@@ -484,7 +484,12 @@ def _git(root, *args):
 
 
 def notes_at_base(root, base):
-    """{note file name: its bytes} as the base commit holds them.
+    """{note file name: its bytes} as the **merge base** of HEAD and `base`.
+
+    The merge base, not the ref's tip: a lane that has not yet rebased onto the
+    integration tip is behind it by commits of its own, and comparing with the
+    tip would read that lane's own notes as ones the base holds and this tree
+    deleted.
 
     `(notes, reason)`: `notes` is None when the base cannot be read at all (no
     git, no such ref, a shallow clone), and `reason` says why — a check that
@@ -494,6 +499,11 @@ def notes_at_base(root, base):
     code, out = _git(root, "rev-parse", "--verify", "--quiet", "%s^{commit}" % base)
     if code != 0 or not out.strip():
         return None, "the base %r cannot be resolved here" % base
+    code, out = _git(root, "merge-base", "HEAD", base)
+    if code != 0 or not out.strip():
+        return None, ("the merge base of HEAD and %r cannot be computed here "
+                      "(no shared history, or a shallow clone)"
+                      % base)
     commit = out.strip()
     code, listing = _git(root, "ls-tree", "-r", "--name-only", commit, "--",
                          NOTES_RELATIVE)
@@ -563,6 +573,45 @@ def load_notes(freeze_path):
     return notes
 
 
+def _stamp(text):
+    """A note's `at` as a naive datetime, or None when it is not that shape."""
+    from datetime import datetime
+    match = _TIME.match(str(text or ""))
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match.group(0), "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        try:
+            return datetime.strptime(match.group(0)[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            return None
+
+
+def next_note_time(freeze_path, at=None):
+    """The new note's time: later than every existing note's, at least 1 s.
+
+    A note's *name* starts with its time, so the check's "newest" is the last by
+    file name — and the suffix is random. Two notes written in the same second
+    would therefore be ordered by chance, which is how a lane's own note turned
+    another lane's check red at random. The new note is stamped in **UTC** (lanes
+    write local time and the runner writes UTC) and never at or before the newest
+    note already there, so name order is write order.
+    """
+    from datetime import datetime, timedelta, timezone
+    newest = None
+    for note in load_notes(freeze_path):
+        stamp = _stamp(note.get("at"))
+        if stamp is not None and (newest is None or stamp > newest):
+            newest = stamp
+    requested = _stamp(at) if at is not None else None
+    if requested is None:
+        requested = datetime.now(timezone.utc).replace(tzinfo=None)
+    if newest is not None and requested <= newest:
+        requested = newest + timedelta(seconds=1)
+    return requested.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def add_note(root, freeze_path, reason, lead, names=None, at=None,
              consumer_tests=()):
     """Append one note file naming the definitions it covers and removes."""
@@ -599,7 +648,7 @@ def add_note(root, freeze_path, reason, lead, names=None, at=None,
         "removed": removed,
         "reason": str(reason).strip(),
         "lead": str(lead).strip(),
-        "at": str(at) if at is not None else time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "at": next_note_time(freeze_path, at),
         "consumer_tests": list(consumer_tests or ()),
     }
     directory = notes_dir(freeze_path)
@@ -634,6 +683,8 @@ def check(root, freeze_path, base=None):
         root, freeze_path, base)
     if not notes_ok:
         return CheckResult(False, notes_code, notes_detail)
+    unknown = "" if notes_code == "note_base_ok" else (
+        "note_base_unknown: " + notes_detail)
     try:
         notes = load_notes(freeze_path)
     except FreezeRefused as exc:
@@ -646,7 +697,7 @@ def check(root, freeze_path, base=None):
                            if name.startswith(GATED_PREFIXES)
                            and name not in current))
     if not changed and not removed:
-        return CheckResult(True, "frozen", notes_detail)
+        return CheckResult(True, "frozen", unknown)
     for note in notes:
         for name in note["definitions"]:
             if name not in current:
@@ -677,6 +728,8 @@ def check(root, freeze_path, base=None):
                   f"{list(removed_uncovered)}. A change to the schema or an "
                   "interface needs a lead change note (docs/steps/S2.md, 'How a "
                   "change note works').")
+        if unknown:
+            detail += " " + unknown
         return CheckResult(False, "changed_without_note", detail, changed,
                            removed, tuple(covered))
     paths = tuple(sorted({note["_path"] for note in notes
@@ -684,8 +737,10 @@ def check(root, freeze_path, base=None):
                                  for name in covered)
                           or any(name in note.get("removed", ())
                                  for name in removed)}))
-    return CheckResult(True, f"change_note:{len(paths)}",
-                       f"covering {list(covered)} removed {list(removed)}",
+    detail = f"covering {list(covered)} removed {list(removed)}"
+    if unknown:
+        detail += " " + unknown
+    return CheckResult(True, f"change_note:{len(paths)}", detail,
                        changed, removed, paths)
 
 

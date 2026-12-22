@@ -1147,14 +1147,27 @@ class FakesFailTest(unittest.TestCase):
         self.fails("TrackerAdapter", IgnoresVersion())
 
     def test_a_skip_is_a_failure_in_implemented_mode(self):
-        """D: a call that needs an undeclared seed fails, and is not skipped."""
+        """D: a call that needs an undeclared seed fails, and is not skipped.
+
+        Read through a result recorder, not `assertRaises`: a tolerated skip
+        would raise `SkipTest` inside this test and mark *it* skipped, which is
+        exactly the mutation this must catch.
+        """
         class Skips(BenchCodeHost):
             def contract_seed(self):
                 return {}
 
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "CodeHost", Skips(),
-                                  expect="implemented")
+        class One(unittest.TestCase):
+            def runTest(self):
+                suite.check_interface(self, "CodeHost", Skips(),
+                                      expect="implemented")
+
+        result = unittest.TestResult()
+        One("runTest").run(result)
+        self.assertEqual(result.skipped, [],
+                         "a skip in implemented mode was tolerated")
+        self.assertTrue(result.failures or result.errors,
+                        "a missing seed was accepted as compliant")
 
     def test_the_suite_branch_starts_at_the_seeded_second_commit(self):
         """D: `_head_rev` is the seed's second commit, never the base head."""

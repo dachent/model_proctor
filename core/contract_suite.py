@@ -1006,13 +1006,13 @@ def _host_branch(impl, suffix):
     return name, base_sha, base, base_sha
 
 
-def _host_pr(impl, suffix):
-    """A pull request of its own, with its own base branch.
+def _host_pair(impl, suffix):
+    """A head branch and a base branch of its own, no pull request yet.
 
     Every PR-opening call gets a base ref of its own (`bvh/base-<suffix>`), so a
-    merge in one call moves that ref and no other: the next call still composes
-    on the seeded base and its own commit is still one the base does not have.
-    Returns the PR's number, its view, and the base ref it was opened into.
+    merge in one call moves that ref and no other, and the pair is unique — a
+    host that allows one open pull request per (head, base) is not tripped by a
+    call that opens its own PR after the suite already opened one.
     """
     seed = seed_values(impl)
     base_sha = impl.read_head(seed["base_ref"])
@@ -1027,6 +1027,15 @@ def _host_pr(impl, suffix):
         if exc.code != ifc.BRANCH_EXISTS:
             raise
     name, rev, _base, _sha = _host_branch(impl, suffix)
+    return name, rev, pr_base
+
+
+def _host_pr(impl, suffix):
+    """A pull request of its own, with its own base branch.
+
+    Returns the PR's number, its view, and the base ref it was opened into.
+    """
+    name, rev, pr_base = _host_pair(impl, suffix)
     try:
         number = impl.open_pr(name, pr_base, "the suite", "body",
                               "bvh:suite-pr-" + suffix)
@@ -1079,9 +1088,10 @@ def _call_update_branch(impl):
 
 
 def _call_open_pr(impl):
-    number, view, _pr_base = _host_pr(impl, "open")
-    return (view.head_ref, view.base_ref, "the suite", "body",
-            "bvh:suite-open-" + str(number))
+    # the pair only: the call itself opens the one PR on it, so a host that
+    # allows one open PR per (head, base) is not refused
+    head_ref, _rev, base_ref = _host_pair(impl, "open")
+    return (head_ref, base_ref, "the suite", "body", "bvh:suite-open")
 
 
 def _call_pr_state(impl):
