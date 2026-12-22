@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
+  "reason": "the host gate S1b/loop ships; wave 2"
+}
