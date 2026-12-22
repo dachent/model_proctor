@@ -1,0 +1,358 @@
+{
+  "schema_version": 1,
+  "about": "Every requirement id named by plan section 5 or 5.1, its owner step, and where its acceptance test lives. `built` names tests this repository holds today (the script resolves each one); `pending` names the step that writes the test, so a row is never silently empty; `alias` is an id plan 5.1 still mentions under its old name (R10 merged it). `remaining` names the half a `built` row does not cover yet.",
+  "entries": {
+    "AB-1": {
+      "step": "S11-inc, S10, S6",
+      "status": "built",
+      "tests": [
+        "core/tests/test_sprint_ab.py",
+        "core/tests/test_state_schema.py::AbTest"
+      ],
+      "remaining": "S10's SOP gate wires the compare; S6 refuses a Done without its verdict"
+    },
+    "AUT-1": {
+      "step": "S2, S6",
+      "status": "pending"
+    },
+    "AUT-2": {
+      "step": "S2, S6",
+      "status": "pending"
+    },
+    "AUT-3": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "AUT-4": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "AUT-5": {
+      "step": "S0, S9",
+      "status": "pending"
+    },
+    "AUT-6": {
+      "step": "FS, S9",
+      "status": "pending"
+    },
+    "AUT-7": {
+      "step": "S2, S6, S9",
+      "status": "pending"
+    },
+    "AUT-8": {
+      "step": "S9",
+      "status": "pending"
+    },
+    "CFG-1": {
+      "step": "S-PLN, S-E2Ea",
+      "status": "pending"
+    },
+    "CFG-2": {
+      "step": "S-PLN, S5, S-E2Eb",
+      "status": "pending"
+    },
+    "CLO-1": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "CLO-2": {
+      "step": "FS, S7a",
+      "status": "pending"
+    },
+    "CLO-3": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "CLO-4": {
+      "step": "S6, S0",
+      "status": "pending"
+    },
+    "CLO-5": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "COU-1": {
+      "step": "S8",
+      "status": "pending"
+    },
+    "COU-2": {
+      "step": "S8",
+      "status": "pending"
+    },
+    "COU-3": {
+      "step": "S8, S10",
+      "status": "pending"
+    },
+    "COU-4": {
+      "step": "S5, S8",
+      "status": "built",
+      "tests": [
+        "packages/arguspilot/tests/test_no_council_import.py"
+      ],
+      "remaining": "the S5 bar cases (council PASS on a red PR not approved)"
+    },
+    "CTL-1": {
+      "step": "S4",
+      "status": "pending"
+    },
+    "CTL-2": {
+      "step": "S4, S6, S7a",
+      "status": "built",
+      "tests": [
+        "core/tests/test_incidents.py::StoreFailClosedTest",
+        "core/tests/test_retroactive_audit.py"
+      ],
+      "remaining": "the S4 gate base registers the seed of each control"
+    },
+    "CTL-3": {
+      "step": "S0, S5",
+      "status": "pending"
+    },
+    "CTL-4": {
+      "step": "S4, FS",
+      "status": "pending"
+    },
+    "CTL-5": {
+      "step": "S4, S11-inc",
+      "status": "built",
+      "tests": [
+        "core/tests/test_sprint_ab.py::Verdicts.test_a_green_b_after_a_failed_b_on_one_head_is_a_flip"
+      ],
+      "remaining": "the S4 quarantine and the serial list"
+    },
+    "CTL-6": {
+      "step": "S4",
+      "status": "pending"
+    },
+    "CTL-7": {
+      "step": "S4, S9",
+      "status": "pending"
+    },
+    "CTL-8": {
+      "step": "S4, S1a",
+      "status": "built",
+      "tests": [
+        "core/tests/test_agent_files.py",
+        "core/tests/test_paths.py::PathResolveTest"
+      ]
+    },
+    "GOV-1": {
+      "step": "S7a, S7b",
+      "status": "pending"
+    },
+    "GOV-2": {
+      "step": "S7a",
+      "status": "pending"
+    },
+    "GOV-3": {
+      "step": "S7a",
+      "status": "pending"
+    },
+    "GOV-4": {
+      "step": "S3, S7a",
+      "status": "pending"
+    },
+    "GOV-5": {
+      "step": "S7a, S9",
+      "status": "pending"
+    },
+    "GOV-6": {
+      "step": "S1b, S2, S7a",
+      "status": "pending"
+    },
+    "GOV-7": {
+      "step": "S7a",
+      "status": "pending"
+    },
+    "LED-1": {
+      "step": "S2, S9",
+      "status": "built",
+      "tests": [
+        "core/tests/test_state_schema.py::VersionTest",
+        "core/tests/test_state_vocabulary.py"
+      ],
+      "remaining": "the ledger's CAS and journal (S2, P02)"
+    },
+    "LED-2": {
+      "step": "S2, S7a",
+      "status": "pending"
+    },
+    "LED-3": {
+      "step": "S2, S5",
+      "status": "pending"
+    },
+    "LED-4": {
+      "step": "S2, S7a",
+      "status": "pending"
+    },
+    "LED-6": {
+      "step": "S2, S11-inc",
+      "status": "built",
+      "tests": [
+        "core/tests/test_owner_coverage.py"
+      ],
+      "remaining": "the capture and the reconcile into trace.db (S2, P09)"
+    },
+    "MRG-1": {
+      "step": "V1, S0, S5",
+      "status": "pending"
+    },
+    "MRG-2": {
+      "step": "S5",
+      "status": "pending"
+    },
+    "MRG-3": {
+      "step": "S2, S5",
+      "status": "pending"
+    },
+    "MRG-4": {
+      "step": "S-PLN, S5, S4",
+      "status": "pending"
+    },
+    "MRG-5": {
+      "step": "S0, V1, S5",
+      "status": "pending"
+    },
+    "OPS-1": {
+      "step": "S9",
+      "status": "pending"
+    },
+    "P0-a": {
+      "step": "S0",
+      "status": "pending"
+    },
+    "P0-b": {
+      "step": "V1, S0, S5",
+      "status": "pending"
+    },
+    "P0-c": {
+      "step": "S0, S6",
+      "status": "pending"
+    },
+    "PLN-1": {
+      "step": "S-PLN, S-E2Eb",
+      "status": "pending"
+    },
+    "PLN-3": {
+      "step": "S-PLN, S7a",
+      "status": "pending"
+    },
+    "PUB-1a": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "PUB-1d": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "RUN-1": {
+      "step": "S1b, S10",
+      "status": "built",
+      "tests": [
+        "core/tests/test_preflight.py"
+      ]
+    },
+    "RUN-2": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "RUN-3": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "RUN-4": {
+      "step": "S1b, S-E2Eb",
+      "status": "built",
+      "tests": [
+        "core/tests/test_skill_pins.py"
+      ],
+      "remaining": "the invocation observed in a real child home (3.8, live)"
+    },
+    "RUN-5": {
+      "step": "merged into RUN-1",
+      "status": "alias",
+      "of": "RUN-1"
+    },
+    "SES-1": {
+      "step": "S3, S7a",
+      "status": "pending"
+    },
+    "STO-1": {
+      "step": "S1a, S1b, S7a",
+      "status": "built",
+      "tests": [
+        "core/tests/test_paths.py",
+        "core/tests/test_paths_gate.py"
+      ],
+      "remaining": "the release lock and the gov-root probe at install (S7a)"
+    },
+    "STO-2": {
+      "step": "S2, S7a, S10",
+      "status": "pending"
+    },
+    "STO-3": {
+      "step": "S1a",
+      "status": "built",
+      "tests": [
+        "core/tests/test_paths.py::PathResolveTest"
+      ],
+      "remaining": "the state-service half (S2, P01)"
+    },
+    "STO-4": {
+      "step": "S1b, S2, S9",
+      "status": "built",
+      "tests": [
+        "core/tests/test_incidents.py",
+        "core/tests/test_incidents_store.py",
+        "core/tests/test_scan_engine.py"
+      ]
+    },
+    "STO-5": {
+      "step": "merged into STO-1 and GOV-6",
+      "status": "alias",
+      "of": "STO-1"
+    },
+    "STO-6": {
+      "step": "S1a, S1b, S2, S-PLN",
+      "status": "built",
+      "tests": [
+        "core/tests/test_outbound_scan.py",
+        "core/tests/test_data_policy.py"
+      ],
+      "remaining": "the adapter gate every write passes (S2, P10)"
+    },
+    "STO-7": {
+      "step": "S-PLN, S7a",
+      "status": "built",
+      "tests": [
+        "core/tests/test_data_policy.py::ValidationTest",
+        "core/tests/test_data_policy.py::FailureTest"
+      ]
+    },
+    "TRK-1": {
+      "step": "S-PLN",
+      "status": "pending"
+    },
+    "TRK-2": {
+      "step": "S-PLN, S5",
+      "status": "built",
+      "tests": [
+        "core/tests/test_interfaces.py",
+        "core/tests/test_contract_suite.py"
+      ],
+      "remaining": "the adapters, the fake and the conformance run (S-PLN, S5)"
+    },
+    "E2E-1": {
+      "step": "S-E2Ea, S-E2Eb",
+      "status": "pending"
+    },
+    "per-id table": {
+      "step": "S11-inc, S11f",
+      "status": "built",
+      "tests": [
+        "core/tests/test_traceability_report.py",
+        "docs/traceability/issue121-dispositions.json"
+      ]
+    }
+  }
+}
