@@ -335,6 +335,19 @@ def _store_refusal(call, error):
     `schema_refused` for a store that cannot be written at all or whose write
     failed on disk.
     """
+    if isinstance(error, sqlite3.ProgrammingError):
+        return ifc.InterfaceRefused(
+            "Ledger", call, ifc.ARGUMENT_MISSING,
+            "the connection is closed or cannot be used: nothing was written")
+    if isinstance(error, sqlite3.IntegrityError):
+        broken = str(error).lower()
+        if "unique" in broken:
+            return ifc.InterfaceRefused(
+                "Ledger", call, ifc.DUPLICATE_EVENT,
+                f"that row already exists: {error}")
+        return ifc.InterfaceRefused(
+            "Ledger", call, ifc.ARGUMENT_MISSING,
+            f"a constraint the arguments break: {error}")
     message = str(error)
     lowered = message.lower()
     if "readonly" in lowered or "read-only" in lowered:
@@ -373,21 +386,24 @@ class _Unit:
 
     def __init__(self, conn):
         self.conn = conn
-        self.own = not conn.in_transaction
+        try:
+            self.own = not conn.in_transaction
+        except sqlite3.Error as exc:
+            raise _store_refusal("append", exc) from None
         self.name = None
 
     def __enter__(self):
         if self.own:
             try:
                 self.conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as exc:
+            except sqlite3.Error as exc:
                 raise _store_refusal("append", exc) from None
         else:
             _UNIT_COUNTER[0] += 1
             self.name = "bvh_unit_%d" % _UNIT_COUNTER[0]
             try:
                 self.conn.execute("SAVEPOINT %s" % self.name)
-            except sqlite3.OperationalError as exc:
+            except sqlite3.Error as exc:
                 raise _store_refusal("append", exc) from None
         return self
 
@@ -396,7 +412,7 @@ class _Unit:
             if exc is None:
                 try:
                     self.conn.execute("COMMIT")
-                except sqlite3.OperationalError as error:
+                except sqlite3.Error as error:
                     self._rollback()
                     raise _store_refusal("commit", error) from None
             else:
@@ -405,12 +421,12 @@ class _Unit:
             if exc is None:
                 try:
                     self.conn.execute("RELEASE %s" % self.name)
-                except sqlite3.OperationalError as error:
+                except sqlite3.Error as error:
                     self._rollback_nested()
                     raise _store_refusal("release", error) from None
             else:
                 self._rollback_nested()
-        if isinstance(exc, sqlite3.OperationalError):
+        if isinstance(exc, sqlite3.Error):
             raise _store_refusal("append", exc) from None
         return False
 
@@ -468,6 +484,12 @@ class Ledger:
     def append(self, conn, event, expected_revision):
         if not isinstance(event, ifc.Event):
             _refuse("append", ifc.ARGUMENT_MISSING, "an Event is required")
+        try:
+            return self._append(conn, event, expected_revision)
+        except sqlite3.Error as exc:
+            raise _store_refusal("append", exc) from None
+
+    def _append(self, conn, event, expected_revision):
         _check_event(event)
         _check_int("append", "expected_revision", expected_revision)
         if expected_revision is None:
@@ -479,10 +501,7 @@ class Ledger:
         self._check_state(conn, event)
         if conn is None:
             _refuse("append", ifc.ARGUMENT_MISSING, "no connection")
-        try:
-            return self._insert(conn, event, expected_revision)
-        except sqlite3.OperationalError as exc:
-            raise _store_refusal("append", exc) from None
+        return self._insert(conn, event, expected_revision)
 
     def events(self, entity_type, entity_id):
         if not entity_type or not entity_id:
@@ -799,6 +818,17 @@ class Ledger:
         _check_text("open_run", "run", run_id, required=True)
         _check_text("open_run", "ticket", ticket_key, required=True)
         with _Unit(conn):
+            if self._row(conn, "runs", "id", run_id) is not None:
+                _refuse("open_run", ifc.DUPLICATE_EVENT,
+                        f"run {run_id!r} already exists")
+            if self._row(conn, "tickets", "key", ticket_key) is None:
+                _refuse("open_run", ifc.ARGUMENT_MISSING,
+                        f"no ticket {ticket_key!r} to run under")
+            if conn.execute("SELECT 1 FROM runs WHERE ticket_key=? AND "
+                            "attempt_no=?", (ticket_key, attempt_no)).fetchone():
+                _refuse("open_run", ifc.DUPLICATE_EVENT,
+                        f"ticket {ticket_key!r} already has attempt "
+                        f"{attempt_no}")
             conn.execute(
                 "INSERT INTO runs(id, ticket_key, attempt_no, state, revision, "
                 "created_at) VALUES(?, ?, ?, 'CREATED', 0, ?)",
@@ -878,12 +908,16 @@ class Ledger:
         at = _clock(at)
         _check_text("record_plan", "plan", plan_id, required=True)
         _check_text("record_plan", "ticket", ticket_key, required=True)
+        _check_text("record_plan", "locator", locator, required=True)
         _check_text("record_plan", "digest", digest, required=True)
         if state not in schema.PLAN_STATES:
             _refuse("record_plan", ifc.ILLEGAL_TRANSITION,
                     f"{state!r} is not a plan state")
         _check_text("record_plan", "digest_source", digest_source)
         _check_text("record_plan", "owner_source_id", owner_source_id)
+        if owner_source_id is not None and not owner_source_id.strip():
+            _refuse("record_plan", ifc.ARGUMENT_MISSING,
+                    "an owner source of only whitespace is no source")
         if digest_source in OWNER_PLAN_SOURCES and not owner_source_id:
             _refuse("record_plan", ifc.ARGUMENT_MISSING,
                     "an owner-authored plan is used as-is, with no council, so "
@@ -893,6 +927,14 @@ class Ledger:
             _refuse("record_plan", ifc.ILLEGAL_TRANSITION,
                     f"a plan has no legal path to {state!r}")
         with _Unit(conn):
+            if self._row(conn, "tickets", "key", ticket_key) is None:
+                _refuse("record_plan", ifc.ARGUMENT_MISSING,
+                        f"no ticket {ticket_key!r} for this plan")
+            if conn.execute("SELECT 1 FROM plans WHERE ticket_key=? AND "
+                            "digest=?", (ticket_key, digest)).fetchone():
+                _refuse("record_plan", ifc.DUPLICATE_EVENT,
+                        f"ticket {ticket_key!r} already has a plan with this "
+                        f"digest")
             conn.execute(
                 "INSERT INTO plans(id, ticket_key, locator, digest, "
                 "digest_source, state, published_at, created_at) "
@@ -970,7 +1012,8 @@ class Ledger:
             return row["digest"] if source.get("owner_source_id") else None
         latest = conn.execute(
             "SELECT verdict FROM plan_rounds WHERE plan_id=? AND "
-            "artifact_hash=? ORDER BY round_no DESC LIMIT 1",
+            "artifact_hash=? AND reviewer_count > 0 "
+            "ORDER BY round_no DESC LIMIT 1",
             (row["id"], row["digest"])).fetchone()
         if latest is not None and latest[0] == "PASS":
             return row["digest"]
@@ -1002,6 +1045,10 @@ class Ledger:
             _refuse("record_plan_round", ifc.ILLEGAL_TRANSITION,
                     f"{verdict!r} is not a council verdict; known: "
                     f"{list(schema.COUNCIL_VERDICTS)}")
+        _check_int("record_plan_round", "reviewer_count", reviewer_count)
+        if verdict == "PASS" and not reviewer_count:
+            _refuse("record_plan_round", ifc.ARGUMENT_MISSING,
+                    "a PASS with no reviewer is nobody's verdict")
         with _Unit(conn):
             conn.execute(
                 "INSERT INTO plan_rounds(id, plan_id, round_no, artifact_hash, "
@@ -1064,6 +1111,12 @@ class Ledger:
                 _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                         f"the manifest's {section} is not a mapping")
             rulings.update(found)
+        ruling_hashes = {}
+        for ruling_id, text in rulings.items():
+            if type(ruling_id) is not str or type(text) is not str:
+                _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                        f"a ruling is not an id and a text: {ruling_id!r}")
+            ruling_hashes[ruling_id] = text_hash(text)
         if len(rulings) != MANIFEST_RULING_COUNT:
             _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                     f"the blob holds {len(rulings)} rulings and defaults, not "
@@ -1099,9 +1152,10 @@ class Ledger:
         with _Unit(conn):
             pin = conn.execute("SELECT * FROM g0_manifest ORDER BY rowid LIMIT 1"
                                ).fetchone()
+            # the same commit under another ref is a repeat of that commit
             existing = conn.execute(
-                "SELECT id FROM g0_manifest WHERE repo=? AND ref=? AND sha=?",
-                (repo, ref, sha)).fetchone()
+                "SELECT id FROM g0_manifest WHERE repo=? AND sha=?",
+                (repo, sha)).fetchone()
             if pin is not None:
                 # AUT-2 (R21, design/HARNESS_V3_PLAN.md:162): the manifest that
                 # counts is the one blob at the repo, ref and SHA the code host
@@ -1114,20 +1168,31 @@ class Ledger:
                             f"own needs its own approval, which P07 does not "
                             f"have yet")
                 pinned = self.manifest_scopes(conn, pin["id"])
+                pinned_rulings = self.manifest_rulings(conn, pin["id"])
                 if existing is not None:
-                    if self.manifest_scopes(conn, existing["id"]) == digests:
+                    if self.manifest_scopes(conn, existing["id"]) == digests \
+                            and self.manifest_rulings(
+                                conn, existing["id"]) == ruling_hashes:
                         return ManifestImport(
                             existing["id"], repo, ref, sha, len(digests),
                             len(rulings), digests, tuple(sorted(rulings)),
                             pusher is not None, False)
                     _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                             f"the pin {repo}@{sha} is already recorded with "
-                            f"other scope hashes")
+                            f"other content")
                 if pinned != digests:
                     _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                             f"a later revision {sha} would replace the pinned "
                             f"scopes of {pin['sha']}; that is an approval, and "
                             f"no approval path exists yet (P07)")
+                if pinned_rulings != ruling_hashes:
+                    changed = sorted(set(pinned_rulings.items())
+                                     ^ set(ruling_hashes.items()))
+                    _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                            f"a later revision {sha} would replace the pinned "
+                            f"owner rulings of {pin['sha']} "
+                            f"({changed[:3]}); that is an approval, and no "
+                            f"approval path exists yet (P07)")
             # the full sha, so two revisions never share an id
             manifest_id = manifest_id or "g0-" + sha
             conn.execute(
@@ -1143,7 +1208,8 @@ class Ledger:
                                 "scopes": digests,
                                 "scope_count": len(digests),
                                 "ruling_count": len(rulings),
-                                "rulings": sorted(rulings)}), 0)
+                                "rulings": sorted(rulings),
+                                "ruling_hashes": ruling_hashes}), 0)
         return ManifestImport(manifest_id, repo, ref, sha, len(digests),
                               len(rulings), digests, tuple(sorted(rulings)),
                               pusher is not None, True)
@@ -1167,6 +1233,25 @@ class Ledger:
             return {}
         payload = json.loads(event[0] or "{}")
         return dict(payload.get("scopes") or {})
+
+    def manifest_rulings(self, conn, manifest_id=None):
+        """{ruling id: canonical text hash} for the pin, from its import event."""
+        if manifest_id is None:
+            row = conn.execute("SELECT id FROM g0_manifest ORDER BY rowid "
+                               "LIMIT 1").fetchone()
+        else:
+            row = conn.execute("SELECT id FROM g0_manifest WHERE id=?",
+                               (manifest_id,)).fetchone()
+        if row is None:
+            return {}
+        event = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='manifest' AND "
+            "entity_id=? AND kind='import' ORDER BY seq DESC LIMIT 1",
+            (row[0],)).fetchone()
+        if event is None:
+            return {}
+        payload = json.loads(event[0] or "{}")
+        return dict(payload.get("ruling_hashes") or {})
 
     # -- the A/B verdict and the waiver record (AB-1) ----------------------
     def record_ab_run(self, conn, run_id, arm, tree_sha, manifest_hash,
@@ -1231,7 +1316,8 @@ class Ledger:
     def record_verdict(self, conn, verdict_id, sprint, a_run, a_tree_sha, verdict,
                        compared_paths, b_run=None, b_tree_sha=None,
                        a_repeat_run=None, planted_checked=0, noise_floor=None,
-                       declared_changes=None, attempt_no=1, items=(), at=""):
+                       declared_changes=None, attempt_no=1, items=(),
+                       waivers=(), at=""):
         at = _clock(at)
         """One recorded verdict, with its per-path items, inside one unit.
 
@@ -1282,11 +1368,17 @@ class Ledger:
                         _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                                 "the repeated A does not share A's manifest, so "
                                 "the noise floor is not this run's")
-                    if verdict == "PASS" and repeat["status"] != "complete":
+                    if repeat["tree_sha"] != a_row["tree_sha"]:
+                        _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                                "the repeated A ran on another tree, so it is "
+                                "not this run's noise floor")
+                    if verdict in ("PASS", "NO OUTPUT CHANGE") \
+                            and repeat["status"] != "complete":
                         _refuse("record_verdict", ifc.STALE_REVISION,
                                 f"the repeated A is {repeat['status']!r}, not "
-                                f"complete; a PASS needs the noise floor it "
-                                f"measured")
+                                f"complete; a {verdict} needs the noise floor "
+                                f"it measured")
+                self._check_items(conn, verdict, items, waivers)
                 if verdict in ("PASS", "NO OUTPUT CHANGE"):
                     flip = conn.execute(
                         "SELECT 1 FROM ab_verdicts WHERE verdict='FAIL' AND "
@@ -1315,7 +1407,45 @@ class Ledger:
             for item_id, path, result in items:
                 self._record_item(conn, item_id, verdict_id, path, result, None,
                                   at=at)
+            for number, entry in enumerate(waivers, 1):
+                item, source, text = entry
+                self._record_waiver(conn, "W-%s-%d" % (verdict_id, number),
+                                    verdict_id, item, source, text, at=at)
             return made
+
+    @staticmethod
+    def _check_items(conn, verdict, items, waivers):
+        """AB-1: what a PASS and a NO OUTPUT CHANGE may carry.
+
+        A `not_measured` or `missing` item is covered only by the owner's
+        waiver for exactly that item, recorded with the verdict (never carried
+        over from another); a NO OUTPUT CHANGE has no changed item at all.
+        """
+        if verdict not in ("PASS", "NO OUTPUT CHANGE"):
+            return
+        waived = set()
+        for entry in waivers:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        "a waiver is (item, owner source, text)")
+            waived.add(entry[0])
+        for entry in items:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        "an item is (id, path, result)")
+            _item_id, path, result = entry
+            if verdict == "NO OUTPUT CHANGE" and result == "changed":
+                _refuse("record_verdict", ifc.STALE_REVISION,
+                        f"path {path!r} changed, so this is not a NO OUTPUT "
+                        f"CHANGE")
+            if result in ("not_measured", "missing") and path not in waived:
+                _refuse("record_verdict", ifc.STALE_REVISION,
+                        f"path {path!r} is {result}; a {verdict} needs the "
+                        f"owner's waiver for that item (AB-1)")
+            if result not in ("same", "added", "changed", "not_measured",
+                              "missing"):
+                _refuse("record_verdict", ifc.ILLEGAL_TRANSITION,
+                        f"{result!r} is not an item result")
 
     def record_ab_item(self, conn, item_id, verdict_id, path, result,
                        detail=None, at=None):
@@ -1377,18 +1507,22 @@ class Ledger:
                 _refuse("waiver", ifc.ARGUMENT_MISSING,
                         f"item {item!r} did not change; there is nothing to "
                         "waive")
-            conn.execute("INSERT INTO waivers(id, verdict_id, item, "
-                         "owner_source_id, text, created_at, transferable) "
-                         "VALUES(?, ?, ?, ?, ?, ?, 0)",
-                         (waiver_id, verdict_id, item, owner_source_id, text,
-                          at))
-            self.append(conn, ifc.Event(
-                event_id=self._event_id("waiver", waiver_id, "create", 1),
-                kind="ab", entity_type="waiver", entity_id=waiver_id, at=at,
-                payload={"verdict_id": verdict_id, "item": item,
-                         "owner_source_id": owner_source_id,
-                         "text": text}), 0)
-            return Waiver(waiver_id, verdict_id, item, owner_source_id, text, 0)
+            return self._record_waiver(conn, waiver_id, verdict_id, item,
+                                       owner_source_id, text, at=at)
+
+    def _record_waiver(self, conn, waiver_id, verdict_id, item, owner_source_id,
+                       text, at=""):
+        conn.execute("INSERT INTO waivers(id, verdict_id, item, "
+                     "owner_source_id, text, created_at, transferable) "
+                     "VALUES(?, ?, ?, ?, ?, ?, 0)",
+                     (waiver_id, verdict_id, item, owner_source_id, text, at))
+        self.append(conn, ifc.Event(
+            event_id=self._event_id("waiver", waiver_id, "create", 1),
+            kind="ab", entity_type="waiver", entity_id=waiver_id, at=at,
+            payload={"verdict_id": verdict_id, "item": item,
+                     "owner_source_id": owner_source_id,
+                     "text": text}), 0)
+        return Waiver(waiver_id, verdict_id, item, owner_source_id, text, 0)
 
     def waiver_for(self, conn, verdict_id, item):
         row = conn.execute(
