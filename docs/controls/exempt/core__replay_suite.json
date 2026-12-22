@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/replay_suite.py",
+  "reason": "S11-inc's incremental replay-suite runner: it loads fixtures and prints verdicts for a lane; it gates nothing"
+}
