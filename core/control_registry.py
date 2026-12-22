@@ -642,7 +642,7 @@ def resolve_base(root=None):
 
 
 def check(root=None, path=None, base=None, local=False):
-    """The CI answer: set equality, the shape, the exemptions and the inventory."""
+    """The CI answer: set equality, the shape, the exemptions and retirement."""
     root = repo_root(root)
     resolved = registry_path(root, path)
     marked, scan_problems, check_clis = scan_modules(root)
@@ -666,7 +666,7 @@ def check(root=None, path=None, base=None, local=False):
         exempt = _load_exempt(root)
         retired = _load_retired(root)
     except gate_base.InputRefused as exc:
-        # An absent or unreadable exempt/inventory file is a refusal with its
+        # An absent or unreadable exempt/retired file is a refusal with its
         # code, never a traceback out of the CLI.
         report.update(code=exc.code, detail=str(exc), counts=exc.counts)
         return report

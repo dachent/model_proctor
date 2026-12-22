@@ -10,8 +10,11 @@ positively:
     root file's own wording: a register text that is not in the section is
     `rule_text_not_in_agents`, a rule that names an id the root file never names
     is `rule_id_outside_agents_md`, and the rule ids are a fixed set — a rule
-    added or removed is `rule_set_mismatch`. The control ids are fixed the same
-    way (`control_ids_mismatch`), so a control cannot be dropped silently;
+    added or removed is `rule_set_mismatch`. The control ids are read from
+    `docs/controls/registry/<module>.json` (one file per module) and reported,
+    never kept in a shared list here, so two packages that each add a control do
+    not conflict; a control that leaves the registry is `control_registry`'s
+    `retired`/`unregistered` finding, printed by name;
   * **a keyed rule carries the value the shipped configuration must have**, and
     the value is read from the configuration's **structure**, not from a regex
     over its text: `core/rule_register.py`'s own strict reader for
