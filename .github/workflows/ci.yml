@@ -16,6 +16,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The registry compares its inventory with the pull request's base, so
+          # the base commit must be in the local history (a shallow clone has only
+          # the head, and `git show <base>:docs/controls/registry.json` would fail).
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
