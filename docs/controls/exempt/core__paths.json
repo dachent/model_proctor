@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/paths.py",
+  "reason": "S1a's control (agent-file scan, root probes); wave 2"
+}
