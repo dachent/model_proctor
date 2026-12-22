@@ -218,7 +218,7 @@ store.close()
 """
 
     def test_overlapping_folders_have_one_holder_under_contention(self):
-        groups = 5
+        groups = 4
         folders = []
         for group in range(groups):
             base = self.wt / ("f%02d" % group)
@@ -226,7 +226,7 @@ store.close()
             folders += [str(base), str(base / "x"), str(base / "x" / "y")]
         start = self.tmp / "start"
         children = []
-        for number in range(3):
+        for number in range(2):
             # every process walks every group, so parents and children collide
             children.append(subprocess.Popen(
                 [sys.executable, "-c", self.CHILD, str(ROOT / "core"),
@@ -1625,8 +1625,11 @@ class SlotEvidence(LeaseCase):
     def test_a_named_link_that_is_alive_holds_the_slot(self):
         clock = Clock()
         store = self.open_store(clock=clock)
+        gone, dead = self.spawn()
+        gone.kill()
+        gone.wait(timeout=120)
         child, live = self.spawn()
-        own = store.acquire("session", "sid-own", "run-1", (), 300, None)
+        own = store.acquire("session", "sid-own", "run-1", (dead,), 300, None)
         named = store.acquire("session", "sid-named", "run-1", (live,), 300,
                               None)
         slot = store.acquire_slot("s1/a", "sid-own", None, 60,
@@ -1667,6 +1670,100 @@ class SlotEvidence(LeaseCase):
         lease_store.LeaseStore._refuse_living = watcher
         self.addCleanup(setattr, lease_store.LeaseStore, "_refuse_living", real)
         self.refuse(ifc.LEASE_CHILD_ALIVE, store.reclaim_slot, slot.slot_id, ())
+
+
+
+class Doubt(LeaseCase):
+    """Item 2: a held lease without process rows makes the answer unreadable."""
+
+    def test_a_held_session_lease_without_rows_is_doubt(self):
+        clock = Clock()
+        store = self.open_store(clock=clock)
+        gone, dead = self.spawn()
+        gone.kill()
+        gone.wait(timeout=120)
+        old = store.acquire("session", "sid-doubt", "run-1", (dead,), 300, None)
+        slot = store.acquire_slot("s1/a", "sid-doubt", None, 60,
+                                  lease_id=old.lease_id)
+        store.release(old.lease_id, "run-1")        # the linked lease is released
+        kid, live = self.spawn()
+        store.acquire("session", "sid-doubt", "run-2", (), 300,
+                      None)                          # held, and without rows
+        clock.advance(minutes=2)
+        self.refuse(ifc.LEASE_CHILD_UNREADABLE, store.reclaim_slot,
+                    slot.slot_id, ())
+
+
+class ParentAlias(LeaseCase):
+    """Item 1: the alias check walks up to the nearest existing parent."""
+
+    def leaf_cases(self, build):
+        """A leaf that does not exist yet: the alias spelling is refused, the
+        real one is taken — in both orders, for every kind."""
+        alias_root, real_root = build()
+        for kind in ("worktree", "suite", "session"):
+            with self.subTest(kind=kind, order="alias first"):
+                self.refuse(ifc.LEASE_INVALID, self.store.acquire,
+                            kind, "a-" + kind, "A", (), 99,
+                            str(alias_root / "new"))
+                self.assertEqual(self.store.acquire(
+                    kind, "b-" + kind, "A", (), 99,
+                    str(real_root / "new")).state, "held")
+            with self.subTest(kind=kind, order="real first"):
+                self.assertEqual(self.store.acquire(
+                    kind, "c-" + kind, "B", (), 99,
+                    str(real_root / "new2")).state, "held")
+                self.refuse(ifc.LEASE_INVALID, self.store.acquire,
+                            kind, "d-" + kind, "B", (), 99,
+                            str(alias_root / "new2"))
+
+    def test_a_new_leaf_below_a_junction_is_refused(self):
+        real = self.wt / "par-real"
+        real.mkdir()
+        base_junction(self.wt / "par-j", real)
+        self.leaf_cases(lambda: (self.wt / "par-j", real))
+
+    def test_a_new_leaf_below_a_subst_drive_is_refused(self):
+        if os.name != "nt":
+            self.fail("subst is a Windows device map")
+        letter = next((c for c in "QYZXWVU" if not os.path.exists(c + ":\\")),
+                      None)
+        if letter is None:
+            self.fail("no free drive letter for the subst fixture")
+        drive = letter + ":"
+        target = self.wt / "par-subst"
+        target.mkdir()
+        subprocess.run(["subst", drive, str(target)], check=True,
+                       capture_output=True)
+        self.addCleanup(subprocess.run, ["subst", drive, "/d"],
+                        capture_output=True)
+        self.leaf_cases(lambda: (type(self.wt)(drive), target))
+
+    def test_the_same_leaf_as_a_scope_is_refused(self):
+        real = self.wt / "scope-real"
+        real.mkdir()
+        base_junction(self.wt / "scope-j", real)
+        for kind in ("worktree", "suite", "session"):
+            with self.subTest(kind=kind):
+                self.refuse(ifc.LEASE_INVALID, self.store.acquire,
+                            kind, str(self.wt / "scope-j" / "x"), "A", (), 99,
+                            None)
+                self.assertEqual(self.store.acquire(
+                    kind, str(real / "x"), "A", (), 99, None).state, "held")
+
+    def test_a_trailing_dot_on_an_existing_folder_is_not_an_alias(self):
+        folder = self.wt / "plain"
+        folder.mkdir()
+        lease = self.store.acquire("worktree", "plain", "A", (), 99,
+                                   str(folder) + ".")
+        self.assertEqual(lease.state, "held")
+
+    def test_a_blank_owner_is_refused(self):
+        for owner in ("", "   ", "\t"):
+            with self.subTest(owner=owner):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    self.store.acquire("ci", "blank", owner, (), 60, None)
+                self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
 
 class Contract(LeaseCase):

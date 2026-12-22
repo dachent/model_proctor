@@ -256,24 +256,6 @@ def _display_path(value, call="acquire"):
     return _longest_existing(os.path.normpath(raw.replace("/", "\\")))
 
 
-def _same_path(one, other, call="acquire"):
-    """True when the two spellings name one folder, by key and by identity.
-
-    An **alias** — a link, a junction or a substituted drive — reaches one
-    folder by another name; a path that is given as a scope goes through exactly
-    the check a `tmp_dir` does, and an alias is refused (round 5, B2).
-    """
-    key = _path_key(one, call)
-    if key != _path_key(other, call):
-        return False
-    try:
-        here = os.path.normcase(os.path.realpath(str(one)))
-        there = os.path.normcase(os.path.realpath(str(other)))
-    except OSError:
-        return True
-    return here == there
-
-
 def _within_key(child, root):
     """True when `child` is `root` or under it, on folded keys."""
     return child == root or child.startswith(root + os.sep)
@@ -955,6 +937,10 @@ class LeaseStore:
             raise ifc.InterfaceRefused(INTERFACE, "acquire",
                                        ifc.ARGUMENT_MISSING)
         owner_id = _text(owner_id, "acquire", "an owner")
+        if not owner_id.strip():
+            raise ifc.InterfaceRefused(INTERFACE, "acquire",
+                                       ifc.ARGUMENT_MISSING,
+                                       "an owner id is not blank")
         ttl = self._ttl(ttl_seconds, "acquire")
         folder = None
         if tmp_dir is not None:
@@ -965,23 +951,33 @@ class LeaseStore:
         if folder_key is None and scope_path is not None:
             folder_key = scope             # the scope itself is a folder key
         # a path given as a scope goes through the tmp_dir checks (round 5, B2):
-        # a verbatim trailing-dot name and an alias are refused, an alias in a
-        # `tmp_dir` already is
-        display = None
+        # a verbatim trailing-dot name and an alias are refused. The alias check
+        # walks up to the nearest **existing** parent, so a folder that does not
+        # exist yet below a junction or a substituted drive is caught too
+        # (round 6, item 1)
         for given in (tmp_dir, scope_path):
             if given is None:
                 continue
-            _display_path(given, "acquire")
-            alias = _same_path(given, os.path.realpath(str(given)) and str(given),
-                               "acquire")
-            resolved = str(_display_path(given, "acquire"))
-            if os.path.lexists(resolved) and os.path.normcase(
-                    os.path.realpath(resolved)) != os.path.normcase(resolved):
+            resolved = str(_display_path(given, "acquire")).rstrip(". ")
+            probe = resolved
+            while not os.path.lexists(probe):
+                parent = os.path.dirname(probe)
+                if parent == probe:
+                    break
+                probe = parent
+            try:
+                real = os.path.normcase(os.path.realpath(probe))
+            except OSError as exc:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "acquire", ifc.LEASE_INVALID,
+                    f"the parent of {given!r} cannot be checked: "
+                    f"{type(exc).__name__}: {exc}") from None
+            if real != os.path.normcase(probe):
                 raise ifc.InterfaceRefused(
                     INTERFACE, "acquire", ifc.LEASE_INVALID,
                     f"{given!r} is an alias of another folder (a link or a "
-                    f"substituted drive); a path reached through one is not "
-                    f"leased")
+                    f"substituted drive at {probe}); a path reached through one "
+                    f"is not leased")
         if kind == "worktree" and folder is not None:
             root = self._root("acquire")
             root_key = _path_key(root, "acquire")
@@ -1393,10 +1389,12 @@ class LeaseStore:
         """The processes of the session a slot belongs to, as the store has them.
 
         The evidence is the process rows of **every** held `session` lease for
-        the slot's session id (newest first) **and** of the lease the slot
+        session id (newest first) **and** of the lease the slot
         names: a slot whose named link is alive is held, whatever the session's
-        own lease says (round 5, C5). No row at all is no evidence that a
-        session is gone: it reads as `None`, and the caller refuses.
+        own lease says (round 5, C5). Any **held** lease in that list without a
+        process row is doubt, not death, so the whole answer reads as `None` and
+        the caller refuses (round 6, item 2); a released linked lease without
+        rows is ignored. No row at all is no evidence either.
         """
         rows = conn.execute(
             "SELECT id FROM leases WHERE kind='session' AND state='held' "
@@ -1409,9 +1407,16 @@ class LeaseStore:
             return None, None
         seen = []
         for lease_id in ids:
-            for one in conn.execute(
-                    "SELECT pid, created_at FROM lease_processes WHERE lease_id=? "
-                    "ORDER BY pid", (lease_id,)).fetchall():
+            rows = conn.execute(
+                "SELECT pid, created_at FROM lease_processes WHERE lease_id=? "
+                "ORDER BY pid", (lease_id,)).fetchall()
+            held = conn.execute("SELECT state FROM leases WHERE id=?",
+                                (lease_id,)).fetchone()
+            if not rows and held is not None and held["state"] == "held":
+                # a held session lease without a process row is doubt, not death
+                # (round 6, item 2)
+                return lease_id, None
+            for one in rows:
                 row = (one["pid"], one["created_at"])
                 if row not in seen:
                     seen.append(row)
