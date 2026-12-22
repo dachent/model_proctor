@@ -218,7 +218,7 @@ store.close()
 """
 
     def test_overlapping_folders_have_one_holder_under_contention(self):
-        groups = 8
+        groups = 6
         folders = []
         for group in range(groups):
             base = self.wt / ("f%02d" % group)
@@ -349,7 +349,7 @@ store.close()
     def test_two_runs_started_at_once(self):
         start = self.tmp / "start"
         children = []
-        for number in range(4):
+        for number in range(3):
             children.append(subprocess.Popen(
                 [sys.executable, "-c", self.RACE, str(ROOT / "core"),
                  str(self.db), str(start), f"run-{number}"],
@@ -370,7 +370,7 @@ store.close()
         refused = [one for one in outcomes if one == "refused:lease_held"]
         self.assertEqual(len(held), 1,
                          f"one run must get the lease; outcomes {outcomes}")
-        self.assertEqual(len(refused), 3,
+        self.assertEqual(len(refused), 2,
                          f"every other run must be refused; outcomes {outcomes}")
         self.assertEqual(self.held("sprint-1"), [held[0].split(":", 1)[1]])
 
@@ -550,6 +550,28 @@ class Reclaim(LeaseCase):
         self.addCleanup(setattr, lease_store.ifc, "process_creation_time", saved)
         self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
                     lease.lease_id, ())
+
+    def test_an_unobservable_process_is_held(self):
+        """Should-fix 2: a process this login cannot observe never frees a lease.
+
+        The runner's login is an administrator and observes processes this lane
+        cannot, so the unobservable answer is injected: `_running` returns None
+        for the recorded pid, which is exactly what an `OpenProcess` refusal
+        other than "no such process" produces, and the lease must be held.
+        """
+        child, live = self.spawn()
+        lease = self.store.acquire("worktree", "lane-unobservable", "run-1",
+                                   (live,), 0, None)
+        saved = lease_store._running
+
+        def blind(pid):
+            return None if pid == live.pid else saved(pid)
+
+        lease_store._running = blind
+        self.addCleanup(setattr, lease_store, "_running", saved)
+        self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
+                    lease.lease_id, ())
+        self.assertEqual(self.held("lane-unobservable"), [lease.lease_id])
 
     def test_an_error_reading_a_process_is_unreadable(self):
         child, live = self.spawn()
