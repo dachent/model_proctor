@@ -54,22 +54,28 @@ name from a docstring, a class with no test, a helper function) and one the
 loader would skip, checks the 14 `R9`/`OM1` rows of section 5, and compares the
 plan's sets with the committed `docs/traceability/plan-trace-index.json` (source
 revision and sha256 included). A `built` entry carries the plan's sentence cut
-into parts, each a literal quote of the plan (a paraphrase is refused by name),
-and a part is never better than its evidence allows: `remaining` names the step
-that still owes it, `named` gives a test the loader collects but nobody has
-confirmed, and `checked` is a named part plus `checked_by` = the review that
-confirmed it and the sha256 of the named test's own source. A changed test
-source demotes a checked part to named by itself; so does a skip the run reports
-(`--skipped-tests`), because the loader sees a skip decorator but not one raised
-in `setUp`, `setUpClass`, `setUpModule` or the body. A row reads **covered now**
-only when every part it rests on is checked, **partly** when at least one is,
-**named, not checked** when tests are only named, and **pending** when nothing
-is shown. An alias reads the state of what it points to, an alias cycle is
-refused by its links, and `was_ids` in the registry is the only place the
-`X (was Y)` form counts as one requirement. The per-id table shows what each id's
-AT reaches, not the word `at`, and a table that records ids with no plan AT is
-itself partly covered, never covered. Its verdict line carries four counts:
-covered now, partly covered, pending on a step, gaps; the word COMPLETE is used
+into parts, each a literal quote of its own plan row (a multi-row entry may quote
+any of its rows; a paraphrase, or a text under 12 characters, is refused by
+name), and a part is never better than its evidence allows: `remaining` names a
+step of plan 4.3 that still owes it, `named` gives a test the loader collects but
+nobody has confirmed, and `checked` is a named part plus `checked_by` = a review
+URL or id, the reviewer's own words, and the sha256 of the test file and the
+`core/` modules it imports. A review file `docs/traceability/reviews/<id>.md`
+must hold those words and the part's id (`AT#n`), and a changed source demotes a
+checked part to named by itself; so does a skip the run reports
+(`--skipped-tests`: method, class, `setUpClass`, `setUpModule` or module forms;
+an unknown form is refused), because the loader sees a skip decorator but not one
+raised in `setUp`, `setUpClass`, `setUpModule` or the body. A row reads
+**covered now** only when every part it rests on is checked, **partly** when at
+least one is, **named, not checked** when tests are only named, and **pending**
+when nothing is shown; a gap inside a row never lifts its state and is carried
+beside it as `gaps N`. An alias reads the state of what it points to, an alias
+cycle is refused by its links, a cited module that calls `sys.exit` is a gap and
+not an exit, and `was_ids` in the registry is the only place the `X (was Y)`
+form counts as one requirement. The per-id table shows table shows what each id's
+AT reaches, not the word `at`, and a table that records ids with no plan AT
+carries `gaps N` beside its own state, never a lifted one. Its verdict line carries five counts:
+covered now, partly covered, named not checked, pending on a step, gaps; the word COMPLETE is used
 only when nothing is pending, and the same line states the pending count.
 
 `RUN-1` is two requirements in the plan's own words (`Run/publish`, row 43 and

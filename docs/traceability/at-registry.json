@@ -83,13 +83,16 @@
       "step": "S5",
       "status": "built",
       "source": "plan 5.1 row AG, SoT D8, I10",
+      "rows": [
+        "AG, SoT D8, I10 / COU-4"
+      ],
       "parts": [
         {
           "text": "three bar cases in S5 row",
           "remaining": "S5"
         },
         {
-          "text": "import scan",
+          "text": "bar cases in S5 row; import scan",
           "test": "packages/arguspilot/tests/test_no_council_import.py"
         }
       ]
@@ -102,6 +105,10 @@
       "step": "S4",
       "status": "built",
       "source": "plan 5 row 20 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "20",
+        "Neon 2026-12 (R24) / CLO-1, CLO-2, CLO-3, CTL-2"
+      ],
       "parts": [
         {
           "text": "empty and long-path input fail with count",
@@ -137,6 +144,9 @@
       "step": "S4, S1a",
       "status": "built",
       "source": "plan 5.1 row AG, SoT D9",
+      "rows": [
+        "AG, SoT D9 / CTL-8"
+      ],
       "parts": [
         {
           "text": "CLAUDE.md -> CI red",
@@ -207,7 +217,18 @@
         {
           "text": "revision CAS",
           "remaining": "S2"
+        },
+        {
+          "text": "the governor is killed after each kind of remote write and before its result row",
+          "remaining": "S7a"
         }
+      ],
+      "rows": [
+        "30",
+        "62",
+        "R059, SoT I2; R046-R047 / LED-1",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
+        "step:S2"
       ]
     },
     "LED-2": {
@@ -244,9 +265,18 @@
           "test": "core/tests/test_owner_coverage.py::Coverage"
         },
         {
-          "text": "session capture stores every owner input",
+          "text": "owner-input capture incl. mid-turn with host-log count (LED-6)",
           "remaining": "S2"
+        },
+        {
+          "text": "a copied prompt id with other text is unattributed",
+          "test": "core/tests/test_owner_coverage.py::Count.test_a_copied_prompt_id_with_other_text_is_unattributed"
         }
+      ],
+      "rows": [
+        "OM1-01",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
+        "step:S2"
       ]
     },
     "MRG-1": {
@@ -305,6 +335,10 @@
       "step": "S10",
       "status": "pending",
       "source": "plan 5 rows 43 and 57",
+      "rows": [
+        "43",
+        "57"
+      ],
       "parts": [
         {
           "text": "missing credential fails before launch",
@@ -328,6 +362,9 @@
       "step": "S1b, S-E2Eb",
       "status": "built",
       "source": "plan 5.1 row R031-R037",
+      "rows": [
+        "R031-R037 / RUN-4"
+      ],
       "parts": [
         {
           "text": "pinned skills seeded in the child home per role",
@@ -343,15 +380,14 @@
       "step": "S1b",
       "status": "built",
       "source": "plan 5.1 row R115: RUN-1 (was RUN-5)",
+      "rows": [
+        "R115 / RUN-1 (was RUN-5)",
+        "step:S7a"
+      ],
       "parts": [
         {
           "text": "lock mismatch refuses launch",
-          "test": "core/tests/test_preflight.py::CheckTest",
-          "checked_by": {
-            "review": "PR #152 round 6",
-            "words": "the review confirmed the lock check",
-            "test_hash": "031a7dab61788d046ae107a222535e329d7c7eb894bff20e86560890e07d5d4b"
-          }
+          "test": "core/tests/test_preflight.py::CheckTest"
         },
         {
           "text": "the governor installed from the permitted sandbox integration head ticks",
@@ -377,13 +413,42 @@
           "test": "core/tests/test_paths.py::DirectWriteProbeTest"
         },
         {
-          "text": "a process the governor starts is killed with its whole tree",
+          "text": "agent write into the governor runtime probed and recorded",
+          "test": "core/tests/test_paths_gate.py::GatePathsTest"
+        },
+        {
+          "text": "planted .pyc never imported by the governor",
           "remaining": "S7a"
+        },
+        {
+          "text": "agent global install denied",
+          "remaining": "S1b"
+        },
+        {
+          "text": "write over class quota refused",
+          "test": "core/tests/test_quota.py"
+        },
+        {
+          "text": "free space below 50 GB floor pauses dispatch in one tick",
+          "test": "core/tests/test_quota.py"
+        },
+        {
+          "text": "a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
+          "test": "core/tests/test_paths_gate.py::GatePathsTest"
         },
         {
           "text": "the same three tries are repeated on the real release files",
           "remaining": "S7a"
+        },
+        {
+          "text": "a process the governor starts is killed with its whole tree",
+          "remaining": "S7a"
         }
+      ],
+      "rows": [
+        "64",
+        "R9",
+        "Sprint 2026-12 (R23) / STO-1"
       ]
     },
     "STO-2": {
@@ -394,6 +459,9 @@
       "step": "S1a",
       "status": "built",
       "source": "plan 5 row 12",
+      "rows": [
+        "12"
+      ],
       "parts": [
         {
           "text": "agent delete and overwrite in custody denied through the state service",
@@ -413,6 +481,11 @@
       "step": "S1b, S2, S9",
       "status": "built",
       "source": "plan 5 rows 34 and 35 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "34",
+        "35",
+        "Neon 2026-12 (R24) / AUT-1, AUT-7, STO-4"
+      ],
       "parts": [
         {
           "text": "synthetic key in host transcript -> incident, custody blocked",
@@ -452,13 +525,25 @@
         {
           "text": "each outbound write calls STO-6",
           "remaining": "S2"
+        },
+        {
+          "text": "in-repo fixtures carry no tool output",
+          "remaining": "S1b"
         }
+      ],
+      "rows": [
+        "35",
+        "SoT I14, Q3 / STO-6",
+        "step:S2"
       ]
     },
     "STO-7": {
       "step": "S-PLN, S7a",
       "status": "built",
       "source": "plan 5.1 row Owner 2026-12-04",
+      "rows": [
+        "Owner 2026-12-04 / STO-7"
+      ],
       "parts": [
         {
           "text": "config with an invalid `data_policy` or an unwired scan refused",
@@ -481,6 +566,9 @@
       "step": "S-PLN, S5",
       "status": "built",
       "source": "plan 5.1 row R092, SoT D3, D13",
+      "rows": [
+        "R092, SoT D3, D13 / TRK-2"
+      ],
       "parts": [
         {
           "text": "conformance suite green on Jira, Bitbucket and fake",
@@ -500,6 +588,9 @@
       "step": "S11-inc, S11f",
       "status": "built",
       "source": "plan 5.1 row R001-R116, AC01-AC27 (R11)",
+      "rows": [
+        "R001-R116, AC01-AC27 (R11) / per-id table"
+      ],
       "parts": [
         {
           "text": "every #121 id has an AT",

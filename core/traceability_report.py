@@ -100,6 +100,7 @@ class Row:
     step: str = ""
     state: str = ""
     detail: str = ""
+    gaps: int = 0
 
 
 @dataclass
@@ -417,7 +418,7 @@ def _module_for(root: Path, path_text: str) -> Tuple[Optional[Any], Optional[str
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
-    except Exception as exc:  # a bad import is a refusal, never a traceback
+    except (Exception, SystemExit) as exc:  # a bad import is a refusal
         return None, "%s: cannot be imported (%s)" % (path_text, type(exc).__name__)
     finally:
         if added:
@@ -498,31 +499,41 @@ def _folded(text: str) -> str:
     return " ".join(out.split())
 
 
+IMPORT = re.compile(r"^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import|import\s+([A-Za-z_][\w.]*))",
+                   re.M)
+
+
+def _normal(text: str) -> bytes:
+    return text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+
+
 def test_source_hash(ref: str, root) -> str:
-    """sha256 of the named test's own source text, its newlines normalized."""
+    """sha256 of the whole test file and the core modules it imports from."""
     path_text, _, name = ref.partition("::")
+    path = Path(root) / path_text
+    if not path.is_file():
+        raise ReportRefused("test_unreadable", "%s: no such file" % path_text)
     module, problem = _module_for(Path(root), path_text)
     if problem:
         raise ReportRefused("test_unreadable", "%s: %s" % (ref, problem))
-    target = module
     for part in [one for one in name.split(".") if one]:
-        target = getattr(target, part, None)
-        if target is None:
+        if getattr(module, part, None) is None:
             raise ReportRefused("test_unreadable", "%s: not found" % ref)
-    stem = Path(path_text).stem
-    previous = sys.modules.get(stem)
-    sys.modules[stem] = module
     try:
-        source = inspect.getsource(target)
-    except (OSError, TypeError) as exc:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
         raise ReportRefused("test_unreadable",
-                            "%s: %s" % (ref, type(exc).__name__)) from None
-    finally:
-        if previous is not None:
-            sys.modules[stem] = previous
-        else:
-            sys.modules.pop(stem, None)
-    return hashlib.sha256(source.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+                            "%s: %s" % (path_text, type(exc).__name__)) from None
+    payload = [path_text.encode("utf-8"), _normal(text)]
+    for left, right in IMPORT.findall(text):
+        for one in (left or right).split(".")[:1]:
+            other = Path(root) / "core" / ("%s.py" % one)
+            if other.is_file():
+                payload.append(str(other.relative_to(root)).replace("\\", "/")
+                               .encode("utf-8"))
+                payload.append(_normal(other.read_text(encoding="utf-8",
+                                                       errors="replace")))
+    return hashlib.sha256(b"".join(payload)).hexdigest()
 
 
 def _tail(text: str) -> str:
@@ -530,18 +541,50 @@ def _tail(text: str) -> str:
     return ".".join(parts[-2:])
 
 
-def _is_skipped(ref_name: str, skipped: Sequence[str]) -> bool:
-    tail = _tail(ref_name)
-    for item in skipped or []:
-        other = _tail(item)
-        if other == tail or other.startswith(tail + "."):
+SKIP_ID = re.compile(r"^[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*$")
+
+
+def _is_skipped(ref_name: str, path_text: str, skipped: Sequence[str]) -> bool:
+    """A skip id may be a method, a class (setUpClass) or a module (setUpModule)."""
+    if not skipped:
+        return False
+    module = Path(path_text).stem
+    parts = [one for one in ref_name.split(".") if one]
+    forms = set()
+    if parts:
+        forms.add(".".join(parts[-2:])) if len(parts) > 1 else None
+        forms.add(parts[-1])
+        forms.add("%s.%s" % (module, parts[-2] if len(parts) > 1 else parts[-1]))
+        forms.add("%s.%s" % (module, ".".join(parts[-2:])))
+    forms.add(module)
+    for item in skipped:
+        item = str(item)
+        if not SKIP_ID.match(item):
+            raise ReportRefused("skipped_invalid",
+                                "%r is not a test, class or module id" % item)
+        if item in forms or any(item == one or item.endswith("." + one)
+                                for one in forms if one):
             return True
     return False
 
 
+def _review_file(reviews: Optional[Path], review: str) -> Optional[Path]:
+    """The review's own file, beside the registry: reviews/<id>.md."""
+    if reviews is None:
+        return None
+    name = review.rstrip("/").rsplit("/", 1)[-1]
+    name = name.rsplit(".", 1)[0] if name.endswith(".md") else name
+    for candidate in (name, name.replace("#", "-")):
+        path = reviews / ("%s.md" % candidate)
+        if path.is_file():
+            return path
+    return None
+
+
 def _part_state(part, at_id: str, index: int, root: Path,
                 plan_folded: str, steps: Sequence[str], skipped: Sequence[str],
-                notes: List[str], gaps: List[str]) -> Optional[str]:
+                notes: List[str], gaps: List[str],
+                row_text: str = "", reviews: Optional[Path] = None) -> Optional[str]:
     """checked / named / remaining for one part; None when the part is refused."""
     if not isinstance(part, dict):
         gaps.append("%s part %d is not an object" % (at_id, index))
@@ -550,10 +593,17 @@ def _part_state(part, at_id: str, index: int, root: Path,
     if not isinstance(text, str) or not text.strip():
         gaps.append("%s part %d names no sentence of the plan" % (at_id, index))
         return None
-    if plan_folded and _folded(text) not in plan_folded:
-        gaps.append("%s part %d is not a quote of the plan: %r"
-                    % (at_id, index, text[:70]))
-        return None
+    folded = _folded(text)
+    if row_text:
+        if min(len(folded), len(text.strip())) < 12 or not any(
+                ch.isalpha() for ch in folded):
+            gaps.append("%s part %d is too short to be a sentence of the plan: "
+                        "%r" % (at_id, index, text))
+            return None
+        if folded not in row_text:
+            gaps.append("%s part %d is not a quote of its own row: %r"
+                        % (at_id, index, text[:70]))
+            return None
     step = part.get("remaining")
     refs = part.get("test")
     refs = [refs] if isinstance(refs, str) else list(refs or [])
@@ -583,6 +633,24 @@ def _part_state(part, at_id: str, index: int, root: Path,
         notes.append("%s part %d: a test is named and no review confirms it -- "
                      "named, not checked" % (at_id, index))
         return SHOWN_NAMED
+    review = str(checked_by.get("review") or "")
+    words = str(checked_by.get("words") or "").strip()
+    if not (review.startswith("http") or re.fullmatch(r"R-\d+|#?\d+", review)):
+        notes.append("%s part %d: the review is neither a URL nor an id -- named, "
+                     "not checked" % (at_id, index))
+        return SHOWN_NAMED
+    if not words:
+        notes.append("%s part %d: the review's own words are absent -- named, not "
+                     "checked" % (at_id, index))
+        return SHOWN_NAMED
+    findings = _review_file(reviews, review)
+    part_id = "%s#%d" % (at_id, index)
+    held = findings.read_text(encoding="utf-8", errors="replace") \
+        if findings is not None else ""
+    if findings is None or words not in held or part_id not in held:
+        notes.append("%s part %d: no review file holds %r and %s -- named, not "
+                     "checked" % (at_id, index, words[:40], part_id))
+        return SHOWN_NAMED
     recorded = checked_by.get("test_hash")
     live = [test_source_hash(str(ref), root) for ref in refs]
     if isinstance(recorded, str) or recorded is None:
@@ -593,7 +661,8 @@ def _part_state(part, at_id: str, index: int, root: Path,
                      "no hash was recorded -- named, not checked" % (at_id, index))
         return SHOWN_NAMED
     skipped_refs = [str(ref) for ref in refs
-                    if _is_skipped(str(ref).partition("::")[2], skipped)]
+                    if _is_skipped(str(ref).partition("::")[2],
+                                   str(ref).partition("::")[0], skipped)]
     if skipped_refs:
         notes.append("%s part %d: the run skipped %s -- named, not checked"
                      % (at_id, index, ", ".join(skipped_refs)))
@@ -605,7 +674,9 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
                   steps: Sequence[str], gaps: List[str],
                   pending_steps: Dict[str, int], plan_folded: str = "",
                   skipped: Sequence[str] = (), notes: Optional[List[str]] = None,
-                  resolve=None, seen: Sequence[str] = ()) -> Row:
+                  resolve=None, seen: Sequence[str] = (),
+                  row_texts: Optional[Dict[str, str]] = None,
+                  reviews: Optional[Path] = None) -> Row:
     entry = registry.get(at_id)
     row = Row(key=at_id, at_ids=[at_id])
     if entry is None:
@@ -662,11 +733,26 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
         notes = notes if notes is not None else []
         notes.append("%s: no plan text supplied, so the quote check did not run"
                      % at_id)
+    if row_texts is None:
+        own = plan_folded
+    else:
+        rows = entry.get("rows") or []
+        if not isinstance(rows, list) or not rows:
+            gaps.append("%s is built but names no plan row to quote" % at_id)
+            row.state = GAP
+            return row
+        own = " ".join(_folded(row_texts.get(str(one), "")) for one in rows)
+        if not own.strip():
+            gaps.append("%s names row(s) %s, which the plan does not hold"
+                        % (at_id, ", ".join(str(one) for one in rows)))
+            row.state = GAP
+            return row
     states: List[str] = []
     remaining: List[str] = []
     for index, part in enumerate(parts, 1):
         state = _part_state(part, at_id, index, root, plan_folded, steps,
-                            skipped, notes if notes is not None else [], gaps)
+                            skipped, notes if notes is not None else [], gaps,
+                            own, reviews)
         if state is None:
             row.state = GAP
             continue
@@ -727,6 +813,16 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
     lessons = parse_lessons(plan_text)
     section5 = parse_section5(plan_text, was_ids)
     section51 = parse_section51(plan_text, was_ids)
+    row_texts: Dict[str, str] = {}
+    for row in section5 + section51:
+        key = str(row["key"])
+        row_texts[key] = (row_texts[key] + " " + row["at"]
+                          if key in row_texts else row["at"])
+    # a part may also quote the 4.3 row of the step that owns it: "step:<id>"
+    for line in _section(plan_text, r"^### 4\.3 Steps", r"^### 4\.3a"):
+        match = STEP_ROW.match(line)
+        if match and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", match.group(1)):
+            row_texts.setdefault("step:%s" % match.group(1), line)
     report = Report()
 
     numeric: Dict[str, Dict[str, Any]] = {}
@@ -760,7 +856,9 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             resolved[at_id] = _registry_row(
                 at_id, registry_data, root_path, steps, report.gaps,
                 report.pending_steps, plan_folded, skipped_ids, report.notes,
-                resolve=lambda one: resolve(one), seen=tuple(stack))
+                resolve=lambda one: resolve(one), seen=tuple(stack),
+                row_texts=row_texts,
+                reviews=Path(registry).parent / "reviews")
         finally:
             stack.pop()
         return resolved[at_id]
@@ -912,14 +1010,20 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
         if row_id not in known:
             raise ReportRefused("disposition_unknown_id", row_id)
 
-    # A table that records ids with no plan AT is not a covered row itself.
+    # A gap does not lift a row's state: the state comes from the parts, and the
+    # row carries its own gap count beside it.
     gap_ids = [row.key for row in report.issue121 if row.state == GAP]
+    for row in report.five_one + report.lessons + report.extra:
+        if row.state != GAP:
+            row.gaps = len([one for one in row.at_ids
+                            if dict((item.key, item) for item in
+                                    report.issue121).get(one, Row(key="")).state
+                            == GAP])
     for row in report.five_one:
-        if row.at_ids == ["per-id table"] and row.state != GAP:
-            if gap_ids:
-                row.state = PARTLY
-                row.detail = ("%d id(s) with no plan AT: %s"
-                              % (len(gap_ids), ", ".join(gap_ids)))
+        if row.at_ids == ["per-id table"]:
+            row.gaps = len(gap_ids)
+            if gap_ids and row.state != GAP:
+                row.detail = ("gaps %d: %s" % (len(gap_ids), ", ".join(gap_ids)))
 
     # The registry must not be wider than the plan: an entry nothing names is a
     # note (a successor id may be named by a disposition only).
