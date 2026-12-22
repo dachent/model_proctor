@@ -191,6 +191,42 @@ class Probe(Base):
         self.assertFalse((self.repo / "PWNED").exists(),
                          "the hook ran inside the target repository")
 
+    def test_every_git_variable_is_dropped(self):
+        env = self.mod._without_git({"GIT_DIR": "x", "GIT_CONFIG_COUNT": "1",
+                                     "GIT_CONFIG_KEY_0": "a", "GIT_CONFIG_VALUE_0": "b",
+                                     "GIT_CONFIG_PARAMETERS": "'a=b'",
+                                     "GIT_CONFIG_SYSTEM": "x", "PATH": "y",
+                                     "git_dir": "lower-case too"})
+        self.assertNotIn("GIT_DIR", env)
+        self.assertNotIn("GIT_CONFIG_COUNT", env)
+        self.assertNotIn("GIT_CONFIG_KEY_0", env)
+        self.assertNotIn("GIT_CONFIG_VALUE_0", env)
+        self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
+        self.assertNotIn("GIT_CONFIG_SYSTEM", env)
+        self.assertNotIn("git_dir", env)
+        self.assertEqual(env["PATH"], "y")
+
+    def test_the_probed_process_joins_a_job(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_REFUSES)
+        bad, good = self.probe_files()
+        seen = {}
+        original = self.mod._join_job
+
+        def watch(process):
+            original(process)
+            seen["job"] = getattr(process, "_bvh_job", None)
+
+        self.mod._join_job = watch
+        try:
+            report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                    timeout=30)
+        finally:
+            self.mod._join_job = original
+        self.assertTrue(report.ok, report.as_dict())
+        if os.name == "nt":
+            self.assertTrue(seen.get("job"), "the hook's process was not in a job")
+
     def test_the_probe_cannot_reach_another_repository_through_git_dir(self):
         other = self.tmp / "other"
         other.mkdir()

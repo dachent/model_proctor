@@ -180,10 +180,7 @@ def _git_tree(argv, cwd, timeout=PROBE_TIMEOUT, env=None):
 
 def _clean_env():
     """Our own environment without GIT_*: git reads the target, not a hint."""
-    env = dict(os.environ)
-    for key in ISOLATION_KEYS:
-        env.pop(key, None)
-    return env
+    return _without_git()
 
 
 def read_config(repo):
@@ -268,17 +265,22 @@ def check(repo, hook="pre-push"):
                   hooks_dir=hooks_dir, hook_file=hook_file)
 
 
-ISOLATION_KEYS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-                  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG",
-                  "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_NAMESPACE",
-                  "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
+def _without_git(environ=None):
+    """A copy of the environment with every GIT_* variable gone.
+
+    A fixed list of names was not enough: `GIT_CONFIG_COUNT` with its
+    `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs, `GIT_CONFIG_PARAMETERS` and
+    `GIT_CONFIG_SYSTEM` all reach git too, so the whole prefix goes.
+    """
+    env = dict(os.environ if environ is None else environ)
+    for key in [key for key in env if key.upper().startswith("GIT_")]:
+        env.pop(key, None)
+    return env
 
 
 def _probe_env(area, config):
     """A hook sees this throwaway folder and no other repository or config."""
-    env = dict(os.environ)
-    for key in ISOLATION_KEYS:
-        env.pop(key, None)
+    env = _without_git()
     env["HOME"] = area
     env["USERPROFILE"] = area
     env["XDG_CONFIG_HOME"] = os.path.join(area, "xdg")

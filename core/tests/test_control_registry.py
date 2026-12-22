@@ -99,8 +99,9 @@ class Base(unittest.TestCase):
     def write_retired(self, rows):
         write_controls(self.tmp, [entry()], retired=rows)
 
-    def check(self):
-        return self.mod.check(root=self.tmp, local=True)
+    def check(self, base=None):
+        return self.mod.check(root=self.tmp, local=True if base is None else False,
+                              base=base)
 
     def module(self, name, text):
         (self.tmp / name).parent.mkdir(parents=True, exist_ok=True)
@@ -281,6 +282,53 @@ class Shape(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def _write_raw(self, tmp, controls):
+        base = Path(tmp) / "docs" / "controls"
+        (base / "registry").mkdir(parents=True, exist_ok=True)
+        (base / "exempt").mkdir(parents=True, exist_ok=True)
+        (base / "retired.json").write_text(
+            json.dumps({"schema": "bvh.controls.retired/1", "controls": []}),
+            encoding="utf-8", newline="")
+        (base / "registry" / "tool.json").write_text(
+            json.dumps({"schema": "bvh.controls.registry/1", "module": "tool.py",
+                        "controls": controls}, indent=2),
+            encoding="utf-8", newline="")
+
+    def _module_tree(self, tmp):
+        (tmp / "core" / "tests").mkdir(parents=True)
+        (tmp / "tool.py").write_text(MODULE_TEXT, encoding="utf-8", newline="")
+        (tmp / "core" / "tests" / "test_stub.py").write_text(
+            STUB_TEST, encoding="utf-8", newline="")
+
+    def test_an_entry_whose_id_is_a_list_is_refused_by_name(self):
+        # A list id used to reach `seen.add` and raise TypeError: a traceback,
+        # not a refusal. It is refused by name now.
+        mod = load()
+        tmp = Path(tempfile.mkdtemp(prefix="ctl1-listid-"))
+        try:
+            self._module_tree(tmp)
+            self._write_raw(tmp, [dict(entry(), id=["ctl-x-one"])])
+            report = mod.check(root=tmp, local=True)
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["code"], "control_registry_shape")
+            self.assertTrue(any("names no id" in row["detail"]
+                                for row in report["problems"]), report["problems"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_an_entry_that_is_not_an_object_is_refused_by_name(self):
+        mod = load()
+        tmp = Path(tempfile.mkdtemp(prefix="ctl1-nonobj-"))
+        try:
+            self._module_tree(tmp)
+            self._write_raw(tmp, ["ctl-x-one"])
+            report = mod.check(root=tmp, local=True)
+            self.assertEqual(report["code"], "control_registry_shape")
+            self.assertTrue(any("must be an object" in row["detail"]
+                                for row in report["problems"]), report["problems"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class MergeBase(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "git is required")
@@ -374,7 +422,7 @@ class BaseResolution(unittest.TestCase):
             try:
                 os.environ["BVH_BASE_SHA"] = "0" * 40
                 os.environ["BVH_BASE_SHA_PUSH"] = "deadbeef" * 5
-                base, source = mod.resolve_base(str(repo))
+                base, source, _code = mod.resolve_base(str(repo))
             finally:
                 for key, value in saved.items():
                     if value is None:
@@ -422,12 +470,28 @@ class Retirement(Base):
         write_controls(self.tmp, [entry()], retired=[{"id": "ctl-x-old"}])
         self.assertEqual(self.check()["code"], "control_retired_shape")
 
+    @unittest.skipUnless(shutil.which("git"), "git is required")
     def test_a_deferred_control_prints_its_state_at_the_base(self):
+        """A base with no registry folder: nothing is compared, and the note
+        `base_without_registry` names the base."""
+        subprocess.run(["git", "init", "-q", str(self.tmp)], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(self.tmp), "-c", "user.name=t", "-c",
+                        "user.email=t@e", "commit", "-qm", "before", "--allow-empty"],
+                       check=True, capture_output=True)
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
         self.write_registry([entry(state="deferred",
                                    defer_reason="its owner lands it in wave 2")])
-        report = self.check()
-        rows = report.get("demoted") or []
-        self.assertEqual(rows, [])
+        report = self.check(base=base)
+        self.assertEqual(report.get("demoted"), [])
+        self.assertIn("base_without_registry",
+                      [row["code"] for row in report.get("notes", [])])
+        self.assertIn(base, report["notes"][0]["detail"])
+
+    def test_a_demotion_needs_a_reason_that_is_a_sentence(self):
+        self.write_registry([entry(state="deferred", defer_reason="later")])
+        self.assertEqual(self.check()["code"], "control_demoted_without_reason")
 
     def test_a_deferred_control_needs_its_reason(self):
         self.write_registry([entry(state="deferred")])

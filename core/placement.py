@@ -68,7 +68,8 @@ SKIP_DIRS = (".git",)
 BULLET = re.compile(r"^(?P<marker>\s*(?:[-*+]\s+|\d{1,2}[.)]\s+|>\s*)?)")
 ID = re.compile(r"[A-Z]{2,5}-\d{1,3}")
 # The shapes an id can lead with, after the block marker is removed.
-LEADING_MARKS = re.compile(r"^(?:[`*_>\s]+|\[\s?[xX]?\s?\]\s*)+")
+LEADING_MARKS = re.compile(
+    r"^(?:[`*_>\s]+|\[\s?[xX]?\s?\]\s*|\(\s*)+")
 LEADING_BRACKET = re.compile(r"^\[(?P<a>[A-Z]{2,5}-\d{1,3})\]\s*:?\s*")
 LEADING_BOLD_COLON = re.compile(r"^\*\*(?P<a>[A-Z]{2,5}-\d{1,3}):\*\*\s*")
 LEADING_BOLD = re.compile(r"^\*\*(?P<a>[A-Z]{2,5}-\d{1,3})\*\*\s*:?\s*")

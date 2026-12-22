@@ -57,6 +57,7 @@ CONTROLS = (
     "ctl-7-ci-job-renamed",
     "ctl-7-rule-set-mismatch",
     "ctl-7-rule-text-not-in-agents",
+    "ctl-7-base-env-pinned",
 )
 
 SCHEMA = "bvh.rules/1"
@@ -305,6 +306,9 @@ REQUIRED_COMMANDS = (
     "--current current-counts.json",
 )
 REQUIRED_TRIGGERS = ("push", "pull_request")
+# The two base values, pinned: anything else could name a base with no registry.
+BASE_ENV = {"BVH_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+            "BVH_BASE_SHA_PUSH": "${{ github.event.before }}"}
 CHECK_LINE = "if ($LASTEXITCODE -ne 0) { exit 1 }"
 
 
@@ -395,6 +399,14 @@ def evaluate_ci(document):
                     problems.append({"code": "ci_base_env_missing",
                                      "detail": f"{command!r} needs BVH_BASE_SHA on "
                                                f"its step"})
+                else:
+                    for key, value in BASE_ENV.items():
+                        actual = env.get(key)
+                        if actual != value:
+                            problems.append({
+                                "code": "ci_base_env_value", "detail":
+                                f"{key} must be exactly {value!r}, found "
+                                f"{actual!r}"})
             values.setdefault("_found", set()).add(command)
     found = values.pop("_found", set())
     missing = [command for command in REQUIRED_COMMANDS if command not in found]
@@ -606,7 +618,13 @@ def check(root=None, path=None):
 
     # The control ids are read from the registry folder, never kept in a shared
     # list: two packages that each add a control then merge without a conflict.
-    registered = {row["id"] for row in _registry_controls(root)}
+    try:
+        registered = {row["id"] for row in _registry_controls(root)}
+    except RuleRefused as exc:
+        # A registry file that is empty, malformed or holds an entry without an
+        # id is refused by name, never a traceback.
+        report.update(code=exc.code, detail=exc.detail)
+        return report
     report["control_ids"] = sorted(registered)
     for rule in rules:
         code, detail, body = locate(agents, rule["locator"])
@@ -666,7 +684,12 @@ def check(root=None, path=None):
 
 
 def _registry_controls(root):
-    """Every registered control, from the one file per module."""
+    """Every registered control, from the one file per module.
+
+    A file that is empty, unreadable, not an object or not of this schema is
+    refused by name with `control_registry_shape`; so is an entry that is not an
+    object or names no id. Nothing is skipped quietly.
+    """
     directory = os.path.join(os.path.abspath(root), *REGISTRY_DIR.split("/"))
     if not os.path.isdir(directory):
         return []
@@ -674,11 +697,32 @@ def _registry_controls(root):
     for name in sorted(os.listdir(directory)):
         if not name.endswith(".json"):
             continue
-        document = gate_base.read_required(
-            [gate_base.Source("registry", os.path.join(directory, name),
-                              kind="json-object")]).value("registry")
-        rows.extend(row for row in document.get("controls", [])
-                    if isinstance(row, dict))
+        path = os.path.join(directory, name)
+        try:
+            document = gate_base.read_required(
+                [gate_base.Source("registry", path, kind="json-object")]
+            ).value("registry")
+        except gate_base.InputRefused as exc:
+            raise RuleRefused("control_registry_shape",
+                              f"{REGISTRY_DIR}/{name}: {exc.code}")
+        if document.get("schema") != "bvh.controls.registry/1":
+            raise RuleRefused("control_registry_shape",
+                              f"{REGISTRY_DIR}/{name}: schema must be "
+                              f"bvh.controls.registry/1")
+        controls = document.get("controls")
+        if not isinstance(controls, list) or not controls:
+            raise RuleRefused("control_registry_shape",
+                              f"{REGISTRY_DIR}/{name}: controls must be a non-empty "
+                              f"array")
+        for row in controls:
+            if not isinstance(row, dict):
+                raise RuleRefused("control_registry_shape",
+                                  f"{REGISTRY_DIR}/{name}: an entry must be an object")
+            if not isinstance(row.get("id"), str) or not row["id"]:
+                raise RuleRefused("control_registry_shape",
+                                  f"{REGISTRY_DIR}/{name}: an entry names no id "
+                                  f"({row!r})")
+            rows.append(row)
     return rows
 
 

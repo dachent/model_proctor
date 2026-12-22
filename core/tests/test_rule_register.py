@@ -148,6 +148,7 @@ def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-lat
             out += "        env:" + chr(10)
             out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
                     + chr(10))
+            out += "          BVH_BASE_SHA_PUSH: ${{ github.event.before }}" + chr(10)
         if command == conditional:
             out += "        if: always()" + chr(10)
         out += "        run: |" + chr(10)
@@ -263,6 +264,45 @@ class KeyedDefault(Base):
 
 
 class Workflow(Base):
+    def test_a_command_that_shares_its_step_is_red(self):
+        text = ci_text().replace(
+            "      - name: Rule register" + chr(10) + "        shell: pwsh" + chr(10),
+            "      - name: Rule register" + chr(10) + "        shell: pwsh" + chr(10))
+        text = text.replace(
+            "          python core/rule_register.py --check" + chr(10),
+            "          exit 0" + chr(10) +
+            "          python core/rule_register.py --check" + chr(10), 1)
+        report = self.check(ci=text)
+        self.assertEqual(report["code"], "ci_command_not_alone")
+
+    def test_the_pull_request_trigger_is_required(self):
+        report = self.check(ci=ci_text(trigger=False))
+        self.assertEqual(report["code"], "ci_trigger_missing")
+
+    def test_the_base_env_values_are_pinned(self):
+        text = ci_text().replace(
+            "          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}",
+            "          BVH_BASE_SHA: ${{ github.event.before }}", 1)
+        report = self.check(ci=text)
+        self.assertEqual(report["code"], "ci_base_env_value")
+
+    def test_a_registry_file_without_an_id_is_refused_by_name(self):
+        self.write()
+        target = self.tmp / "docs" / "controls" / "registry" / "tool.json"
+        target.write_text(json.dumps({"schema": "bvh.controls.registry/1",
+                                      "module": "tool.py",
+                                      "controls": [{"module": "tool.py"}]}),
+                          encoding="utf-8", newline="")
+        report = self.mod.check(root=self.tmp)
+        self.assertEqual(report["code"], "control_registry_shape")
+
+    def test_an_empty_registry_file_is_refused_by_name(self):
+        self.write()
+        target = self.tmp / "docs" / "controls" / "registry" / "tool.json"
+        target.write_text("", encoding="utf-8")
+        report = self.mod.check(root=self.tmp)
+        self.assertEqual(report["code"], "control_registry_shape")
+
     def test_a_missing_gate_command_is_ci_red(self):
         report = self.check(ci=ci_text(drop="python core/seed_runner.py --all"))
         self.assertEqual(report["code"], "ci_command_missing")

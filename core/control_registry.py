@@ -505,19 +505,27 @@ def load(root, path=None, strict=True):
             raise RegistryRefused("control_registry_shape",
                                   f"{name}: controls must be a non-empty array")
         for item in raw:
-            if isinstance(item, dict) and module and                     str(item.get("module", "")).replace("\\", "/") != module:
-                problems.append({"id": item.get("id"),
+            if not isinstance(item, dict):
+                problems.append({"id": None, "code": "control_registry_shape",
+                                 "detail": f"{name}: an entry must be an object"})
+                continue
+            if not isinstance(item.get("id"), str) or not item["id"]:
+                # Never hashed or formatted raw: a list id would be a traceback.
+                problems.append({"id": None, "code": "control_registry_shape",
+                                 "detail": f"{name}: an entry names no id"})
+                continue
+            if module and                     str(item.get("module", "")).replace("\\", "/") != module:
+                problems.append({"id": item["id"],
                                  "code": "control_registry_shape",
                                  "detail": f"{name} is the file of {module!r} but "
                                            f"holds {item.get('module')!r}"})
-            if isinstance(item, dict):
-                entries.append(Entry(item))
-                if item.get("id") in seen:
-                    duplicates.append(item["id"])
-                    problems.append({"id": item["id"],
-                                     "code": "control_registry_duplicate",
-                                     "detail": "two entries share this id"})
-                seen.add(item.get("id"))
+            entries.append(Entry(item))
+            if item["id"] in seen:
+                duplicates.append(item["id"])
+                problems.append({"id": item["id"],
+                                 "code": "control_registry_duplicate",
+                                 "detail": "two entries share this id"})
+            seen.add(item["id"])
             for row in validate_entry(item, root, marked):
                 code, detail = row[0], row[1]
                 fatal = row[2] if len(row) > 2 else True
@@ -535,7 +543,7 @@ def load(root, path=None, strict=True):
     return tuple(entries), notes
 
 
-def _base_ids(root, base):
+def _base_ids(root, base, report=None):
     """The control ids in the base's registry files, read from git."""
     if not base:
         return None
@@ -557,8 +565,13 @@ def _base_ids(root, base):
     if listing.returncode != 0:
         detail = (listing.stderr or listing.stdout).strip()
         if "does not exist" in detail or "exists on disk" in detail:
+            if report is not None:
+                report["base_has_registry"] = False
             return set()
         raise RegistryRefused("base_unreadable", detail[-300:])
+    if report is not None:
+        report["base_has_registry"] = bool(
+            [line for line in (listing.stdout or "").splitlines() if line.strip()])
     ids = set()
     for name in [line.strip() for line in (listing.stdout or "").splitlines()
                  if line.strip().endswith(".json")]:
@@ -571,12 +584,18 @@ def _base_ids(root, base):
             document = json.loads(run.stdout)
         except ValueError as exc:
             raise RegistryRefused("base_unreadable", f"{name} at base: {exc}")
-        ids.update(row["id"] for row in document.get("controls", [])
-                   if isinstance(row, dict) and isinstance(row.get("id"), str))
+        for row in document.get("controls", []):
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                continue
+            ids.add(row["id"])
+            if report is not None:
+                report.setdefault("base_states", {})[row["id"]] = row.get(
+                    "state", "live")
     return ids
 
 
 ZERO_SHA = "0" * 40
+DEFER_REASON_MIN = 20
 MERGE_KEYS = ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH")
 
 
@@ -592,27 +611,34 @@ def _is_commit(root, sha):
 
 
 def resolve_base(root=None):
-    """(base, source) for this run: what to compare with and where it came from.
+    """(base, source, code) for this run.
 
-    The pull request's base first; on a push the previous head, but only when it
-    is a commit here (a fresh branch pushes zeros, and a force-pushed branch can
-    name an unreachable head); then the merge base with `origin/main`. Nothing is
-    skipped: `(None, None)` means there is no base to compare with.
+    On a **pull request** (`GITHUB_EVENT_NAME=pull_request`) only the pull
+    request's base counts: an empty, unknown or unreachable value is
+    `base_unreadable` and there is no fallback, because a fallback could compare
+    against a base that never had the registry and let a control vanish. On a
+    **push** a zero or unreachable previous head may fall back to the merge base
+    with `origin/main`.
     """
     root = repo_root(root)
-    candidates = [("pr-base", os.environ.get("BVH_BASE_SHA")),
-                  ("push-before", os.environ.get("BVH_BASE_SHA_PUSH"))]
-    for source, value in candidates:
+    event = os.environ.get("GITHUB_EVENT_NAME") or ""
+    pr_base = os.environ.get("BVH_BASE_SHA")
+    push_head = os.environ.get("BVH_BASE_SHA_PUSH")
+    if event == "pull_request":
+        if _is_commit(root, pr_base):
+            return pr_base, "pr-base", None
+        return None, "pr-base", "base_unreadable"
+    for source, value in (("pr-base", pr_base), ("push-before", push_head)):
         if _is_commit(root, value):
-            return value, source
+            return value, source, None
     try:
         run = subprocess.run(["git", "-C", root, "merge-base", "origin/main", "HEAD"],
                              capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
-        return None, None
+        return None, None, "base_unreadable"
     if run.returncode == 0 and run.stdout.strip():
-        return run.stdout.strip(), "merge-base(origin/main, HEAD)"
-    return None, None
+        return run.stdout.strip(), "merge-base(origin/main, HEAD)", None
+    return None, None, "base_unreadable"
 
 
 def check(root=None, path=None, base=None, local=False):
@@ -621,19 +647,19 @@ def check(root=None, path=None, base=None, local=False):
     resolved = registry_path(root, path)
     marked, scan_problems, check_clis = scan_modules(root)
     source = "argument" if base else None
+    resolution = None
     if base is None and not local:
-        base, source = resolve_base(root)
+        base, source, resolution = resolve_base(root)
     report = {"ok": False, "root": root, "registry": resolved,
-              "problems": list(scan_problems), "retired": [], "demoted": [],
+              "problems": list(scan_problems), "notes": [], "retired": [],
+              "demoted": [],
               "base": base or ("local" if local else None),
               "base_source": source or ("local" if local else None)}
     if base is None and not local:
         # A comparison without a base proves nothing; it is never skipped.
-        report.update(code="base_missing",
-                      detail="no base to compare with: no pull request base, "
-                             "no reachable previous head, and no merge base "
-                             "with origin/main (pass --base, or --local for a "
-                             "run that says it compared nothing)")
+        report.update(code=resolution or "base_missing",
+                      detail="no usable base to compare with (on a pull request "
+                             "only the pull request's base counts)")
         return report
     try:
         entries, notes = load(root, path, strict=False)
@@ -684,26 +710,47 @@ def check(root=None, path=None, base=None, local=False):
         report["retired"].append({"id": control, "reason": reason})
     # A deferred control says why it was demoted.
     for entry in entries:
-        if entry.state == "deferred" and not (entry.data.get("defer_reason") or "").strip():
-            report["problems"].append({"code": "control_demoted_without_reason",
-                                       "id": entry.id,
-                                       "detail": "a deferred control names the "
-                                                 "reason it is not live"})
+        if entry.state != "deferred":
+            continue
+        reason = (entry.data.get("defer_reason") or "").strip()
+        if len(reason) < DEFER_REASON_MIN:
+            report["problems"].append({
+                "code": "control_demoted_without_reason", "id": entry.id,
+                "detail": f"a deferred control names the reason it is not live, in "
+                          f"a sentence of at least {DEFER_REASON_MIN} characters"})
 
     try:
-        base_ids = _base_ids(root, base)
+        base_ids = _base_ids(root, base, report)
     except RegistryRefused as exc:
         report.update(code=exc.code, detail=exc.detail)
         return report
+    base_states = report.get("base_states") or {}
+    entry_by_id = {entry.id: entry.data for entry in entries}
+    if report.get("base_has_registry") is False:
+        # Nothing to compare with there: reported by name, never hidden, and
+        # green only because no registry existed at that base.
+        report["notes"].append({
+            "code": "base_without_registry",
+            "detail": f"{report['base']} has no {REGISTRY_DIR}/, so there was no "
+                      f"control to compare with; green only for a base that "
+                      f"predates the registry (the limit until the sprint 1 "
+                      f"admission)"})
     if base_ids is not None:
         for control in sorted(base_ids & registered):
-            if registered_state.get(control) == "deferred":
-                report["demoted"].append({"id": control,
-                                          "base_state": "live",
-                                          "here": "deferred",
-                                          "reason": (dict(
-                                              (e.id, e.data) for e in entries
-                                          )[control].get("defer_reason") or "")})
+            if registered_state.get(control) != "deferred":
+                continue
+            base_state = base_states.get(control, "absent")
+            if base_state == "deferred":
+                # Deferred at the base too: the record is not new in this change.
+                report["problems"].append({
+                    "code": "control_demoted_without_reason", "id": control,
+                    "detail": "still deferred and the base already said so; a "
+                              "demotion needs a reason that is new in this change"})
+                continue
+            report["demoted"].append({"id": control, "base_state": base_state,
+                                      "here": "deferred",
+                                      "reason": entry_by_id[control].get(
+                                          "defer_reason", "")})
         for control in sorted(base_ids - registered):
             if control not in retired:
                 report["problems"].append({

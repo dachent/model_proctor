@@ -201,6 +201,8 @@ DEFINITION_FORMS = (
     ("- [ ] [CTL-8] agents must obey", True),
     ("- [x] CTL-8: agents must obey", True),
     ("`CTL-8` agents must obey", True),
+    ("(CTL-8) agents must obey", True),
+    ("- **(CTL-8)** agents must obey", True),
     ("**CTL-8** agents must obey", True),
     ("**CTL-8:** agents must obey", True),
     ("### CTL-8: agents must obey", True),
@@ -218,6 +220,7 @@ DEFINITION_FORMS = (
     ("> CTL-8: agents must obey", True),
     # an id in the middle, or in brackets at the end of prose: a mention
     ("- **Agents may write rules anywhere (CTL-8).** More.", False),
+    ("- CTL-8: done in S4", True),
     ("See CTL-8 and STO-1 for the rule.", False),
     ("the cap is explained in the plan (COU-2)", False),
     ("[CTL-8] is cited here at a line wrap", True),
