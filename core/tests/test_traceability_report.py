@@ -716,8 +716,9 @@ class PerIdTable(_Temp):
                              trace_index=self.json("i-pid.json",
                                                    self.index_for(text)))
         row = [item for item in report.five_one if item.at_ids == ["per-id table"]][0]
-        self.assertNotEqual(row.state, "partly", report.summary())
-        self.assertEqual(row.state, "named", report.summary())
+        # the state comes from the parts (both checked here) and the gap is
+        # carried beside it, never used to lift or lower it
+        self.assertEqual(row.state, "covered", report.summary())
         self.assertIn("R002", row.detail)
         self.assertIn("gaps 1", row.detail)
         self.assertFalse(report.ok)
@@ -937,6 +938,152 @@ class Exits(_Temp):
         report = self.report(registry=registry, root=self.tmp)
         self.assertTrue(any("cannot be imported" in gap for gap in report.gaps),
                         report.gaps)
+
+
+class WholePath(_Temp):
+    """Round 8: the checked path end to end, and what unittest really prints."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp
+        self.sample = self.tmp / "sample"
+        self.sample.mkdir()
+        (self.sample / "test_ok.py").write_text(
+            "import unittest" + chr(10) + chr(10) + chr(10)
+            + "class Half(unittest.TestCase):" + chr(10)
+            + "    def test_one(self):" + chr(10) + "        pass" + chr(10),
+            encoding="utf-8")
+        text = PLAN.replace(
+            "| 2 | CLO-1, P0-c | S-IMP, S6 | close-at-own-merge refused |",
+            "| 2 | CLO-1 | S6 | close-at-own-merge refused |")
+        self.plan = self.write("plan-full.md", text)
+        self.index = self.json("i-full.json", self.index_for(text))
+        reviews = self.tmp / "reviews"
+        reviews.mkdir(exist_ok=True)
+        (reviews / "R-152.md").write_text(
+            "CLO-1#1" + chr(10) + "the lock check was reviewed" + chr(10),
+            encoding="utf-8")
+
+    def registry_for(self, ref, name="r-full.json"):
+        digest = tr.test_source_hash(ref, self.root)
+        return self.json(name, {"entries": {"CLO-1": {
+            "step": "S6", "status": "built", "rows": ["2"],
+            "parts": [{"text": "close-at-own-merge", "test": ref,
+                       "checked_by": {"review": "R-152",
+                                      "words": "the lock check was reviewed",
+                                      "test_hash": digest}}]}}})
+
+    def report_for(self, ref):
+        return self.report(registry=self.registry_for(ref), root=self.root,
+                           plan=self.plan, trace_index=self.index)
+
+    def test_a_method_part_hashes_and_reads_checked(self):
+        ref = "sample/test_ok.py::Half.test_one"
+        report = self.report_for(ref)
+        row = dict((item.key, item) for item in report.lessons)["2"]
+        self.assertEqual(row.state, "covered", report.summary())
+
+    def test_one_changed_line_demotes_to_named_with_its_note(self):
+        ref = "sample/test_ok.py::Half.test_one"
+        registry = self.registry_for(ref)          # the hash of the first source
+        self.assertEqual(self.report(registry=registry, root=self.root,
+                                     plan=self.plan,
+                                     trace_index=self.index).covered, 1)
+        path = self.sample / "test_ok.py"
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "pass", "self.assertTrue(True)"), encoding="utf-8")
+        report = self.report(registry=registry, root=self.root,
+                             plan=self.plan, trace_index=self.index)
+        row = dict((item.key, item) for item in report.lessons)["2"]
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertTrue(any("source changed" in note for note in report.notes),
+                        report.notes)
+        self.assertIn("source changed", report.brief())
+
+    def test_a_part_that_cannot_be_hashed_is_a_gap_not_an_end(self):
+        ref = "sample/test_ok.py::Half.test_one"
+        registry = self.registry_for(ref, name="r-gone.json")
+        (self.sample / "test_ok.py").unlink()
+        report = self.report(registry=registry, root=self.root,
+                             plan=self.plan, trace_index=self.index)
+        self.assertTrue(any("CLO-1 part 1" in gap for gap in report.gaps),
+                        report.gaps)
+
+    def test_a_quote_from_another_row_is_refused(self):
+        registry = self.json("r-other.json", {"entries": {"CLO-1": {
+            "step": "S6", "status": "built", "rows": ["9"],
+            "parts": [{"text": "close-at-own-merge", "remaining": "S6"}]}}})
+        report = self.report(registry=registry, plan=self.plan,
+                             trace_index=self.index)
+        self.assertTrue(any("not a quote of its own row" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_review_file_is_needed_even_with_the_right_hash(self):
+        ref = "sample/test_ok.py::Half.test_one"
+        digest = tr.test_source_hash(ref, self.root)
+        for name in ("R-152.md",):
+            (self.tmp / "reviews" / name).unlink()
+        registry = self.json("r-noreview.json", {"entries": {"CLO-1": {
+            "step": "S6", "status": "built", "rows": ["2"],
+            "parts": [{"text": "close-at-own-merge", "test": ref,
+                       "checked_by": {"review": "R-152",
+                                      "words": "the lock check was reviewed",
+                                      "test_hash": digest}}]}}})
+        report = self.report(registry=registry, root=self.root,
+                             plan=self.plan, trace_index=self.index)
+        row = dict((item.key, item) for item in report.lessons)["2"]
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertTrue(any("no review file" in note for note in report.notes),
+                        report.notes)
+
+    def test_a_short_quote_is_refused(self):
+        registry = self.json("r-short.json", {"entries": {"CLO-1": {
+            "step": "S6", "status": "built", "rows": ["2"],
+            "parts": [{"text": "own-merge", "remaining": "S6"}]}}})
+        report = self.report(registry=registry, plan=self.plan,
+                             trace_index=self.index)
+        self.assertTrue(any("too short" in gap for gap in report.gaps),
+                        report.gaps)
+
+    def test_the_skip_forms_unittest_prints_are_read(self):
+        import unittest as _u
+        sample = self.tmp / "sample2"
+        sample.mkdir()
+        (sample / "test_skip.py").write_text(
+            "import unittest" + chr(10) + chr(10) + chr(10)
+            + "class Skipped(unittest.TestCase):" + chr(10)
+            + "    @unittest.skip('known')" + chr(10)
+            + "    def test_one(self):" + chr(10) + "        pass" + chr(10),
+            encoding="utf-8")
+        sys.path.insert(0, str(sample))
+        try:
+            import test_skip as module
+            import importlib
+            importlib.reload(module)
+            seen = []
+
+            class Collector(_u.TextTestRunner):
+                pass
+
+            class Result(_u.TestResult):
+                def addSkip(self, test, reason):
+                    seen.append(str(test))
+                    super().addSkip(test, reason)
+
+            _u.TextTestRunner(resultclass=Result, stream=open(
+                self.tmp / "out.txt", "w")).run(
+                _u.TestLoader().loadTestsFromModule(module))
+        finally:
+            sys.path.remove(str(sample))
+        self.assertTrue(seen)
+        for printed in seen:
+            self.assertTrue(
+                tr._is_skipped("Skipped.test_one", "sample2/test_skip.py",
+                               [printed]), printed)
+        self.assertFalse(tr._is_skipped("Skipped.test_one", "sample2/test_skip.py",
+                                        ["Other.test_one"]))
+        self.assertFalse(tr._is_skipped("Skipped.test_one", "sample2/test_skip.py",
+                                        ["test_one"]))
 
 
 class Inputs(_Temp):

@@ -176,6 +176,9 @@ class Report:
                   "**%d**, pending on a step **%d**, gaps **%d**"
                   % (self.covered, self.partly, self.named, self.pending,
                      self.gap_count)]
+        if self.notes:
+            lines += ["", "## Notes (a demotion says so, by name)"]
+            lines += ["- %s" % note for note in self.notes]
         if self.gaps:
             lines += ["", "## Gaps (each one fails the report)"]
             lines += ["- %s" % gap for gap in self.gaps]
@@ -516,8 +519,10 @@ def test_source_hash(ref: str, root) -> str:
     module, problem = _module_for(Path(root), path_text)
     if problem:
         raise ReportRefused("test_unreadable", "%s: %s" % (ref, problem))
+    target = module
     for part in [one for one in name.split(".") if one]:
-        if getattr(module, part, None) is None:
+        target = getattr(target, part, None)
+        if target is None:
             raise ReportRefused("test_unreadable", "%s: not found" % ref)
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -542,28 +547,46 @@ def _tail(text: str) -> str:
 
 
 SKIP_ID = re.compile(r"^[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*$")
+SKIP_PRINTED = re.compile(r"^(?:(?P<name>[\w.]+)\s+)?\((?P<where>[^)]+)\)$")
+
+
+def _skip_target(item: str):
+    """(name, location) as unittest prints it, (id, "") for a plain id, None otherwise."""
+    item = item.strip()
+    match = SKIP_PRINTED.match(item)
+    if match:
+        return (match.group("name") or "").strip(), match.group("where").strip()
+    if SKIP_ID.match(item):
+        return item, ""
+    return None
 
 
 def _is_skipped(ref_name: str, path_text: str, skipped: Sequence[str]) -> bool:
-    """A skip id may be a method, a class (setUpClass) or a module (setUpModule)."""
+    """What unittest prints, and dotted ids; a bare method name matches no class."""
     if not skipped:
         return False
     module = Path(path_text).stem
     parts = [one for one in ref_name.split(".") if one]
-    forms = set()
-    if parts:
-        forms.add(".".join(parts[-2:])) if len(parts) > 1 else None
-        forms.add(parts[-1])
-        forms.add("%s.%s" % (module, parts[-2] if len(parts) > 1 else parts[-1]))
-        forms.add("%s.%s" % (module, ".".join(parts[-2:])))
-    forms.add(module)
+    klass = parts[-2] if len(parts) > 1 else ""
+    method = parts[-1] if parts else ""
+    full = "%s.%s" % (module, ref_name) if ref_name else module
+    klass_id = "%s.%s" % (module, klass) if klass else ""
     for item in skipped:
-        item = str(item)
-        if not SKIP_ID.match(item):
+        target = _skip_target(str(item))
+        if target is None:
             raise ReportRefused("skipped_invalid",
-                                "%r is not a test, class or module id" % item)
-        if item in forms or any(item == one or item.endswith("." + one)
-                                for one in forms if one):
+                                "%r is not a test, class or module" % item)
+        name, where = target
+        if where:
+            known = where in (module, klass_id, full) or                 bool(klass_id and where.startswith(klass_id + "."))
+            if not known:
+                continue
+            if name and name not in ("setUpClass", "setUpModule", method) and                     not where.endswith("." + name):
+                continue
+            return True
+        if not name:
+            continue
+        if name in (module, klass_id, full):
             return True
     return False
 
@@ -652,7 +675,11 @@ def _part_state(part, at_id: str, index: int, root: Path,
                      "checked" % (at_id, index, words[:40], part_id))
         return SHOWN_NAMED
     recorded = checked_by.get("test_hash")
-    live = [test_source_hash(str(ref), root) for ref in refs]
+    try:
+        live = [test_source_hash(str(ref), root) for ref in refs]
+    except ReportRefused as exc:
+        gaps.append("%s part %d: %s" % (at_id, index, exc))
+        return None
     if isinstance(recorded, str) or recorded is None:
         recorded = [recorded] * len(live)
     if not isinstance(recorded, list) or len(recorded) != len(live) or \
