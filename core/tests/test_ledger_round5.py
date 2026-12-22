@@ -264,6 +264,102 @@ class Shapes(Base):
                          waivers=[("p", "", "")])
 
 
+class OtherVerdicts(Base):
+    """The result rows judge PASS and NO OUTPUT CHANGE only (round 6)."""
+
+    def test_a_fail_may_carry_not_measured_and_missing(self):
+        for results in (("changed", "not_measured"), ("changed", "missing")):
+            with self.subTest(results=results):
+                store, conn = self.store()
+                items = [("i", "p", results[0]), ("j", "q", results[1])]
+                made = self.verdict(store, conn, "FAIL", items, repeat=None)
+                self.assertTrue(made.event_id)
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM ab_items").fetchone()[0], 2)
+
+    def test_a_not_measured_verdict_takes_a_not_measured_item(self):
+        store, conn = self.store()
+        made = self.verdict(store, conn, "NOT_MEASURED",
+                            [("i", "p", "not_measured")], repeat=None)
+        self.assertTrue(made.event_id)
+
+    def test_an_incomplete_verdict_takes_a_missing_item(self):
+        store, conn = self.store()
+        made = self.verdict(store, conn, "INCOMPLETE",
+                            [("i", "p", "missing")], repeat=None)
+        self.assertTrue(made.event_id)
+
+    def test_after_such_a_fail_a_pass_on_the_same_trees_is_refused(self):
+        store, conn = self.store()
+        self.verdict(store, conn, "FAIL",
+                     [("i", "p", "changed"), ("j", "q", "not_measured")],
+                     repeat=None)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.verdict(store, conn, "PASS",
+                         [("i", "p", "same"), ("j", "q", "same")])
+        self.assertEqual(caught.exception.code, ifc.STALE_REVISION)
+
+
+SURROGATE = chr(0xD800)
+
+
+class Types6(Base):
+    """Wrong types are refused by name, never raw (round 6)."""
+
+    def record(self, store, conn, **kwargs):
+        values = {"paths": ["p", "q"], "items": [("i", "p", "same"),
+                                                 ("j", "q", "same")],
+                  "waivers": (), "declared": [], "verdict": "PASS"}
+        values.update(kwargs)
+        return store.record_verdict(
+            conn, "V", "s", "A", "ta", values["verdict"],
+            values["paths"], b_run="B", b_tree_sha="tb", a_repeat_run="A2",
+            planted_checked=1, items=values["items"],
+            waivers=values["waivers"], declared_changes=values["declared"])
+
+    def test_numbers_are_refused_by_name(self):
+        for field in ("paths", "items", "waivers", "declared"):
+            for value in (5, 3.5, object()):
+                with self.subTest(field=field, value=type(value).__name__):
+                    store, conn = self.store()
+                    with self.assertRaises(ifc.InterfaceRefused) as caught:
+                        self.record(store, conn, **{field: value})
+                    self.assertEqual(caught.exception.code,
+                                     ifc.ARGUMENT_MISSING)
+
+    def test_a_string_is_not_a_list_of_paths(self):
+        for field in ("paths", "declared"):
+            with self.subTest(field=field):
+                store, conn = self.store()
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    self.record(store, conn, **{field: "pq"})
+                self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_none_is_empty_for_items_and_waivers_and_refused_for_paths(self):
+        store, conn = self.store()
+        made = self.record(store, conn, verdict="FAIL", items=None,
+                           waivers=None, declared=None)
+        self.assertTrue(made.event_id)
+        store, conn = self.store()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.record(store, conn, paths=None)
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_text_that_cannot_be_encoded_is_refused(self):
+        bad = "p" + SURROGATE
+        for kwargs in ({"paths": [bad]}, {"declared": [bad]},
+                       {"items": [("i", bad, "same")], "declared": [bad]},
+                       {"waivers": [("p", bad, "ok")]},
+                       {"waivers": [("p", "C-1", bad)]}):
+            with self.subTest(case=sorted(kwargs)):
+                store, conn = self.store()
+                values = {"verdict": "FAIL", "items": [("i", "p", "missing")]}
+                values.update(kwargs)
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    self.record(store, conn, **values)
+                self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+
 class Digest(Base):
     def test_a_later_fail_or_not_converged_withdraws_whatever_the_count(self):
         for verdict in ("FAIL", "NOT CONVERGED"):

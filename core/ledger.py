@@ -211,6 +211,22 @@ def state_path(kind, start, target):
     return None
 
 
+def _as_list(call, name, value):
+    """A list of things; a string, a number or None is refused by name."""
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)):
+        raise ifc.InterfaceRefused(
+            "Ledger", call, ifc.ARGUMENT_MISSING,
+            f"{name} must be a list, not a {type(value).__name__}")
+    try:
+        return list(value)
+    except TypeError:
+        raise ifc.InterfaceRefused(
+            "Ledger", call, ifc.ARGUMENT_MISSING,
+            f"{name} must be a list, not a {type(value).__name__}") from None
+
+
 def _clock(at):
     """The time an event carries: the caller's, or now (never an empty string)."""
     return at if isinstance(at, str) and at.strip() else         __import__("time").strftime("%Y-%m-%dT%H:%M:%S")
@@ -1359,10 +1375,15 @@ class Ledger:
         written out in `docs/steps/S2-P02.md`.
         """
         at = _clock(at)
-        paths = list(compared_paths)
-        items = [list(entry) for entry in items]
-        waivers = [list(entry) for entry in waivers]
-        declared = list(declared_changes) if declared_changes is not None else []
+        paths = _as_list("record_verdict", "compared_paths", compared_paths)
+        items = _as_list("record_verdict", "items", items)
+        waivers = _as_list("record_verdict", "waivers", waivers)
+        declared = _as_list("record_verdict", "declared_changes",
+                            declared_changes)
+        items = [list(entry) if isinstance(entry, (list, tuple)) else entry
+                 for entry in items]
+        waivers = [list(entry) if isinstance(entry, (list, tuple)) else entry
+                   for entry in waivers]
         _check_text("record_verdict", "verdict id", verdict_id, required=True)
         _check_text("record_verdict", "sprint", sprint, required=True)
         _check_text("record_verdict", "a_run", a_run, required=True)
@@ -1371,12 +1392,15 @@ class Ledger:
             _refuse("record_verdict", ifc.ILLEGAL_TRANSITION,
                     f"{verdict!r} is not a verdict; known: "
                     f"{list(schema.VERDICTS)}")
-        if not paths or any(type(path) is not str or not path for path in paths):
+        if not paths:
             _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                     "compared_paths is a list of paths")
-        if any(type(path) is not str or not path for path in declared):
-            _refuse("record_verdict", ifc.ARGUMENT_MISSING,
-                    "declared_changes is a list of paths")
+        for path in paths:
+            _check_text("record_verdict", "a compared path", path,
+                        required=True)
+        for path in declared:
+            _check_text("record_verdict", "a declared change", path,
+                        required=True)
         with _Unit(conn):
             a_row = self._row(conn, "ab_runs", "id", a_run)
             if a_row is None:
@@ -1489,13 +1513,12 @@ class Ledger:
         full = verdict in ("PASS", "NO OUTPUT CHANGE")
         by_path = {}
         for entry in items:
-            if len(entry) != 3:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
                 _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                         "an item is (id, path, result)")
             _item_id, path, result = entry
-            if type(path) is not str or not path:
-                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
-                        "an item names its path")
+            _check_text("record_verdict", "an item's path", path,
+                        required=True)
             if path not in paths:
                 _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                         f"item path {path!r} is not a compared path")
@@ -1524,13 +1547,14 @@ class Ledger:
                             f"declared change {path!r} has no item")
         covered = {}
         for entry in waivers:
-            if len(entry) != 3:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
                 _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                         "a waiver is (item, owner source, text)")
             item, source, text = entry
-            if type(item) is not str or not item:
-                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
-                        "a waiver names its item")
+            _check_text("record_verdict", "a waiver's item", item,
+                        required=True)
+            _check_text("record_verdict", "a waiver's owner source", source)
+            _check_text("record_verdict", "a waiver's text", text)
             if not isinstance(source, str) or not source.strip():
                 _refuse("record_verdict", ifc.ARGUMENT_MISSING,
                         "a waiver carries the owner's source id")
@@ -1551,6 +1575,11 @@ class Ledger:
         if verdict == "NO OUTPUT CHANGE" and declared:
             _refuse("record_verdict", ifc.STALE_REVISION,
                     "a NO OUTPUT CHANGE declares no change")
+        if verdict not in ("PASS", "NO OUTPUT CHANGE"):
+            # FAIL, NOT_MEASURED and INCOMPLETE are stored with any item
+            # results, a not_measured or missing one included and without a
+            # waiver: only the two verdicts above judge a result row
+            return
         for path, result in by_path.items():
             if result == "same":
                 if verdict == "PASS" and path in declared:
