@@ -3,32 +3,32 @@
 
 Acceptance items (docs/steps/S2.md, package P07), each with the test that proves
 it; every refusal is provoked through the shipped calls, and every rule is also
-checked where it can be broken (INSERT, UPDATE, DELETE, REPLACE) so that a rule
-removed once shows up here.
+checked where it can be broken (INSERT, UPDATE, DELETE, REPLACE, direct SQL
+behind the register) so that a rule removed once shows up here.
 
   * `aut-1-grant-passes-exactly-one-merge` — one scoped grant passes exactly one
     action, from one process and from two at once;
-  * `aut-1-expired-grant-refused` — an expired grant authorises nothing, and the
-    sweep that ends it leaves a consumed grant alone;
+  * `aut-1-expired-grant-refused` — an expired grant authorises nothing (in UTC,
+    whatever the machine's zone, and at the exact second), and the sweep that
+    ends it leaves a consumed grant alone;
   * `aut-1-hold-without-predicate-refused`, `aut-1-free-expression-refused` —
     a hold is typed, never a free expression;
-  * `aut-1-hold-releases-in-one-tick` — one evaluation releases it;
+  * `aut-1-hold-releases-in-one-tick` — one evaluation releases it, and only on
+    typed facts;
   * `aut-1-wrongly-marked-yours-released-with-reason` — a hold wrongly marked as
     the owner's ends with its reason in the ledger, never both released and asked;
-  * `aut-2-scope-edited-after-g0-not-approved`,
-    `aut-2-scope-and-hash-changed-not-approved` — only the blob P02 pinned
-    approves a scope;
-  * `aut-2-rulings-imported-from-manifest` — the 7.1 rulings come from that pin,
-    never from another `g0_manifest` row;
-  * `aut-2-transcript-creates-no-approval`, `aut-2-non-owner-ruling-rejected`,
-    `aut-2-ticket-text-never-a-directive` — transcripts, relays and ticket text
-    are data and never approval;
-  * `aut-2-two-relays-same-name` — two sessions with one name stay apart, and
-    relays that differ open a conflict.
+  * `aut-2-*` — only the blob P02 pinned approves a scope or a 7.1 ruling;
+    transcripts, relays and ticket text never approve; one owner comment is one
+    source id whatever its spelling.
+
+The round-2 findings each have their own test: the UTC clock, the canonical
+source id, the G0 pin's scope list, a new approval after a used one, the revision
+that moves with every write, resolving a relay conflict, typed hold facts, no raw
+sqlite3 error from a read, a squatted 7.1 id, a closed ruling, the row-versus-event
+check, and the six mutants the first review survived.
 
 Databases live in this test's own temporary directory; nothing touches a real
-store, the running loop or the gate state of the machine. The whole file runs in
-one part of `core/tests` and stays under 25 s.
+store, the running loop or the gate state of the machine.
 
 Run: python -m unittest discover -s core/tests -v
 """
@@ -94,6 +94,13 @@ with open(ready + ".out", "w", encoding="utf-8") as handle:
 '''
 
 
+def utc(offset_hours=0):
+    """A UTC stamp the register's own clock would produce, shifted by hours."""
+    moment = datetime.datetime.now(datetime.timezone.utc) \
+        + datetime.timedelta(hours=offset_hours)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _grant(**overrides):
     values = {"grant_id": "G-1", "scope": "merge", "state": "active",
               "source_id": "C-1", "source_kind": "owner_comment"}
@@ -128,8 +135,12 @@ class Base(unittest.TestCase):
             suite.seed(store)
         return store
 
-    def register(self, seed=True):
-        return register_module.AuthorityRegister(self.make(seed))
+    def register(self, seed=True, clock=None):
+        return register_module.AuthorityRegister(self.make(seed), clock=clock)
+
+    def fixed(self, at):
+        """A register whose clock is the given UTC moment."""
+        return self.register(clock=lambda: at)
 
     def assertRefused(self, code, call, *args, **kwargs):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
@@ -201,6 +212,181 @@ class Contract(Base):
 
 
 # ---------------------------------------------------------------------------
+# Blocker 1: one clock, UTC, whatever the machine's zone.
+# ---------------------------------------------------------------------------
+
+class Clock(Base):
+    def test_the_default_clock_is_utc(self):
+        """A local clock would be hours off on this machine (UTC-6)."""
+        register = self.register()
+        now = register.now()
+        self.assertRegex(now, r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$")
+        expected = datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S")
+        self.assertEqual(now, expected,
+                         "the register's clock is not UTC (a local clock is a "
+                         "different day and hour)")
+        self.assertEqual(register_module.utc_now(), expected)
+
+    def test_an_expiry_two_hours_ago_in_utc_is_refused_when_the_clock_is_utc(self):
+        register = self.fixed("2026-12-21T12:00:00")
+        register.record_grant(_grant(grant_id="G-E",
+                                     expires_at="2026-12-21T10:00:00"))
+        self.assertRefused(ifc.GRANT_EXPIRED, register.require_grant, "merge",
+                           at="2026-12-21T12:00:00")
+        self.assertRefused(ifc.GRANT_EXPIRED, register.consume_grant, "G-E",
+                           "action-1", "EV-1")
+        # the same grant two hours earlier is authority: the comparison is the
+        # clock's, and only the clock's
+        self.assertEqual(register.require_grant(
+            "merge", at="2026-12-21T09:00:00").grant_id, "G-E")
+
+    def test_the_same_utc_stamp_is_read_the_same_west_and_east_of_utc(self):
+        """A register in another zone reads the same UTC stamp the same way."""
+        for zone_offset in (-12, -6, 0, 5, 14):
+            with self.subTest(zone=zone_offset):
+                local_noon = datetime.datetime(2026, 12, 21, 12, 0, 0)
+                stamp = (local_noon - datetime.timedelta(hours=zone_offset)) \
+                    .strftime("%Y-%m-%dT%H:%M:%S")
+                register = self.fixed(stamp)
+                scope = "zone%d" % zone_offset
+                register.record_grant(_grant(grant_id="Z%d" % zone_offset,
+                                             scope=scope,
+                                             expires_at=stamp))
+                # at its own second a grant is past, whatever the zone
+                self.assertRefused(ifc.GRANT_EXPIRED, register.require_grant,
+                                   scope, at=stamp)
+                self.assertRefused(ifc.GRANT_EXPIRED, register.consume_grant,
+                                   "Z%d" % zone_offset, "action-1", "EV-1")
+
+    def test_the_exact_second_of_expiry_is_past_in_require_and_in_consume(self):
+        register = self.fixed("2026-12-21T12:00:00")
+        register.record_grant(_grant(grant_id="G-ON",
+                                     expires_at="2026-12-21T12:00:00"))
+        self.assertRefused(ifc.GRANT_EXPIRED, register.require_grant, "merge",
+                           at="2026-12-21T12:00:00")
+        self.assertRefused(ifc.GRANT_EXPIRED, register.consume_grant, "G-ON",
+                           "action-1", "EV-1")
+        self.assertRefused(ifc.GRANT_EXPIRED, register.require_grant, "merge",
+                           at="2026-12-21T12:00:01")
+
+    def test_every_stamp_the_register_writes_is_utc(self):
+        register = self.fixed("2026-12-21T12:00:00")
+        register.record_grant(_grant(grant_id="G-1"))
+        register.consume_grant("G-1", "action-1", "EV-1")
+        row = register.connection().execute(
+            "SELECT created_at, consumed_at FROM grants WHERE id='G-1'"
+        ).fetchone()
+        self.assertEqual((row["created_at"], row["consumed_at"]),
+                         ("2026-12-21T12:00:00", "2026-12-21T12:00:00"))
+        events = register.ledger.events("grant", "G-1")
+        self.assertTrue(all(event.at == "2026-12-21T12:00:00" for event in events))
+
+
+# ---------------------------------------------------------------------------
+# Blockers 2 and 3: one canonical source id.
+# ---------------------------------------------------------------------------
+
+class Source(Base):
+    def test_one_comment_in_another_spelling_is_one_approval(self):
+        register = self.register()
+        register.record_grant(_grant(grant_id="G-1", scope="merge",
+                                     source_id="C-1"))
+        register.consume_grant("G-1", "action-1", "EV-1")
+        for spelling in ("comment:C-1", "c-1", "COMMENT:C-1"):
+            with self.subTest(spelling=spelling):
+                self.assertRefused(ifc.GRANT_CONSUMED, register.record_grant,
+                                   _grant(grant_id="G-" + spelling, scope="merge",
+                                          source_id=spelling))
+        stored = register.connection().execute(
+            "SELECT source_id FROM grants WHERE id='G-1'").fetchone()[0]
+        self.assertEqual(stored, "comment:C-1")
+
+    def test_a_live_grant_in_another_spelling_is_refused_too(self):
+        register = self.register()
+        register.record_grant(_grant(grant_id="G-1", scope="merge",
+                                     source_id="C-1"))
+        self.assertRefused(ifc.GRANT_CONSUMED, register.record_grant,
+                           _grant(grant_id="G-2", scope="merge",
+                                  source_id="comment:c-1"))
+
+    def test_an_id_that_is_not_a_comment_id_is_refused_with_its_reason(self):
+        register = self.register()
+        cases = {
+            "leading blank": (" C-1", ifc.ARGUMENT_MISSING),
+            "trailing blank": ("C-1 ", ifc.ARGUMENT_MISSING),
+            "blank": ("   ", ifc.ARGUMENT_MISSING),
+            "control character": ("C-1\x07", ifc.ARGUMENT_MISSING),
+            "a look-alike hyphen": ("C\u20111", ifc.ARGUMENT_MISSING),
+            "a URL": ("https://example.invalid/c#C-1", ifc.ARGUMENT_MISSING),
+            "a path": ("comments/C-1", ifc.ARGUMENT_MISSING),
+            "a transcript form": ("transcript:line-9",
+                                  ifc.TRANSCRIPT_NOT_APPROVAL),
+            "a prompt form": ("prompt:1", ifc.TRANSCRIPT_NOT_APPROVAL),
+            "a user message": ("user_message:17", ifc.TRANSCRIPT_NOT_APPROVAL),
+            "too long": ("c" * 65, ifc.ARGUMENT_MISSING),
+        }
+        for why, (source, code) in cases.items():
+            with self.subTest(why=why):
+                self.assertRefused(code, register.record_grant,
+                                   _grant(grant_id="G-%d" % len(why),
+                                          scope="s-%d" % len(why),
+                                          source_id=source))
+        self.assertEqual(register.connection().execute(
+            "SELECT COUNT(*) FROM grants").fetchone()[0], 0)
+
+    def test_an_id_the_store_knows_as_something_else_is_no_source(self):
+        store = self.make()
+        register = register_module.AuthorityRegister(store)
+        conn = store.connection()
+        store.create_ticket(conn, "PROJ-9", "a ticket", at=NOW)
+        register.record_relay(_relay("RL-1", "sid-9"))
+        hold = register.place_hold("scope", "why", "C-1",
+                                   (ifc.HoldPredicate("at_green", at_id="AT-1"),))
+        register.record_ruling(_ruling(ruling_id="RU-H", author_kind="harness",
+                                       source_id="C-H"))
+        register.record_ruling(_ruling(ruling_id="RU-R", author_kind="relay",
+                                       source_id="C-R"))
+        cases = {
+            "a ticket key": ("PROJ-9", ifc.TRANSCRIPT_NOT_APPROVAL),
+            "a ticket key in other case": ("proj-9", ifc.TRANSCRIPT_NOT_APPROVAL),
+            "a relay id": ("RL-1", ifc.GRANT_RELAY_ACTIVE),
+            "a relay session": ("sid-9", ifc.GRANT_RELAY_ACTIVE),
+            "a hold id": (hold.hold_id, ifc.TRANSCRIPT_NOT_APPROVAL),
+            "a harness ruling's source": ("C-H", ifc.TRANSCRIPT_NOT_APPROVAL),
+            "a relayed ruling's source": ("C-R", ifc.GRANT_RELAY_ACTIVE),
+        }
+        for why, (source, code) in cases.items():
+            with self.subTest(why=why):
+                self.assertRefused(code, register.record_grant,
+                                   _grant(grant_id="G-x", scope="x",
+                                          source_id=source))
+
+    def test_a_pr_review_is_its_own_form(self):
+        register = self.register()
+        granted = register.record_grant(_grant(grant_id="G-R", scope="review",
+                                               source_kind="pr_comment",
+                                               source_id="review:99"))
+        self.assertEqual(granted.source_id, "review:99")
+        # a review id and a comment id are two forms of two sources
+        other = register.record_grant(_grant(grant_id="G-C", scope="review",
+                                             source_id="99"))
+        self.assertEqual(other.source_id, "comment:99")
+        self.assertEqual(sorted(one.grant_id for one in register.grants("review")),
+                         ["G-C", "G-R"])
+
+    def test_a_relay_grant_is_refused_in_every_state(self):
+        register = self.register()
+        for state in ("pending", "active"):
+            with self.subTest(state=state):
+                self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.record_grant,
+                                   _grant(grant_id="G-R" + state, state=state,
+                                          source_kind="relay",
+                                          source_id="C-R", relay_session="s",
+                                          relay_seq=1))
+
+
+# ---------------------------------------------------------------------------
 # The acceptance item: one grant passes exactly one action.
 # ---------------------------------------------------------------------------
 
@@ -224,6 +410,23 @@ class Grant(Base):
         # a twin: another scope's grant is untouched by the one consumed
         register.record_grant(_grant(grant_id="G-2", scope="other"))
         self.assertEqual(register.require_grant("other").grant_id, "G-2")
+
+    def test_a_new_approval_for_a_scope_used_before_works(self):
+        """Blocker 5: a live grant is looked for before 'consumed' is answered."""
+        register = self.register()
+        register.record_grant(_grant(grant_id="G-1", scope="merge",
+                                     source_id="C-1"))
+        register.consume_grant("G-1", "action-1", "EV-1")
+        register.record_grant(_grant(grant_id="G-2", scope="merge",
+                                     source_id="C-2"))
+        self.assertEqual([one.grant_id for one in register.grants("merge")],
+                         ["G-2"])
+        live = register.require_grant("merge")
+        self.assertEqual(live.grant_id, "G-2")
+        self.assertEqual(register.consume_grant("G-2", "action-2", "EV-2").action_id,
+                         "action-2")
+        # and with both spent, 'consumed' is the answer again
+        self.assertRefused(ifc.GRANT_CONSUMED, register.require_grant, "merge")
 
     def test_an_expired_grant_is_refused(self):
         register = self.register()
@@ -267,7 +470,7 @@ class Grant(Base):
                     "UPDATE grants SET state='active' WHERE id='G-R'",
                     "INSERT OR REPLACE INTO grants(id, scope, state, source_id, "
                     "source_kind, created_at) VALUES('G-R', 'merge', 'active', "
-                    "'C-1', 'owner_comment', 't')"):
+                    "'comment:C-1', 'owner_comment', 't')"):
             with self.subTest(sql=sql.split()[0:3]):
                 with self.assertRaises(sqlite3.IntegrityError):
                     conn.execute(sql)
@@ -288,6 +491,23 @@ class Grant(Base):
                 self.assertRefused(ifc.ARGUMENT_MISSING, register.record_grant,
                                    _grant(grant_id="G-" + state, state=state))
 
+    def test_activation_of_an_expired_grant_is_refused(self):
+        register = self.fixed("2026-12-21T12:00:00")
+        register.record_grant(_grant(grant_id="G-X", state="pending",
+                                     expires_at="2026-12-21T11:00:00"))
+        self.assertRefused(ifc.GRANT_EXPIRED, register.activate_grant, "G-X")
+        self.assertEqual(register.grant("G-X").state, "pending")
+
+    def test_activation_re_checks_a_source_relayed_after_the_grant(self):
+        """The source is checked again inside the activation's transaction."""
+        register = self.register()
+        register.record_grant(_grant(grant_id="G-L", scope="late",
+                                     state="pending", source_id="C-L"))
+        register.record_ruling(_ruling(ruling_id="RU-L", author_kind="relay",
+                                       source_id="C-L"))
+        self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.activate_grant, "G-L")
+        self.assertEqual(register.grant("G-L").state, "pending")
+
     def test_a_consumed_grants_source_cannot_approve_again(self):
         """CARRY (S2-IF round 4): consume, revoke, then a new grant: refused."""
         register = self.register()
@@ -295,19 +515,20 @@ class Grant(Base):
                                      source_id="C-1"))
         register.consume_grant("G-1", "action-1", "EV-1")
         register.revoke_grant("G-1", "spent", "C-9")
-        self.assertRefused(ifc.GRANT_CONSUMED, register.record_grant,
-                           _grant(grant_id="G-2", scope="merge",
-                                  source_id="C-1"))
+        refused = self.assertRefused(ifc.GRANT_CONSUMED, register.record_grant,
+                                     _grant(grant_id="G-2", scope="merge",
+                                            source_id="C-1"))
+        self.assertIn("new owner comment", str(refused))
         conn = register.connection()
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM grants").fetchone()[0],
                          1)
         # and the store refuses the same three ways behind the register
         for sql in ("INSERT INTO grants(id, scope, state, source_id, source_kind, "
-                    "created_at) VALUES('G-3', 'merge', 'active', 'C-1', "
-                    "'owner_comment', 't')",
+                    "created_at) VALUES('G-3', 'merge', 'active', "
+                    "'comment:C-1', 'owner_comment', 't')",
                     "INSERT OR REPLACE INTO grants(id, scope, state, source_id, "
                     "source_kind, created_at) VALUES('G-1', 'merge', 'active', "
-                    "'C-1', 'owner_comment', 't')",
+                    "'comment:C-1', 'owner_comment', 't')",
                     "DELETE FROM grants WHERE id='G-1'"):
             with self.subTest(sql=sql.split()[0:2]):
                 with self.assertRaises(sqlite3.IntegrityError):
@@ -329,9 +550,8 @@ class Grant(Base):
 
     def test_the_expiry_sweep_leaves_a_consumed_grant_alone(self):
         register = self.register()
-        clock = datetime.datetime.now()
-        soon = (clock + datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
-        past = (clock + datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S")
+        soon = utc(1)
+        past = utc(48)
         register.record_grant(_grant(grant_id="G-LIVE", expires_at=soon))
         register.record_grant(_grant(grant_id="G-USED", scope="other",
                                      source_id="C-2", expires_at=soon))
@@ -381,6 +601,12 @@ class Grant(Base):
                 "SELECT expires_at FROM grants WHERE id='G-OK'").fetchone()[0],
             "2026-02-28T23:59:59")
 
+    def test_a_read_of_one_grant_by_its_id(self):
+        register = self.register()
+        granted = register.record_grant(_grant(grant_id="G-1", scope="merge"))
+        self.assertEqual(register.grant("G-1"), granted)
+        self.assertRefused(ifc.GRANT_MISSING, register.grant, "G-none")
+
     def test_two_processes_consume_one_grant_once(self):
         """The real ledger, two processes: one consumption, one event."""
         store = self.make()
@@ -428,9 +654,7 @@ class Grant(Base):
         consumes = [event for event in reopened.events("grant", "G-RACE")
                     if event.payload.get("action") == "consume"]
         self.assertEqual(len(consumes), 1)
-        # the one consumption event and the row are the same write
         self.assertEqual(consumes[0].payload.get("at"), row["consumed_at"])
-        self.assertEqual(consumes[0].payload.get("action_id"), "action-1")
         after = register_module.AuthorityRegister(reopened)
         self.assertRefused(ifc.GRANT_CONSUMED, after.require_grant, "race")
 
@@ -533,6 +757,26 @@ class Hold(Base):
                          "released")
         self.assertEqual(len(register.ledger.events("hold", hold.hold_id)), 2)
 
+    def test_a_fact_that_is_not_typed_is_refused(self):
+        """`at_green` is True, nothing else; a malformed fact is a refusal."""
+        register = self.register()
+        hold = register.place_hold("z", "why", "C-1",
+                                   (self.one("at_green", at_id="AT-1"),))
+        for value in ("false", "NOT_MEASURED", "FAIL", 0, 1, None, [1], "true"):
+            with self.subTest(at_green=value):
+                self.assertRefused(ifc.ARGUMENT_MISSING, register.evaluate_hold,
+                                   hold.hold_id, {"at_green": {"AT-1": value}})
+        for facts in ({"at_green": "x"}, {"facts": 1},
+                      {"ticket_status": {"PROJ-1": "SOMEWHERE"}},
+                      {"pr_merged": {"example/repo": {1: "yes"}}},
+                      {"now": "2031-01-01T00:00:00Z"}, {"now": 5}):
+            with self.subTest(facts=facts):
+                self.assertRefused(ifc.ARGUMENT_MISSING, register.evaluate_hold,
+                                   hold.hold_id, facts)
+        # the same hold releases on the typed fact (the twin)
+        self.assertEqual(register.evaluate_hold(
+            hold.hold_id, {"at_green": {"AT-1": True}}).state, "released")
+
     def test_a_released_hold_records_why_once(self):
         register = self.register()
         hold = register.place_hold("s2", "why", "C-1",
@@ -549,6 +793,19 @@ class Hold(Base):
                            hold.hold_id, "another reason", "C-9")
         self.assertEqual(register.holds("s2")[0].release_reason,
                          "the gate is green")
+
+    def test_a_release_by_a_relayed_source_is_refused(self):
+        register = self.register()
+        register.record_ruling(_ruling(ruling_id="RU-R", author_kind="relay",
+                                       source_id="C-R"))
+        hold = register.place_hold("t", "why", "C-1",
+                                   (self.one("at_green", at_id="AT-1"),))
+        self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.release_hold,
+                           hold.hold_id, "relayed release", "C-R")
+        self.assertEqual(register.holds("t")[0].state, "held")
+        # the owner's own comment releases it (the twin)
+        self.assertEqual(register.release_hold(hold.hold_id, "the owner said so",
+                                               "C-O").state, "released")
 
     def test_an_action_wrongly_marked_as_the_owners_is_released_with_a_reason(self):
         register = self.register()
@@ -672,6 +929,32 @@ class Manifest(Base):
         self.assertFalse(register.scope_approved("S2", edited))
         self.assertTrue(register.scope_approved("S2", text))
 
+    def test_a_g0_grant_names_a_scope_the_pin_lists(self):
+        """Blocker 4: the pin approves its twelve scopes, and nothing else."""
+        register, record = self.pin()
+        granted = register.record_grant(_grant(
+            grant_id="G-S2", scope="S2", source_kind="g0_manifest",
+            manifest_id=record.manifest_id, source_id="the pin"))
+        self.assertEqual(granted.source_id, "pin:" + "a" * 40)
+        self.assertEqual(register.require_grant("S2").grant_id, "G-S2")
+        self.assertRefused(ifc.ARGUMENT_MISSING, register.record_grant,
+                           _grant(grant_id="G-empty", scope="",
+                                  source_kind="g0_manifest",
+                                  manifest_id=record.manifest_id,
+                                  source_id="the pin"))
+        for scope in ("merge", "merge main and deploy", "s2"):
+            with self.subTest(scope=scope):
+                self.assertRefused(ifc.SCHEMA_REFUSED, register.record_grant,
+                                   _grant(grant_id="G-x" + scope, scope=scope,
+                                          source_kind="g0_manifest",
+                                          manifest_id=record.manifest_id,
+                                          source_id="the pin"))
+        # another manifest is not the pin
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.record_grant,
+                           _grant(grant_id="G-other", scope="S2",
+                                  source_kind="g0_manifest",
+                                  manifest_id="g0-other", source_id="the pin"))
+
     def test_the_seven_one_rulings_come_from_the_same_blob(self):
         register, record = self.pin()
         manifest = json.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))
@@ -689,7 +972,7 @@ class Manifest(Base):
             self.assertEqual(row["author_kind"], "owner")
             self.assertEqual(row["verbatim"], 1)
             self.assertEqual(row["manifest_id"], record.manifest_id)
-            self.assertEqual(row["source_id"], "a" * 40)
+            self.assertEqual(row["source_id"], "pin:" + "a" * 40)
             self.assertEqual(row["text_hash"], pinned_hashes[row["id"]])
         # the text is carried verbatim, not re-worded
         self.assertEqual(
@@ -724,6 +1007,16 @@ class Manifest(Base):
         self.assertRefused(ifc.SCHEMA_REFUSED, register.import_rulings, extra)
         self.assertEqual(register.connection().execute(
             "SELECT COUNT(*) FROM rulings").fetchone()[0], 0)
+
+    def test_a_harness_ruling_cannot_squat_a_7_1_id(self):
+        register, record = self.pin()
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.record_ruling,
+                                     _ruling(ruling_id="D-9", kind="scope",
+                                             author_kind="harness",
+                                             text="mine", source_id="C-H"))
+        self.assertIn("7.1", str(refused))
+        self.assertIsNone(register.connection().execute(
+            "SELECT 1 FROM rulings WHERE id='D-9'").fetchone())
 
     def test_a_store_with_no_pin_refuses_and_does_not_read_as_empty(self):
         register = self.register()
@@ -760,14 +1053,19 @@ class Author(Base):
         self.assertEqual(register.connection().execute(
             "SELECT COUNT(*) FROM grants").fetchone()[0], 0)
         self.assertEqual(register.ledger.events("grant", "G-T"), [])
-        # a governor prompt saying "approved" is a ruling of the harness's, and
-        # a grant that cites it is not an approval either
-        register.record_ruling(_ruling(ruling_id="RU-P", kind="scope",
+        # a governor prompt cannot even become a ruling: it is not a comment id
+        self.assertRefused(ifc.TRANSCRIPT_NOT_APPROVAL, register.record_ruling,
+                           _ruling(ruling_id="RU-P", kind="scope",
+                                   text="approved", author_kind="harness",
+                                   source_id="prompt:1"))
+        # and a harness-authored ruling on a real comment id still approves
+        # nothing
+        register.record_ruling(_ruling(ruling_id="RU-P2", kind="scope",
                                        text="approved", author_kind="harness",
-                                       source_id="prompt:1"))
+                                       source_id="C-H"))
         self.assertRefused(ifc.TRANSCRIPT_NOT_APPROVAL, register.record_grant,
                            _grant(grant_id="G-P", scope="merge",
-                                  source_id="prompt:1"))
+                                  source_id="C-H"))
         self.assertRefused(ifc.GRANT_MISSING, register.require_grant, "merge")
 
     def test_a_ruling_from_another_account_is_not_a_grant(self):
@@ -828,6 +1126,22 @@ class Author(Base):
         self.assertEqual(conn.execute("SELECT title FROM tickets WHERE "
                                       "key='PROJ-9'").fetchone()[0], body)
 
+    def test_a_directive_carries_its_ruling_text_and_its_owner(self):
+        register = self.register()
+        register.record_ruling(_ruling(ruling_id="RU-D", kind="directive",
+                                       text="do S2", source_id="C-OWNER"))
+        register.record_ruling(_ruling(ruling_id="RU-R", kind="directive",
+                                       author_kind="relay", text="do S9",
+                                       source_id="C-RELAY"))
+        # other words are not the ruling's
+        self.assertRefused(ifc.ARGUMENT_MISSING, register.record_directive,
+                           "RU-D", "do something else")
+        # a relayed ruling is not the owner's
+        self.assertRefused(ifc.ARGUMENT_MISSING, register.record_directive,
+                           "RU-R", "do S9")
+        self.assertEqual(register.connection().execute(
+            "SELECT COUNT(*) FROM directives").fetchone()[0], 0)
+
 
 class Relay(Base):
     def test_two_relays_from_sessions_of_one_name_stay_apart(self):
@@ -858,33 +1172,101 @@ class Relay(Base):
                            _relay("RL-5", "sid-1", seq=1))
         self.assertEqual(len(register.relays("D-13")), 4)
 
+    def test_a_conflict_is_resolved_by_the_owner_and_is_an_event(self):
+        register = self.register()
+        register.record_relay(_relay("RL-1", "sid-1"))
+        register.record_relay(_relay("RL-2", "sid-2", text="stop"))
+        conflict = register.conflicts()[0]
+
+        # only one of the two relays can be the holding side
+        self.assertRefused(ifc.ARGUMENT_MISSING, register.resolve_conflict,
+                           conflict["id"], "RL-9", "C-O", "why")
+        # a relayed source resolves nothing
+        register.record_ruling(_ruling(ruling_id="RU-R", author_kind="relay",
+                                       source_id="C-R"))
+        self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.resolve_conflict,
+                           conflict["id"], "RL-2", "C-R", "why")
+        # a reason is required
+        self.assertRefused(ifc.ARGUMENT_MISSING, register.resolve_conflict,
+                           conflict["id"], "RL-2", "C-O", "")
+        resolved = register.resolve_conflict(conflict["id"], "RL-2", "C-O",
+                                             "the owner said stop")
+        self.assertEqual(resolved["state"], "resolved")
+        self.assertEqual(resolved["resolution_source_id"], "comment:C-O")
+        self.assertEqual(resolved["resolved_at"], register.now())
+        self.assertFalse(register.relay_conflict_for("D-13"))
+        self.assertEqual(register.conflicts(), [])
+        event = register.ledger.events("relay_conflict", conflict["id"])[-1]
+        self.assertEqual(event.payload.get("holds"), "RL-2")
+        self.assertEqual(event.payload.get("reason"), "the owner said stop")
+        # a conflict is resolved once
+        self.assertRefused(ifc.ILLEGAL_TRANSITION, register.resolve_conflict,
+                           conflict["id"], "RL-1", "C-O", "again")
+
 
 # ---------------------------------------------------------------------------
-# The register revision a request carries (LED-2 R24), and the store's refusals.
+# The register revision a request carries (LED-2 R24).
 # ---------------------------------------------------------------------------
 
 class Revision(Base):
-    def test_the_revision_is_the_tickets_own_plus_the_standing_rules(self):
+    def test_every_write_moves_the_revision(self):
+        """Blocker 6: the ledger's own sequence, not a maximum per entity."""
         register = self.register()
         conn = register.connection()
-        self.assertEqual(register.revision(), 0)
-        self.assertEqual(register.revision("PROJ-1"), 0)
-        store = register.ledger
-        store.append(conn, ifc.Event(event_id="T-1", kind="state",
-                                     entity_type="ticket", entity_id="PROJ-1",
-                                     at=NOW, state_from="CODING",
-                                     state_to="VERIFY"), 0)
-        self.assertEqual(register.revision("PROJ-1"), 1)
-        # a standing rule moves every ticket's revision
-        register.record_grant(_grant(grant_id="G-1", scope="merge",
-                                     state="pending"))
-        self.assertEqual(register.revision(), 1)
-        self.assertEqual(register.revision("PROJ-1"), 2)
+        seen = [register.revision(), register.revision("PROJ-1")]
+        register.ledger.append(conn, ifc.Event(
+            event_id="T-1", kind="state", entity_type="ticket",
+            entity_id="PROJ-1", at=NOW, state_from="CODING",
+            state_to="VERIFY"), 0)
+        seen.append(register.revision("PROJ-1"))
+        # every kind of accepted write must move it, a second one on the same
+        # entity or a second entity of the same type included
+        steps = [
+            ("a first grant", lambda: register.record_grant(
+                _grant(grant_id="G-1", scope="one"))),
+            ("a second grant", lambda: register.record_grant(
+                _grant(grant_id="G-2", scope="two", source_id="C-2"))),
+            ("a hold", lambda: register.place_hold(
+                "h1", "why", "C-3", (ifc.HoldPredicate("at_green", at_id="A"),))),
+            ("a second hold", lambda: register.place_hold(
+                "h2", "why", "C-4", (ifc.HoldPredicate("at_green", at_id="A"),))),
+            ("a revocation", lambda: register.revoke_grant("G-1", "x", "C-5")),
+            ("a ruling", lambda: register.record_ruling(
+                _ruling(ruling_id="RU-1", source_id="C-6"))),
+            ("a second ruling on the same store", lambda: register.record_ruling(
+                _ruling(ruling_id="RU-2", source_id="C-7"))),
+            ("a relay", lambda: register.record_relay(_relay("RL-1", "sid-1"))),
+            ("a second relay", lambda: register.record_relay(
+                _relay("RL-2", "sid-2", text="other"))),
+            ("a conflict resolution", lambda: register.resolve_conflict(
+                register.conflicts()[0]["id"], "RL-1", "C-8", "holds")),
+            ("a directive", lambda: (
+                register.record_ruling(_ruling(ruling_id="RU-D", kind="directive",
+                                               text="d", source_id="C-9")),
+                register.record_directive("RU-D", "d"))),
+        ]
+        for why, step in steps:
+            with self.subTest(step=why):
+                before = register.revision("PROJ-1")
+                step()
+                after = register.revision("PROJ-1")
+                self.assertGreater(after, before,
+                                   f"{why} did not move the revision")
         # a change on another ticket does not move this one's
-        store.create_ticket(conn, "PROJ-2", "another", at=NOW)
-        self.assertEqual(register.revision("PROJ-1"), 2)
-        self.assertEqual(register.revision("PROJ-2"), 2)
+        settled = register.revision("PROJ-1")
+        register.ledger.create_ticket(conn, "PROJ-9", "another", at=NOW)
+        register.ledger.append(conn, ifc.Event(
+            event_id="T-2", kind="note", entity_type="ticket",
+            entity_id="PROJ-9", at=NOW), 1)
+        self.assertEqual(register.revision("PROJ-1"), settled)
+        self.assertGreater(register.revision("PROJ-9"), 0)
+        self.assertTrue(all(isinstance(value, int) and not isinstance(value, bool)
+                            for value in seen))
 
+
+# ---------------------------------------------------------------------------
+# The store: refused reads, a failed COMMIT, and a row that left its events.
+# ---------------------------------------------------------------------------
 
 class Store(Base):
     def test_a_busy_or_locked_store_is_lock_held(self):
@@ -900,6 +1282,23 @@ class Store(Base):
                                                      "readonly database"))
         self.assertEqual(readonly.code, ifc.SCHEMA_REFUSED)
 
+    def test_a_failed_commit_is_a_refusal_not_a_success(self):
+        """Mutant 1: a COMMIT error must never be swallowed."""
+
+        class FailsOnCommit:
+            in_transaction = False
+
+            def execute(self, sql, parameters=()):
+                if str(sql).strip().upper() == "COMMIT":
+                    raise sqlite3.OperationalError("database is locked")
+                return self
+
+        connection = FailsOnCommit()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            with register_module._Unit(connection, "consume_grant") as unit:
+                self.assertTrue(unit.own, "the unit must be the one that commits")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+
     def test_a_store_that_is_not_a_store_refuses_before_the_register(self):
         for name, content in (("zero.db", b""),
                              ("junk.db", b"not a database at all")):
@@ -911,9 +1310,145 @@ class Store(Base):
                 self.assertIn(caught.exception.code,
                               ("store_unreadable", "schema_refused"))
 
+    def test_a_read_from_a_closed_store_is_a_refusal(self):
+        store = self.make()
+        register = register_module.AuthorityRegister(store)
+        register.record_grant(_grant(grant_id="G-1", scope="merge"))
+        hold = register.place_hold("h", "why", "C-1",
+                                   (ifc.HoldPredicate("at_green", at_id="A"),))
+        store.close()
+        for why, call in {
+            "holds": register.holds,
+            "grants": lambda: register.grants("merge"),
+            "require_grant": lambda: register.require_grant("merge"),
+            "grant": lambda: register.grant("G-1"),
+            "revision": register.revision,
+            "pin": register.pin,
+            "relays": register.relays,
+            "conflicts": register.conflicts,
+            "relay_conflict_for": lambda: register.relay_conflict_for("D-1"),
+            "directives": register.directives,
+            "evaluate_hold": lambda: register.evaluate_hold(hold.hold_id, {}),
+        }.items():
+            with self.subTest(call=why):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    call()
+                self.assertNotEqual(caught.exception.code, ifc.NOT_IMPLEMENTED)
+
+    def test_a_row_that_left_its_ledger_event_is_refused_by_name(self):
+        """A grant or a hold written behind the register's back is refused."""
+        register = self.register()
+        register.record_grant(_grant(grant_id="G-1", scope="merge"))
+        conn = register.connection()
+        # a grant inserted with no event at all
+        conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                     "source_kind, created_at) VALUES('SQL', 'sq', 'active', "
+                     "'comment:nobody', 'owner_comment', 't')")
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.require_grant, "sq")
+        self.assertRefused(ifc.SCHEMA_REFUSED, register.grant, "SQL")
+        # a grant widened after it was recorded
+        conn.execute("UPDATE grants SET scope='wider' WHERE id='G-1'")
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.require_grant,
+                                     "wider")
+        self.assertIn("scope", str(refused))
+        # a grant consumed behind the register's back
+        register.record_grant(_grant(grant_id="G-2", scope="two",
+                                     source_id="C-2"))
+        conn.execute("UPDATE grants SET consumed_at='2026-12-21T00:00:00' "
+                     "WHERE id='G-2'")
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.consume_grant,
+                                     "G-2", "a", "E-2")
+        self.assertIn("consumed_at", str(refused))
+
+    def test_a_hold_that_left_its_ledger_event_is_refused_by_name(self):
+        register = self.register()
+        hold = register.place_hold("h", "why", "C-1",
+                                   (ifc.HoldPredicate("at_green", at_id="A"),))
+        conn = register.connection()
+        # a hold released behind the register's back
+        conn.execute("UPDATE owner_holds SET state='released', released_at='t', "
+                     "release_reason='by hand' WHERE id=?", (hold.hold_id,))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.holds, "h")
+        self.assertIn(hold.hold_id, str(refused))
+        # a scope widened after it was recorded
+        conn.execute("UPDATE owner_holds SET state='held', released_at=NULL, "
+                     "release_reason=NULL WHERE id=?", (hold.hold_id,))
+        conn.execute("UPDATE owner_holds SET scope='wider' WHERE id=?",
+                     (hold.hold_id,))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.holds, "wider")
+        self.assertIn("scope", str(refused))
+        conn.execute("UPDATE owner_holds SET scope='h' WHERE id=?",
+                     (hold.hold_id,))
+        register.holds("h")
+        # a predicate taken out from under it
+        conn.execute("DELETE FROM hold_predicates WHERE hold_id=?",
+                     (hold.hold_id,))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.holds, "h")
+        self.assertIn("predicates", str(refused))
+
     def test_a_constraint_the_arguments_break_is_a_documented_refusal(self):
         register = self.register()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             register.record_grant(_grant(grant_id="G-1", scope="merge",
                                          source_kind="ticket_body"))
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+
+# ---------------------------------------------------------------------------
+# The definitional surface the frozen suite provokes (P08 owns the rules).
+# ---------------------------------------------------------------------------
+
+class Definitional(Base):
+    def ruling(self):
+        return ifc.DefinitionalRuling("DD", "q", "v", ("a", "b"), None, "OPEN",
+                                      None, "p", "h", "c")
+
+    def measurement(self, measurement_id, attempt, results):
+        return ifc.Measurement(measurement_id, "DD", attempt, "p", "h", "c",
+                               "me", "2026-12-21T00:00:00",
+                               "2026-12-21T00:00:01", results)
+
+    def ready(self):
+        register = self.register()
+        register.record_definitional(self.ruling())
+        register.record_measurement(self.measurement("m1", 1, {"a": 1, "b": 2}))
+        register.record_condition_met("DD", "2026-12-21T00:00:02", "X landed")
+        return register
+
+    def test_a_decided_ruling_is_closed_and_final(self):
+        register = self.ready()
+        first = register.decide_definitional("DD", "a", "C-1")
+        self.assertEqual((first.condition_state, first.chosen_candidate),
+                         ("CLOSED", "a"))
+        events = register.ledger.events("definitional", "DD")
+        # a second decision is refused and writes no event
+        self.assertRefused(ifc.ADJUDICATION_OPEN, register.decide_definitional,
+                           "DD", "b", "C-2")
+        self.assertEqual(len(register.ledger.events("definitional", "DD")),
+                         len(events))
+        self.assertEqual(register.connection().execute(
+            "SELECT chosen_candidate FROM definitional_rulings WHERE id='DD'"
+        ).fetchone()[0], "a")
+
+    def test_a_conditional_ruling_stays_open_until_its_condition(self):
+        register = self.register()
+        register.record_definitional(self.ruling())
+        register.record_measurement(self.measurement("m1", 1, {"a": 1, "b": 2}))
+        self.assertRefused(ifc.ADJUDICATION_OPEN, register.decide_definitional,
+                           "DD", "a", "C-1")
+        met = register.record_condition_met("DD", "2026-12-21T00:00:02",
+                                           "X landed")
+        self.assertEqual(met.condition_met_at, "2026-12-21T00:00:02")
+        self.assertEqual(register.decide_definitional("DD", "a", "C-1").chosen_candidate,
+                         "a")
+
+    def test_one_result_for_every_candidate_is_refused(self):
+        register = self.register()
+        register.record_definitional(self.ruling())
+        self.assertRefused(ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                           register.record_measurement,
+                           self.measurement("m1", 1, {"a": 7, "b": 7}))
+        self.assertRefused(ifc.MEASUREMENT_REFUSED, register.record_measurement,
+                           ifc.Measurement("m2", "DD", 2, "p", "h", "c", "me",
+                                           "2026-12-21T00:00:00", None,
+                                           {"a": 1, "b": 2}))

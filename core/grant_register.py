@@ -8,58 +8,80 @@ the frozen `AuthorityRegister` interface (`core/interfaces.py`) on the connectio
 `Ledger.connection()` hands out, so one store has one open path and the guards
 `state_schema` configured (on the shipped connection) are the ones in force.
 
-Three rules shape every call.
+## One clock
 
-*One approval, one act.* A grant is created `pending` and becomes `active` by a
-step (`activate_grant`); `consume_grant` spends it for exactly one named action,
-and after that neither the grant nor its source can approve again — a second
-grant of the same scope and source is refused, whatever the consumed row's later
-state is (a revocation included). A revoked grant has no route back to `pending`
-or `active`, not through this module and not through the store (the schema's
-state table enforces it). The expiry sweep filters `consumed_at IS NULL`: a
-consumed grant is final, and an unfiltered `UPDATE` aborts on it and leaves every
-other grant alive.
+Every time this module writes or compares is UTC, from `utc_now()`, and nothing
+it does depends on the machine's local time zone: `expires_at`, `consumed_at`,
+`released_at`, `created_at` and the `now` a hold is evaluated against are all
+`YYYY-MM-DDTHH:MM:SS` in UTC (4.3a item 6). A clock can be passed in
+(`AuthorityRegister(clock=...)`) so a test can stand west or east of UTC.
 
-*The owner channel, and nothing else.* A grant is authority only when its source
-is the owner's: a transcript (`source_kind='user_message'`), a governor prompt, a
-ticket body and a relayed ruling all approve nothing. What this module cannot do
-under one login (plan 3.1) is prove that a comment the store was *told* is the
-owner's was typed by the owner: an `owner_comment` grant is accepted as the owner
-channel, and it is refused when the store records another author for that same
-source id. That limit is stated, not closed. A ticket key is not a
-comment id, so it cannot be a grant's source at all; a directive is created from
-an owner-authored ruling whose text it carries verbatim, never from ticket text.
-Two relays from sessions with one name stay apart because the key is the session
-id and the sequence; relays that claim one ruling with different words open a
-`relay_conflicts` row, which is what holds the work that depends on that ruling.
+## One source id
 
-*Only the pinned blob approves a scope or a 7.1 ruling.* P02's `import_manifest`
-pins the first `g0_manifest` row (repo, ref, commit SHA, pushing account) and
-refuses every later blob that would replace a scope or an owner ruling. This
-module is the reader that answers the approval question: `scope_approved` and
-`import_rulings` take their hashes from **that** pin's import event, never from
-another `g0_manifest` row and never from the file on disk. A later commit that
-replaces a scope *and* its declared hash is not that blob and approves nothing.
+`canonical_source()` is the single function that makes the canonical id of an
+approval's source, and every record, compare and lookup goes through it. The
+closed list of forms:
 
-The register revision (LED-2 R24) is the one a request must carry:
-`revision(ticket)` = the highest revision the ledger recorded for that ticket
-plus, for each standing-rule entity (`grant`, `hold`, `ruling`, `relay`,
-`directive`, `manifest`), the highest revision it recorded for that entity type.
-It is monotone in both arguments, so a change on another ticket does not move a
-request for this one while a standing rule does.
+| form | canonical id | accepted body | refused with its reason |
+|---|---|---|---|
+| owner comment | `comment:<host comment id>` | ASCII, no whitespace, no `/ ? # \\`, 1..64 chars, first char alphanumeric; `comment:` prefix optional (stripped and re-applied, so one spelling) | a blank, leading/trailing space, an invisible or format character, a non-ASCII letter, a URL, a transcript form (`transcript:`, `user_message:`, `prompt:`, `steer:`) |
+| owner PR review | `review:<host review id>` | the same body rules | the same |
+| admission act / G0 pin | `pin:<40-hex sha>` | only the pinned import, and only a scope the pinned manifest lists | any other manifest, any scope it does not list |
+| relay | — | never a source (`GRANT_RELAY_ACTIVE`) | — |
+| transcript | — | never a source (`TRANSCRIPT_NOT_APPROVAL`) | — |
 
-Every write reads the facts it depends on again inside the same `BEGIN IMMEDIATE`
-transaction as the write, appends the ledger event first and then moves the row,
-and reports success only after COMMIT returned. Every raw `sqlite3` error becomes
-a documented refusal; a busy store is `lock_held`.
+An id the store knows as something else — a ticket key in any spelling, a relay
+(or a session), a hold, a measurement, or a ruling that is not owner-authored —
+is not a source, and the refusal names which. A source id that differs from a
+stored one only in case is refused too: `C-1` and `c-1` are one approval.
 
-Refusal codes used beyond a call's own documented list (each is in `CODES`; the
-exact frozen-file wish is written in the step report): `GRANT_CONSUMED` for
-`record_grant` and `consume_grant` on a spent approval, `DUPLICATE_EVENT` for an
-id already used with other content, `ILLEGAL_TRANSITION` for a grant state with
-no route, `LOCK_HELD` and `SCHEMA_REFUSED` for the store itself, and
-`MEASUREMENT_UNREGISTERED` for a measurement on a script the ruling did not
-register.
+## One approval, one act
+
+The pair (canonical source, scope) is consumed **once, for ever**. A grant is
+created `pending` and becomes `active` by a step (`activate_grant`, which
+re-checks the source, the owner channel and the pair inside its transaction, so
+something recorded after the grant was created still stops it). `require_grant`
+looks for a live, unconsumed grant first and answers `grant_consumed` only when
+there is none, so a **new approval** (a new owner comment) for a scope used before
+works. A crash between a consume and the act it authorises leaves that approval
+spent: the owner gives a new one; no code path reuses a consumed grant.
+
+The expiry sweep filters `consumed_at IS NULL`: a consumed grant is final, and an
+unfiltered `UPDATE` aborts on it and leaves every other grant alive. An expiry at
+the exact second of the check is past ("`expires_at <= now`").
+
+## What is enforced here, and what is taken on the caller's word
+
+Enforced: one act per approval and per pair; expiry and revocation; the owner
+channel by *shape* (a source id that cannot be a comment id is refused, and an id
+the store knows as something else is refused); a hold's release predicates come
+from a closed vocabulary as typed columns; a directive carries its ruling's text
+verbatim; a relayed conflict holds the work that depends on it; the register row
+agrees with its ledger event on every read (`require_grant`, `consume_grant`,
+`grants`, `holds`), so a direct `UPDATE` that widens a grant or releases a hold is
+refused by name.
+
+Taken on the caller's word, with the step that supplies the missing half:
+
+* that a comment the caller names is on the owner channel — under one login
+  nothing here can tell the owner from a lane (plan 3.1); P09 captures the author
+  of a host message, and S7a holds the store;
+* `author_kind` on a ruling: this module stores what it is told and refuses a
+  non-owner author as authority; it cannot check the author;
+* the `facts` a hold is evaluated against: they must be typed (`at_green is
+  True`, a ticket state from the vocabulary, a `now` in UTC), but their *content*
+  is the caller's reading of the world, and S7a computes them each tick from the
+  ledger and the code host;
+* who releases a hold: the source id is checked by the rule above, but the
+  release itself is the lead's act (S7a records it; S9 shows it).
+
+## Refusal codes
+
+Every refusal is from `CODES`. A busy store is `LOCK_HELD`, a store that cannot be
+read or written (or a row that disagrees with its ledger event) is
+`SCHEMA_REFUSED`, and `GRANT_CONSUMED` means the approval or the pair is spent.
+The exact frozen-file wish (the interface's documented lists do not carry them) is
+in `docs/steps/S2-P07.md`.
 
 Stdlib only, Python 3.10.
 """
@@ -67,7 +89,7 @@ import json
 import re
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 import incidents
@@ -83,22 +105,30 @@ UTC_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
 #: The entity types whose events are the standing rules a request's revision
-#: covers (the register's own rows; the ticket's revision comes on top).
-STANDING_ENTITIES = ("grant", "hold", "ruling", "relay", "directive", "manifest")
+#: covers (the register's own rows; the ticket's own events come on top).
+STANDING_ENTITIES = ("grant", "hold", "ruling", "relay", "directive", "manifest",
+                     "relay_conflict", "definitional", "measurement")
 
 #: The one grant state a caller may ask for at creation: `pending`. `active` is
 #: reached by `activate_grant`, a step of its own (one approval, one act).
 CREATED_STATES = ("pending", "active")
 
-COMMENT_KINDS = ("owner_comment", "pr_comment")
+#: The source kinds that name an owner channel, and their canonical prefix.
+SOURCE_PREFIXES = {"owner_comment": "comment", "pr_comment": "review"}
+PIN_PREFIX = "pin"
 
-#: The register's record of the incident close channel (CARRY, S1b): the role a
-#: close takes is a string the caller supplies, so under one login the channel is
-#: `possible` and never `refused`. The word itself is read from `core/incidents.py`
-#: at call time — this module does not keep a second copy of it.
-INCIDENT_CLOSE_CHANNEL = "incident_close"
+#: Forms that are never an approval, whatever they name.
+TRANSCRIPT_FORMS = ("transcript", "user_message", "prompt", "steer", "message")
+
+#: One comment id: ASCII, no whitespace, no URL punctuation, 1..64 characters.
+SOURCE_BODY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$", re.ASCII)
 
 _UNIT_COUNTER = [0]
+
+
+def utc_now():
+    """The module's clock: UTC, in the one stored spelling."""
+    return datetime.now(timezone.utc).strftime(UTC_FORMAT)
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +144,8 @@ def _store_refusal(call, error):
     if isinstance(error, sqlite3.ProgrammingError):
         return ifc.InterfaceRefused(
             INTERFACE, call, ifc.ARGUMENT_MISSING,
-            "the connection is closed or cannot be used: nothing was written")
+            "the connection is closed or cannot be used: nothing was read and "
+            "nothing was written")
     if isinstance(error, sqlite3.IntegrityError):
         broken = str(error)
         lowered = broken.lower()
@@ -122,8 +153,8 @@ def _store_refusal(call, error):
                 ("grant_already_consumed", ifc.GRANT_CONSUMED,
                  "the approval is spent; one approval is one act"),
                 ("grant_source_consumed", ifc.GRANT_CONSUMED,
-                 "a grant from this scope and source was already consumed; "
-                 "one approval is one act"),
+                 "a grant from this source and scope was already consumed; one "
+                 "approval is one act"),
                 ("grant_transition", ifc.ILLEGAL_TRANSITION,
                  "the grant's state table has no pair for that move"),
                 ("grant_not_active", ifc.GRANT_MISSING,
@@ -140,7 +171,8 @@ def _store_refusal(call, error):
                  "a closed ruling's measurement is final"),
                 ("chosen_candidate_missing", ifc.ARGUMENT_MISSING,
                  "the candidate is not one of the ruling's"),
-                ("measurement_not_discriminating", ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                ("measurement_not_discriminating",
+                 ifc.MEASUREMENT_NOT_DISCRIMINATING,
                  "the measurement does not discriminate")):
             if marker in lowered:
                 return ifc.InterfaceRefused(INTERFACE, call, code,
@@ -168,8 +200,12 @@ def _store_refusal(call, error):
         return ifc.InterfaceRefused(
             INTERFACE, call, ifc.SCHEMA_REFUSED,
             "the store's write failed on disk; the transaction was rolled back")
+    if "malformed" in lowered or "not a database" in lowered:
+        return ifc.InterfaceRefused(
+            INTERFACE, call, ifc.SCHEMA_REFUSED,
+            f"the store is not a store this module can read: {message}")
     return ifc.InterfaceRefused(INTERFACE, call, ifc.SCHEMA_REFUSED,
-                                f"the store refused the write: {message}")
+                                f"the store refused the call: {message}")
 
 
 class _Unit:
@@ -178,8 +214,9 @@ class _Unit:
     The ledger's own unit is not reused because it maps every store error to a
     `Ledger` refusal; this one names the register and its own codes. The
     semantics are the ledger's: the caller's transaction when there is one (a
-    savepoint), `BEGIN IMMEDIATE` when there is not, success reported only after
-    COMMIT returned, and a refusal rolls the unit back.
+    savepoint), `BEGIN IMMEDIATE` when there is not, **success reported only
+    after COMMIT returned**, and a refusal rolls the unit back. A COMMIT that
+    fails is a refusal: the row the caller thinks it wrote is not there.
     """
 
     def __init__(self, conn, call):
@@ -258,11 +295,7 @@ def _text(call, name, value, required=False):
 
 
 def _utc(call, name, value):
-    """One UTC spelling only; a text that is not that shape is refused here.
-
-    `None` and the empty string both mean "not given" — a caller's `at=""` is the
-    store's clock, not an argument.
-    """
+    """One UTC spelling only; anything else is refused here, before the store."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     _text(call, name, value, required=True)
@@ -289,14 +322,173 @@ def _integer(call, name, value, minimum=0):
     return value
 
 
-def _clock(at):
-    if isinstance(at, str) and at.strip():
-        return at
-    return datetime.now().strftime(UTC_FORMAT)
-
-
 def _new_id(prefix):
     return "%s-%s" % (prefix, uuid.uuid4().hex[:16])
+
+
+def _readable(conn, sql, args, call):
+    """A read that cannot leak a raw sqlite3 error (closed or corrupt store)."""
+    try:
+        return conn.execute(sql, args).fetchall()
+    except sqlite3.Error as exc:
+        raise _store_refusal(call, exc) from None
+
+
+# ---------------------------------------------------------------------------
+# One source id (see the table in the module docstring).
+# ---------------------------------------------------------------------------
+
+def canonical_source(conn, source_kind, source_id, manifest_id=None, pin=None,
+                     call="record_grant"):
+    """The canonical id of this approval's source, or a refusal with its reason.
+
+    This is the one function that makes, compares and looks up a source id. It
+    takes only the forms of the table in the module docstring; everything else is
+    refused here with the reason, so no caller can invent a second spelling of
+    one approval.
+    """
+    _text(call, "source_id", source_id, required=True)
+    if source_kind == "relay":
+        _refuse(call, ifc.GRANT_RELAY_ACTIVE,
+                "a relay approves nothing; it may only start reversible work "
+                "inside an already ruled scope")
+    if source_kind == "user_message":
+        _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                "a transcript is not an approval (AUT-2)")
+    if source_kind == "g0_manifest":
+        pin = pin or _pin_of(conn, call)
+        if manifest_id != pin["id"]:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"{manifest_id!r} is not the pinned import {pin['id']!r}; "
+                    f"only the pin approves")
+        return "%s:%s" % (PIN_PREFIX, pin["sha"])
+    prefix = SOURCE_PREFIXES.get(source_kind)
+    if prefix is None:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{source_kind!r} is not a source kind "
+                f"{list(schema.SOURCE_KINDS)}")
+    body = _source_body(source_id, prefix, call)
+    _check_not_known_as_other(conn, body, call)
+    return "%s:%s" % (prefix, body)
+
+
+def _source_body(source_id, prefix, call):
+    """The body of an owner-channel id, or a refusal naming what is wrong."""
+    raw = source_id
+    for form in TRANSCRIPT_FORMS:
+        if raw == form or raw.startswith(form + ":"):
+            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                    f"{raw!r} is a {form} form, not an owner channel id")
+    if any(character.isspace() for character in raw):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{raw!r} carries whitespace; a comment id has none")
+    if raw != raw.strip():
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{raw!r} has a leading or trailing blank")
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{raw!r} carries a control character")
+    if any(ord(character) > 0x7E for character in raw):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{raw!r} carries a character that is not ASCII; an invisible or "
+                f"look-alike character is not another spelling of an approval")
+    if "://" in raw or "/" in raw or "?" in raw or "#" in raw or "\\" in raw:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{raw!r} looks like a URL or a path, not a comment id")
+    body = raw
+    lowered = raw.lower()
+    for form_prefix in (prefix, "comment", "review"):
+        if lowered.startswith(form_prefix + ":"):
+            body = raw[len(form_prefix) + 1:]
+            break
+    if SOURCE_BODY.match(body) is None:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{raw!r} is not a comment id (ASCII letters, digits, '_', '.', "
+                f"':' and '-', 1..64 characters, first character alphanumeric)")
+    return body
+
+
+def _check_not_known_as_other(conn, body, call):
+    """An id the store knows as something else is not an approval's source."""
+    lowered = body.lower()
+    for row in _readable(conn, "SELECT key FROM tickets", (), call):
+        if row["key"].lower() == lowered:
+            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                    f"{body!r} is the ticket {row['key']!r}; ticket text is data "
+                    f"and approves nothing (AUT-2)")
+    for row in _readable(conn, "SELECT id, session_id, session_name FROM relays",
+                         (), call):
+        for value in (row["id"], row["session_id"], row["session_name"]):
+            if value and (value == body or value.lower() == lowered):
+                _refuse(call, ifc.GRANT_RELAY_ACTIVE,
+                        f"{body!r} is the relay {row['id']!r} (session "
+                        f"{row['session_id']!r}); a relay approves nothing")
+    for row in _readable(conn, "SELECT id FROM owner_holds", (), call):
+        if row["id"] == body or row["id"].lower() == lowered:
+            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                    f"{body!r} is the hold {row['id']!r}; a hold is not an "
+                    f"approval")
+    for row in _readable(conn, "SELECT id FROM measurements", (), call):
+        if row["id"] == body or row["id"].lower() == lowered:
+            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                    f"{body!r} is the measurement {row['id']!r}; a measurement "
+                    f"is not an approval")
+    for row in _readable(conn, "SELECT id, author_kind, source_id FROM rulings",
+                         (), call):
+        for value in (row["id"], _source_body_of(row["source_id"])):
+            if not value or not (value == body or value.lower() == lowered):
+                continue
+            if row["author_kind"] == "owner":
+                if value != body:
+                    _refuse(call, ifc.GRANT_CONSUMED,
+                            f"{body!r} is the owner source {value!r} in another "
+                            f"case; that is one approval, not a new one")
+                continue
+            _refuse(call, ifc.GRANT_RELAY_ACTIVE
+                    if row["author_kind"] == "relay"
+                    else ifc.TRANSCRIPT_NOT_APPROVAL,
+                    f"{body!r} is {row['author_kind']}-authored (ruling "
+                    f"{row['id']!r}); only the owner's own comment is authority")
+
+
+def _pin_of(conn, call):
+    """The pin, as a plain reader, so `canonical_source` can be called anywhere."""
+    row = _readable(conn, "SELECT * FROM g0_manifest ORDER BY rowid LIMIT 1",
+                    (), call)
+    if not row:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                "no G0 manifest is recorded, so nothing is approved; a store "
+                "with no pin is not the same as 'nothing approved'")
+    return _pin_row(conn, row[0], call)
+
+
+def _pin_row(conn, row, call):
+    events = _readable(conn, "SELECT payload FROM events WHERE "
+                             "entity_type='manifest' AND entity_id=? AND "
+                             "kind='import' ORDER BY seq LIMIT 1",
+                       (row["id"],), call)
+    if not events:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"the pinned row {row['id']!r} has no import event: the store is "
+                f"not the shape a pin makes")
+    try:
+        payload = json.loads(events[0][0] or "{}")
+    except (TypeError, ValueError) as exc:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"the pin's import event is not readable: {exc}")
+    if not isinstance(payload, dict):
+        _refuse(call, ifc.SCHEMA_REFUSED, "the pin's event is not an object")
+    scopes = payload.get("scopes")
+    rulings = payload.get("ruling_hashes")
+    for name, found in (("scopes", scopes), ("rulings", rulings)):
+        if not isinstance(found, dict) or not found:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"the pin holds no {name}; a pin without them approves "
+                    f"nothing and this reader refuses rather than answering an "
+                    f"empty answer")
+    return {"id": row["id"], "repo": row["repo"], "ref": row["ref"],
+            "sha": row["sha"], "pusher": row["pusher"],
+            "scopes": dict(scopes), "ruling_hashes": dict(rulings)}
 
 
 # ---------------------------------------------------------------------------
@@ -307,30 +499,36 @@ class AuthorityRegister:
     """`AuthorityRegister` on the real store (AUT-1, AUT-2, and AUT-7's storage).
 
     `authority` is the `Ledger` (or anything that hands out the migrated
-    connection); `definitional` is an optional collaborator that implements the
-    four definitional calls — `P08`'s `core/definitional.py` passes one there, so
-    those rules live in one place and there is still one store.
+    connection); `definitional` is an optional collaborator for the four
+    definitional calls — `P08`'s `core/definitional.py` passes one there, so those
+    rules live in one place and there is still one store. `clock` is the module's
+    UTC clock (a test may pass one to stand in another time zone).
     """
 
     service = INTERFACE
 
-    def __init__(self, authority, definitional=None):
+    def __init__(self, authority, definitional=None, clock=None):
         if not hasattr(authority, "connection"):
             raise TypeError("the register needs a ledger to share its connection")
         self.ledger = authority
+        self._clock = clock or utc_now
         self._definitional = definitional or _DefinitionalStore(self)
 
-    # -- the store ---------------------------------------------------------
+    # -- the store and the clock -------------------------------------------
     def connection(self):
         return self.ledger.connection()
+
+    def now(self):
+        """The register's clock, in the one stored spelling (UTC)."""
+        return self._clock()
 
     def contract_seed(self):
         return {}
 
     def incident_close_channel(self) -> Dict[str, Any]:
-        """CARRY (S1b): the incident close channel, as `possible` and never refused."""
+        """CARRY (S1b): the incident close channel, as `possible`, not refused."""
         return {
-            "channel": INCIDENT_CLOSE_CHANNEL,
+            "channel": "incident_close",
             "assurance": incidents.OWNER_CHANNEL_ASSURANCE,
             "basis": ("the role a close takes is a string the caller supplies "
                       "(core/incidents.py); under one login nothing tells an "
@@ -340,52 +538,25 @@ class AuthorityRegister:
 
     # -- the revision a request carries (LED-2 R24) ------------------------
     def revision(self, ticket_key: Optional[str] = None) -> int:
+        """The ledger's own sequence for this ticket and the standing rules.
+
+        A count of the ledger's events, not a maximum per entity: every accepted
+        write — a hold, a revocation, a second ruling on one entity — moves it.
+        """
         conn = self.connection()
         if ticket_key is not None:
             _text("revision", "ticket_key", ticket_key, required=True)
         total = 0
         if ticket_key is not None:
-            total += _highest(conn, "ticket", ticket_key)
+            total += _highest_seq(conn, "ticket", ticket_key, "revision")
         for entity in STANDING_ENTITIES:
-            total += _highest(conn, entity, None)
+            total += _highest_seq(conn, entity, None, "revision")
         return int(total)
 
     # -- the pin (AUT-2 R21) ----------------------------------------------
     def pin(self) -> Dict[str, Any]:
         """The G0 manifest blob that approves, or a refusal — never `{}`."""
-        conn = self.connection()
-        row = conn.execute("SELECT * FROM g0_manifest ORDER BY rowid LIMIT 1"
-                           ).fetchone()
-        if row is None:
-            _refuse("pin", ifc.SCHEMA_REFUSED,
-                    "no G0 manifest is recorded, so nothing is approved; a "
-                    "store with no pin is not the same as 'nothing approved'")
-        event = conn.execute(
-            "SELECT payload FROM events WHERE entity_type='manifest' AND "
-            "entity_id=? AND kind='import' ORDER BY seq LIMIT 1",
-            (row["id"],)).fetchone()
-        if event is None:
-            _refuse("pin", ifc.SCHEMA_REFUSED,
-                    f"the pinned row {row['id']!r} has no import event: the "
-                    f"store is not the shape a pin makes")
-        try:
-            payload = json.loads(event[0] or "{}")
-        except (TypeError, ValueError) as exc:
-            _refuse("pin", ifc.SCHEMA_REFUSED,
-                    f"the pin's import event is not readable: {exc}")
-        if not isinstance(payload, dict):
-            _refuse("pin", ifc.SCHEMA_REFUSED, "the pin's event is not an object")
-        scopes = payload.get("scopes")
-        rulings = payload.get("ruling_hashes")
-        for name, found in (("scopes", scopes), ("rulings", rulings)):
-            if not isinstance(found, dict) or not found:
-                _refuse("pin", ifc.SCHEMA_REFUSED,
-                        f"the pin holds no {name}; a pin without them approves "
-                        f"nothing and this reader refuses rather than answering "
-                        f"an empty answer")
-        return {"id": row["id"], "repo": row["repo"], "ref": row["ref"],
-                "sha": row["sha"], "pusher": row["pusher"],
-                "scopes": dict(scopes), "ruling_hashes": dict(rulings)}
+        return _pin_of(self.connection(), "pin")
 
     def pinned_scopes(self) -> Dict[str, str]:
         return self.pin()["scopes"]
@@ -416,13 +587,13 @@ class AuthorityRegister:
         if not isinstance(manifest, dict):
             _refuse("import_rulings", ifc.SCHEMA_REFUSED,
                     "the manifest is not an object")
-        at = _clock(at)
+        when = _utc("import_rulings", "at", at) or self.now()
         conn = self.connection()
         with _Unit(conn, "import_rulings"):
-            return self._import_rulings(conn, manifest, at, manifest_id)
+            return self._import_rulings(conn, manifest, when, manifest_id)
 
     def _import_rulings(self, conn, manifest, at, manifest_id):
-        pin = self.pin()
+        pin = _pin_of(conn, "import_rulings")
         if manifest_id is not None and manifest_id != pin["id"]:
             _refuse("import_rulings", ifc.SCHEMA_REFUSED,
                     f"{manifest_id!r} is not the pinned import {pin['id']!r}; "
@@ -451,12 +622,14 @@ class AuthorityRegister:
                 _refuse("import_rulings", ifc.SCHEMA_REFUSED,
                         f"ruling {ruling_id} is not the text the pin approved "
                         f"({digests[ruling_id][:12]} != {pinned[ruling_id][:12]})")
+        source = "%s:%s" % (PIN_PREFIX, pin["sha"])
         stored = []
         for ruling_id in sorted(offered):
             row = conn.execute("SELECT * FROM rulings WHERE id=?",
                                (ruling_id,)).fetchone()
             if row is not None:
-                if row["text_hash"] != digests[ruling_id]                         or row["manifest_id"] != pin["id"]:
+                if row["text_hash"] != digests[ruling_id] \
+                        or row["manifest_id"] != pin["id"]:
                     _refuse("import_rulings", ifc.SCHEMA_REFUSED,
                             f"ruling {ruling_id} is already stored with other "
                             f"text or another source; a row is not re-written by "
@@ -467,13 +640,14 @@ class AuthorityRegister:
                 "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
                 "author_kind, verbatim, manifest_id, created_at) "
                 "VALUES(?, 'owner_rule', ?, ?, ?, 'owner', 1, ?, ?)",
-                (ruling_id, offered[ruling_id], digests[ruling_id], pin["sha"],
+                (ruling_id, offered[ruling_id], digests[ruling_id], source,
                  pin["id"], at))
             self.ledger.append(conn, ifc.Event(
                 event_id="ruling:%s:import:1" % ruling_id, kind="ruling",
                 entity_type="ruling", entity_id=ruling_id, at=at,
                 payload={"manifest_id": pin["id"], "sha": pin["sha"],
-                         "text_hash": digests[ruling_id]}), 0)
+                         "text_hash": digests[ruling_id],
+                         "source": source}), 0)
             stored.append(_as_ruling(conn.execute(
                 "SELECT * FROM rulings WHERE id=?", (ruling_id,)).fetchone()))
         return stored
@@ -493,14 +667,14 @@ class AuthorityRegister:
             _refuse("record_ruling", ifc.ARGUMENT_MISSING,
                     f"{ruling.author_kind!r} is not an author kind "
                     f"{list(schema.AUTHOR_KINDS)}")
-        created = _utc("record_ruling", "created_at", ruling.created_at) or _clock("")
-        # the stored hash is always the text's own: a hash the caller supplies
-        # is a cache, never authority (AUT-2: the object that counts is the text)
+        when = _utc("record_ruling", "created_at", ruling.created_at) or self.now()
+        # the stored hash is always the text's own: a hash the caller supplies is
+        # a cache, never authority (AUT-2: the object that counts is the text)
         digest = ledger.text_hash(ruling.text)
         conn = self.connection()
         with _Unit(conn, "record_ruling"):
             if ruling.manifest_id is not None:
-                pin = self.pin()
+                pin = _pin_of(conn, "record_ruling")
                 if ruling.manifest_id != pin["id"]:
                     _refuse("record_ruling", ifc.SCHEMA_REFUSED,
                             f"{ruling.manifest_id!r} is not the pinned import; "
@@ -509,6 +683,15 @@ class AuthorityRegister:
                     _refuse("record_ruling", ifc.SCHEMA_REFUSED,
                             f"ruling {ruling.ruling_id} is not the text the pin "
                             f"approved")
+                source = "%s:%s" % (PIN_PREFIX, pin["sha"])
+            else:
+                reserved = self._reserved_ruling_ids(conn)
+                if ruling.ruling_id in reserved:
+                    _refuse("record_ruling", ifc.SCHEMA_REFUSED,
+                            f"{ruling.ruling_id!r} is a 7.1 ruling: it comes from "
+                            f"the pinned manifest and from nowhere else")
+                source = canonical_source(conn, "owner_comment", ruling.source_id,
+                                          call="record_ruling")
             row = conn.execute("SELECT * FROM rulings WHERE id=?",
                                (ruling.ruling_id,)).fetchone()
             if row is not None:
@@ -516,24 +699,32 @@ class AuthorityRegister:
                         and row["author_kind"] == ruling.author_kind:
                     return _as_ruling(row)
                 _refuse("record_ruling", ifc.DUPLICATE_EVENT,
-                        f"ruling {ruling.ruling_id} is already stored with "
-                        f"other content")
+                        f"ruling {ruling.ruling_id} is already stored with other "
+                        f"content")
             conn.execute(
                 "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
                 "author_kind, verbatim, manifest_id, created_at) "
                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (ruling.ruling_id, ruling.kind, ruling.text, digest,
-                 ruling.source_id, ruling.author_kind, int(bool(ruling.verbatim)),
-                 ruling.manifest_id, created))
+                (ruling.ruling_id, ruling.kind, ruling.text, digest, source,
+                 ruling.author_kind, int(bool(ruling.verbatim)),
+                 ruling.manifest_id, when))
             self.ledger.append(conn, ifc.Event(
                 event_id="ruling:%s:create:1" % ruling.ruling_id, kind="ruling",
-                entity_type="ruling", entity_id=ruling.ruling_id, at=created,
+                entity_type="ruling", entity_id=ruling.ruling_id, at=when,
                 payload={"kind": ruling.kind, "author_kind": ruling.author_kind,
-                         "text_hash": digest,
+                         "text_hash": digest, "source": source,
                          "manifest_id": ruling.manifest_id}), 0)
         return ifc.Ruling(ruling.ruling_id, ruling.kind, ruling.text, digest,
-                          ruling.source_id, ruling.author_kind,
-                          ruling.verbatim, ruling.manifest_id, created)
+                          source, ruling.author_kind, ruling.verbatim,
+                          ruling.manifest_id, when)
+
+    def _reserved_ruling_ids(self, conn):
+        """The 7.1 ids, when a pin exists: they come from the pin, not a lane."""
+        row = conn.execute("SELECT * FROM g0_manifest ORDER BY rowid LIMIT 1"
+                           ).fetchone()
+        if row is None:
+            return frozenset()
+        return frozenset(_pin_row(conn, row, "record_ruling")["ruling_hashes"])
 
     def record_relay(self, relay: ifc.Relay) -> ifc.Relay:
         if not isinstance(relay, ifc.Relay):
@@ -544,7 +735,7 @@ class AuthorityRegister:
               required=True)
         _text("record_relay", "text", relay.text, required=True)
         _integer("record_relay", "seq", relay.seq)
-        created = _utc("record_relay", "created_at", relay.created_at) or _clock("")
+        when = _utc("record_relay", "created_at", relay.created_at) or self.now()
         digest = ledger.text_hash(relay.text)
         conn = self.connection()
         with _Unit(conn, "record_relay"):
@@ -558,10 +749,10 @@ class AuthorityRegister:
                 "ruling_claimed, text, text_hash, created_at) "
                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                 (relay.relay_id, relay.session_id, relay.session_name,
-                 relay.seq, relay.ruling_claimed, relay.text, digest, created))
+                 relay.seq, relay.ruling_claimed, relay.text, digest, when))
             self.ledger.append(conn, ifc.Event(
                 event_id="relay:%s:create:1" % relay.relay_id, kind="session",
-                entity_type="relay", entity_id=relay.relay_id, at=created,
+                entity_type="relay", entity_id=relay.relay_id, at=when,
                 payload={"session_id": relay.session_id,
                          "session_name": relay.session_name, "seq": relay.seq,
                          "ruling_claimed": relay.ruling_claimed,
@@ -577,41 +768,94 @@ class AuthorityRegister:
                     "INSERT INTO relay_conflicts(id, ruling_claimed, relay_a, "
                     "relay_b, state, created_at) VALUES(?, ?, ?, ?, 'open', ?)",
                     (conflict_id, relay.ruling_claimed, other["id"],
-                     relay.relay_id, created))
+                     relay.relay_id, when))
                 self.ledger.append(conn, ifc.Event(
                     event_id="relay-conflict:%s:open:1" % conflict_id,
                     kind="hold", entity_type="relay_conflict",
-                    entity_id=conflict_id, at=created,
+                    entity_id=conflict_id, at=when,
                     payload={"ruling_claimed": relay.ruling_claimed,
                              "relay_a": other["id"],
                              "relay_b": relay.relay_id}), 0)
         return ifc.Relay(relay.relay_id, relay.session_id, relay.session_name,
                          relay.seq, relay.ruling_claimed, relay.text, digest,
-                         created)
+                         when)
 
     def relays(self, ruling_claimed: Optional[str] = None) -> List[ifc.Relay]:
         conn = self.connection()
         if ruling_claimed is None:
-            rows = conn.execute("SELECT * FROM relays ORDER BY created_at, id"
-                                ).fetchall()
+            rows = _readable(conn, "SELECT * FROM relays ORDER BY created_at, id",
+                             (), "relays")
         else:
-            rows = conn.execute("SELECT * FROM relays WHERE ruling_claimed=? "
-                                "ORDER BY created_at, id",
-                                (ruling_claimed,)).fetchall()
+            rows = _readable(conn, "SELECT * FROM relays WHERE ruling_claimed=? "
+                                   "ORDER BY created_at, id", (ruling_claimed,),
+                             "relays")
         return [_as_relay(row) for row in rows]
 
     def conflicts(self, open_only: bool = True) -> List[Dict[str, Any]]:
-        conn = self.connection()
         sql = ("SELECT * FROM relay_conflicts%s ORDER BY created_at, id"
                % (" WHERE state='open'" if open_only else ""))
-        return [dict(row) for row in conn.execute(sql).fetchall()]
+        return [dict(row) for row in _readable(self.connection(), sql, (),
+                                               "conflicts")]
 
     def relay_conflict_for(self, ruling_claimed: str) -> bool:
         _text("relay_conflict_for", "ruling_claimed", ruling_claimed,
               required=True)
-        return self.connection().execute(
-            "SELECT 1 FROM relay_conflicts WHERE ruling_claimed=? AND "
-            "state='open'", (ruling_claimed,)).fetchone() is not None
+        rows = _readable(self.connection(),
+                         "SELECT 1 FROM relay_conflicts WHERE ruling_claimed=? "
+                         "AND state='open'", (ruling_claimed,),
+                         "relay_conflict_for")
+        return bool(rows)
+
+    def resolve_conflict(self, conflict_id: str, holding_relay_id: str,
+                         source_id: str, reason: str,
+                         at: str = "") -> Dict[str, Any]:
+        """Close a relay conflict: which side holds, by the owner's word.
+
+        The owner source is checked by the same rule as an approval
+        (`canonical_source`), the holding side must be one of the two relays the
+        conflict names, the reason is required, and the resolution is itself a
+        ledger event.
+        """
+        _text("resolve_conflict", "conflict_id", conflict_id, required=True)
+        _text("resolve_conflict", "holding_relay_id", holding_relay_id,
+              required=True)
+        _text("resolve_conflict", "source_id", source_id, required=True)
+        _text("resolve_conflict", "reason", reason, required=True)
+        when = _utc("resolve_conflict", "at", at) or self.now()
+        conn = self.connection()
+        with _Unit(conn, "resolve_conflict"):
+            row = conn.execute("SELECT * FROM relay_conflicts WHERE id=?",
+                               (conflict_id,)).fetchone()
+            if row is None:
+                _refuse("resolve_conflict", ifc.ARGUMENT_MISSING,
+                        f"no relay conflict {conflict_id!r}")
+            if row["state"] == "resolved":
+                _refuse("resolve_conflict", ifc.ILLEGAL_TRANSITION,
+                        f"relay conflict {conflict_id} was resolved on "
+                        f"{row['resolved_at']}")
+            if holding_relay_id not in (row["relay_a"], row["relay_b"]):
+                _refuse("resolve_conflict", ifc.ARGUMENT_MISSING,
+                        f"{holding_relay_id!r} is not one of the relays of "
+                        f"conflict {conflict_id} "
+                        f"({row['relay_a']!r}, {row['relay_b']!r})")
+            source = canonical_source(conn, "owner_comment", source_id,
+                                      call="resolve_conflict")
+            conn.execute(
+                "UPDATE relay_conflicts SET state='resolved', resolved_at=?, "
+                "resolution_source_id=? WHERE id=? AND state='open'",
+                (when, source, conflict_id))
+            revision = self.ledger.current_revision(conn, "relay_conflict",
+                                                    conflict_id)
+            self.ledger.append(conn, ifc.Event(
+                event_id="relay-conflict:%s:resolved:%d" % (conflict_id,
+                                                            revision + 1),
+                kind="hold", entity_type="relay_conflict",
+                entity_id=conflict_id, at=when,
+                payload={"ruling_claimed": row["ruling_claimed"],
+                         "holds": holding_relay_id, "reason": reason,
+                         "source": source}), revision)
+            return dict(conn.execute("SELECT * FROM relay_conflicts WHERE id=?",
+                                     (conflict_id,)).fetchone())
 
     def record_directive(self, ruling_id: str, text: str,
                          ticket_key: Optional[str] = None,
@@ -619,15 +863,15 @@ class AuthorityRegister:
         """A directive is an owner ruling carried verbatim, never ticket text."""
         _text("record_directive", "ruling_id", ruling_id, required=True)
         _text("record_directive", "text", text, required=True)
-        created = _utc("record_directive", "at", at) or _clock("")
+        when = _utc("record_directive", "at", at) or self.now()
         conn = self.connection()
         with _Unit(conn, "record_directive"):
             ruling = conn.execute("SELECT * FROM rulings WHERE id=?",
                                   (ruling_id,)).fetchone()
             if ruling is None:
                 _refuse("record_directive", ifc.ARGUMENT_MISSING,
-                        f"no owner ruling {ruling_id!r}: ticket text is data "
-                        f"and creates no directive")
+                        f"no owner ruling {ruling_id!r}: ticket text is data and "
+                        f"creates no directive")
             if ruling["author_kind"] != "owner":
                 _refuse("record_directive", ifc.ARGUMENT_MISSING,
                         f"ruling {ruling_id} is {ruling['author_kind']}-authored; "
@@ -639,12 +883,13 @@ class AuthorityRegister:
             conn.execute(
                 "INSERT INTO directives(id, ruling_id, ticket_key, text, "
                 "created_at) VALUES(?, ?, ?, ?, ?)",
-                (directive_id, ruling_id, ticket_key, text, created))
+                (directive_id, ruling_id, ticket_key, text, when))
             self.ledger.append(conn, ifc.Event(
                 event_id="directive:%s:create:1" % directive_id, kind="ruling",
-                entity_type="directive", entity_id=directive_id, at=created,
-                ticket_key=ticket_key,
-                payload={"ruling_id": ruling_id}), 0)
+                entity_type="directive", entity_id=directive_id, at=when,
+                ticket_key=ticket_key, payload={"ruling_id": ruling_id,
+                                                "text_hash": ruling["text_hash"]}),
+                0)
             return _as_directive(conn.execute(
                 "SELECT * FROM directives WHERE id=?",
                 (directive_id,)).fetchone())
@@ -652,12 +897,12 @@ class AuthorityRegister:
     def directives(self, ticket_key: Optional[str] = None) -> List[Dict[str, Any]]:
         conn = self.connection()
         if ticket_key is None:
-            rows = conn.execute("SELECT * FROM directives ORDER BY created_at, id"
-                                ).fetchall()
+            rows = _readable(conn, "SELECT * FROM directives ORDER BY created_at,"
+                                   " id", (), "directives")
         else:
-            rows = conn.execute("SELECT * FROM directives WHERE ticket_key=? "
-                                "ORDER BY created_at, id",
-                                (ticket_key,)).fetchall()
+            rows = _readable(conn, "SELECT * FROM directives WHERE ticket_key=? "
+                                   "ORDER BY created_at, id", (ticket_key,),
+                             "directives")
         return [_as_directive(row) for row in rows]
 
     def unwritten_directives(self,
@@ -672,7 +917,7 @@ class AuthorityRegister:
               required=True)
         _text("mark_directive_written_back", "comment_id", comment_id,
               required=True)
-        when = _utc("mark_directive_written_back", "at", at) or _clock("")
+        when = _utc("mark_directive_written_back", "at", at) or self.now()
         conn = self.connection()
         with _Unit(conn, "mark_directive_written_back"):
             row = conn.execute("SELECT * FROM directives WHERE id=?",
@@ -715,48 +960,38 @@ class AuthorityRegister:
                     f"not {state!r}")
         expires = _utc("record_grant", "expires_at", grant.expires_at)
         _integer("record_grant", "relay_seq", grant.relay_seq)
-        created = _clock("")
-        if grant.source_kind == "user_message":
-            _refuse("record_grant", ifc.TRANSCRIPT_NOT_APPROVAL,
-                    "a transcript is not an approval (AUT-2)")
-        if grant.source_kind == "relay":
-            if state == "active":
-                _refuse("record_grant", ifc.GRANT_RELAY_ACTIVE,
-                        "a relay approves nothing; it may only start reversible "
-                        "work inside an already ruled scope")
-            if not grant.relay_session or grant.relay_seq is None:
-                _refuse("record_grant", ifc.ARGUMENT_MISSING,
-                        "a relay grant names its session and its sequence")
         conn = self.connection()
-        pin = True if grant.source_kind == "g0_manifest" else None
+        when = self.now()
         with _Unit(conn, "record_grant"):
-            if pin is not None:
-                pin = self.pin()
-                if grant.manifest_id != pin["id"]:
+            source = self._source(conn, grant, "record_grant")
+            if grant.source_kind == "g0_manifest":
+                pin = _pin_of(conn, "record_grant")
+                if grant.scope not in pin["scopes"]:
                     _refuse("record_grant", ifc.SCHEMA_REFUSED,
-                            f"{grant.manifest_id!r} is not the pinned import "
-                            f"{pin['id']!r}; only the pin approves")
-            if grant.source_kind in COMMENT_KINDS:
-                self._check_owner_channel(conn, grant)
-            self._check_one_act(conn, grant.scope, grant.source_id, state)
+                            f"the pin approves the twelve step scopes "
+                            f"{sorted(pin['scopes'])}; {grant.scope!r} is not one "
+                            f"of them")
+            else:
+                _check_owner_channel(conn, source, "record_grant")
+            self._check_one_act(conn, grant.scope, source, "record_grant")
             conn.execute(
                 "INSERT INTO grants(id, scope, state, source_id, source_kind, "
                 "manifest_id, relay_session, relay_seq, expires_at, created_at)"
                 " VALUES(?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
-                (grant.grant_id, grant.scope, grant.source_id,
-                 grant.source_kind, grant.manifest_id, grant.relay_session,
-                 grant.relay_seq, expires, created))
+                (grant.grant_id, grant.scope, source, grant.source_kind,
+                 grant.manifest_id, grant.relay_session, grant.relay_seq,
+                 expires, when))
             self.ledger.append(conn, ifc.Event(
                 event_id="grant:%s:create:1" % grant.grant_id, kind="grant",
-                entity_type="grant", entity_id=grant.grant_id, at=created,
+                entity_type="grant", entity_id=grant.grant_id, at=when,
                 state_from=None, state_to="pending",
-                payload={"scope": grant.scope,
-                         "source_id": grant.source_id,
-                         "source_kind": grant.source_kind}), 0)
+                payload={"scope": grant.scope, "source_id": source,
+                         "source_kind": grant.source_kind,
+                         "expires_at": expires}), 0)
             if state == "active":
                 self.ledger.append(conn, ifc.Event(
                     event_id="grant:%s:active:2" % grant.grant_id, kind="grant",
-                    entity_type="grant", entity_id=grant.grant_id, at=created,
+                    entity_type="grant", entity_id=grant.grant_id, at=when,
                     state_from="pending", state_to="active",
                     payload={"step": "record_grant"}), 1)
                 conn.execute("UPDATE grants SET state='active' WHERE id=?",
@@ -765,53 +1000,54 @@ class AuthorityRegister:
                                (grant.grant_id,)).fetchone()
         return _as_grant(row)
 
-    def _check_owner_channel(self, conn, grant):
-        """A ticket body is not a comment; a relayed or harness ruling is not a
-        grant. Only the owner's own comment is authority."""
-        if conn.execute("SELECT 1 FROM tickets WHERE key=?",
-                        (grant.source_id,)).fetchone():
-            _refuse("record_grant", ifc.TRANSCRIPT_NOT_APPROVAL,
-                    f"{grant.source_id!r} is a ticket, not a comment: ticket "
-                    f"text is data and approves nothing (AUT-2)")
-        rows = conn.execute("SELECT author_kind FROM rulings WHERE source_id=?",
-                            (grant.source_id,)).fetchall()
-        authors = {row["author_kind"] for row in rows}
-        if "owner" in authors:
-            return
-        if "relay" in authors:
-            _refuse("record_grant", ifc.GRANT_RELAY_ACTIVE,
-                    f"{grant.source_id!r} was relayed by another session; a "
-                    f"relay approves nothing")
-        if authors:
-            _refuse("record_grant", ifc.TRANSCRIPT_NOT_APPROVAL,
-                    f"{grant.source_id!r} is {sorted(authors)[0]}-authored, "
-                    f"which is not the owner channel")
+    def _source(self, conn, grant, call):
+        """The canonical source of this grant, re-checked on every use."""
+        return canonical_source(conn, grant.source_kind, grant.source_id,
+                                manifest_id=grant.manifest_id, call=call)
 
-    def _check_one_act(self, conn, scope, source_id, state):
-        """One approval, one act: a live or a spent grant of the pair refuses."""
-        rows = conn.execute("SELECT id, state, consumed_at FROM grants WHERE "
-                            "scope=? AND source_id=?",
-                            (scope, source_id)).fetchall()
+    def _check_one_act(self, conn, scope, source, call):
+        """A live grant of the pair, then a spent one: one approval, one act.
+
+        The comparison is case-insensitive on purpose: `C-1` and `c-1` are one
+        comment, so a second spelling of a spent or live approval is refused, not
+        recorded as a new one.
+        """
+        rows = conn.execute("SELECT id, source_id, state, consumed_at FROM grants"
+                            " WHERE scope=? AND lower(source_id)=lower(?)",
+                            (scope, source)).fetchall()
+        for row in rows:
+            if row["source_id"] != source:
+                _refuse(call, ifc.GRANT_CONSUMED,
+                        f"{source!r} is the approval {row['source_id']!r} in "
+                        f"another case; one comment is one approval")
+            if row["state"] == "active" and row["consumed_at"] is None:
+                _refuse(call, ifc.GRANT_CONSUMED,
+                        f"a live grant {row['id']!r} already authorises "
+                        f"{scope!r} from {source!r}; one approval is one act")
         for row in rows:
             if row["consumed_at"] is not None:
-                _refuse("record_grant", ifc.GRANT_CONSUMED,
-                        f"a grant from {source_id!r} for {scope!r} was already "
-                        f"consumed ({row['id']}); one approval is one act")
-        if state == "active":
-            for row in rows:
-                if row["state"] == "active":
-                    _refuse("record_grant", ifc.GRANT_CONSUMED,
-                            f"a grant from {source_id!r} for {scope!r} is "
-                            f"already live ({row['id']}); one approval is one act")
+                _refuse(call, ifc.GRANT_CONSUMED,
+                        f"the approval {source!r} for {scope!r} was spent "
+                        f"({row['id']}); a new approval is a new owner comment")
+
+    def grant(self, grant_id: str) -> ifc.Grant:
+        """One grant by its id, checked against its ledger events."""
+        _text("grant", "grant_id", grant_id, required=True)
+        conn = self.connection()
+        row = _readable(conn, "SELECT * FROM grants WHERE id=?", (grant_id,),
+                        "grant")
+        if not row:
+            _refuse("grant", ifc.GRANT_MISSING, grant_id)
+        return _verified_grant(conn, row[0], "grant")
 
     def grants(self, scope: str, at: Optional[str] = None) -> List[ifc.Grant]:
         if not scope:
             _refuse("grants", ifc.ARGUMENT_MISSING, "grants names its scope")
-        when = _utc("grants", "at", at) or _clock("")
+        when = _utc("grants", "at", at) or self.now()
         conn = self.connection()
-        rows = conn.execute("SELECT * FROM grants WHERE scope=? ORDER BY "
-                            "created_at, id", (scope,)).fetchall()
-        return [_as_grant(row) for row in rows
+        rows = _readable(conn, "SELECT * FROM grants WHERE scope=? ORDER BY "
+                               "created_at, id", (scope,), "grants")
+        return [_verified_grant(conn, row, "grants") for row in rows
                 if row["state"] == "active" and row["consumed_at"] is None
                 and (row["expires_at"] is None or row["expires_at"] > when)]
 
@@ -819,25 +1055,25 @@ class AuthorityRegister:
         if not scope:
             _refuse("require_grant", ifc.ARGUMENT_MISSING,
                     "a grant is required for a named scope")
-        when = _utc("require_grant", "at", at) or _clock("")
+        when = _utc("require_grant", "at", at) or self.now()
         conn = self.connection()
-        rows = conn.execute("SELECT * FROM grants WHERE scope=? ORDER BY "
-                            "created_at, id", (scope,)).fetchall()
+        rows = _readable(conn, "SELECT * FROM grants WHERE scope=? ORDER BY "
+                               "created_at, id", (scope,), "require_grant")
+        live = [_verified_grant(conn, row, "require_grant") for row in rows
+                if row["state"] == "active" and row["consumed_at"] is None
+                and (row["expires_at"] is None or row["expires_at"] > when)]
+        if live:
+            # a new approval for a scope used before works: live first
+            live.sort(key=lambda one: (one.expires_at or "9999-12-31T23:59:59",
+                                       one.source_id, one.grant_id))
+            return live[0]
         if not rows:
             raise ifc.InterfaceRefused(INTERFACE, "require_grant",
                                        ifc.GRANT_MISSING, scope)
-        consumed = [row for row in rows if row["consumed_at"] is not None]
-        if consumed:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "require_grant", ifc.GRANT_CONSUMED, consumed[0]["id"])
-        live = [row for row in rows
-                if row["state"] == "active"
-                and (row["expires_at"] is None or row["expires_at"] > when)]
-        if live:
-            # the one that ends first is used first
-            live.sort(key=lambda row: (row["expires_at"] or "9999-12-31T23:59:59",
-                                       row["created_at"], row["id"]))
-            return _as_grant(live[0])
+        spent = [row for row in rows if row["consumed_at"] is not None]
+        if spent:
+            raise ifc.InterfaceRefused(INTERFACE, "require_grant",
+                                       ifc.GRANT_CONSUMED, spent[0]["id"])
         ended = [row for row in rows
                  if row["state"] == "expired"
                  or (row["expires_at"] is not None and row["expires_at"] <= when)]
@@ -850,9 +1086,14 @@ class AuthorityRegister:
             f"{scope}: no usable grant ({', '.join(states)})")
 
     def activate_grant(self, grant_id: str, at: str = "") -> ifc.Grant:
-        """A pending grant becomes active: one step, and a revoked one never."""
+        """A pending grant becomes active — if its source is still an owner's.
+
+        The source, the owner channel and the pair are checked again **inside the
+        transaction**, so a relayed or harness ruling recorded after the grant was
+        created stops it here.
+        """
         _text("activate_grant", "grant_id", grant_id, required=True)
-        when = _utc("activate_grant", "at", at) or _clock("")
+        when = _utc("activate_grant", "at", at) or self.now()
         conn = self.connection()
         with _Unit(conn, "activate_grant"):
             row = conn.execute("SELECT * FROM grants WHERE id=?",
@@ -862,20 +1103,30 @@ class AuthorityRegister:
             if row["state"] != "pending":
                 _refuse("activate_grant", ifc.ILLEGAL_TRANSITION,
                         f"{grant_id} is {row['state']}; only a pending grant "
-                        f"becomes active, and a revoked or spent one has no "
-                        f"route back")
+                        f"becomes active, and a revoked or spent one has no route "
+                        f"back")
             if row["expires_at"] is not None and row["expires_at"] <= when:
                 _refuse("activate_grant", ifc.GRANT_EXPIRED,
-                        f"{grant_id} ended at {row['expires_at']} before it "
-                        f"could be activated")
-            self._check_one_act(conn, row["scope"], row["source_id"], "active")
+                        f"{grant_id} ended at {row['expires_at']} before it could "
+                        f"be activated")
+            source = canonical_source(conn, row["source_kind"],
+                                      _source_body_of(row["source_id"]),
+                                      manifest_id=row["manifest_id"],
+                                      call="activate_grant")
+            if source != row["source_id"]:
+                _refuse("activate_grant", ifc.SCHEMA_REFUSED,
+                        f"grant {grant_id}: the row's source is "
+                        f"{row['source_id']!r}, which is not canonical "
+                        f"({source!r})")
+            if row["source_kind"] != "g0_manifest":
+                _check_owner_channel(conn, source, "activate_grant")
+            self._check_one_act(conn, row["scope"], source, "activate_grant")
+            revision = self.ledger.current_revision(conn, "grant", grant_id)
             self.ledger.append(conn, ifc.Event(
-                event_id="grant:%s:active:%d" % (
-                    grant_id, self.ledger.current_revision(conn, "grant",
-                                                          grant_id) + 1),
+                event_id="grant:%s:active:%d" % (grant_id, revision + 1),
                 kind="grant", entity_type="grant", entity_id=grant_id, at=when,
-                state_from="pending", state_to="active"),
-                self.ledger.current_revision(conn, "grant", grant_id))
+                state_from="pending", state_to="active",
+                payload={"step": "activate_grant"}), revision)
             conn.execute("UPDATE grants SET state='active' WHERE id=? AND "
                          "state='pending'", (grant_id,))
             return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
@@ -887,13 +1138,15 @@ class AuthorityRegister:
         _text("revoke_grant", "grant_id", grant_id, required=True)
         _text("revoke_grant", "reason", reason, required=True)
         _text("revoke_grant", "source_id", source_id, required=True)
-        when = _utc("revoke_grant", "at", at) or _clock("")
+        when = _utc("revoke_grant", "at", at) or self.now()
         conn = self.connection()
         with _Unit(conn, "revoke_grant"):
             row = conn.execute("SELECT * FROM grants WHERE id=?",
                                (grant_id,)).fetchone()
             if row is None:
                 _refuse("revoke_grant", ifc.GRANT_MISSING, grant_id)
+            source = canonical_source(conn, "owner_comment", source_id,
+                                      call="revoke_grant")
             if row["state"] == "revoked":
                 _refuse("revoke_grant", ifc.ILLEGAL_TRANSITION,
                         f"{grant_id} is already revoked")
@@ -902,7 +1155,7 @@ class AuthorityRegister:
                 event_id="grant:%s:revoked:%d" % (grant_id, revision + 1),
                 kind="grant", entity_type="grant", entity_id=grant_id, at=when,
                 state_from=row["state"], state_to="revoked",
-                payload={"reason": reason, "source_id": source_id}), revision)
+                payload={"reason": reason, "source": source}), revision)
             conn.execute("UPDATE grants SET state='revoked', revoked_at=? "
                          "WHERE id=? AND state<>'revoked'", (when, grant_id))
             return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
@@ -911,10 +1164,10 @@ class AuthorityRegister:
     def expire_grants(self, now: Optional[str] = None) -> List[str]:
         """End every unconsumed grant past its expiry; a consumed one is final.
 
-        The `consumed_at IS NULL` filter is the rule: without it the UPDATE
-        aborts on the first consumed grant and every other grant stays alive.
+        The `consumed_at IS NULL` filter is the rule: without it the UPDATE aborts
+        on the first consumed grant and every other grant stays alive.
         """
-        when = _utc("expire_grants", "now", now) or _clock("")
+        when = _utc("expire_grants", "now", now) or self.now()
         conn = self.connection()
         ended: List[str] = []
         with _Unit(conn, "expire_grants"):
@@ -922,8 +1175,7 @@ class AuthorityRegister:
                 "SELECT id, state, expires_at FROM grants WHERE state IN "
                 "('pending', 'active') AND consumed_at IS NULL AND "
                 "expires_at IS NOT NULL AND expires_at < ? "
-                "ORDER BY created_at, id",
-                (when,)).fetchall()
+                "ORDER BY created_at, id", (when,)).fetchall()
             for row in rows:
                 revision = self.ledger.current_revision(conn, "grant", row["id"])
                 self.ledger.append(conn, ifc.Event(
@@ -950,23 +1202,24 @@ class AuthorityRegister:
             if row is None:
                 raise ifc.InterfaceRefused(INTERFACE, "consume_grant",
                                            ifc.GRANT_MISSING, grant_id)
-            if row["consumed_at"] is not None:
+            row = _verified_grant(conn, row, "consume_grant")
+            when = self.now()
+            if row.consumed_at is not None:
                 raise ifc.InterfaceRefused(INTERFACE, "consume_grant",
                                            ifc.GRANT_CONSUMED, grant_id)
-            when = _clock("")
-            if row["state"] == "expired" or (
-                    row["expires_at"] is not None and row["expires_at"] <= when):
+            if row.state == "expired" or (
+                    row.expires_at is not None and row.expires_at <= when):
                 raise ifc.InterfaceRefused(INTERFACE, "consume_grant",
                                            ifc.GRANT_EXPIRED, grant_id)
-            if row["state"] != "active":
+            if row.state != "active":
                 raise ifc.InterfaceRefused(
                     INTERFACE, "consume_grant", ifc.GRANT_MISSING,
-                    f"{grant_id} is {row['state']}, not active")
+                    f"{grant_id} is {row.state}, not active")
             revision = self.ledger.current_revision(conn, "grant", grant_id)
             self.ledger.append(conn, ifc.Event(
                 event_id=event_id, kind="grant", entity_type="grant",
-                entity_id=grant_id, at=when, state_from=row["state"],
-                state_to=row["state"],
+                entity_id=grant_id, at=when, state_from=row.state,
+                state_to=row.state,
                 payload={"action": "consume", "action_id": action_id,
                          "at": when}), revision)
             cursor = conn.execute(
@@ -990,14 +1243,17 @@ class AuthorityRegister:
             _refuse("place_hold", ifc.HOLD_PREDICATE_REQUIRED,
                     "a hold releases on predicates: give at least one")
         checked = [_check_predicate(predicate) for predicate in predicates]
-        created = _clock("")
-        hold_id = _new_id("H")
         conn = self.connection()
+        when = self.now()
         with _Unit(conn, "place_hold"):
+            source = canonical_source(conn, "owner_comment", source_id,
+                                      call="place_hold")
+            _check_owner_channel(conn, source, "place_hold")
+            hold_id = _new_id("H")
             conn.execute(
                 "INSERT INTO owner_holds(id, scope, reason, source_id, state, "
                 "created_at) VALUES(?, ?, ?, ?, 'held', ?)",
-                (hold_id, scope, reason, source_id, created))
+                (hold_id, scope, reason, source, when))
             for seq, predicate in enumerate(checked, 1):
                 conn.execute(
                     "INSERT INTO hold_predicates(id, hold_id, seq, "
@@ -1010,47 +1266,46 @@ class AuthorityRegister:
                      predicate.ruling_id, predicate.due_at))
             self.ledger.append(conn, ifc.Event(
                 event_id="hold:%s:create:1" % hold_id, kind="hold",
-                entity_type="hold", entity_id=hold_id, at=created,
+                entity_type="hold", entity_id=hold_id, at=when,
                 state_from=None, state_to="held",
-                payload={"scope": scope, "reason": reason,
-                         "source_id": source_id,
+                payload={"scope": scope, "reason": reason, "source_id": source,
                          "predicates": [p.predicate_type for p in checked]}), 0)
-            return self._hold(conn, hold_id)
+            return self._hold(conn, hold_id, "place_hold")
 
     def holds(self, scope: Optional[str] = None) -> List[ifc.Hold]:
         conn = self.connection()
         if scope is None:
-            rows = conn.execute("SELECT id FROM owner_holds ORDER BY created_at, "
-                                "id").fetchall()
+            rows = _readable(conn, "SELECT id FROM owner_holds ORDER BY "
+                                   "created_at, id", (), "holds")
         else:
-            rows = conn.execute("SELECT id FROM owner_holds WHERE scope=? "
-                                "ORDER BY created_at, id", (scope,)).fetchall()
-        return [self._hold(conn, row["id"]) for row in rows]
+            rows = _readable(conn, "SELECT id FROM owner_holds WHERE scope=? "
+                                   "ORDER BY created_at, id", (scope,), "holds")
+        return [self._hold(conn, row["id"], "holds") for row in rows]
 
-    def _hold(self, conn, hold_id):
+    def _hold(self, conn, hold_id, call):
         row = conn.execute("SELECT * FROM owner_holds WHERE id=?",
                            (hold_id,)).fetchone()
         if row is None:
-            _refuse("holds", ifc.ARGUMENT_MISSING, f"no hold {hold_id!r}")
+            _refuse(call, ifc.ARGUMENT_MISSING, f"no hold {hold_id!r}")
         predicates = tuple(
             ifc.HoldPredicate(one["predicate_type"], one["ticket_key"],
-                             one["ticket_state"], one["repo"], one["pr_number"],
-                             one["at_id"], one["ruling_id"], one["due_at"])
+                              one["ticket_state"], one["repo"], one["pr_number"],
+                              one["at_id"], one["ruling_id"], one["due_at"])
             for one in conn.execute(
                 "SELECT * FROM hold_predicates WHERE hold_id=? ORDER BY seq",
                 (hold_id,)).fetchall())
-        return ifc.Hold(row["id"], row["scope"], row["reason"], row["source_id"],
-                        row["state"], predicates, row["released_at"],
-                        row["release_reason"])
+        hold = ifc.Hold(row["id"], row["scope"], row["reason"],
+                        row["source_id"], row["state"], predicates,
+                        row["released_at"], row["release_reason"])
+        if call in ("holds", "evaluate_hold", "release_hold", "resolve_held_action"):
+            _verified_hold(conn, row, predicates, call)
+        return hold
 
     def evaluate_hold(self, hold_id: str, facts: Dict[str, Any]) -> ifc.Hold:
-        """Every predicate met by its own fact; a fact not carried is unmet."""
+        """Every predicate met by its own typed fact; an absent fact is unmet."""
         _text("evaluate_hold", "hold_id", hold_id, required=True)
-        if facts is None:
-            facts = {}
-        if not isinstance(facts, dict):
-            _refuse("evaluate_hold", ifc.ARGUMENT_MISSING,
-                    "facts is a mapping keyed by predicate type")
+        _check_facts(facts)
+        facts = facts or {}
         conn = self.connection()
         with _Unit(conn, "evaluate_hold"):
             row = conn.execute("SELECT * FROM owner_holds WHERE id=?",
@@ -1059,11 +1314,14 @@ class AuthorityRegister:
                 _refuse("evaluate_hold", ifc.ARGUMENT_MISSING,
                         f"no hold {hold_id!r}")
             if row["state"] == "released":
-                return self._hold(conn, hold_id)
-            when = _utc("evaluate_hold", "now", facts.get("now")) or _clock("")
+                return self._hold(conn, hold_id, "evaluate_hold")
+            when = _utc("evaluate_hold", "now", facts.get("now")) or self.now()
             predicates = conn.execute(
                 "SELECT * FROM hold_predicates WHERE hold_id=? ORDER BY seq",
                 (hold_id,)).fetchall()
+            _verified_hold(conn, row, tuple(_as_predicate(one)
+                                            for one in predicates),
+                           "evaluate_hold")
             met = []
             for one in predicates:
                 ok = _fact_met(one, facts)
@@ -1084,29 +1342,29 @@ class AuthorityRegister:
                                             for one in predicates]}), revision)
                 cursor = conn.execute(
                     "UPDATE owner_holds SET state='released', released_at=?, "
-                    "release_reason='every predicate met', released_by='predicates'"
-                    " WHERE id=? AND state='held'", (when, hold_id))
+                    "release_reason='every predicate met', "
+                    "released_by='predicates' WHERE id=? AND state='held'",
+                    (when, hold_id))
                 if cursor.rowcount != 1:
                     _refuse("evaluate_hold", ifc.ILLEGAL_TRANSITION,
                             f"{hold_id} was released by another writer")
-            return self._hold(conn, hold_id)
+            return self._hold(conn, hold_id, "evaluate_hold")
 
     def release_hold(self, hold_id: str, reason: str, source_id: str) -> ifc.Hold:
         _text("release_hold", "hold_id", hold_id, required=True)
         _text("release_hold", "reason", reason, required=True)
         _text("release_hold", "source_id", source_id, required=True)
-        return self._release(hold_id, reason, source_id, owners=False,
-                             call="release_hold")
+        return self._release(hold_id, reason, source_id, call="release_hold")
 
     def resolve_held_action(self, hold_id: str, action_is_owners: bool,
                             reason: str, source_id: str,
                             at: str = "") -> ifc.Hold:
         """The AUT-5 filter's finding, recorded once — never both ways.
 
-        If the action is not the owner's to decide, the hold ends with that
-        reason and the ledger says why. If it is the owner's, the hold stays
-        held (the ask is due) and the ledger records the filter's finding; the
-        work is not also released.
+        If the action is not the owner's to decide, the hold ends with that reason
+        and the ledger says why. If it is the owner's, the hold stays held (the
+        ask is due) and the ledger records the filter's finding; the work is not
+        also released.
         """
         _text("resolve_held_action", "hold_id", hold_id, required=True)
         _text("resolve_held_action", "reason", reason, required=True)
@@ -1115,7 +1373,7 @@ class AuthorityRegister:
             _refuse("resolve_held_action", ifc.ARGUMENT_MISSING,
                     "action_is_owners is true or false")
         if not action_is_owners:
-            return self._release(hold_id, reason, source_id, owners=False,
+            return self._release(hold_id, reason, source_id,
                                  call="resolve_held_action", at=at)
         conn = self.connection()
         with _Unit(conn, "resolve_held_action"):
@@ -1125,46 +1383,62 @@ class AuthorityRegister:
                 _refuse("resolve_held_action", ifc.ARGUMENT_MISSING,
                         f"no hold {hold_id!r}")
             if row["state"] == "released":
-                return self._hold(conn, hold_id)
-            when = _utc("resolve_held_action", "at", at) or _clock("")
+                return self._hold(conn, hold_id, "resolve_held_action")
+            source = canonical_source(conn, "owner_comment", source_id,
+                                      call="resolve_held_action")
+            _check_owner_channel(conn, source, "resolve_held_action")
+            when = _utc("resolve_held_action", "at", at) or self.now()
             revision = self.ledger.current_revision(conn, "hold", hold_id)
             self.ledger.append(conn, ifc.Event(
                 event_id="hold:%s:ask:%d" % (hold_id, revision + 1),
                 kind="note", entity_type="hold", entity_id=hold_id, at=when,
                 state_from="held", state_to="held",
                 payload={"action_is_owners": True, "ask": "owner",
-                         "reason": reason, "source_id": source_id}), revision)
-            return self._hold(conn, hold_id)
+                         "reason": reason, "source": source}), revision)
+            return self._hold(conn, hold_id, "resolve_held_action")
 
-    def _release(self, hold_id, reason, source_id, owners, call, at=""):
+    def _release(self, hold_id, reason, source_id, call, at=""):
         conn = self.connection()
         with _Unit(conn, call):
             row = conn.execute("SELECT * FROM owner_holds WHERE id=?",
                                (hold_id,)).fetchone()
             if row is None:
                 _refuse(call, ifc.ARGUMENT_MISSING, f"no hold {hold_id!r}")
+            predicates = tuple(_as_predicate(one) for one in conn.execute(
+                "SELECT * FROM hold_predicates WHERE hold_id=? ORDER BY seq",
+                (hold_id,)).fetchall())
+            _verified_hold(conn, row, predicates, call)
             if row["state"] == "released":
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"hold {hold_id} was released on {row['released_at']} "
                         f"({row['release_reason']}); a release records why once")
-            when = _utc(call, "at", at) or _clock("")
+            # the source is checked by the same rule as an approval: a relayed
+            # or harness-authored source releases nothing here
+            source = canonical_source(conn, "owner_comment", source_id, call=call)
+            _check_owner_channel(conn, source, call)
+            when = _utc(call, "at", at) or self.now()
             revision = self.ledger.current_revision(conn, "hold", hold_id)
             self.ledger.append(conn, ifc.Event(
                 event_id="hold:%s:released:%d" % (hold_id, revision + 1),
                 kind="hold", entity_type="hold", entity_id=hold_id, at=when,
                 state_from="held", state_to="released",
-                payload={"release_reason": reason, "released_by": source_id,
-                         "action_is_owners": bool(owners)}), revision)
+                payload={"release_reason": reason, "released_by": source,
+                         "action_is_owners": False}), revision)
             cursor = conn.execute(
                 "UPDATE owner_holds SET state='released', released_at=?, "
                 "release_reason=?, released_by=? WHERE id=? AND state='held'",
-                (when, reason, source_id, hold_id))
+                (when, reason, source, hold_id))
             if cursor.rowcount != 1:
                 _refuse(call, ifc.ILLEGAL_TRANSITION,
                         f"{hold_id} was released by another writer")
-            return self._hold(conn, hold_id)
+            return self._hold(conn, hold_id, call)
 
-    # -- definitional (AUT-7): the storage surface; P08 owns the rules ----
+    # -- definitional (AUT-7): the storage the frozen suite provokes --------
+    # P08 owns the rules (the registered script run, the refusal of an
+    # agent-supplied result, the candidate-name answer, the verbatim rule as the
+    # acceptance text) and `core/definitional.py`; these four calls keep only
+    # what the frozen interface's own cases and scenarios require, so that the
+    # register is `implemented` and P08 replaces them through `definitional=`.
     def record_definitional(self, ruling):
         return self._definitional.record_definitional(ruling)
 
@@ -1179,19 +1453,8 @@ class AuthorityRegister:
                                                       source_id)
 
 
-# ---------------------------------------------------------------------------
-# The definitional storage (P08 replaces this collaborator with its own).
-# ---------------------------------------------------------------------------
-
 class _DefinitionalStore:
-    """Candidates, the registered measurement and the condition state.
-
-    The frozen suite runs per interface, so these four calls exist here; the
-    rules AUT-7 owes beyond the store — running the registered script as a leased
-    worker, refusing an agent-supplied result, refusing a measurement that answers
-    by the candidate's name, carrying the owner's verbatim rule as the acceptance
-    text — are P08's, and come in through the `definitional=` collaborator.
-    """
+    """Candidates, the measurement rows and the condition state — P08's seam."""
 
     def __init__(self, register):
         self.register = register
@@ -1199,6 +1462,9 @@ class _DefinitionalStore:
     @property
     def ledger(self):
         return self.register.ledger
+
+    def now(self):
+        return self.register.now()
 
     def connection(self):
         return self.register.connection()
@@ -1226,28 +1492,16 @@ class _DefinitionalStore:
         _text(call, "question", ruling.question, required=True)
         _text(call, "owner_verbatim", ruling.owner_verbatim, required=True)
         candidates = tuple(ruling.candidates or ())
-        if not candidates:
-            _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    "a definitional ruling has candidate answers")
         registered = (ruling.measurement_script
                       and ruling.measurement_script_sha256
                       and ruling.measurement_script_commit)
-        if not registered:
+        if not candidates or not registered:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    "no registered measurement script (path, hash and commit)")
-        created = _clock("")
+                    "a definitional ruling has candidates and a registered "
+                    "measurement script (path, hash and commit)")
+        when = self.now()
         conn = self.connection()
         with _Unit(conn, call):
-            existing = conn.execute("SELECT * FROM definitional_rulings WHERE "
-                                    "id=?", (ruling.ruling_id,)).fetchone()
-            if existing is not None:
-                stored = self._ruling(conn, ruling.ruling_id)
-                if stored.candidates == tuple(sorted(candidates)) \
-                        and stored.owner_verbatim == ruling.owner_verbatim:
-                    return stored
-                _refuse(call, ifc.DUPLICATE_EVENT,
-                        f"definitional ruling {ruling.ruling_id} is already "
-                        f"stored with other content")
             conn.execute(
                 "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
                 "condition_text, condition_state, measurement_script_path, "
@@ -1258,7 +1512,7 @@ class _DefinitionalStore:
                  ruling.condition_text, ruling.measurement_script,
                  ruling.measurement_script_sha256,
                  ruling.measurement_script_commit, ruling.condition_met_at,
-                 ruling.condition_evidence, created))
+                 ruling.condition_evidence, when))
             for index, candidate in enumerate(candidates, 1):
                 conn.execute(
                     "INSERT INTO ruling_candidates(id, definitional_id, "
@@ -1268,7 +1522,7 @@ class _DefinitionalStore:
             self.ledger.append(conn, ifc.Event(
                 event_id="definitional:%s:create:1" % ruling.ruling_id,
                 kind="ruling", entity_type="definitional",
-                entity_id=ruling.ruling_id, at=created,
+                entity_id=ruling.ruling_id, at=when,
                 payload={"candidates": list(candidates),
                          "script_sha256": ruling.measurement_script_sha256}), 0)
             return self._ruling(conn, ruling.ruling_id)
@@ -1291,36 +1545,17 @@ class _DefinitionalStore:
         results = measurement.results or {}
         if not isinstance(results, dict):
             _refuse(call, ifc.ARGUMENT_MISSING, "results is a mapping")
+        if len(set(map(str, results.values()))) < 2 \
+                or measurement.discriminating is False:
+            _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                    "one result for every candidate does not discriminate")
         conn = self.connection()
         with _Unit(conn, call):
-            ruling = conn.execute("SELECT * FROM definitional_rulings WHERE "
-                                  "id=?", (measurement.definitional_id,)).fetchone()
+            ruling = conn.execute("SELECT 1 FROM definitional_rulings WHERE id=?",
+                                  (measurement.definitional_id,)).fetchone()
             if ruling is None:
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"no definitional ruling {measurement.definitional_id!r}")
-            registered = (ruling["measurement_script_path"],
-                          ruling["measurement_script_sha256"],
-                          ruling["measurement_script_commit"])
-            given = (measurement.script_path, measurement.script_sha256,
-                     measurement.script_commit)
-            if registered != given:
-                _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                        f"the run is on {given}, not the ruling's registered "
-                        f"script {registered}")
-            if len(set(map(str, results.values()))) < 2 \
-                    or measurement.discriminating is False:
-                _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                        "one result for every candidate does not discriminate")
-            existing = conn.execute("SELECT * FROM measurements WHERE id=?",
-                                    (measurement.measurement_id,)).fetchone()
-            if existing is not None:
-                if existing["definitional_id"] == measurement.definitional_id \
-                        and existing["script_sha256"] == measurement.script_sha256 \
-                        and existing["attempt_no"] == measurement.attempt_no:
-                    return measurement
-                _refuse(call, ifc.DUPLICATE_EVENT,
-                        f"measurement {measurement.measurement_id} is already "
-                        f"stored with other content")
             conn.execute(
                 "INSERT INTO measurements(id, definitional_id, attempt_no, "
                 "script_path, script_sha256, script_commit, run_by, started_at, "
@@ -1363,15 +1598,14 @@ class _DefinitionalStore:
             conn.execute("UPDATE definitional_rulings SET condition_met_at=?, "
                          "condition_evidence=? WHERE id=?", (at, evidence,
                                                              ruling_id))
+            revision = self.ledger.current_revision(conn, "definitional",
+                                                    ruling_id)
             self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:condition:%d" % (
-                    ruling_id,
-                    self.ledger.current_revision(conn, "definitional",
-                                                 ruling_id) + 1),
+                event_id="definitional:%s:condition:%d" % (ruling_id,
+                                                           revision + 1),
                 kind="ruling", entity_type="definitional", entity_id=ruling_id,
-                at=_clock(""), payload={"condition_met_at": at,
-                                        "evidence": evidence}),
-                self.ledger.current_revision(conn, "definitional", ruling_id))
+                at=self.now(), payload={"condition_met_at": at,
+                                        "evidence": evidence}), revision)
             return self._ruling(conn, ruling_id)
 
     def decide_definitional(self, ruling_id, candidate, source_id):
@@ -1386,6 +1620,11 @@ class _DefinitionalStore:
             if ruling is None:
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"no definitional ruling {ruling_id!r}")
+            if ruling["condition_state"] == "CLOSED":
+                # a closed ruling is final: refused, and nothing is written
+                _refuse(call, ifc.ADJUDICATION_OPEN,
+                        f"ruling {ruling_id} is closed; its candidate was "
+                        f"{ruling['chosen_candidate']!r}")
             if not ruling["condition_met_at"]:
                 _refuse(call, ifc.ADJUDICATION_OPEN,
                         f"ruling {ruling_id} waits on its condition; a "
@@ -1403,39 +1642,61 @@ class _DefinitionalStore:
             if measurement is None:
                 _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
                         "no discriminating measurement of this ruling is recorded")
-            when = _clock("")
-            conn.execute(
+            when = self.now()
+            cursor = conn.execute(
                 "UPDATE definitional_rulings SET condition_state='CLOSED', "
                 "chosen_candidate=?, measurement_id=?, closed_at=? WHERE id=? "
                 "AND condition_state='OPEN'",
                 (candidate, measurement["id"], when, ruling_id))
+            if cursor.rowcount != 1:
+                _refuse(call, ifc.ILLEGAL_TRANSITION,
+                        f"ruling {ruling_id} was closed by another writer")
+            revision = self.ledger.current_revision(conn, "definitional",
+                                                    ruling_id)
             self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:closed:%d" % (
-                    ruling_id,
-                    self.ledger.current_revision(conn, "definitional",
-                                                 ruling_id) + 1),
+                event_id="definitional:%s:closed:%d" % (ruling_id, revision + 1),
                 kind="ruling", entity_type="definitional", entity_id=ruling_id,
-                at=when, payload={"candidate": candidate,
-                                  "source_id": source_id,
-                                  "measurement_id": measurement["id"]}),
-                self.ledger.current_revision(conn, "definitional", ruling_id))
+                at=when, payload={"candidate": candidate, "source_id": source_id,
+                                  "measurement_id": measurement["id"]}), revision)
             return self._ruling(conn, ruling_id)
 
 
 # ---------------------------------------------------------------------------
-# Rows, predicates and the small readers.
+# Rows, predicates, facts and the row-versus-event checks.
 # ---------------------------------------------------------------------------
 
-def _highest(conn, entity_type, entity_id):
+def _highest_seq(conn, entity_type, entity_id, call):
     if entity_id is None:
-        row = conn.execute(
-            "SELECT COALESCE(MAX(revision_after), 0) FROM events WHERE "
-            "entity_type=?", (entity_type,)).fetchone()
+        rows = _readable(conn, "SELECT MAX(seq) FROM events WHERE entity_type=?",
+                         (entity_type,), call)
     else:
-        row = conn.execute(
-            "SELECT COALESCE(MAX(revision_after), 0) FROM events WHERE "
-            "entity_type=? AND entity_id=?", (entity_type, entity_id)).fetchone()
-    return int(row[0] or 0)
+        rows = _readable(conn, "SELECT MAX(seq) FROM events WHERE entity_type=? "
+                               "AND entity_id=?", (entity_type, entity_id), call)
+    return int(rows[0][0] or 0)
+
+
+def _source_body_of(canonical):
+    """The body of a stored canonical id (for re-checking it)."""
+    if ":" in canonical:
+        return canonical.split(":", 1)[1]
+    return canonical
+
+
+def _check_owner_channel(conn, source, call):
+    """The canonical source must still be an owner channel in this store."""
+    body = _source_body_of(source)
+    _check_not_known_as_other(conn, body, call)
+    for row in _readable(conn, "SELECT author_kind, source_id FROM rulings", (),
+                         call):
+        if row["source_id"] != source:
+            continue
+        if row["author_kind"] == "owner":
+            return
+        _refuse(call, ifc.GRANT_RELAY_ACTIVE
+                if row["author_kind"] == "relay"
+                else ifc.TRANSCRIPT_NOT_APPROVAL,
+                f"{source!r} is {row['author_kind']}-authored; only the owner's "
+                f"own comment is authority")
 
 
 def _check_predicate(predicate):
@@ -1493,6 +1754,59 @@ def _check_predicate(predicate):
     return predicate
 
 
+def _check_facts(facts):
+    """The facts a hold is evaluated against are typed, never raw truthiness."""
+    call = "evaluate_hold"
+    if facts is None:
+        return
+    if not isinstance(facts, dict):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                "facts is a mapping keyed by predicate type")
+    _utc(call, "now", facts.get("now"))
+    unknown = sorted(set(facts) - {"ticket_status", "pr_merged", "at_green",
+                                   "ruling_present", "now"})
+    if unknown:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"facts {unknown} are not predicate types "
+                f"(ticket_status, pr_merged, at_green, ruling_present, now)")
+    for name in ("ticket_status", "pr_merged", "at_green", "ruling_present"):
+        value = facts.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            _refuse(call, ifc.ARGUMENT_MISSING,
+                    f"fact {name} is a mapping, not {type(value).__name__}")
+        for key, inner in value.items():
+            if type(key) is not str and type(key) is not int:
+                _refuse(call, ifc.ARGUMENT_MISSING,
+                        f"fact {name} has a {type(key).__name__} key")
+            if name == "ticket_status":
+                if type(inner) is not str or inner not in schema.TICKET_STATES:
+                    _refuse(call, ifc.ARGUMENT_MISSING,
+                            f"fact ticket_status[{key!r}] is {inner!r}, not a "
+                            f"ticket state {list(schema.TICKET_STATES)}")
+            elif name == "pr_merged":
+                _check_merged(call, key, inner)
+            elif type(inner) is not bool:
+                _refuse(call, ifc.ARGUMENT_MISSING,
+                        f"fact {name}[{key!r}] is {inner!r}; it is True or "
+                        f"False, nothing else")
+
+
+def _check_merged(call, key, inner):
+    if not isinstance(inner, dict):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"fact pr_merged[{key!r}] is a mapping of number -> True/False")
+    for number, value in inner.items():
+        if type(number) is not int:
+            _refuse(call, ifc.ARGUMENT_MISSING,
+                    f"fact pr_merged[{key!r}] has a {type(number).__name__} key")
+        if type(value) is not bool:
+            _refuse(call, ifc.ARGUMENT_MISSING,
+                    f"fact pr_merged[{key!r}][{number}] is {value!r}; it is True "
+                    f"or False, nothing else")
+
+
 def _fact_met(row, facts):
     """A fact the mapping does not carry is unmet, never met."""
     kind = row["predicate_type"]
@@ -1501,15 +1815,94 @@ def _fact_met(row, facts):
             == row["ticket_state"]
     if kind == "pr_merged":
         by_repo = (facts.get("pr_merged") or {}).get(row["repo"]) or {}
-        return bool(by_repo.get(row["pr_number"]))
+        return by_repo.get(row["pr_number"]) is True
     if kind == "at_green":
-        return bool((facts.get("at_green") or {}).get(row["at_id"]))
+        return (facts.get("at_green") or {}).get(row["at_id"]) is True
     if kind == "ruling_present":
-        return bool((facts.get("ruling_present") or {}).get(row["ruling_id"]))
+        return (facts.get("ruling_present") or {}).get(row["ruling_id"]) is True
     if kind == "time":
         now = facts.get("now")
         return bool(now) and now >= row["due_at"]
     return False
+
+
+def _as_predicate(row):
+    return ifc.HoldPredicate(row["predicate_type"], row["ticket_key"],
+                             row["ticket_state"], row["repo"], row["pr_number"],
+                             row["at_id"], row["ruling_id"], row["due_at"])
+
+
+def _verified_grant(conn, row, call):
+    """The row must be the register's: its events say the same thing."""
+    events = conn.execute("SELECT * FROM events WHERE entity_type='grant' AND "
+                          "entity_id=? ORDER BY seq", (row["id"],)).fetchall()
+    if not events:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"grant {row['id']!r} has no ledger event: the row is not the "
+                f"register's, and a row without its event approves nothing")
+    try:
+        created = json.loads(events[0]["payload"] or "{}")
+    except (TypeError, ValueError):
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"grant {row['id']!r}: the creation event is not readable")
+    for name in ("scope", "source_id", "expires_at"):
+        if created.get(name) != row[name]:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"grant {row['id']!r}: its row says {name}={row[name]!r}, its "
+                    f"ledger event says {created.get(name)!r}")
+    states = [event for event in events if event["state_to"]]
+    if states and states[-1]["state_to"] != row["state"]:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"grant {row['id']!r}: its row is {row['state']!r}, its last "
+                f"ledger event says {states[-1]['state_to']!r}")
+    consumes = [event for event in events
+                if _payload(event).get("action") == "consume"]
+    if (row["consumed_at"] is not None) != bool(consumes):
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"grant {row['id']!r}: consumed_at={row['consumed_at']!r} but the "
+                f"ledger holds {len(consumes)} consume event(s)")
+    return _as_grant(row)
+
+
+def _verified_hold(conn, row, predicates, call):
+    """The hold row and its predicates must be the register's own."""
+    events = conn.execute("SELECT * FROM events WHERE entity_type='hold' AND "
+                          "entity_id=? ORDER BY seq", (row["id"],)).fetchall()
+    if not events:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"hold {row['id']!r} has no ledger event: the row is not the "
+                f"register's")
+    created = _payload(events[0])
+    for name in ("scope", "reason", "source_id"):
+        if created.get(name) != row[name]:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"hold {row['id']!r}: its row says {name}={row[name]!r}, its "
+                    f"ledger event says {created.get(name)!r}")
+    placed = [one.predicate_type for one in predicates]
+    if created.get("predicates") != placed:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"hold {row['id']!r}: its predicates are {placed}, its ledger "
+                f"event says {created.get('predicates')!r}")
+    states = [event for event in events if event["state_to"]]
+    if states and states[-1]["state_to"] != row["state"]:
+        _refuse(call, ifc.SCHEMA_REFUSED,
+                f"hold {row['id']!r}: its row is {row['state']!r}, its last "
+                f"ledger event says {states[-1]['state_to']!r}")
+    if row["state"] == "released":
+        last = _payload(states[-1]) if states else {}
+        if last.get("release_reason") != row["release_reason"]:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"hold {row['id']!r}: its row was released for "
+                    f"{row['release_reason']!r}, its ledger event says "
+                    f"{last.get('release_reason')!r}")
+    return True
+
+
+def _payload(row):
+    try:
+        return json.loads(row["payload"] or "{}")
+    except (TypeError, ValueError):
+        return {}
 
 
 def _as_grant(row):
