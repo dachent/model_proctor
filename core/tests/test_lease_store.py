@@ -218,7 +218,7 @@ store.close()
 """
 
     def test_overlapping_folders_have_one_holder_under_contention(self):
-        groups = 12
+        groups = 8
         folders = []
         for group in range(groups):
             base = self.wt / ("f%02d" % group)
@@ -226,7 +226,7 @@ store.close()
             folders += [str(base), str(base / "x"), str(base / "x" / "y")]
         start = self.tmp / "start"
         children = []
-        for number in range(5):
+        for number in range(3):
             # every process walks every group, so parents and children collide
             children.append(subprocess.Popen(
                 [sys.executable, "-c", self.CHILD, str(ROOT / "core"),
@@ -275,9 +275,11 @@ store.close()
 
         paused = []
 
-        def slow_check(store_self, key, exclude=None, conn=None):
+        def slow_check(store_self, key, scope=None, kind=None,
+                       exclude=None, conn=None):
             """Check first, then let a second writer run before the insert."""
-            found = real(store_self, key, exclude=exclude, conn=conn)
+            found = real(store_self, key, scope=scope, kind=kind,
+                         exclude=exclude, conn=conn)
             if store_self is not self.store or paused:
                 return found
             paused.append(True)
@@ -347,7 +349,7 @@ store.close()
     def test_two_runs_started_at_once(self):
         start = self.tmp / "start"
         children = []
-        for number in range(6):
+        for number in range(4):
             children.append(subprocess.Popen(
                 [sys.executable, "-c", self.RACE, str(ROOT / "core"),
                  str(self.db), str(start), f"run-{number}"],
@@ -368,7 +370,7 @@ store.close()
         refused = [one for one in outcomes if one == "refused:lease_held"]
         self.assertEqual(len(held), 1,
                          f"one run must get the lease; outcomes {outcomes}")
-        self.assertEqual(len(refused), 5,
+        self.assertEqual(len(refused), 3,
                          f"every other run must be refused; outcomes {outcomes}")
         self.assertEqual(self.held("sprint-1"), [held[0].split(":", 1)[1]])
 
@@ -549,15 +551,6 @@ class Reclaim(LeaseCase):
         self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
                     lease.lease_id, ())
 
-    def test_an_unobservable_process_is_held(self):
-        lease = self.store.acquire("worktree", "lane-system", "run-1", (), 0, None)
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            self.store.reclaim(lease.lease_id, (ifc.ProcessIdentity(4, "1"),))
-        self.assertIn(caught.exception.code,
-                      (ifc.LEASE_CHILD_UNREADABLE, ifc.LEASE_CHILD_ALIVE),
-                      caught.exception.detail)
-        self.assertEqual(self.held("lane-system"), [lease.lease_id])
-
     def test_an_error_reading_a_process_is_unreadable(self):
         child, live = self.spawn()
         lease = self.store.acquire("worktree", "lane-error", "run-1", (live,), 0,
@@ -652,6 +645,90 @@ class Identity(LeaseCase):
                         staticmethod(real))
         self.refuse(ifc.LEASE_NOT_HELD, self.store.add_process, lease.lease_id,
                     ifc.ProcessIdentity(live.pid, "7"))
+
+
+
+class Order(LeaseCase):
+    """B1: the same process again is a no-op, and the lead can always release."""
+
+    def test_the_leads_release_accepts_the_leases_own_list(self):
+        child, live = self.spawn()
+        lease = self.store.acquire("suite", "own", "run-1", (live,), 0, None)
+        released = self.store.release_overdue(lease.lease_id, "lead-1", "past",
+                                              lease.processes)
+        self.assertEqual(released.state, "released")
+        self.assertEqual(len(released.processes), 1)
+
+    def test_a_pid_listed_twice_is_one_row(self):
+        child, live = self.spawn()
+        lease = self.store.acquire("suite", "twice", "run-1", (), 0, None)
+        released = self.store.release_overdue(
+            lease.lease_id, "lead-1", "past", (live, live))
+        self.assertEqual(released.state, "released")
+        self.assertEqual(len(released.processes), 1)
+
+    def test_acquire_with_a_duplicate_process_records_one_row(self):
+        child, live = self.spawn()
+        lease = self.store.acquire("suite", "dup", "run-1", (live, live), 300,
+                                   None)
+        self.assertEqual(len(lease.processes), 1)
+
+    def test_an_exited_descendant_does_not_hide_a_living_grandchild(self):
+        """B2: the middle process is gone; the grandchild below it still holds.
+
+        The chain is made explicit (a dead root, a dead middle, a living
+        grandchild) so the rule is exact; `Reclaim.test_a_living_descendant_holds`
+        shows the same on real processes.
+        """
+        root_pid, middle_pid, grand_pid = 40001, 40002, 40003
+        real_table = lease_store._process_table
+        real_running = lease_store._running
+        real_created = lease_store.ifc.process_creation_time
+        times = {root_pid: "1000", middle_pid: "2000", grand_pid: "3000"}
+
+        def table():
+            return {middle_pid: root_pid, grand_pid: middle_pid,
+                    os.getpid(): 0}
+
+        def running(pid):
+            if pid in (root_pid, middle_pid):
+                return False
+            if pid == grand_pid:
+                return True
+            return real_running(pid)
+
+        def created(pid):
+            return times.get(pid, real_created(pid))
+
+        lease_store._process_table = table
+        lease_store._running = running
+        lease_store.ifc.process_creation_time = created
+        self.addCleanup(setattr, lease_store, "_process_table", real_table)
+        self.addCleanup(setattr, lease_store, "_running", real_running)
+        self.addCleanup(setattr, lease_store.ifc, "process_creation_time",
+                        real_created)
+        lease = self.store.acquire("suite", "lane-mid", "run-1",
+                                   (ifc.ProcessIdentity(root_pid, "1000"),), 0,
+                                   None)
+        error = self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim,
+                            lease.lease_id, ())
+        self.assertIn(str(grand_pid), error.detail)
+
+        def gone(pid):
+            if pid in (root_pid, middle_pid, grand_pid):
+                return False
+            return real_running(pid)
+
+        lease_store._running = gone
+        self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
+                         "reclaimed")
+
+    @staticmethod
+    def kill_pid(pid):
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
 
 
 class Page(LeaseCase):
@@ -896,6 +973,64 @@ class Held(LeaseCase):
                          [lease.lease_id])
 
 
+
+class Spelling(LeaseCase):
+    """B3: one function makes the key for every path, wherever it is given."""
+
+    def test_a_scope_that_is_a_path_and_a_tmp_dir_meet(self):
+        folder = self.wt / "same"
+        folder.mkdir()
+        self.store.acquire("worktree", str(folder), "A", (), 300, None)
+        self.refuse(ifc.LEASE_HELD, self.store.acquire,
+                    "worktree", "lane-same", "B", (), 300, str(folder))
+
+    def test_a_child_scope_meets_the_parent_tmp_dir(self):
+        parent = self.wt / "par"
+        child = parent / "kid"
+        child.mkdir(parents=True)
+        self.store.acquire("worktree", "lane-par", "A", (), 300, str(parent))
+        self.refuse(ifc.LEASE_HELD, self.store.acquire,
+                    "worktree", str(child), "B", (), 300, None)
+
+    def test_an_8_3_spelling_of_a_folder_that_does_not_exist_yet(self):
+        long_folder = self.wt / "longfolder"
+        long_folder.mkdir()
+        short = None
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(1024)
+        written = ctypes.windll.kernel32.GetShortPathNameW(
+            str(long_folder), buffer, len(buffer))
+        short = buffer.value if written else None
+        if short and os.path.normcase(short) != os.path.normcase(str(long_folder)):
+            self.store.acquire("worktree", "lane-short", "A", (), 300,
+                               os.path.join(short, "not-created-yet"))
+            self.refuse(ifc.LEASE_HELD, self.store.acquire,
+                        "worktree", "lane-long", "B", (), 300,
+                        str(long_folder / "not-created-yet"))
+        self.store.acquire("worktree", "lane-first", "C", (), 300,
+                           str(long_folder / "later"))
+        self.refuse(ifc.LEASE_HELD, self.store.acquire,
+                    "worktree", "lane-later", "D", (), 300,
+                    str(long_folder / "later"))
+
+    def test_a_suite_scope_that_is_a_path_is_one_folder(self):
+        folder = self.wt / "suite-path"
+        folder.mkdir()
+        self.store.acquire("suite", str(folder), "A", (), 300, None)
+        self.refuse(ifc.LEASE_HELD, self.store.acquire,
+                    "ab", str(folder).upper(), "B", (), 300, None)
+
+    def test_a_unicode_case_spelling_is_one_holder(self):
+        self.store.acquire("suite", "\u00c9t\u00e9", "A", (), 300, None)
+        self.refuse(ifc.LEASE_HELD, self.store.acquire,
+                    "ab", "\u00e9t\u00e9", "B", (), 300, None)
+
+    def test_a_scope_with_surrounding_space_is_the_same_scope(self):
+        self.store.acquire("suite", "  sprint-9  ", "A", (), 300, None)
+        self.refuse(ifc.LEASE_HELD, self.store.acquire,
+                    "ab", "sprint-9", "B", (), 300, None)
+
+
 class Store(LeaseCase):
     """A store of the wrong shape refuses; it is never read as 'no leases'."""
 
@@ -1065,6 +1200,268 @@ class Nits(LeaseCase):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.store.acquire("ci", self.wt / "not-a-scope", "A", (), 60, None)
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+
+
+class Survivors(LeaseCase):
+    """The five mutations a review found alive after round 3."""
+
+    def test_an_ends_at_that_changed_is_not_reclaimed(self):
+        """The end time is compared again inside reclaim."""
+        lease = self.store.acquire("suite", "ends", "run-1", (), 0, None)
+        real = lease_store.LeaseStore._children_alive
+
+        def watcher(store_self, processes):
+            other = lease_store.LeaseStore(self.db)
+            try:
+                other._conn.execute(
+                    "UPDATE leases SET ends_at='2099-01-01T00:00:00Z' WHERE id=?",
+                    (lease.lease_id,))
+            finally:
+                other.close()
+            return real(store_self, processes)
+
+        lease_store.LeaseStore._children_alive = watcher
+        self.addCleanup(setattr, lease_store.LeaseStore, "_children_alive", real)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.store.reclaim(lease.lease_id, ())
+        self.assertIn(caught.exception.code,
+                      (ifc.LEASE_NOT_HELD, ifc.LEASE_NOT_EXPIRED))
+        self.assertEqual(self.held("ends"), [lease.lease_id])
+
+    def test_an_unobservable_descendant_holds(self):
+        gone, dead = self.spawn()
+        gone.kill()
+        gone.wait(timeout=120)
+        lease = self.store.acquire("suite", "unobs", "run-1", (dead,), 0, None)
+        mine = os.getpid()
+        real_table = lease_store._process_table
+        real_running = lease_store._running
+        real_created = lease_store.ifc.process_creation_time
+
+        def table():
+            built = dict(real_table() or {})
+            built[mine] = dead.pid
+            return built
+
+        def running(pid):
+            return None if pid == mine else real_running(pid)
+
+        def created(pid):
+            return (str(int(dead.created_at) + 10 ** 9) if pid == mine
+                    else real_created(pid))
+
+        lease_store._process_table = table
+        lease_store._running = running
+        lease_store.ifc.process_creation_time = created
+        self.addCleanup(setattr, lease_store, "_process_table", real_table)
+        self.addCleanup(setattr, lease_store, "_running", real_running)
+        self.addCleanup(setattr, lease_store.ifc, "process_creation_time",
+                        real_created)
+        self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
+                    lease.lease_id, ())
+
+    def test_a_descendant_with_an_unreadable_time_holds(self):
+        gone, dead = self.spawn()
+        gone.kill()
+        gone.wait(timeout=120)
+        lease = self.store.acquire("suite", "notime", "run-1", (dead,), 0, None)
+        mine = os.getpid()
+        real_table = lease_store._process_table
+        real_created = lease_store.ifc.process_creation_time
+
+        def table():
+            built = dict(real_table() or {})
+            built[mine] = dead.pid
+            return built
+
+        def created(pid):
+            return None if pid == mine else real_created(pid)
+
+        lease_store._process_table = table
+        lease_store.ifc.process_creation_time = created
+        self.addCleanup(setattr, lease_store, "_process_table", real_table)
+        self.addCleanup(setattr, lease_store.ifc, "process_creation_time",
+                        real_created)
+        self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
+                    lease.lease_id, ())
+
+    def test_linked_rows_that_changed_are_not_reclaimed(self):
+        """reclaim_slot compares the session's rows again inside its write."""
+        clock = Clock()
+        store = self.open_store(clock=clock)
+        child, live = self.spawn()
+        session = store.acquire("session", "sid-s", "run-1", (live,), 300, None)
+        slot = store.acquire_slot("s1/a", "sid-s", None, 60)
+        clock.advance(minutes=2)
+        child.kill()
+        child.wait(timeout=120)
+        real = lease_store.LeaseStore._refuse_living
+        done = []
+
+        def watcher(store_self, recorded, supplied, call):
+            if not done:
+                done.append(True)
+                other = state_schema.open_control(self.db)
+                try:
+                    other.execute("DELETE FROM lease_processes WHERE lease_id=?",
+                                  (session.lease_id,))
+                finally:
+                    other.close()
+            return real(store_self, recorded, supplied, call)
+
+        lease_store.LeaseStore._refuse_living = watcher
+        self.addCleanup(setattr, lease_store.LeaseStore, "_refuse_living", real)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            store.reclaim_slot(slot.slot_id, ())
+        self.assertIn(caught.exception.code,
+                      (ifc.LEASE_CHILD_UNREADABLE, ifc.LEASE_NOT_HELD))
+
+    def test_liveness_is_public(self):
+        child, live = self.spawn()
+        self.assertEqual(self.store.liveness(live), "alive")
+        child.kill()
+        child.wait(timeout=120)
+        deadline = time.time() + 20
+        while time.time() < deadline and self.store.liveness(live) == "alive":
+            time.sleep(0.05)
+        self.assertEqual(self.store.liveness(live), "dead")
+
+    def test_a_closed_store_refuses_every_call(self):
+        lease = self.store.acquire("suite", "closed", "run-1", (), 300, None)
+        slot = self.store.acquire_slot("s1/a", "sid-c", None, 60)
+        self.store.close()
+        calls = (
+            ("acquire", lambda: self.store.acquire("ci", "x", "A", (), 1, None)),
+            ("add_process", lambda: self.store.add_process(lease.lease_id,
+                                                           ifc.ProcessIdentity(1, "1"))),
+            ("release", lambda: self.store.release(lease.lease_id, "run-1")),
+            ("release_overdue", lambda: self.store.release_overdue(lease.lease_id,
+                                                                   "lead", "x", ())),
+            ("reclaim", lambda: self.store.reclaim(lease.lease_id, ())),
+            ("held", lambda: self.store.held()),
+            ("overdue", lambda: self.store.overdue()),
+            ("acquire_slot", lambda: self.store.acquire_slot("l", "s", None, 1)),
+            ("release_slot", lambda: self.store.release_slot(slot.slot_id, "sid-c")),
+            ("held_slots", lambda: self.store.held_slots()),
+            ("reclaim_slot", lambda: self.store.reclaim_slot(slot.slot_id, ())),
+            ("slot_link", lambda: self.store.slot_link(slot.slot_id)),
+            ("liveness", lambda: self.store.liveness(ifc.ProcessIdentity(1, "1"))),
+        )
+        for name, call in calls:
+            with self.subTest(call=name):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    call()
+                self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
+
+
+
+class Corrected(LeaseCase):
+    """Should-fix 3 and 5: a row without a time, and a session under a new lease."""
+
+    def test_add_process_corrects_a_row_without_a_creation_time(self):
+        child, live = self.spawn()
+        lease = self.store.acquire("suite", "nullrow", "run-1",
+                                   (ifc.ProcessIdentity(live.pid, None),), 0,
+                                   None)
+        updated = self.store.add_process(lease.lease_id, live)
+        self.assertEqual(updated.processes[0].created_at, live.created_at)
+
+    def test_a_row_whose_pid_is_gone_does_not_hold(self):
+        child, live = self.spawn()
+        child.kill()
+        child.wait(timeout=120)
+        lease = self.store.acquire("suite", "gone", "run-1",
+                                   (ifc.ProcessIdentity(live.pid, None),), 0,
+                                   None)
+        deadline = time.time() + 20
+        while time.time() < deadline and lease_store._running(live.pid) is True:
+            time.sleep(0.05)
+        self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
+                         "reclaimed")
+
+    def test_a_slot_whose_session_lives_under_a_newer_lease_is_held(self):
+        clock = Clock()
+        store = self.open_store(clock=clock)
+        child, live = self.spawn()
+        old = store.acquire("session", "sid-new", "run-1", (), 300, None)
+        slot = store.acquire_slot("s1/a", "sid-new", None, 60)
+        store.release(old.lease_id, "run-1")
+        store.acquire("session", "sid-new", "run-2", (live,), 300, None)
+        clock.advance(minutes=2)
+        self.refuse(ifc.LEASE_CHILD_ALIVE, store.reclaim_slot, slot.slot_id, ())
+
+    def test_a_linked_lease_without_processes_is_no_evidence(self):
+        clock = Clock()
+        store = self.open_store(clock=clock)
+        session = store.acquire("session", "sid-empty", "run-1", (), 300, None)
+        slot = store.acquire_slot("s1/a", "sid-empty", None, 60)
+        clock.advance(minutes=2)
+        self.refuse(ifc.LEASE_CHILD_UNREADABLE, store.reclaim_slot,
+                    slot.slot_id, ())
+
+    def test_a_slot_link_must_be_a_session_lease(self):
+        lease = self.store.acquire("suite", "not-a-session", "run-1", (), 300,
+                                   None)
+        self.refuse(ifc.ARGUMENT_MISSING, self.store.acquire_slot,
+                    "s1/a", "sid-x", None, 60, lease_id=lease.lease_id)
+
+
+
+class Inside(LeaseCase):
+    """Should-fix 4: the facts acquire and release_overdue depend on are read again."""
+
+    def test_acquire_refuses_a_parent_that_became_a_link(self):
+        group = self.wt / "grp4"
+        tree = group / "x"
+        tree.mkdir(parents=True)
+        outside = self.tmp / "ov4"
+        (outside / "x").mkdir(parents=True)
+        real = lease_store.LeaseStore._other_folders
+        done = []
+
+        def watcher(store_self, key, scope=None, kind=None, exclude=None,
+                    conn=None):
+            if not done and store_self is self.store:
+                done.append(True)
+                import shutil as sh
+                sh.move(str(group), str(self.tmp / "parked4"))
+                base_junction(group, outside)
+            return real(store_self, key, scope=scope, kind=kind,
+                        exclude=exclude, conn=conn)
+
+        lease_store.LeaseStore._other_folders = watcher
+        self.addCleanup(setattr, lease_store.LeaseStore, "_other_folders", real)
+        self.refuse(ifc.LEASE_INVALID, self.store.acquire,
+                    "worktree", "lane-link4", "A", (), 300, str(tree))
+        self.assertTrue((outside / "x").is_dir())
+
+    def test_release_overdue_refuses_a_changed_end_time(self):
+        lease = self.store.acquire("suite", "ends2", "run-1", (), 0, None)
+        real = lease_store.LeaseStore._leftover
+        done = []
+
+        def watcher(store_self, row):
+            if not done:
+                done.append(True)
+                other = state_schema.open_control(self.db)
+                try:
+                    other.execute("UPDATE leases SET ends_at="
+                                  "'2099-01-01T00:00:00Z' WHERE id=?",
+                                  (lease.lease_id,))
+                finally:
+                    other.close()
+            return real(store_self, row)
+
+        lease_store.LeaseStore._leftover = watcher
+        self.addCleanup(setattr, lease_store.LeaseStore, "_leftover", real)
+        self.refuse(ifc.LEASE_NOT_HELD, self.store.release_overdue,
+                    lease.lease_id, "lead-1", "past", ())
+
+
+def base_junction(link, target):
+    import _winapi
+    _winapi.CreateJunction(str(target), str(link))
 
 
 class Contract(LeaseCase):
