@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""core/usage_log.py: usage as reported (GOV-5; plan 5.1 R076/I11 row).
+
+One rule the table and this test both carry: a missing reading is **UNKNOWN**,
+never a zero. The store is a `control.db` under a temporary directory; nothing
+touches a real governor root or the network.
+
+Run: python -m unittest core.tests.test_usage_log -v
+"""
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "core"))
+
+import interfaces as ifc  # noqa: E402
+import state_schema  # noqa: E402
+import usage_log  # noqa: E402
+
+
+def force_remove(path):
+    import shutil
+    try:
+        shutil.rmtree(str(path), ignore_errors=False)
+    except OSError:
+        shutil.rmtree(str(path), ignore_errors=True)
+
+
+class Clock:
+    def __init__(self, start=(2026, 12, 21, 0, 0, 0)):
+        self.now = datetime(*start, tzinfo=timezone.utc)
+
+    def __call__(self):
+        return self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def advance(self, minutes=0):
+        self.now += timedelta(minutes=minutes)
+
+
+class UsageCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="usage-log-"))
+        self.addCleanup(force_remove, self.tmp)
+        self.db = self.tmp / "control.db"
+        self.clock = Clock()
+        self.log = usage_log.UsageLog(self.db, create=True, clock=self.clock)
+        self.addCleanup(self.log.close)
+
+    def conn(self):
+        conn = state_schema.open_control(self.db)
+        self.addCleanup(conn.close)
+        return conn
+
+
+class Unknown(UsageCase):
+    def test_a_missing_reading_is_unknown_not_zero(self):
+        record = self.log.record_missing("turn", "the host reported nothing")
+        self.assertEqual(record.usage_state, "unknown")
+        self.assertIsNone(record.input_tokens)
+        self.assertIsNone(record.output_tokens)
+        self.assertIsNone(record.credit_remaining)
+        self.assertIsNone(record.reported_at)
+        self.assertEqual(record.observed, 0)
+        row = self.conn().execute(
+            "SELECT typeof(input_tokens), typeof(output_tokens), "
+            "typeof(credit_remaining), usage_state, observed, source "
+            "FROM usage WHERE id=?", (record.usage_id,)).fetchone()
+        self.assertEqual(tuple(row),
+                         ("null", "null", "null", "unknown", 0,
+                          "the host reported nothing"))
+
+    def test_a_bare_record_with_no_number_is_unknown_too(self):
+        record = self.log.record("turn", session_id="sess-a")
+        self.assertEqual(record.usage_state, "unknown")
+        row = self.conn().execute(
+            "SELECT input_tokens IS NULL, output_tokens IS NULL, observed "
+            "FROM usage WHERE id=?", (record.usage_id,)).fetchone()
+        self.assertEqual(tuple(row), (1, 1, 0))
+
+    def test_unknown_never_becomes_zero_after_a_later_report(self):
+        first = self.log.record_missing("turn", "no reading")
+        second = self.log.record("turn", input_tokens=12, output_tokens=3)
+        rows = self.log.for_scope("turn")
+        self.assertEqual([row.usage_state for row in rows],
+                         ["unknown", "reported"])
+        self.assertIsNone(self.log.read(first.usage_id).input_tokens)
+        self.assertEqual(self.log.read(second.usage_id).input_tokens, 12)
+
+
+class Reported(UsageCase):
+    def test_a_reported_reading_keeps_its_numbers(self):
+        record = self.log.record("turn", session_id="sess-a", lane="lane-a",
+                                 model="a-model", route="a-route",
+                                 input_tokens=120, output_tokens=30,
+                                 source="host")
+        self.assertEqual(record.usage_state, "reported")
+        self.assertEqual(record.input_tokens, 120)
+        self.assertEqual(record.output_tokens, 30)
+        self.assertEqual(record.reported_at, self.clock())
+        self.assertEqual(record.observed, 1)
+        row = self.conn().execute(
+            "SELECT usage_state, reported_at, typeof(input_tokens) "
+            "FROM usage WHERE id=?", (record.usage_id,)).fetchone()
+        self.assertEqual(tuple(row),
+                         ("reported", self.clock(), "integer"))
+
+    def test_a_reported_zero_is_a_zero(self):
+        record = self.log.record("turn", input_tokens=0)
+        self.assertEqual(record.usage_state, "reported")
+        self.assertEqual(record.input_tokens, 0)
+
+    def test_a_reported_credit_alone_is_reported(self):
+        record = self.log.record("turn", credit_remaining="12.5")
+        self.assertEqual(record.usage_state, "reported")
+        self.assertEqual(record.credit_remaining, "12.5")
+        self.assertIsNone(record.input_tokens)
+
+    def test_rows_come_back_in_report_order(self):
+        first = self.log.record("turn", input_tokens=1)
+        self.clock.advance(minutes=1)
+        second = self.log.record("turn", input_tokens=2)
+        self.assertEqual([row.usage_id for row in self.log.for_scope("turn")],
+                         [first.usage_id, second.usage_id])
+        self.assertEqual(self.log.for_scope("another"), [])
+
+
+class Refused(UsageCase):
+    def test_a_negative_or_string_or_bool_number_is_refused(self):
+        for bad in ({"input_tokens": -1}, {"output_tokens": "12"},
+                    {"input_tokens": True}, {"input_tokens": 1.5}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    self.log.record("turn", **bad)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM usage").fetchone()[0], 0)
+
+    def test_a_credit_that_is_not_a_number_is_refused(self):
+        for bad in ("unknown", "", "12 credits", -3):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    self.log.record("turn", credit_remaining=bad)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+
+    def test_a_missing_scope_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.record("")
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_a_bad_time_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.record("turn", input_tokens=1, reported_at="yesterday")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+
+    def test_a_busy_store_is_lock_held(self):
+        log = usage_log.UsageLog(self.db, clock=self.clock, busy_timeout_ms=100)
+        self.addCleanup(log.close)
+        other = self.conn()
+        other.execute("BEGIN IMMEDIATE")
+        try:
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                log.record("turn", input_tokens=1)
+            self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        finally:
+            other.execute("ROLLBACK")
+
+    def test_an_absent_row_is_usage_unknown(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.read("usage-nothing")
+        self.assertEqual(caught.exception.code, ifc.USAGE_UNKNOWN)
+
+    def test_a_closed_log_refuses(self):
+        self.log.close()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.record("turn", input_tokens=1)
+        self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
+
+
+if __name__ == "__main__":
+    unittest.main()
