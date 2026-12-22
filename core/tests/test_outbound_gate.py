@@ -24,8 +24,10 @@ import json
 import os
 import shutil
 import sys
+import sqlite3
 import tempfile
 import time
+import traceback
 import typing
 import unittest
 import uuid
@@ -35,6 +37,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
 
+import adapter_doubles  # noqa: E402
 import contract_suite  # noqa: E402
 import incidents_migrate  # noqa: E402
 import incidents_store as store  # noqa: E402
@@ -1482,6 +1485,86 @@ class RefusalTextTest(_WriteCase):
             self.write("CodeHost", "post_check", kwargs)
         self.assertIn("summary", caught.exception.reason)
         self.assertNotIn(secret, caught.exception.reason)
+
+
+class GatedContractTest(_Base):
+    """The frozen contract suite, in `implemented` mode, on the gated adapters.
+
+    The doubles are the repository's own (`core/tests/adapter_doubles.py`, test
+    code); the gate is the implementation under test. A double's
+    `contract_seed` is handed to the gate, as a consumer would. The lead's rule:
+    an implementation passes only with **zero skips**, so a suite that skips a
+    call (an undeclared seed) fails here.
+    """
+
+    def gated(self, double, kind):
+        tmp = Path(tempfile.mkdtemp(prefix="bvh-gated-contract-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        conn = store.open_store(tmp / "control.db", create=True)
+        self.addCleanup(self._close, conn)
+        source = tmp / "incidents.json"
+        source.write_text(json.dumps({"schema": "bvh.incidents/v1",
+                                      "incidents": []}), encoding="utf-8")
+        incidents_migrate.import_json(conn)
+        contract_suite.seed(conn)
+        gate = gate_mod.OutboundGate(conn=conn, lane="s1/a", policy=PERMISSIVE)
+        inner = double()
+        proxy = (gate.gated_code_host(inner) if kind == "CodeHost"
+                 else gate.gated_tracker(inner))
+        hook = getattr(inner, "contract_seed", None)
+        if callable(hook):
+            proxy.contract_seed = hook
+        return proxy
+
+    def run_leg(self, interface, double):
+        def factory():
+            return self.gated(double, interface)
+
+        class Leg(unittest.TestCase):
+            def runTest(this):
+                contract_suite.check_interface(this, interface, impl=factory(),
+                                               expect="implemented",
+                                               factory=factory)
+
+        result = unittest.TestResult()
+        Leg().run(result)
+        problems = [traceback.strip().splitlines()[-1]
+                    for _test, traceback in result.failures + result.errors]
+        self.assertEqual(problems, [], "\n".join(problems))
+        self.assertEqual([reason for _test, reason in result.skipped], [],
+                         "the suite skipped a call: an implementation passes "
+                         "only with zero skips")
+        self.assertEqual(result.testsRun, 1, "the leg did not run")
+
+    def test_the_gated_code_host_meets_the_frozen_contract(self):
+        self.run_leg("CodeHost", adapter_doubles.StrictCodeHost)
+
+    def test_the_gated_tracker_adapter_meets_the_frozen_contract(self):
+        self.run_leg("TrackerAdapter", adapter_doubles.StrictTracker)
+
+    def test_the_busy_store_is_refused_with_the_interfaces_code(self):
+        self.assertEqual(gate_mod.LOCK_HELD, ifc.LOCK_HELD)
+        real_sqlite = gate_mod.sqlite3
+        for failure in (sqlite3.OperationalError("database is locked"),
+                        sqlite3.OperationalError("database table is busy")):
+            with self.subTest(failure=str(failure)):
+                class Boom:
+                    def __getattr__(self, name):
+                        return getattr(real_sqlite, name)
+
+                    def connect(self, *args, **kwargs):
+                        raise failure
+
+                gate_mod.sqlite3 = Boom()
+                try:
+                    gate = gate_mod.OutboundGate(conn=self.conn, lane="s1/a",
+                                                 policy=PERMISSIVE)
+                    with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                        gate.gated_tracker(RecordingTracker()).comment(
+                            "PROJ-1", "body", "bvh:1")
+                finally:
+                    gate_mod.sqlite3 = real_sqlite
+                self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "core"))
 
 import contract_suite  # noqa: E402
 import incidents_migrate as migrate  # noqa: E402
+import interfaces as ifc  # noqa: E402
 import incidents_store as store  # noqa: E402
 import state_schema as schema  # noqa: E402
 
@@ -578,7 +579,8 @@ class Atomicity(_Base):
                 migrate.import_json(mine, source)
         finally:
             other.execute("ROLLBACK")
-        self.assertEqual(caught.exception.code, "import_in_progress")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertEqual(caught.exception.code, "lock_held")
         self.assertEqual(store.source(mine), "unmigrated")
 
     def test_two_imports_at_once_exactly_one_wins(self):

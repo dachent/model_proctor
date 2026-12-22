@@ -54,6 +54,10 @@ exactly, so one case is refused rather than read as another: when a stored lane
 with **an open incident** matches case-insensitively but not exactly, the write
 is refused (`lane_case_ambiguous`) and the message names both strings.
 
+A store that another writer holds is refused with the interface's own
+`lock_held` (`interfaces.LOCK_HELD`), not with a code of this module's invention:
+a busy store is not a store that says "no incident".
+
 A refusal names the operation and the field, never the value: the scanner's own
 reason is not passed on (it may quote the body), only a closed kind —
 `secret_hit`, `scanner_unwired`, `policy_refused`, `scan_incomplete`,
@@ -107,10 +111,29 @@ GATE_UNWIRED = "gate_unwired"
 LANE_INVALID = "lane_invalid"
 LANE_BLOCKED = "lane_blocked"
 LANE_CASE = "lane_case_ambiguous"
+LOCK_HELD = ifc.LOCK_HELD
 POLICY_REFUSED = "policy_refused"
 TEXT_INVALID = "text_invalid"
-CODES = (GATE_UNWIRED, LANE_INVALID, LANE_BLOCKED, LANE_CASE, POLICY_REFUSED,
-         TEXT_INVALID)
+CODES = (GATE_UNWIRED, LANE_INVALID, LANE_BLOCKED, LANE_CASE, LOCK_HELD,
+         POLICY_REFUSED, TEXT_INVALID)
+
+
+def _is_locked(exc):
+    """A store another writer holds: the one case that is not a store fault."""
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
+def _store_refusal(op, target, field, what, exc):
+    """The refusal for a store that would not answer: busy is LOCK_HELD."""
+    if _is_locked(exc):
+        return OutboundGateRefused(
+            op, target, LOCK_HELD,
+            f"{what}: the store is held by another writer ({ifc.LOCK_HELD})",
+            field=field)
+    return OutboundGateRefused(
+        op, target, LANE_BLOCKED,
+        f"{what} ({type(exc).__name__}: {exc})", field=field)
 
 # The kinds a scan's answer may be reported as. Anything else is "refused": the
 # scanner's own words never reach a refusal (they may quote the outbound text).
@@ -443,10 +466,9 @@ class OutboundGate:
             conn.row_factory = sqlite3.Row
             return conn
         except Exception as exc:
-            raise OutboundGateRefused(
-                op, target, LANE_BLOCKED,
-                f"the incident store could not be read ({type(exc).__name__})"
-            ) from None
+            raise _store_refusal(op, target, None,
+                                 "the incident store could not be read",
+                                 exc) from None
 
     @staticmethod
     def _identity(path):
@@ -469,6 +491,10 @@ class OutboundGate:
         try:
             verified = store.open_store(path)
         except Exception as exc:
+            if _is_locked(exc):
+                raise _store_refusal(op, target, None,
+                                     "the incident store could not be verified",
+                                     exc) from None
             code = getattr(exc, "code", None) or type(exc).__name__
             raise OutboundGateRefused(
                 op, target, LANE_BLOCKED,
@@ -483,10 +509,9 @@ class OutboundGate:
         try:
             rows = store.open_incidents(conn)
         except Exception as exc:
-            raise OutboundGateRefused(
-                op, target, LANE_BLOCKED,
-                f"the incident store could not be read ({type(exc).__name__}: "
-                f"{exc})", field=field) from None
+            raise _store_refusal(op, target, field,
+                                 "the incident store could not be read",
+                                 exc) from None
         mine = [row for row in rows if row["lane"] == self._lane]
         if mine:
             ids = [row["id"] for row in mine]

@@ -19,9 +19,9 @@ and four rules:
   * **One transaction.** The already-imported check, the absence of the source,
     the read, the rows, the import record and the source marker are all inside
     one `BEGIN IMMEDIATE`. A store held by another writer therefore refuses with
-    `import_in_progress`, two imports at once leave exactly one record, and a
-    process killed between two statements leaves the store `unmigrated` with no
-    rows and no record.
+    the interface's own `lock_held` (`interfaces.LOCK_HELD`), two imports at once
+    leave exactly one record, and a process killed between two statements leaves
+    the store `unmigrated` with no rows and no record.
   * **The path is the store's, not the caller's.** `incidents.json` is derived
     from the `control.db` the connection has open (`store_path`), so an operator
     cannot migrate against a file beside some other store, and a path, a link or
@@ -33,9 +33,9 @@ migrated store: an explicit act with the owner role (the same role check as
 the identity recorded as **possible**, because under one login the role is a
 claim the harness records, not identity it proves.
 
-Nothing is dropped silently: unknown fields of the document and of a row, the
-ids of incidents merged into one, and the close role (which `table:incidents`
-has no column for) are all kept in the import record's `note`.
+Nothing is dropped silently: unknown fields of the document and of a row, and
+the close role (which `table:incidents` has no column for) are all kept in the
+import record's `note`.
 
 What this cannot tell: a file deleted *before* the import is indistinguishable
 from a store that never existed. There is no marker S1b left behind, so the
@@ -75,6 +75,7 @@ if _HERE not in sys.path:
 
 import incidents  # noqa: E402  (the format, the role and the assurance word)
 import incidents_store as store  # noqa: E402  (the one store and its writer)
+import interfaces as ifc  # noqa: E402  (one refusal vocabulary: LOCK_HELD)
 import state_schema as schema  # noqa: E402
 
 SCHEMA = incidents.SCHEMA
@@ -408,7 +409,7 @@ def _begin(conn):
     try:
         conn.execute("BEGIN IMMEDIATE")
     except sqlite3.OperationalError as exc:
-        _refused("import_in_progress",
+        _refused(ifc.LOCK_HELD,
                  f"another writer holds the store: {type(exc).__name__}: {exc}")
 
 
