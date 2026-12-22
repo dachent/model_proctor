@@ -989,6 +989,33 @@ class NoteOrderTest(_Tree):
                                    "lead", at=self.T)
         self.assertGreater(note["at"], ahead)
 
+    def test_microseconds_do_not_share_a_stamp(self):
+        """The lead's flake: `now` carries microseconds, the stamp does not.
+
+        Five notes in the same second with .1, .7 and .999, then the next
+        second, then the one after: each must get a later stamp than the last.
+        """
+        from datetime import datetime
+        self.write_freeze()
+        moments = [datetime(2026, 12, 22, 15, 14, 50, 100000),
+                   datetime(2026, 12, 22, 15, 14, 50, 700000),
+                   datetime(2026, 12, 22, 15, 14, 50, 999000),
+                   datetime(2026, 12, 22, 15, 14, 51, 200000),
+                   datetime(2026, 12, 22, 15, 14, 52, 900000)]
+        stamps = []
+        with self.changed():
+            for moment in moments:
+                note = freeze.add_note(self.tmp, self.freeze_path, "note",
+                                       "lead", now=lambda m=moment: m)
+                stamps.append(note["at"])
+        self.assertEqual(stamps, sorted(stamps), stamps)
+        self.assertEqual(len(set(stamps)), len(moments), stamps)
+        self.assertEqual(stamps[:3], ["2026-12-22T15:14:50",
+                                      "2026-12-22T15:14:51",
+                                      "2026-12-22T15:14:52"])
+        self.assertEqual(stamps[3:], ["2026-12-22T15:14:53",
+                                      "2026-12-22T15:14:54"])
+
     def test_the_newest_written_always_wins_twenty_times(self):
         self.write_freeze()
         with self.changed():
