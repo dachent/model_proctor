@@ -54,7 +54,8 @@ step now calls `scripts/run_suites.py` instead of a sequential loop:
   show it is faster alone (371 s) than alongside the others (511 s) or split
   over three parts (542 s); any process still holding the alone wave's
   temporary directories when it ends is killed before the parallel wave starts,
-  and the count is printed (`end_leftovers`).
+  and the count is printed (`end_leftovers`); on the runner's run 4 it
+  ended one `pwsh.exe`, so this is not a theoretical case.
 
 New files: `scripts/run_suites.py` and `scripts/tests/test_run_suites.py`
 (26 tests: the partition and its computed split, the old loop's verdicts on the
