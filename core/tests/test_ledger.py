@@ -748,11 +748,10 @@ class Rows(Base):
 # ---------------------------------------------------------------------------
 
 class CarriedGaps(Base):
-    """CARRY (S2-IF round 4), items owned by S2-IF-2.
+    """The two carried defects, turned round by S2-IF-2 (PR #151).
 
-    Each test pins the *current* behaviour of a frozen file, so the gap is
-    visible in CI rather than in a review note. When S2-IF-2 lands the change
-    note, these tests go red and are updated there.
+    Round 4 of S2-IF carried them as gaps pinned by a test; `fcbdea0` closed
+    both, so the tests now assert the rule and would fail if either returned.
     """
 
     def consumed_grant(self, conn):
@@ -761,33 +760,30 @@ class CarriedGaps(Base):
             conn.execute("INSERT INTO grants(id, scope, state, source_id, "
                          "source_kind, created_at) VALUES(?, 'merge', 'active', "
                          "?, 'owner_comment', 't')", (grant_id, source))
-        conn.execute("UPDATE grants SET consumed_at='t1', consumed_event_id='E' "
-                     "WHERE id='G-1'")
+        conn.execute("UPDATE grants SET consumed_at='2026-12-21T00:00:00', "
+                     "consumed_event_id='E' WHERE id='G-1'")
 
-    def test_a_bare_connection_still_evicts_a_guarded_row_on_update_or_replace(self):
-        """The change note: `BEFORE UPDATE` key guards in `state_schema`."""
+    def test_update_or_replace_cannot_evict_a_guarded_row_on_any_connection(self):
         store = self.make()
         shipped = store.connection()
         self.consumed_grant(shipped)
-        # through the shipped open, `recursive_triggers` makes REPLACE's delete
-        # fire the guard: refused
         with self.assertRaises(sqlite3.IntegrityError) as caught:
             shipped.execute("UPDATE OR REPLACE grants SET id='G-1' WHERE id='G-2'")
         self.assertIn("grant_already_consumed", str(caught.exception))
         self.assertEqual(shipped.execute(
-            "SELECT consumed_at FROM grants WHERE id='G-1'").fetchone()[0], "t1")
-        # on a bare connection the same statement evicts the consumed grant and
-        # leaves a live one holding its id
+            "SELECT consumed_at FROM grants WHERE id='G-1'").fetchone()[0],
+            "2026-12-21T00:00:00")
+        # the UPDATE key guard is what holds on a connection without recursive
+        # triggers too: the bare one refuses the same statement
         bare = sqlite3.connect(str(self.db), isolation_level=None)
         self.addCleanup(bare.close)
-        bare.execute("UPDATE OR REPLACE grants SET id='G-1' WHERE id='G-2'")
-        self.assertIsNone(bare.execute(
+        with self.assertRaises(sqlite3.IntegrityError):
+            bare.execute("UPDATE OR REPLACE grants SET id='G-1' WHERE id='G-2'")
+        self.assertEqual(bare.execute(
             "SELECT consumed_at FROM grants WHERE id='G-1'").fetchone()[0],
-            "the guarded row survived, so the change note landed: update this "
-            "test to assert the refusal")
+            "2026-12-21T00:00:00")
 
-    def test_the_expected_schema_cache_key_ignores_content(self):
-        """The change note: `expected_signature`'s key must include content."""
+    def test_the_expected_schema_cache_key_includes_content(self):
         original = schema.CONTROL_MIGRATIONS
         changed = tuple(schema.Migration(
             migration.version, migration.name,
@@ -795,16 +791,13 @@ class CarriedGaps(Base):
                                     "CREATE TABLE events ( -- moved", 1)
                   for statement in migration.statements))
             for migration in original)
-        key_original = tuple((m.version, m.name, len(m.statements))
-                             for m in original)
-        key_changed = tuple((m.version, m.name, len(m.statements))
-                            for m in changed)
-        self.assertEqual(key_original, key_changed)
         self.assertNotEqual(original[0].statements, changed[0].statements)
         try:
             first = schema.expected_signature(original)
             second = schema.expected_signature(changed)
         finally:
             schema._GOLDEN.clear()
-        self.assertEqual(first, second,
-                         "the cache key now includes content: update this test")
+        self.assertNotEqual(first, second,
+                            "two migration sets with different SQL share one "
+                            "expected signature: the cache key ignores content")
+        self.assertIn(("table", "events"), first)

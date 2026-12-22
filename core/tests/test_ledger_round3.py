@@ -155,7 +155,8 @@ class Commit(Base):
                 finally:
                     unlock()
                 self.assertIn(caught.exception.code,
-                              ifc.DOCUMENTED_REFUSALS["Ledger"]["append"])
+                              (ifc.LOCK_HELD, ifc.SCHEMA_REFUSED),
+                              "a failed commit is a lock or a store refusal")
                 self.assertFalse(store.connection().in_transaction,
                                  f"{name} left the connection in a transaction")
                 other = ledger.Ledger.open(self.tmp / "state" / file_name)
@@ -355,8 +356,7 @@ class Busy(Base):
         other.append(other.connection(), _event("OTHER", kind="note"), 0)
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             store.append(conn, _event("MINE", kind="note"), 0)
-        self.assertIn(caught.exception.code,
-                      ifc.DOCUMENTED_REFUSALS["Ledger"]["append"])
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
         detail = str(caught.exception).lower()
         self.assertTrue("begin" in detail and "again" in detail,
                         f"the detail does not say what helps: {detail}")
@@ -368,6 +368,8 @@ class Busy(Base):
         conn.execute("PRAGMA query_only=ON")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             store.append(conn, _event("EV-1"), 0)
+        self.assertIn(caught.exception.code, (ifc.LOCK_HELD,
+                                              ifc.SCHEMA_REFUSED))
         detail = str(caught.exception).lower()
         self.assertIn("not writable", detail)
         conn.execute("PRAGMA query_only=OFF")

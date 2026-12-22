@@ -327,23 +327,38 @@ def _check_event(event):
 # ---------------------------------------------------------------------------
 
 def _store_refusal(call, error):
-    """A raw sqlite error, said in words the caller can act on."""
+    """A raw sqlite error, said in words the caller can act on.
+
+    The code is `lock_held` for a busy or locked store — the frozen list's word
+    for it (the round-3 brief: the next frozen-file change documents it for
+    `Ledger` and `LeaseStore`; it is the existing code, not a new one) — and
+    `schema_refused` for a store that cannot be written at all or whose write
+    failed on disk.
+    """
     message = str(error)
     lowered = message.lower()
     if "readonly" in lowered or "read-only" in lowered:
-        detail = ("the store is not writable (a read-only handle or volume); "
-                  "retrying does not help")
-    elif "locked" in lowered or "busy" in lowered:
-        detail = ("another writer holds the store, or this transaction's "
-                  "snapshot is stale: end the transaction and begin it again")
-    elif "disk i/o" in lowered or "disk full" in lowered:
-        detail = ("the store's write failed on disk; the transaction was rolled "
-                  "back and nothing of it is visible")
-    elif "no transaction is active" in lowered:
-        detail = "there is no transaction to end; begin one and retry"
-    else:
-        detail = f"the store refused the write: {message}"
-    return ifc.InterfaceRefused("Ledger", call, ifc.STALE_REVISION, detail)
+        return ifc.InterfaceRefused(
+            "Ledger", call, ifc.SCHEMA_REFUSED,
+            "the store is not writable (a read-only handle or volume); "
+            "retrying does not help")
+    if "locked" in lowered or "busy" in lowered:
+        return ifc.InterfaceRefused(
+            "Ledger", call, ifc.LOCK_HELD,
+            "another writer holds the store, or this transaction's snapshot is "
+            "stale: end the transaction and begin it again")
+    if "disk i/o" in lowered or "disk full" in lowered:
+        return ifc.InterfaceRefused(
+            "Ledger", call, ifc.SCHEMA_REFUSED,
+            "the store's write failed on disk; the transaction was rolled back "
+            "and nothing of it is visible")
+    if "no transaction is active" in lowered:
+        return ifc.InterfaceRefused(
+            "Ledger", call, ifc.STALE_REVISION,
+            "there is no transaction to end; begin one and retry")
+    return ifc.InterfaceRefused(
+        "Ledger", call, ifc.SCHEMA_REFUSED,
+        f"the store refused the write: {message}")
 
 
 class _Unit:

@@ -182,8 +182,9 @@ class Locked(Base):
         try:
             with self.assertRaises(ifc.InterfaceRefused) as caught:
                 store.append(store.connection(), _event("EV-1"), 0)
-            self.assertIn(caught.exception.code,
-                          ifc.DOCUMENTED_REFUSALS["Ledger"]["append"])
+            # the frozen list's word for a busy store (round-3 brief); the next
+            # frozen-file change adds it to Ledger's documented append codes
+            self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
         finally:
             other.connection().execute("ROLLBACK")
 
