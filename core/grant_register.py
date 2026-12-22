@@ -99,6 +99,9 @@ import state_schema as schema
 
 INTERFACE = "AuthorityRegister"
 
+#: The shape of a 7.1 ruling id: it comes from the pinned manifest, nowhere else.
+RULING_71_ID = re.compile(r"D-[0-9]+", re.ASCII)
+
 #: One UTC spelling (4.3a item 6): `YYYY-MM-DDTHH:MM:SS`, no offset, no `Z`.
 UTC_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$",
                          re.ASCII)
@@ -335,121 +338,35 @@ def _readable(conn, sql, args, call):
 
 
 # ---------------------------------------------------------------------------
-# One source id (see the table in the module docstring).
+# One source id (round 3: one accepted form, no normalisation).
 # ---------------------------------------------------------------------------
 
-def canonical_source(conn, source_kind, source_id, manifest_id=None, pin=None,
-                     call="record_grant"):
-    """The canonical id of this approval's source, or a refusal with its reason.
-
-    This is the one function that makes, compares and looks up a source id. It
-    takes only the forms of the table in the module docstring; everything else is
-    refused here with the reason, so no caller can invent a second spelling of
-    one approval.
-    """
-    _text(call, "source_id", source_id, required=True)
-    if source_kind == "relay":
-        _refuse(call, ifc.GRANT_RELAY_ACTIVE,
-                "a relay approves nothing; it may only start reversible work "
-                "inside an already ruled scope")
-    if source_kind == "user_message":
-        _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
-                "a transcript is not an approval (AUT-2)")
-    if source_kind == "g0_manifest":
-        pin = pin or _pin_of(conn, call)
-        if manifest_id != pin["id"]:
-            _refuse(call, ifc.SCHEMA_REFUSED,
-                    f"{manifest_id!r} is not the pinned import {pin['id']!r}; "
-                    f"only the pin approves")
-        return "%s:%s" % (PIN_PREFIX, pin["sha"])
-    prefix = SOURCE_PREFIXES.get(source_kind)
-    if prefix is None:
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{source_kind!r} is not a source kind "
-                f"{list(schema.SOURCE_KINDS)}")
-    body = _source_body(source_id, prefix, call)
-    _check_not_known_as_other(conn, body, call)
-    return "%s:%s" % (prefix, body)
-
-
-def _source_body(source_id, prefix, call):
-    """The body of an owner-channel id, or a refusal naming what is wrong."""
-    raw = source_id
-    for form in TRANSCRIPT_FORMS:
-        if raw == form or raw.startswith(form + ":"):
-            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
-                    f"{raw!r} is a {form} form, not an owner channel id")
-    if any(character.isspace() for character in raw):
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{raw!r} carries whitespace; a comment id has none")
-    if raw != raw.strip():
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{raw!r} has a leading or trailing blank")
-    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw):
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{raw!r} carries a control character")
-    if any(ord(character) > 0x7E for character in raw):
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{raw!r} carries a character that is not ASCII; an invisible or "
-                f"look-alike character is not another spelling of an approval")
-    if "://" in raw or "/" in raw or "?" in raw or "#" in raw or "\\" in raw:
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{raw!r} looks like a URL or a path, not a comment id")
-    body = raw
-    lowered = raw.lower()
-    for form_prefix in (prefix, "comment", "review"):
-        if lowered.startswith(form_prefix + ":"):
-            body = raw[len(form_prefix) + 1:]
-            break
-    if SOURCE_BODY.match(body) is None:
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{raw!r} is not a comment id (ASCII letters, digits, '_', '.', "
-                f"':' and '-', 1..64 characters, first character alphanumeric)")
-    return body
-
-
-def _check_not_known_as_other(conn, body, call):
-    """An id the store knows as something else is not an approval's source."""
-    lowered = body.lower()
-    for row in _readable(conn, "SELECT key FROM tickets", (), call):
-        if row["key"].lower() == lowered:
-            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
-                    f"{body!r} is the ticket {row['key']!r}; ticket text is data "
-                    f"and approves nothing (AUT-2)")
-    for row in _readable(conn, "SELECT id, session_id, session_name FROM relays",
-                         (), call):
-        for value in (row["id"], row["session_id"], row["session_name"]):
-            if value and (value == body or value.lower() == lowered):
-                _refuse(call, ifc.GRANT_RELAY_ACTIVE,
-                        f"{body!r} is the relay {row['id']!r} (session "
-                        f"{row['session_id']!r}); a relay approves nothing")
-    for row in _readable(conn, "SELECT id FROM owner_holds", (), call):
-        if row["id"] == body or row["id"].lower() == lowered:
-            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
-                    f"{body!r} is the hold {row['id']!r}; a hold is not an "
-                    f"approval")
-    for row in _readable(conn, "SELECT id FROM measurements", (), call):
-        if row["id"] == body or row["id"].lower() == lowered:
-            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
-                    f"{body!r} is the measurement {row['id']!r}; a measurement "
-                    f"is not an approval")
-    for row in _readable(conn, "SELECT id, author_kind, source_id FROM rulings",
-                         (), call):
-        for value in (row["id"], _source_body_of(row["source_id"])):
-            if not value or not (value == body or value.lower() == lowered):
-                continue
-            if row["author_kind"] == "owner":
-                if value != body:
-                    _refuse(call, ifc.GRANT_CONSUMED,
-                            f"{body!r} is the owner source {value!r} in another "
-                            f"case; that is one approval, not a new one")
-                continue
-            _refuse(call, ifc.GRANT_RELAY_ACTIVE
-                    if row["author_kind"] == "relay"
-                    else ifc.TRANSCRIPT_NOT_APPROVAL,
-                    f"{body!r} is {row['author_kind']}-authored (ruling "
-                    f"{row['id']!r}); only the owner's own comment is authority")
-
+#: The forms a source id may take, in full (`re.fullmatch`, ASCII). The accepted
+#: text **is** the canonical id: it is stored and compared exactly as given, so
+#: there is no second spelling to collide with.
+COMMENT_ID = r"[1-9][0-9]{0,19}"
+SOURCE_FORMS = {
+    "owner_comment": (
+        re.compile(r"github:comment:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"github:review_comment:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"github:review:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"bitbucket:comment:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"jira:comment:%s" % COMMENT_ID, re.ASCII),
+        # the capture id of an owner input: the frozen contract suite uses it.
+        # P09 must give every host message exactly one capture id, and the form
+        # goes when S2-IF-5 changes the suite (docs/steps/S2-P07.md).
+        re.compile(r"C-[1-9][0-9]{0,9}", re.ASCII),
+    ),
+    "pr_comment": (
+        re.compile(r"github:comment:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"github:review_comment:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"github:review:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"bitbucket:comment:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"jira:comment:%s" % COMMENT_ID, re.ASCII),
+        re.compile(r"C-[1-9][0-9]{0,9}", re.ASCII),
+    ),
+    "g0_manifest": (re.compile(r"pin:[0-9a-f]{40}", re.ASCII),),
+}
 
 def _pin_of(conn, call):
     """The pin, as a plain reader, so `canonical_source` can be called anywhere."""
@@ -457,8 +374,8 @@ def _pin_of(conn, call):
                     (), call)
     if not row:
         _refuse(call, ifc.SCHEMA_REFUSED,
-                "no G0 manifest is recorded, so nothing is approved; a store "
-                "with no pin is not the same as 'nothing approved'")
+                "no G0 manifest is recorded, so nothing is approved; a store with "
+                "no pin is not the same as 'nothing approved'")
     return _pin_row(conn, row[0], call)
 
 
@@ -489,6 +406,120 @@ def _pin_row(conn, row, call):
     return {"id": row["id"], "repo": row["repo"], "ref": row["ref"],
             "sha": row["sha"], "pusher": row["pusher"],
             "scopes": dict(scopes), "ruling_hashes": dict(rulings)}
+
+
+#: Forms that are never an approval, whatever they name, with their own code.
+TRANSCRIPT_FORMS = ("transcript", "prompt", "steer", "message", "user_message")
+
+
+def canonical_source(conn, source_kind, source_id, manifest_id=None, call="record_grant"):
+    """The source id as given, if and only if it is one of the accepted forms.
+
+    No normalisation and no list of bad spellings: a text that does not match one
+    of `SOURCE_FORMS[source_kind]` in full is not a source id, and the id of a
+    ruling, relay, directive, grant, hold, session or measurement in the store is
+    never a source either. `source_kind` is checked against the form and is not
+    part of the identity: one id with two kinds is one source.
+    """
+    _text(call, "source_id", source_id, required=True)
+    lowered = source_id.lower()
+    for form in TRANSCRIPT_FORMS:
+        if lowered == form or lowered.startswith(form + ":"):
+            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                    f"{source_id!r} is a {form} form, not an owner channel id")
+    if source_kind == "relay":
+        _refuse(call, ifc.GRANT_RELAY_ACTIVE,
+                "a relay approves nothing; it may only start reversible work "
+                "inside an already ruled scope")
+    if source_kind == "user_message":
+        _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                "a transcript is not an approval (AUT-2)")
+    forms = SOURCE_FORMS.get(source_kind)
+    if forms is None:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{source_kind!r} is not a source kind "
+                f"{list(schema.SOURCE_KINDS)}")
+    if source_kind == "g0_manifest":
+        pin = _pin_of(conn, call)
+        if manifest_id != pin["id"]:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"{manifest_id!r} is not the pinned import {pin['id']!r}; "
+                    f"only the pin approves")
+        source_id = "%s:%s" % (PIN_PREFIX, pin["sha"])
+        forms = SOURCE_FORMS["g0_manifest"]
+    if not any(form.fullmatch(source_id) for form in forms):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{source_id!r} is not a source id: a source is "
+                f"github:comment:N, github:review_comment:N, github:review:N, "
+                f"bitbucket:comment:N, jira:comment:N, pin:<40 lower-case hex> or "
+                f"C-N (the capture id of an owner input), and nothing else")
+    _refuse_store_id(conn, source_id, call)
+    _refuse_case_twin(conn, source_id, call)
+    return source_id
+
+
+def _refuse_store_id(conn, source, call):
+    """The id of anything the store holds is not an approval's source."""
+    checks = (
+        ("rulings", "id", "a ruling"),
+        ("relays", "id", "a relay"),
+        ("directives", "id", "a directive"),
+        ("grants", "id", "a grant"),
+        ("owner_holds", "id", "a hold"),
+        ("sessions", "sid", "a session"),
+        ("measurements", "id", "a measurement"),
+    )
+    for table, column, what in checks:
+        row = _readable(conn, "SELECT %s FROM %s WHERE %s=?" % (column, table,
+                                                                column),
+                        (source,), call)
+        if row:
+            _refuse(call, ifc.TRANSCRIPT_NOT_APPROVAL,
+                    f"{source!r} is the id of {what} in the store; an id the "
+                    f"store holds is not an approval's source")
+
+
+def _refuse_case_twin(conn, source, call):
+    """One source in another case is not a second source."""
+    for table, column in (("rulings", "source_id"), ("grants", "source_id"),
+                          ("owner_holds", "source_id")):
+        rows = _readable(conn, "SELECT %s FROM %s WHERE lower(%s)=lower(?) "
+                               "AND %s<>?" % (column, table, column, column),
+                         (source, source), call)
+        if rows:
+            _refuse(call, ifc.GRANT_CONSUMED,
+                    f"{source!r} is the source {rows[0][0]!r} in another case; "
+                    f"one source is one approval")
+
+
+def _scope(call, scope):
+    """A scope is exact: ASCII, no blank at either end, no double blank."""
+    _text(call, "scope", scope, required=True)
+    if any(ord(character) > 0x7E for character in scope):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"the scope {scope!r} carries a character that is not ASCII")
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in scope):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"the scope {scope!r} carries a control character")
+    if scope != scope.strip():
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"the scope {scope!r} has a blank at one end")
+    if "  " in scope:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"the scope {scope!r} carries a double blank")
+    return scope
+
+
+def _refuse_scope_twin(conn, scope, call):
+    """Two scopes equal when case is folded are one scope: the second is named."""
+    for table in ("grants", "owner_holds"):
+        rows = _readable(conn, "SELECT DISTINCT scope FROM %s WHERE "
+                               "lower(scope)=lower(?) AND scope<>?" % table,
+                         (scope, scope), call)
+        if rows:
+            _refuse(call, ifc.DUPLICATE_EVENT,
+                    f"the scope {scope!r} is {rows[0][0]!r} in another case; one "
+                    f"scope is one scope")
 
 
 # ---------------------------------------------------------------------------
@@ -686,12 +717,21 @@ class AuthorityRegister:
                 source = "%s:%s" % (PIN_PREFIX, pin["sha"])
             else:
                 reserved = self._reserved_ruling_ids(conn)
-                if ruling.ruling_id in reserved:
+                if ruling.ruling_id in reserved or RULING_71_ID.match(
+                        ruling.ruling_id):
                     _refuse("record_ruling", ifc.SCHEMA_REFUSED,
                             f"{ruling.ruling_id!r} is a 7.1 ruling: it comes from "
                             f"the pinned manifest and from nowhere else")
-                source = canonical_source(conn, "owner_comment", ruling.source_id,
-                                          call="record_ruling")
+                if ruling.author_kind == "owner":
+                    source = canonical_source(conn, "owner_comment",
+                                              ruling.source_id,
+                                              call="record_ruling")
+                else:
+                    # a relayed or harness word names its true origin (a prompt,
+                    # a transcript) in its own row and is never an approval source
+                    _text("record_ruling", "source_id", ruling.source_id,
+                          required=True)
+                    source = ruling.source_id
             row = conn.execute("SELECT * FROM rulings WHERE id=?",
                                (ruling.ruling_id,)).fetchone()
             if row is not None:
@@ -758,10 +798,14 @@ class AuthorityRegister:
                          "ruling_claimed": relay.ruling_claimed,
                          "text_hash": digest}), 0)
             # one ruling, two words: the work that depends on it is held
-            other = conn.execute(
-                "SELECT * FROM relays WHERE ruling_claimed=? AND text_hash<>? "
-                "ORDER BY created_at, id LIMIT 1",
-                (relay.ruling_claimed, digest)).fetchone()
+            winner = self._resolved_winner(conn, relay.ruling_claimed)
+            if winner is not None and winner == digest:
+                other = None          # the owner's side already said this
+            else:
+                other = conn.execute(
+                    "SELECT * FROM relays WHERE ruling_claimed=? AND text_hash<>?"
+                    " ORDER BY created_at, id LIMIT 1",
+                    (relay.ruling_claimed, digest)).fetchone()
             if other is not None:
                 conflict_id = _new_id("RC")
                 conn.execute(
@@ -794,8 +838,21 @@ class AuthorityRegister:
     def conflicts(self, open_only: bool = True) -> List[Dict[str, Any]]:
         sql = ("SELECT * FROM relay_conflicts%s ORDER BY created_at, id"
                % (" WHERE state='open'" if open_only else ""))
-        return [dict(row) for row in _readable(self.connection(), sql, (),
-                                               "conflicts")]
+        rows = _readable(self.connection(), sql, (), "conflicts")
+        self._refuse_orphan_conflicts()
+        return [dict(row) for row in rows]
+
+    def _refuse_orphan_conflicts(self):
+        orphans = _readable(self.connection(),
+                            "SELECT entity_id FROM events WHERE "
+                            "entity_type='relay_conflict' AND entity_id NOT IN "
+                            "(SELECT id FROM relay_conflicts) GROUP BY entity_id",
+                            (), "conflicts")
+        if orphans:
+            _refuse("conflicts", ifc.SCHEMA_REFUSED,
+                    "the ledger holds a relay-conflict event whose row is gone "
+                    f"({[row[0] for row in orphans[:3]]}); the work that depends "
+                    f"on that ruling is held, not free")
 
     def relay_conflict_for(self, ruling_claimed: str) -> bool:
         _text("relay_conflict_for", "ruling_claimed", ruling_claimed,
@@ -804,7 +861,25 @@ class AuthorityRegister:
                          "SELECT 1 FROM relay_conflicts WHERE ruling_claimed=? "
                          "AND state='open'", (ruling_claimed,),
                          "relay_conflict_for")
+        self._refuse_orphan_conflicts()
         return bool(rows)
+
+    def _resolved_winner(self, conn, ruling_claimed):
+        """The text hash of the side an owner's resolution said holds, or None."""
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='relay_conflict' AND "
+            "kind='hold' ORDER BY seq DESC").fetchall()
+        for row in rows:
+            payload = _payload(row)
+            if payload.get("ruling_claimed") == ruling_claimed \
+                    and payload.get("holds_text_hash"):
+                return payload["holds_text_hash"]
+        return None
+
+    def _relay_hash(self, conn, relay_id):
+        row = conn.execute("SELECT text_hash FROM relays WHERE id=?",
+                           (relay_id,)).fetchone()
+        return row[0] if row is not None else None
 
     def resolve_conflict(self, conflict_id: str, holding_relay_id: str,
                          source_id: str, reason: str,
@@ -854,7 +929,10 @@ class AuthorityRegister:
                 entity_id=conflict_id, at=when,
                 payload={"ruling_claimed": row["ruling_claimed"],
                          "holds": holding_relay_id, "reason": reason,
-                         "source": source}), revision)
+                         "source": source,
+                         "holds_text_hash": self._relay_hash(conn,
+                                                            holding_relay_id)}),
+                revision)
             return dict(conn.execute("SELECT * FROM relay_conflicts WHERE id=?",
                                      (conflict_id,)).fetchone())
 
@@ -880,6 +958,19 @@ class AuthorityRegister:
             if ledger.text_hash(text) != ruling["text_hash"]:
                 _refuse("record_directive", ifc.ARGUMENT_MISSING,
                         "a directive carries its ruling's text, not other words")
+            events = conn.execute("SELECT * FROM events WHERE entity_type='ruling'"
+                                  " AND entity_id=? ORDER BY seq",
+                                  (ruling_id,)).fetchall()
+            if not events:
+                _refuse("record_directive", ifc.SCHEMA_REFUSED,
+                        f"ruling {ruling_id!r} has no ledger event: the row is "
+                        f"not the register's")
+            recorded = _payload(events[0]).get("text_hash")
+            if recorded != ruling["text_hash"]:
+                _refuse("record_directive", ifc.SCHEMA_REFUSED,
+                        f"ruling {ruling_id!r}: its row hashes to "
+                        f"{ruling['text_hash']!r} but its ledger event says "
+                        f"{recorded!r}")
             directive_id = _new_id("DIR")
             conn.execute(
                 "INSERT INTO directives(id, ruling_id, ticket_key, text, "
@@ -964,6 +1055,7 @@ class AuthorityRegister:
         conn = self.connection()
         when = self.now()
         with _Unit(conn, "record_grant"):
+            _scope("record_grant", grant.scope)
             source = self._source(conn, grant, "record_grant")
             if grant.source_kind == "g0_manifest":
                 pin = _pin_of(conn, "record_grant")
@@ -973,6 +1065,7 @@ class AuthorityRegister:
                             f"{sorted(pin['scopes'])}; {grant.scope!r} is not one "
                             f"of them")
             else:
+                _refuse_scope_twin(conn, grant.scope, "record_grant")
                 _check_owner_channel(conn, source, "record_grant")
             self._check_one_act(conn, grant.scope, source, "record_grant")
             conn.execute(
@@ -1048,6 +1141,17 @@ class AuthorityRegister:
         conn = self.connection()
         rows = _readable(conn, "SELECT * FROM grants WHERE scope=? ORDER BY "
                                "created_at, id", (scope,), "grants")
+        orphans = _readable(conn, "SELECT entity_id FROM events WHERE "
+                                  "entity_type='grant' AND entity_id NOT IN "
+                                  "(SELECT id FROM grants) AND entity_id NOT IN "
+                                  "(SELECT entity_id FROM events WHERE "
+                                  "entity_type='grant' AND state_to='revoked') "
+                                  "GROUP BY entity_id", (), "grants")
+        if orphans:
+            _refuse("grants", ifc.SCHEMA_REFUSED,
+                    f"the ledger holds a grant event whose row is gone (%s); an "
+                    f"authority that no row can check is not no authority"
+                    % [row[0] for row in orphans[:3]])
         return [_verified_grant(conn, row, "grants") for row in rows
                 if row["state"] == "active" and row["consumed_at"] is None
                 and (row["expires_at"] is None or row["expires_at"] > when)]
@@ -1110,8 +1214,9 @@ class AuthorityRegister:
                 _refuse("activate_grant", ifc.GRANT_EXPIRED,
                         f"{grant_id} ended at {row['expires_at']} before it could "
                         f"be activated")
+            _verified_grant(conn, row, "activate_grant")
             source = canonical_source(conn, row["source_kind"],
-                                      _source_body_of(row["source_id"]),
+                                      row["source_id"],
                                       manifest_id=row["manifest_id"],
                                       call="activate_grant")
             if source != row["source_id"]:
@@ -1146,6 +1251,7 @@ class AuthorityRegister:
                                (grant_id,)).fetchone()
             if row is None:
                 _refuse("revoke_grant", ifc.GRANT_MISSING, grant_id)
+            _verified_grant(conn, row, "revoke_grant")
             source = canonical_source(conn, "owner_comment", source_id,
                                       call="revoke_grant")
             _check_owner_channel(conn, source, "revoke_grant")
@@ -1248,6 +1354,8 @@ class AuthorityRegister:
         conn = self.connection()
         when = self.now()
         with _Unit(conn, "place_hold"):
+            _scope("place_hold", scope)
+            _refuse_scope_twin(conn, scope, "place_hold")
             source = canonical_source(conn, "owner_comment", source_id,
                                       call="place_hold")
             _check_owner_channel(conn, source, "place_hold")
@@ -1270,8 +1378,10 @@ class AuthorityRegister:
                 event_id="hold:%s:create:1" % hold_id, kind="hold",
                 entity_type="hold", entity_id=hold_id, at=when,
                 state_from=None, state_to="held",
-                payload={"scope": scope, "reason": reason, "source_id": source,
-                         "predicates": [p.predicate_type for p in checked]}), 0)
+                payload={"scope": scope, "reason": reason,
+                         "source_id": source,
+                         "predicates": [_predicate_facts(p) for p in checked]}),
+                0)
             return self._hold(conn, hold_id, "place_hold")
 
     def holds(self, scope: Optional[str] = None) -> List[ifc.Hold]:
@@ -1282,7 +1392,23 @@ class AuthorityRegister:
         else:
             rows = _readable(conn, "SELECT id FROM owner_holds WHERE scope=? "
                                    "ORDER BY created_at, id", (scope,), "holds")
+        self._refuse_orphan_events(conn, "hold", "owner_holds", "id", "holds")
         return [self._hold(conn, row["id"], "holds") for row in rows]
+
+    def _refuse_orphan_events(self, conn, entity_type, table, column, call):
+        """A recorded row that has gone, with no event that explains it."""
+        rows = _readable(
+            conn, "SELECT entity_id FROM events WHERE entity_type=? AND "
+                  "entity_id NOT IN (SELECT %s FROM %s) AND entity_id NOT IN "
+                  "(SELECT entity_id FROM events WHERE entity_type=? AND "
+                  "state_to IN ('released', 'revoked')) GROUP BY entity_id"
+                  % (column, table), (entity_type, entity_type), call)
+        if rows:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"the ledger holds %d %s event(s) whose row is gone and "
+                    f"which no release or revocation explains: "
+                    f"{[row[0] for row in rows[:3]]}"
+                    % (len(rows), entity_type))
 
     def _hold(self, conn, hold_id, call):
         row = conn.execute("SELECT * FROM owner_holds WHERE id=?",
@@ -1677,17 +1803,14 @@ def _highest_seq(conn, entity_type, entity_id, call):
     return int(rows[0][0] or 0)
 
 
-def _source_body_of(canonical):
-    """The body of a stored canonical id (for re-checking it)."""
-    if ":" in canonical:
-        return canonical.split(":", 1)[1]
-    return canonical
-
-
 def _check_owner_channel(conn, source, call):
-    """The canonical source must still be an owner channel in this store."""
-    body = _source_body_of(source)
-    _check_not_known_as_other(conn, body, call)
+    """The source must not be something the store holds, and must be the owner's.
+
+    The id of any ruling, relay, directive, grant, hold, session or measurement is
+    refused; and a ruling recorded with this exact source id that is not
+    owner-authored makes the source a relayed or harness word, which approves
+    nothing.
+    """
     for row in _readable(conn, "SELECT author_kind, source_id FROM rulings", (),
                          call):
         if row["source_id"] != source:
@@ -1880,7 +2003,7 @@ def _verified_hold(conn, row, predicates, call):
             _refuse(call, ifc.SCHEMA_REFUSED,
                     f"hold {row['id']!r}: its row says {name}={row[name]!r}, its "
                     f"ledger event says {created.get(name)!r}")
-    placed = [one.predicate_type for one in predicates]
+    placed = [_predicate_facts(one) for one in predicates]
     if created.get("predicates") != placed:
         _refuse(call, ifc.SCHEMA_REFUSED,
                 f"hold {row['id']!r}: its predicates are {placed}, its ledger "
@@ -1898,6 +2021,18 @@ def _verified_hold(conn, row, predicates, call):
                     f"{row['release_reason']!r}, its ledger event says "
                     f"{last.get('release_reason')!r}")
     return True
+
+
+def _predicate_facts(predicate):
+    """Every field of a predicate, so the event can prove the row."""
+    return {"predicate_type": predicate.predicate_type,
+            "ticket_key": predicate.ticket_key,
+            "ticket_state": predicate.ticket_state,
+            "repo": predicate.repo,
+            "pr_number": predicate.pr_number,
+            "at_id": predicate.at_id,
+            "ruling_id": predicate.ruling_id,
+            "due_at": predicate.due_at}
 
 
 def _payload(row):
