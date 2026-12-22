@@ -35,17 +35,33 @@ step now calls `scripts/run_suites.py` instead of a sequential loop:
   the matrix); one failure fails the job;
 - `current-counts.json` keeps its exact shape and `scripts/check_baseline.py`
   is untouched;
-- the full output of every part is printed at the end, grouped by suite and in
-  part order, so the log never interleaves two parts;
+- one child mode does all the loading, split or not: it discovers the suite with
+  unittest's own discovery (as `python -m unittest discover -s <suite>` from the
+  repository root sees it: the root is importable, `scripts/` is not), keeps the
+  tests of its modules, runs them, and writes the ids it loaded plus the counts
+  it observed on the TestResult to a JSON file. The parent reads no printed
+  text: the file is the only source of `ran`, `skipped` and `failed` (failures +
+  errors + unexpected successes), and a missing, unreadable or incomplete file,
+  an exit code that contradicts it, or ids that differ from the suite's full
+  discovery (missing, twice, foreign) make the matrix red;
+- one deadline governs the whole matrix (15 minutes): a part gets what is left
+  of it, a part over its share is killed with its whole process tree and its
+  output so far is printed;
+- a part's full output is printed the moment it ends, under a lock, so the log
+  never interleaves two parts and a hang cannot leave an empty log;
 - the delegate suite runs first with nothing beside it (`--alone`): its
   breakaway/Job-Object tests are timing-sensitive, and the measured runs below
   show it is faster alone (371 s) than alongside the others (511 s) or split
-  over three parts (542 s).
+  over three parts (542 s); any process still holding the alone wave's
+  temporary directories when it ends is killed before the parallel wave starts,
+  and the count is printed (`end_leftovers`).
 
 New files: `scripts/run_suites.py` and `scripts/tests/test_run_suites.py`
-(19 tests: the partition and the computed split, the parser, and the red cases — a failing test, a
-crashed part, a zero-test part, a timeout and a lost module — plus two parts
-seeing different `TEMP`s and the counts shape). `scripts/tests` gains 16 tests,
+(26 tests: the partition and its computed split, the old loop's verdicts on the
+review's fixtures, the names and the red cases — a failing test, a crashed
+part, a zero-test part, a timeout, a lost test id, a child whose exit code
+contradicts its result file — plus two parts seeing different `TEMP`s, the
+leftover scan and the counts shape). `scripts/tests` gains 26 tests,
 so its `ran` rises from 135; the baseline floor is not touched.
 
 ## Isolation and load
