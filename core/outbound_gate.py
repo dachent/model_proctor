@@ -210,7 +210,13 @@ def _run_with_timeout(function, seconds):
             _SCAN_LOCK.release()
 
     thread = threading.Thread(target=run, name="bvh-outbound-scan", daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except BaseException:
+        # No scan runs, so nobody else can release it: one failed start would
+        # otherwise close every gate in the process until it restarts.
+        _SCAN_LOCK.release()
+        raise
     thread.join(seconds)
     if thread.is_alive():
         raise _ScanTimeout(thread, "it did not answer within the budget")
@@ -509,23 +515,48 @@ class OutboundGate:
         return (identity, user_version, schema_cookie,
                 row[0] if row is not None else None)
 
-    def _verify(self, path, op, target):
-        """The full verification, once per store; records the cheap signature."""
+    def _signature_of(self, path, op, target):
+        """The cheap signature from a read handle of its own, or None."""
+        conn = self._open_read(path, op, target)
         try:
-            verified = store.open_store(path)
-        except Exception as exc:
-            if _is_locked(exc):
-                raise _store_refusal(op, target, None,
-                                     "the incident store could not be verified",
-                                     exc) from None
-            code = getattr(exc, "code", None) or type(exc).__name__
-            raise OutboundGateRefused(
-                op, target, LANE_BLOCKED,
-                f"the incident store could not be verified ({code})") from None
-        try:
-            self._verified = self._cheap_signature(path, verified)
+            return self._cheap_signature(path, conn)
         finally:
-            verified.close()
+            conn.close()
+
+    def _verify(self, path, op, target):
+        """The full verification, once per store.
+
+        The signature is read **before** the verification and again from the
+        verified connection: a store that changed while it was being verified
+        (another process's DDL between the schema check and the signature) would
+        otherwise be recorded with a signature that describes a store nobody
+        checked. A difference starts again; a store that will not stay still is
+        refused.
+        """
+        for _attempt in range(3):
+            before = self._signature_of(path, op, target)
+            try:
+                verified = store.open_store(path)
+            except Exception as exc:
+                if _is_locked(exc):
+                    raise _store_refusal(
+                        op, target, None,
+                        "the incident store could not be verified", exc) from None
+                code = getattr(exc, "code", None) or type(exc).__name__
+                raise OutboundGateRefused(
+                    op, target, LANE_BLOCKED,
+                    f"the incident store could not be verified ({code})") from None
+            try:
+                after = self._cheap_signature(path, verified)
+            finally:
+                verified.close()
+            if after is not None and after == before:
+                self._verified = after
+                return
+        raise OutboundGateRefused(
+            op, target, LANE_BLOCKED,
+            "the incident store kept changing while it was verified; nothing "
+            "is recorded from a store twice moved")
 
     def _lane_on(self, conn, op, target, field):
         """The lane's answer from one open store: blocked, a case twin, or clear."""
