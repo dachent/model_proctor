@@ -422,7 +422,6 @@ class OutboundGate:
         self._scan_timeout = timeout
         self._path = _UNSET
         self._verified = None
-        self._stuck = None
 
     # -- what has to be wired before anything can be written -------------------
     def _require_wired(self, op, target, field=None):
@@ -592,14 +591,6 @@ class OutboundGate:
 
     # -- the scan --------------------------------------------------------------
     def _scan(self, op, target, field, text):
-        if self._stuck is not None:
-            if self._stuck.is_alive():
-                raise OutboundGateRefused(
-                    op, target, POLICY_REFUSED,
-                    f"the data_policy scan refused field {field!r} "
-                    f"({SCAN_TIMEOUT}: an earlier scan has not ended; the gate "
-                    f"refuses until it does)", field=field)
-            self._stuck = None
         started = time.perf_counter()
         try:
             _run_with_timeout(
@@ -613,8 +604,6 @@ class OutboundGate:
                 f"the data_policy scan refused field {field!r} "
                 f"({_scan_kind(exc.reason)})", field=field) from None
         except _ScanTimeout as exc:
-            if exc.thread is not None:
-                self._stuck = exc.thread
             raise OutboundGateRefused(
                 op, target, POLICY_REFUSED,
                 f"the data_policy scan refused field {field!r} "

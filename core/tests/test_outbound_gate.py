@@ -37,6 +37,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
+sys.path.insert(0, str(ROOT / "core" / "tests"))   # sibling doubles, by path or discovery
 
 import adapter_doubles  # noqa: E402
 import contract_suite  # noqa: E402
@@ -1829,6 +1830,40 @@ class ScanPileupTest(_WriteCase):
             except gate_mod.OutboundGateRefused:
                 time.sleep(0.05)
         self.assertTrue(sent, "the gate never recovered after the scan ended")
+
+
+
+class SnapshotTest(_WriteCase):
+    """R04: the signature and the incidents are one read transaction."""
+
+    def test_a_close_during_the_signature_read_is_not_seen_by_this_check(self):
+        self.open_incident()
+        gate = self.fresh_gate()
+        tracker = gate.gated_tracker(RecordingTracker())
+        with self.assertRaises(gate_mod.OutboundGateRefused) as first:
+            tracker.comment("PROJ-1", "body", "bvh:1")
+        self.assertEqual(first.exception.code, "lane_blocked")
+
+        db = self.db
+        real = gate_mod.OutboundGate._cheap_signature
+
+        def close_after(signature_self, path, conn):
+            signature = real(signature_self, path, conn)
+            other = store.open_store(db)
+            other.execute(
+                "UPDATE incidents SET status='closed', "
+                "closed_at='2026-12-22T00:00:00', close_record='INC-1 closed', "
+                "close_source_id='C-1' WHERE id='INC-1'")
+            other.close()
+            return signature
+
+        gate_mod.OutboundGate._cheap_signature = close_after
+        try:
+            with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                tracker.comment("PROJ-1", "body", "bvh:2")
+        finally:
+            gate_mod.OutboundGate._cheap_signature = real
+        self.assertEqual(caught.exception.code, "lane_blocked")
 
 
 
