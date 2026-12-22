@@ -17,9 +17,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The registry compares its inventory with the pull request's base, so
-          # the base commit must be in the local history (a shallow clone has only
-          # the head, and `git show <base>:docs/controls/registry.json` would fail).
+          # The registry compares its per-module files with the pull request's
+          # base (or the previous head on a push), so that commit must be in the
+          # local history: a shallow clone has only the head, and `cat-file -e`
+          # on the base refuses.
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
