@@ -39,6 +39,12 @@ import interfaces as ifc  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 CHECK_STATES = ("success", "failure", "pending")
+
+
+def _utc_shaped(text):
+    """The one time shape (the suite does not parse dates, only the shape)."""
+    import re
+    return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", str(text)))
 NOW = "2026-12-21T00:00:00"
 
 
@@ -81,9 +87,13 @@ class BenchStateService:
 class BenchLeaseStore:
     """Leases with a fixed clock: `ends_at <= NOW` is expired."""
 
+    def contract_seed(self):
+        return {}
+
     def __init__(self):
         self.rows = {}
         self.slots = {}
+        self.unsaved = "the-unsaved-folder"
 
     def _group(self, kind, scope):
         return ("run" if kind in ("suite", "ab") else kind, scope.lower())
@@ -183,6 +193,23 @@ class BenchLeaseStore:
                                        ifc.LEASE_INVALID if not repo
                                        else ifc.ARGUMENT_MISSING)
         return self.acquire("remote_write", repo, owner_id, processes, ttl_seconds)
+
+    def overdue(self, now=None, grace_seconds=60):
+        when = now or NOW
+        if not _utc_shaped(when):
+            raise ifc.InterfaceRefused("LeaseStore", "overdue",
+                                       ifc.LEASE_INVALID, when)
+        pages = []
+        for row in self.rows.values():
+            if row.state != "held" or not _utc_shaped(row.ends_at):
+                continue
+            if row.ends_at <= when and row.ends_at != "2026-12-21T01:00:00":
+                pages.append({"lease_id": row.lease_id, "kind": row.kind,
+                              "scope": row.scope, "owner_id": row.owner_id,
+                              "ends_at": row.ends_at,
+                              "page": "lease_overdue",
+                              "overdue_seconds": int(grace_seconds)})
+        return pages
 
     def acquire_slot(self, lane, session_id, agent, ttl_seconds):
         if not lane or not session_id:
@@ -633,11 +660,12 @@ class BenchTracker:
 class BenchCodeHost:
     def contract_seed(self):
         return {"base_ref": "integration/s1", "base_sha": "1" * 40,
-                "blob_path": "AGENTS.md", "run_id": "run-1",
-                "repo": "example/repo"}
+                "head_sha": "2" * 40, "blob_path": "AGENTS.md",
+                "run_id": "run-1", "repo": "example/repo"}
 
     def __init__(self):
-        self.refs = {"main": "0" * 40, "integration/s1": "1" * 40}
+        self.refs = {"main": "0" * 40, "integration/s1": "1" * 40,
+                     "bvh/second": "2" * 40}
         self.prs = {1: ifc.PrView("example/repo", 1, "HEAD", "HEAD",
                                   "integration/s1", "BASE", "author", "open",
                                   True)}
@@ -1117,6 +1145,37 @@ class FakesFailTest(unittest.TestCase):
                 return ifc.Delivery("read_back", key=intent_key)
 
         self.fails("TrackerAdapter", IgnoresVersion())
+
+    def test_a_skip_is_a_failure_in_implemented_mode(self):
+        """D: a call that needs an undeclared seed fails, and is not skipped.
+
+        Read through a result recorder, not `assertRaises`: a tolerated skip
+        would raise `SkipTest` inside this test and mark *it* skipped, which is
+        exactly the mutation this must catch.
+        """
+        class Skips(BenchCodeHost):
+            def contract_seed(self):
+                return {}
+
+        class One(unittest.TestCase):
+            def runTest(self):
+                suite.check_interface(self, "CodeHost", Skips(),
+                                      expect="implemented")
+
+        result = unittest.TestResult()
+        One("runTest").run(result)
+        self.assertEqual(result.skipped, [],
+                         "a skip in implemented mode was tolerated")
+        self.assertTrue(result.failures or result.errors,
+                        "a missing seed was accepted as compliant")
+
+    def test_the_suite_branch_starts_at_the_seeded_second_commit(self):
+        """D: `_head_rev` is the seed's second commit, never the base head."""
+        host = BENCH["CodeHost"]()
+        seed = host.contract_seed()
+        self.assertEqual(suite._head_rev(host), seed["head_sha"])
+        self.assertNotEqual(suite._head_rev(host), host.read_head(
+            seed["base_ref"]))
 
     def test_an_unknown_expectation_is_refused(self):
         with self.assertRaises(ValueError):

@@ -22,6 +22,7 @@ Run: python -m unittest discover -s core/tests -v
 import hashlib
 import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -37,6 +38,11 @@ from typing import Sequence  # noqa: E402
 import interface_freeze as freeze  # noqa: E402
 import state_schema  # noqa: E402
 import state_service  # noqa: E402
+
+
+# The base the CLI uses; a test passes it so the note ledger is exercised on the
+# shipped tree too (a shallow clone without the ref reports note_base_unknown).
+DEFAULT_BASE = "origin/integration/s1"
 
 
 def sha(text):
@@ -209,7 +215,8 @@ class StableTextTest(unittest.TestCase):
 
     def test_the_shipped_tree_s_own_check_is_note_aware(self):
         """`check()` is the arbiter for the live tree, and it reads the notes."""
-        result = freeze.check(ROOT, ROOT / freeze.FREEZE_RELATIVE)
+        result = freeze.check(ROOT, ROOT / freeze.FREEZE_RELATIVE,
+                              base=DEFAULT_BASE)
         self.assertTrue(result.ok, f"{result.reason}: {result.detail}")
 
 
@@ -556,9 +563,16 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         return result.returncode, result.stdout + result.stderr
 
     def run_suite(self, root):
+        """The shipped freeze test, in the copy — the check CI runs.
+
+        The whole module would re-run this class in the copy for every case
+        (twelve copies of a twelve-copy test); the shipped-freeze test is the
+        assertion that matters here, and it reads the copy's own freeze and
+        notes, so a valid note keeps it green.
+        """
         result = self.subprocess.run(
             [sys.executable, "-B", "-m", "unittest",
-             "core.tests.test_interface_freeze"],
+             "core.tests.test_interface_freeze.ShippedFreezeTest"],
             cwd=str(root), capture_output=True, text=True,
             env={**os.environ, "BVH_FREEZE_E2E_DEPTH": str(self.depth + 1)})
         return result.returncode, result.stderr[-1500:]
@@ -627,41 +641,77 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         self.assertEqual(
                     code, 0,
                     "the suite failed with a valid note:\n" + out)
-    def test_the_case_holds_with_zero_one_two_and_five_notes(self):
-        """B1: the number of notes must not matter.
+    def add_column(self, root, table, column):
+        self.edit(root, "core/state_schema.py", "CREATE TABLE %s (" % table,
+                  "CREATE TABLE %s (" % table + chr(10)
+                  + "        %s TEXT," % column)
 
-        Each copy carries N covering notes (N = 0, 1, 2, 5); then the column
-        case runs: exactly one note more, `--check` green, and the freeze suite
-        in the copy green. All of `core/tests` is run for the same four counts
-        by `b1_notes_proof.py` in the lane's scratch (the report quotes it).
+    def test_the_case_holds_with_zero_one_two_and_five_notes(self):
+        """B1/D: the number of notes must not matter, and the check still runs.
+
+        One copy, four counts. Each round adds the notes the count needs (each
+        for a table of its own), runs the column case on a table of its own, and
+        — **with the notes still in the tree** — asserts `--check` green and runs
+        the shipped freeze test class in the copy. The tree is put back between
+        rounds, the notes of the earlier rounds stay, and the copy starts with
+        the repository's own note. All of `core/tests` for the same four counts
+        is `b1_notes_proof.py` in the lane's scratch.
         """
-        tables = ("missions", "plans", "runs", "attempts", "backups")
-        for count in (0, 1, 2, 5):
-            with self.subTest(notes=count):
-                root = self.copy_tree()
-                start = len(self.note_files(root))
-                for index in range(count):
-                    self.add_note_for(root, tables[index], index)
-                self.assertEqual(len(self.note_files(root)), start + count)
-                self.edit(root, "core/state_schema.py",
-                          "        met_evidence TEXT,",
-                          "        met_evidence TEXT," + chr(10) +
-                          "        note_case TEXT,")
-                code, out = self.run_cli(root, "--check")
-                self.assertEqual(code, 1, out)
-                before = len(self.note_files(root))
-                code, out = self.run_cli(root, "--note", "--reason",
-                                         "the column the case adds", "--lead",
-                                         "lead")
-                self.assertEqual(code, 0, out)
-                self.assertEqual(len(self.note_files(root)), before + 1)
-                code, out = self.run_cli(root, "--check")
-                self.assertEqual(code, 0, out)
-                self.assertNotIn("changed_without_note", out)
-                code, out = self.run_suite(root)
-                self.assertEqual(
-                    code, 0,
-                    "%d note(s): the suite failed:" % count + chr(10) + out)
+        note_tables = ("missions", "plans", "runs", "attempts", "backups")
+        case_tables = ("hold_predicates", "waivers", "anchors", "incidents",
+                       "leases")
+        root = self.copy_tree()
+        notes_dir = root / "docs" / "baseline" / "interface-notes"
+        kept = set(self.note_files(root))
+        used = 0
+        state = root / "core" / "state_schema.py"
+        original = state.read_text(encoding="utf-8")
+        try:
+            for round_no, count in enumerate((0, 1, 2, 5)):
+                with self.subTest(notes=count):
+                    start = len(self.note_files(root))
+                    already = used
+                    while used < count:
+                        self.add_note_for(root, note_tables[used], used)
+                        used += 1
+                    self.assertEqual(len(self.note_files(root)),
+                                     start + (used - already),
+                                     "the notes of the earlier rounds stay")
+                    self.add_column(root, case_tables[round_no],
+                                    "note_case_%d" % round_no)
+                    before = len(self.note_files(root))
+                    code, out = self.run_cli(root, "--note", "--reason",
+                                             "the column the case adds",
+                                             "--lead", "lead")
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(len(self.note_files(root)), before + 1)
+                    # with the notes still there: the check is green, and so is
+                    # the freeze suite the CI runs
+                    code, out = self.run_cli(root, "--check")
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn("changed_without_note", out)
+                    result = json.loads(out)
+                    # the count in the reason is the number of notes it used,
+                    # and the note just written is one of them: a number typed
+                    # into the test (PR #151's blocker) cannot satisfy this at
+                    # every count
+                    self.assertEqual(result["reason"],
+                                     "change_note:%d" % len(result["covered_by"]))
+                    self.assertTrue(result["covered_by"])
+                    self.assertTrue(any(path.endswith(
+                        self.note_files(root)[-1]) for path in
+                        result["covered_by"]), result["covered_by"])
+                    code, out = self.run_suite(root)
+                    self.assertEqual(code, 0,
+                                     "%d note(s): the freeze suite failed:"
+                                     % count + chr(10) + out)
+            # back to the tree the copy started from, with only its own notes
+            state.write_text(original, encoding="utf-8")
+            for path in notes_dir.glob("*.json"):
+                if path.name not in kept:
+                    path.unlink()
+        finally:
+            state.write_text(original, encoding="utf-8")
 
     def test_a_comment_only_edit_needs_no_note(self):
         """`frozen` in a tree with no note, `change_note:N` in one that has them:
@@ -679,11 +729,300 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         self.assertEqual(after, before, "a comment-only edit wrote a note")
 
 
+class NoteAgainstBaseTest(_Tree):
+    """B: a PR may add a note; it may not delete or rewrite one its base has."""
+
+    def setUp(self):
+        super().setUp()
+        # the copy runs its own freeze module, so an edit in the copy is seen
+        for name in ("interface_freeze.py", "state_service.py"):
+            shutil.copyfile(ROOT / "core" / name, self.tmp / "core" / name)
+
+    def write_note(self, root, reason="the base's change"):
+        """A valid note for one definition at its current hash."""
+        current = freeze.definitions(root)
+        named = {"table:events": current["table:events"]}
+        note = {"hash": freeze.combined(named), "definitions": named,
+                "removed": [], "reason": reason, "lead": "lead",
+                "at": "2026-12-22T00:00:00", "consumer_tests": []}
+        directory = freeze.notes_dir(self.freeze_path)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "0001-the-base.json"
+        path.write_text(json.dumps(note, indent=2, sort_keys=True) + chr(10),
+                        encoding="utf-8")
+        return path
+
+    def edit(self, root, relative, before, after):
+        path = root / relative
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(before, text)
+        path.write_text(text.replace(before, after, 1), encoding="utf-8")
+
+    def git(self, root, *args):
+        result = subprocess.run(["git", "-C", str(root), *args],
+                                capture_output=True, text=True)
+        return result.returncode, result.stdout
+
+    def test_a_note_the_base_has_must_still_be_there(self):
+        root = self.tmp
+        code, _out = self.git(root, "init", "-q")
+        if code != 0:
+            self.skipTest("git is not available here")
+        self.write_freeze()
+        note = self.write_note(root)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the base")[0], 0)
+        with self.patched(self.base):
+            ok, reason, _detail = freeze.check_notes_against_base(
+                root, self.freeze_path, "HEAD")
+            self.assertTrue(ok, reason)
+        note.unlink()
+        with self.patched(self.base):
+            ok, reason, detail = freeze.check_notes_against_base(
+                root, self.freeze_path, "HEAD")
+            self.assertFalse(ok)
+            self.assertEqual(reason, "note_removed")
+            self.assertIn(note.name, detail)
+
+    def test_a_corrected_reason_is_not_an_alteration(self):
+        """The prose may be corrected; what the note froze may not."""
+        root = self.tmp
+        code, _out = self.git(root, "init", "-q")
+        if code != 0:
+            self.skipTest("git is not available here")
+        self.write_freeze()
+        note = self.write_note(root)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the base")[0], 0)
+        data = json.loads(note.read_text(encoding="utf-8"))
+        data["reason"] = "the right reason"
+        note.write_text(json.dumps(data, indent=2, sort_keys=True)
+                        + chr(10), encoding="utf-8")
+        ok, reason, _detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "HEAD")
+        self.assertTrue(ok, reason)
+
+    def test_an_altered_note_is_refused(self):
+        root = self.tmp
+        code, _out = self.git(root, "init", "-q")
+        if code != 0:
+            self.skipTest("git is not available here")
+        self.write_freeze()
+        note = self.write_note(root)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the base")[0], 0)
+        data = json.loads(note.read_text(encoding="utf-8"))
+        data["definitions"] = {"table:grants": "0" * 64}
+        note.write_text(json.dumps(data, indent=2, sort_keys=True)
+                        + chr(10), encoding="utf-8")
+        ok, reason, detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "HEAD")
+        self.assertFalse(ok)
+        self.assertEqual(reason, "note_altered")
+        self.assertIn(note.name, detail)
+
+    def committed(self, root):
+        """A git repo whose HEAD holds the freeze, the note and the parts."""
+        code, _out = self.git(root, "init", "-q")
+        if code != 0:
+            self.skipTest("git is not available here")
+        self.write_freeze()
+        note = self.write_note(root)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the base")[0], 0)
+        return note
+
+    def cli(self, root, *args):
+        result = subprocess.run(
+            [sys.executable, "-B", "core/interface_freeze.py",
+             "--root", str(root), "--freeze", str(self.freeze_path), *args],
+            cwd=str(root), capture_output=True, text=True)
+        return result.returncode, result.stdout + result.stderr
+
+    def assert_refused_through_check(self, root, code):
+        with self.patched(self.base):
+            result = freeze.check(root, self.freeze_path, base="HEAD")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, code, result.detail)
+        exit_code, out = self.cli(root, "--check", "--base", "HEAD")
+        self.assertEqual(exit_code, 1, out)
+        self.assertIn(code, out)
+
+    def test_check_refuses_a_deleted_note(self):
+        root = self.tmp
+        note = self.committed(root)
+        note.unlink()
+        self.assert_refused_through_check(root, "note_removed")
+
+    def test_check_refuses_a_renamed_note(self):
+        root = self.tmp
+        note = self.committed(root)
+        note.rename(note.with_name("20261222030417-a-new-name.json"))
+        self.assert_refused_through_check(root, "note_removed")
+
+    def test_check_refuses_an_altered_note(self):
+        root = self.tmp
+        note = self.committed(root)
+        data = json.loads(note.read_text(encoding="utf-8"))
+        data["definitions"] = {"table:grants": "0" * 64}
+        note.write_text(json.dumps(data, indent=2, sort_keys=True)
+                        + chr(10), encoding="utf-8")
+        self.assert_refused_through_check(root, "note_altered")
+
+    def test_check_compares_with_the_merge_base_not_the_ref_tip(self):
+        """A lane behind the tip: the tip holds a note this lane has not got."""
+        root = self.tmp
+        self.committed(root)
+        self.assertEqual(self.git(root, "checkout", "-q", "-b", "tip")[0], 0)
+        self.edit(root, "core/state_schema.py", "CREATE TABLE runs (",
+                  "CREATE TABLE runs (" + chr(10) + "        later TEXT,")
+        code, _out = self.cli(root, "--note", "--reason", "another lane",
+                              "--lead", "l")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the tip")[0], 0)
+        self.assertEqual(self.git(root, "checkout", "-q", "-")[0], 0)
+        # the tip holds a note this lane has not got, and the lane's HEAD is an
+        # ancestor of the tip: comparing with the tip would read the lane's own
+        # tree as having deleted it. The merge base is this lane's HEAD, so the
+        # check passes — and the tip really does hold one note more.
+        at_base, _reason = freeze.notes_at_base(root, "tip")
+        self.assertEqual(len(at_base), 1)
+        with self.patched(self.base):
+            at_merge = freeze.check(root, self.freeze_path, base="tip")
+        self.assertTrue(at_merge.ok, at_merge.reason)
+        with self.patched(self.base):
+            at_head = freeze.check(root, self.freeze_path, base="HEAD")
+        self.assertTrue(at_head.ok, at_head.reason)
+
+    def test_check_says_when_the_base_cannot_be_read(self):
+        root = self.tmp
+        self.write_freeze()
+        self.write_note(root)
+        with self.patched(self.base):
+            result = freeze.check(root, self.freeze_path, base="no-such-ref")
+        self.assertTrue(result.ok)
+        self.assertIn("note_base_unknown", result.detail)
+        exit_code, out = self.cli(root, "--check", "--base", "no-such-ref")
+        self.assertEqual(exit_code, 0, out)
+        self.assertIn("note_base_unknown", out)
+
+    def test_a_base_that_cannot_be_read_says_so(self):
+        root = self.tmp
+        self.write_freeze()
+        self.write_note(root)
+        ok, reason, detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "no-such-ref")
+        self.assertTrue(ok)
+        self.assertEqual(reason, "note_base_unknown")
+        self.assertIn("cannot be resolved", detail)
+        ok, reason, _detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "")
+        self.assertTrue(ok)
+        self.assertEqual(reason, "note_base_unknown")
+
+
+class NoteOrderTest(_Tree):
+    """6: a note's name is its time, so name order must be write order."""
+
+    T = "2026-12-22T12:42:46"
+
+    def changed(self):
+        values = dict(self.base)
+        values["table:events"] = "a" * 64
+        return self.patched(values)
+
+    def wrong_note(self, root, at, value="b" * 64):
+        directory = freeze.notes_dir(self.freeze_path)
+        directory.mkdir(parents=True, exist_ok=True)
+        note = {"hash": freeze.combined({"table:events": value}),
+                "definitions": {"table:events": value}, "removed": [],
+                "reason": "a note written out of order", "lead": "lead",
+                "at": at, "consumer_tests": []}
+        stamp = at.replace("-", "").replace(":", "").replace("T", "")
+        path = directory / ("%s-wrong-%s.json" % (stamp, at.replace(":", "")))
+        path.write_text(json.dumps(note, indent=2, sort_keys=True) + chr(10),
+                        encoding="utf-8", newline=chr(10))
+        return path
+
+    def names(self):
+        return [path.name for path in
+                sorted(freeze.notes_dir(self.freeze_path).glob("*.json"))]
+
+    def test_two_notes_in_one_second_keep_write_order(self):
+        self.write_freeze()
+        with self.changed():
+            first = freeze.add_note(self.tmp, self.freeze_path, "one", "lead",
+                                    at=self.T)
+            second = freeze.add_note(self.tmp, self.freeze_path, "two", "lead",
+                                     at=self.T)
+        self.assertGreater(second["at"], first["at"])
+        self.assertEqual(self.names()[-1], Path(second["_path"]).name)
+
+    def test_three_notes_in_one_second_keep_write_order(self):
+        self.write_freeze()
+        stamps = []
+        with self.changed():
+            for index in range(3):
+                note = freeze.add_note(self.tmp, self.freeze_path,
+                                       "note %d" % index, "lead", at=self.T)
+                stamps.append(note["at"])
+        self.assertEqual(stamps, sorted(stamps))
+        self.assertEqual(len(set(stamps)), 3)
+
+    def test_a_note_in_the_future_is_still_earlier_than_the_new_one(self):
+        self.write_freeze()
+        ahead = "2027-01-01T00:00:00"
+        self.wrong_note(self.tmp, ahead)
+        with self.changed():
+            note = freeze.add_note(self.tmp, self.freeze_path, "after it",
+                                   "lead", at=self.T)
+        self.assertGreater(note["at"], ahead)
+
+    def test_the_newest_written_always_wins_twenty_times(self):
+        self.write_freeze()
+        with self.changed():
+            for _round in range(20):
+                with self.subTest(order="right then wrong"):
+                    self.wrong_note(self.tmp, self.T)
+                    freeze.add_note(self.tmp, self.freeze_path, "right",
+                                    "lead", at=self.T)
+                    self.assertTrue(
+                        freeze.check(self.tmp, self.freeze_path).ok,
+                        "a note written later did not win")
+                with self.subTest(order="wrong then right"):
+                    freeze.add_note(self.tmp, self.freeze_path, "right",
+                                    "lead", at=self.T)
+                    latest = max(freeze.load_notes(self.freeze_path),
+                                 key=lambda note: note["at"])["at"]
+                    self.wrong_note(self.tmp, self._plus(latest))
+                    self.assertFalse(
+                        freeze.check(self.tmp, self.freeze_path).ok,
+                        "a note written later did not win")
+
+    @staticmethod
+    def _plus(stamp):
+        from datetime import datetime, timedelta
+        moment = datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S")
+        return (moment + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 class ShippedFreezeTest(unittest.TestCase):
     """The CI check itself: the repository's freeze describes its tree."""
 
     def test_the_shipped_freeze_matches_the_shipped_tree(self):
-        result = freeze.check(ROOT, ROOT / freeze.FREEZE_RELATIVE)
+        result = freeze.check(ROOT, ROOT / freeze.FREEZE_RELATIVE,
+                              base=DEFAULT_BASE)
         self.assertTrue(result.ok,
                         f"{result.reason}: {result.detail}. A change to the "
                         "schema or an interface needs a change note "
