@@ -400,39 +400,74 @@ class ShallowClone(unittest.TestCase):
 
 
 class BaseResolution(unittest.TestCase):
+    KEYS = ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH", "GITHUB_EVENT_NAME")
+
+    def setUp(self):
+        self.saved = {key: os.environ.get(key) for key in self.KEYS}
+        self.repo = Path(tempfile.mkdtemp(prefix="ctl1-base-"))
+        self.git = lambda args: subprocess.run(  # noqa: E731
+            ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
+            cwd=self.repo, capture_output=True, text=True)
+        self.git(["init", "-q", "-b", "main", "."])
+        (self.repo / "a").write_text("1", encoding="utf-8")
+        self.git(["add", "-A"])
+        self.git(["commit", "-qm", "main"])
+        self.head = self.git(["rev-parse", "HEAD"]).stdout.strip()
+
+    def tearDown(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(self.repo, ignore_errors=True)
+
+    def env(self, **values):
+        for key in self.KEYS:
+            os.environ.pop(key, None)
+        os.environ.update(values)
+
     @unittest.skipUnless(shutil.which("git"), "git is required")
     def test_a_zero_or_unreachable_before_falls_back_to_the_merge_base(self):
+        # A *push* may fall back. The event name is set, not inherited: on a
+        # pull-request run CI sets GITHUB_EVENT_NAME=pull_request, where the
+        # fallback is forbidden, and this test used to fail there for that.
         mod = load()
-        repo = Path(tempfile.mkdtemp(prefix="ctl1-base-"))
-        try:
-            git = lambda args: subprocess.run(  # noqa: E731
-                ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-                cwd=repo, capture_output=True, text=True)
-            git(["init", "-q", "-b", "main", "."])
-            (repo / "a").write_text("1", encoding="utf-8")
-            git(["add", "-A"])
-            git(["commit", "-qm", "main"])
-            git(["branch", "-M", "origin/main"])
-            git(["checkout", "-q", "-b", "feature"])
-            (repo / "b").write_text("2", encoding="utf-8")
-            git(["add", "-A"])
-            git(["commit", "-qm", "feature"])
-            saved = {key: os.environ.get(key) for key in
-                     ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH")}
-            try:
-                os.environ["BVH_BASE_SHA"] = "0" * 40
-                os.environ["BVH_BASE_SHA_PUSH"] = "deadbeef" * 5
-                base, source, _code = mod.resolve_base(str(repo))
-            finally:
-                for key, value in saved.items():
-                    if value is None:
-                        os.environ.pop(key, None)
-                    else:
-                        os.environ[key] = value
-            self.assertIsNotNone(base, "the merge base with origin/main was used")
-            self.assertEqual(source, "merge-base(origin/main, HEAD)")
-        finally:
-            shutil.rmtree(repo, ignore_errors=True)
+        self.git(["branch", "-M", "origin/main"])
+        self.git(["checkout", "-q", "-b", "feature"])
+        (self.repo / "b").write_text("2", encoding="utf-8")
+        self.git(["add", "-A"])
+        self.git(["commit", "-qm", "feature"])
+        self.env(**{"GITHUB_EVENT_NAME": "push", "BVH_BASE_SHA": "0" * 40,
+                    "BVH_BASE_SHA_PUSH": "deadbeef" * 5})
+        base, source, _code = mod.resolve_base(str(self.repo))
+        self.assertIsNotNone(base, "the merge base with origin/main was used")
+        self.assertEqual(source, "merge-base(origin/main, HEAD)")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_pull_request_base_that_is_unreachable_refuses_without_fallback(self):
+        # On a pull request nothing stands in: the push head here *is* reachable,
+        # and it must still not be used, because a fallback could compare against
+        # a base with no registry and let a control vanish.
+        mod = load()
+        self.env(**{"GITHUB_EVENT_NAME": "pull_request",
+                    "BVH_BASE_SHA": "0" * 40,
+                    "BVH_BASE_SHA_PUSH": self.head})
+        base, source, code = mod.resolve_base(str(self.repo))
+        self.assertIsNone(base, "the pull request base is the only one that counts")
+        self.assertEqual(source, "pr-base")
+        self.assertEqual(code, "base_unreadable")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_pull_request_base_that_is_a_commit_is_the_base(self):
+        mod = load()
+        self.env(**{"GITHUB_EVENT_NAME": "pull_request",
+                    "BVH_BASE_SHA": self.head,
+                    "BVH_BASE_SHA_PUSH": "deadbeef" * 5})
+        base, source, code = mod.resolve_base(str(self.repo))
+        self.assertEqual(base, self.head)
+        self.assertEqual(source, "pr-base")
+        self.assertIsNone(code)
 
 
 class MissingFiles(unittest.TestCase):
