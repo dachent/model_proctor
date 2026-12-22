@@ -67,6 +67,9 @@ class UsageTotal(NamedTuple):
     rows: int
     reported_rows: int
     unknown_rows: int
+    input_unknown: int
+    output_unknown: int
+    credit_unknown: int
     keyed_rows: int
 
     def as_dict(self):
@@ -179,7 +182,13 @@ class UsageLog:
     def __init__(self, path, create=False, clock=None, busy_timeout_ms=None):
         self.path = Path(path)
         self._clock = clock or wall_clock
-        self._conn = schema.open_control(self.path, create=create)
+        try:
+            self._conn = schema.open_control(self.path, create=create)
+        except __import__("sqlite3").Error as exc:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "open", ifc.SCHEMA_REFUSED,
+                f"the store cannot be opened ({type(exc).__name__}: {exc}); "
+                f"nothing was changed") from None
         try:
             schema.require_tables(self._conn,
                                   schema.REQUIRED_TABLES["gov-5"])
@@ -204,13 +213,27 @@ class UsageLog:
 
     @staticmethod
     def _operational(call, exc):
+        """Every sqlite3 failure is a documented refusal, never a raw error."""
         text = str(exc).lower()
         if "locked" in text or "busy" in text:
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.LOCK_HELD,
                 "the store is busy; the call changed nothing and can be "
                 f"retried ({exc})")
-        return None
+        return ifc.InterfaceRefused(
+            INTERFACE, call, ifc.SCHEMA_REFUSED,
+            f"the store cannot be used ({type(exc).__name__}: {exc}); nothing "
+            f"was changed")
+
+    def _execute(self, conn, call, sql, params=()):
+        try:
+            return conn.execute(sql, params)
+        except __import__("sqlite3").Error as exc:
+            raise self._operational(call, exc) from None
+
+    def _query(self, call, sql, params=()):
+        self._require_open(call)
+        return self._execute(self._conn, call, sql, params)
 
     @contextmanager
     def _writing(self, call):
@@ -218,8 +241,8 @@ class UsageLog:
         self._require_open(call)
         try:
             self._conn.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as exc:
-            raise (self._operational(call, exc) or exc) from None
+        except sqlite3.Error as exc:
+            raise self._operational(call, exc) from None
         try:
             yield self._conn
         except BaseException:
@@ -231,12 +254,12 @@ class UsageLog:
         else:
             try:
                 self._conn.execute("COMMIT")
-            except sqlite3.OperationalError as exc:
+            except sqlite3.Error as exc:
                 try:
                     self._conn.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
-                raise (self._operational(call, exc) or exc) from None
+                raise self._operational(call, exc) from None
 
     # -- writing ----------------------------------------------------------
     def record(self, scope, session_id=None, lane=None, model=None, route=None,
@@ -298,7 +321,8 @@ class UsageLog:
                tokens_out, credit, state, reported_at, source, observed, call):
         usage_id = "usage-" + uuid.uuid4().hex
         with self._writing(call) as conn:
-            conn.execute(
+            self._execute(
+                conn, call,
                 "INSERT INTO usage(id, scope, session_id, lane, model, route, "
                 "input_tokens, output_tokens, credit_remaining, usage_state, "
                 "reported_at, source, observed) "
@@ -314,8 +338,8 @@ class UsageLog:
         if not usage_id:
             raise ifc.InterfaceRefused(INTERFACE, "read", ifc.ARGUMENT_MISSING,
                                        "a usage id is required")
-        row = self._conn.execute("SELECT * FROM usage WHERE id=?",
-                                 (usage_id,)).fetchone()
+        row = self._query("read", "SELECT * FROM usage WHERE id=?",
+                          (usage_id,)).fetchone()
         if row is None:
             raise ifc.InterfaceRefused(INTERFACE, "read", ifc.USAGE_UNKNOWN,
                                        f"{usage_id!r} is not a usage row")
@@ -329,8 +353,8 @@ class UsageLog:
         """The rows of one scope, in report order; [] is legitimate."""
         self._require_open("for_scope")
         scope = _text(scope, "for_scope", "a scope", required=True)
-        rows = self._conn.execute(
-            "SELECT * FROM usage WHERE scope=? "
+        rows = self._query(
+            "for_scope", "SELECT * FROM usage WHERE scope=? "
             "ORDER BY reported_at, id", (scope,)).fetchall()
         return [UsageRecord(row["id"], row["scope"], row["session_id"],
                             row["lane"], row["model"], row["route"],
@@ -342,9 +366,12 @@ class UsageLog:
     def total(self, scope):
         """The scope's numbers, with the rows that carry none counted.
 
-        UNKNOWN rows are excluded from the sums and counted in `unknown_rows`;
-        `keyed_rows` is 0 because the table has no key column, so the same
-        report can be in the sum twice (documented, not hidden).
+        A NULL is never added as 0 without being counted: `unknown_rows` counts
+        the UNKNOWN rows and `input_unknown` / `output_unknown` /
+        `credit_unknown` count each column separately (a row reporting only
+        output leaves input unknown). `keyed_rows` is 0 because the table has no
+        key column, so the same report can be in the sum twice (documented, not
+        hidden).
         """
         rows = self.for_scope(scope)
         tokens_in = sum(row.input_tokens or 0 for row in rows
@@ -352,5 +379,9 @@ class UsageLog:
         tokens_out = sum(row.output_tokens or 0 for row in rows
                          if row.usage_state == "reported")
         reported = [row for row in rows if row.usage_state == "reported"]
-        return UsageTotal(scope, tokens_in, tokens_out, len(rows), len(reported),
-                          len(rows) - len(reported), 0)
+        return UsageTotal(
+            scope, tokens_in, tokens_out, len(rows), len(reported),
+            len(rows) - len(reported),
+            sum(1 for row in rows if row.input_tokens is None),
+            sum(1 for row in rows if row.output_tokens is None),
+            sum(1 for row in rows if row.credit_remaining is None), 0)

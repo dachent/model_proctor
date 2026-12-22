@@ -319,6 +319,8 @@ class Readings(MeterCase):
         decision = meter.decide()
         self.assertTrue(decision.paused)
         self.assertEqual(decision.cap, 0)
+        self.assertEqual(decision.new_starts, 0)
+        self.assertGreater(decision.terms["capacity_left"], 0)
         self._assert_reason(decision, "class_quota")
         with self.assertRaises(cap_meter.CapRefused):
             meter.request_slot("lane-a", "sess-a", "agent", 30)
@@ -402,6 +404,15 @@ class Readings(MeterCase):
                 with self.assertRaises(ifc.InterfaceRefused):
                     cap_meter.CapMeter(self.db, self.leases,
                                        dict(CONFIG, **bad), clock=self.clock)
+
+    def test_settle_above_a_day_is_refused(self):
+        for bad in (86401, 10 ** 14, 1e300):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    cap_meter.CapMeter(self.db, self.leases,
+                                       dict(CONFIG, settle_seconds=bad),
+                                       clock=self.clock)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
 
     def test_a_meter_on_another_store_refuses(self):
         other = lease_store.LeaseStore(self.tmp / "other.db", create=True,
@@ -488,6 +499,33 @@ class Terms(MeterCase):
         with self.assertRaises(cap_meter.CapRefused):
             meter.request_slot("lane-a", "sess-5", "agent", 600)
 
+    def test_ended_slots_from_the_future_do_not_count(self):
+        meter = self.meter()
+        self._reading(1)
+        self.clock.advance(hours=6)
+        for index in range(3):
+            slot = self.slot("future-%d" % index)
+            self.leases.release_slot(slot.slot_id, "future-%d" % index)
+        self.clock.advance(hours=-6)
+        self._reading(1)
+        meter.request_slot("lane-a", "now-1", "agent", 600)
+        with self.assertRaises(cap_meter.CapRefused):
+            meter.request_slot("lane-a", "now-2", "agent", 600)
+
+    def test_old_ended_rows_do_not_count(self):
+        conn = self.conn()
+        conn.executemany(
+            "INSERT INTO slot_leases(id, lane, session_id, taken_at, state) "
+            "VALUES(?, 'lane-a', ?, '2026-01-01T00:00:00Z', 'released')",
+            [("old-%d" % index, "sess-old-%d" % index)
+             for index in range(200)])
+        meter = self.meter()
+        self._reading(2)
+        meter.request_slot("lane-a", "new-a", "agent", 600)
+        meter.request_slot("lane-a", "new-b", "agent", 600)
+        with self.assertRaises(cap_meter.CapRefused):
+            meter.request_slot("lane-a", "new-c", "agent", 600)
+
     def test_a_slot_with_an_unreadable_or_future_taken_at_is_pending(self):
         self.conn().execute(
             "INSERT INTO slot_leases(id, lane, session_id, agent, taken_at, "
@@ -532,15 +570,17 @@ class Store(MeterCase):
     def test_a_busy_store_while_sweeping_is_lock_held(self):
         meter = self.meter(dict(CONFIG, busy_timeout_ms=100))
         meter.record_reading(reading())
-        # a session lease the store already shows as reclaimed: the sweep's
-        # release is a write, and a busy store must refuse it (not hide it)
+        self.slot("sess-busy", ttl=600)
+        # a session lease granted AFTER the slot and already reclaimed proves
+        # this slot's agent gone; its release is a write, and a busy store must
+        # refuse it (not hide it)
+        self.clock.advance(seconds=1)
         self.conn().execute(
             "INSERT INTO leases(id, kind, scope, owner_id, granted_at, "
             "ends_at, state, released_at, release_owner_id, release_reason) "
             "VALUES('lease-reclaimed', 'session', 'sess-busy', 'agent', ?, "
             "'2030-01-01T00:00:00Z', 'reclaimed', ?, 'lead', 'gone')",
             (self.clock(), self.clock()))
-        self.slot("sess-busy", ttl=600)
         other = self.conn()
         other.execute("BEGIN IMMEDIATE")
         try:
@@ -580,6 +620,44 @@ class Store(MeterCase):
             meter.request_slot("lane-a", "sess-a", "agent", 30)
         self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
         self.assertEqual(self.leases.held_slots(), [])
+
+    def test_a_malformed_read_is_a_schema_refusal_and_the_next_read_works(self):
+        import sqlite3
+        meter = self.meter()
+        meter.record_reading(reading())
+        real = meter._conn
+
+        class Malformed:
+            failures = 1
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def execute(self, statement, *args):
+                if statement.startswith("SELECT") and Malformed.failures:
+                    Malformed.failures -= 1
+                    raise sqlite3.DatabaseError("database disk image is "
+                                                "malformed")
+                return real.execute(statement, *args)
+
+        meter._conn = Malformed()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            meter.decide()
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertEqual(meter.decide().new_starts, 3)
+
+    def test_a_read_only_store_refuses_and_the_next_write_works(self):
+        meter = self.meter()
+        meter.record_reading(reading())
+        meter._conn.execute("PRAGMA query_only=1")
+        try:
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                meter.record_reading(reading(ram_bytes=2 * GB))
+            self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        finally:
+            meter._conn.execute("PRAGMA query_only=0")
+        meter.record_reading(reading(ram_bytes=3 * GB))
+        self.assertEqual(meter.decide().new_starts, 3)
 
     def test_a_failed_commit_rolls_back_and_the_next_write_works(self):
         meter = self.meter()
@@ -845,6 +923,95 @@ class Slots(MeterCase):
         self.assertEqual(tick.released[0]["reason"], "session_reclaimed")
         self.assertEqual(self.leases.held_slots(), [])
 
+    def _plant_reclaimed(self, session, granted_at):
+        self.conn().execute(
+            "INSERT INTO leases(id, kind, scope, owner_id, granted_at, "
+            "ends_at, state, released_at, release_owner_id, release_reason) "
+            "VALUES(?, 'session', ?, 'agent', ?, '2030-01-01T00:00:00Z', "
+            "'reclaimed', ?, 'lead', 'gone')",
+            ("lease-reclaimed-" + session, session, granted_at, granted_at))
+
+    def test_an_older_reclaimed_lease_proves_nothing(self):
+        meter = self.meter()
+        self._cap(meter, 1)
+        slot = self.slot("sess-resumed")
+        older = (self.clock.now - timedelta(hours=1)).strftime(
+            cap_meter.TIME_FORMAT)
+        self._plant_reclaimed("sess-resumed", older)
+        tick = meter.tick()
+        self.assertEqual(tick.released, ())
+        self.assertEqual([row["slot_id"] for row in tick.unresolved],
+                         [slot.slot_id])
+        self.assertEqual(tick.unresolved[0]["reason"],
+                         "reclaimed_lease_older_than_slot")
+        self.assertEqual([one.slot_id for one in self.leases.held_slots()],
+                         [slot.slot_id])
+
+    def test_a_reclaimed_lease_after_the_slot_releases_it(self):
+        meter = self.meter()
+        self._cap(meter, 1)
+        slot = self.slot("sess-resumed")
+        self.clock.advance(seconds=1)
+        self._plant_reclaimed("sess-resumed", self.clock())
+        tick = meter.tick()
+        self.assertEqual([row["slot_id"] for row in tick.released],
+                         [slot.slot_id])
+        self.assertEqual(tick.released[0]["reason"], "session_reclaimed")
+        self.assertEqual(self.leases.held_slots(), [])
+
+    def test_a_released_lease_with_dead_processes_is_reclaimed(self):
+        root = self.spawn("leaf", LEAF)
+        meter = self.meter()
+        self._cap(meter, 1)
+        lease = self._session("sess-done", root, ttl=30)
+        slot = meter.request_slot("lane-a", "sess-done", "agent", 30)
+        subprocess.run(["taskkill", "/PID", str(root.pid), "/T", "/F"],
+                       capture_output=True)
+        root.wait(timeout=15)
+        self.leases.release(lease.lease_id, "agent")
+        self.clock.advance(minutes=1)
+        tick = meter.tick()
+        self.assertEqual(tick.reclaimed, (slot.slot_id,))
+        self.assertEqual(tick.unresolved, ())
+        self.assertEqual(self.leases.held_slots(), [])
+
+    def test_an_invisible_grandchild_does_not_hold_the_slot(self):
+        """The accepted limit: a grandchild whose root and parent both exited
+        before the walk is invisible, and the slot IS freed (S7a must record
+        children in the lease)."""
+        body = (
+            "import subprocess,sys,time\n"
+            "n=int(sys.argv[1])\n"
+            "if n:\n"
+            " p=subprocess.Popen([sys.executable,'-B',__file__,str(n-1)],"
+            "stdout=subprocess.PIPE,text=True)\n"
+            " print(str(p.pid)+' '+p.stdout.readline().strip(),flush=True)\n"
+            "else: print('',flush=True)\n"
+            "time.sleep(300)\n")
+        script = self.tmp / "orphan.py"
+        script.write_text(body, encoding="utf-8")
+        root = subprocess.Popen([sys.executable, "-B", str(script), "2"],
+                                stdout=subprocess.PIPE, text=True)
+        self.processes.append(root)
+        pids = [int(one) for one in root.stdout.readline().split()]
+        meter = self.meter()
+        self._cap(meter, 1)
+        self.leases.acquire(
+            "session", "sess-orphan", "agent",
+            [ifc.ProcessIdentity(root.pid,
+                                 ifc.process_creation_time(root.pid))], 3600)
+        slot = meter.request_slot("lane-a", "sess-orphan", "agent", 30)
+        for pid in [root.pid] + pids[:-1]:
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                           capture_output=True)
+        root.wait(timeout=15)
+        time.sleep(0.3)
+        self.clock.advance(minutes=1)
+        tick = meter.tick()
+        self.assertEqual(tick.reclaimed, (slot.slot_id,))
+        subprocess.run(["taskkill", "/PID", str(pids[-1]), "/T", "/F"],
+                       capture_output=True)
+
     def test_a_slot_with_no_session_lease_is_unresolved_and_can_be_released(self):
         meter = self.meter()
         self._cap(meter, 1)
@@ -864,7 +1031,7 @@ class Slots(MeterCase):
     def test_a_ttl_is_required_and_positive(self):
         meter = self.meter()
         self._cap(meter, 1)
-        for bad in (None, 0, -1, float("nan"), "30"):
+        for bad in (None, 0, -1, 0.5, 0.9, float("nan"), "30"):
             with self.subTest(bad=bad):
                 with self.assertRaises(ifc.InterfaceRefused) as caught:
                     meter.request_slot("lane-a", "sess-a", "agent", bad)

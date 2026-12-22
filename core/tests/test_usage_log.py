@@ -192,6 +192,37 @@ class Refused(UsageCase):
         with self.assertRaises(state_schema.SchemaRefused):
             usage_log.UsageLog(broken, clock=self.clock)
 
+    def test_a_malformed_read_is_a_schema_refusal(self):
+        import sqlite3
+        self.log.record("turn", input_tokens=1)
+        real = self.log._conn
+
+        class Malformed:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def execute(self, statement, *args):
+                if statement.startswith("SELECT"):
+                    raise sqlite3.DatabaseError("database disk image is "
+                                                "malformed")
+                return real.execute(statement, *args)
+
+        self.log._conn = Malformed()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.total("turn")
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+
+    def test_a_read_only_write_refuses_and_the_next_write_works(self):
+        self.log._conn.execute("PRAGMA query_only=1")
+        try:
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                self.log.record("turn", input_tokens=1)
+            self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        finally:
+            self.log._conn.execute("PRAGMA query_only=0")
+        self.log.record("turn", input_tokens=2)
+        self.assertEqual(self.log.total("turn").input_tokens, 2)
+
     def test_a_failed_commit_rolls_back_and_the_next_write_works(self):
         real = self.log._conn
 
@@ -229,6 +260,19 @@ class Key(UsageCase):
         self.assertEqual(self.conn().execute(
             "SELECT COUNT(*) FROM usage").fetchone()[0], 0)
 
+    def test_a_total_counts_each_missing_column(self):
+        self.log.record("part", output_tokens=5)
+        partial = self.log.total("part")
+        self.assertEqual(partial.output_tokens, 5)
+        self.assertEqual(partial.input_unknown, 1)
+        self.assertEqual(partial.output_unknown, 0)
+        self.assertEqual(partial.credit_unknown, 1)
+        self.log.record("credit", credit_remaining="3")
+        credit = self.log.total("credit")
+        self.assertEqual(credit.input_unknown, 1)
+        self.assertEqual(credit.output_unknown, 1)
+        self.assertEqual(credit.credit_unknown, 0)
+
     def test_a_total_excludes_and_counts_the_unknown_rows(self):
         self.log.record("turn", input_tokens=10, output_tokens=2)
         self.log.record_missing("turn", "the host reported nothing")
@@ -239,6 +283,9 @@ class Key(UsageCase):
         self.assertEqual(total.rows, 3)
         self.assertEqual(total.reported_rows, 2)
         self.assertEqual(total.unknown_rows, 1)
+        self.assertEqual(total.input_unknown, 1)
+        self.assertEqual(total.output_unknown, 2)
+        self.assertEqual(total.credit_unknown, 3)
         self.assertEqual(total.keyed_rows, 0)
         self.assertEqual(total.as_dict()["unknown_rows"], 1)
 
