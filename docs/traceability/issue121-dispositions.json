@@ -444,8 +444,8 @@
     {
       "ids": "R074",
       "kind": "at",
-      "at": "STO-4 (S1b)",
-      "about": "least-privilege credentials; a secret in an artifact opens an incident"
+      "at": "PLN-4 (S-PLN)",
+      "about": "least-privilege credentials are not shown by STO-4, which shows only that a secret in an artifact opens an incident; the worker's no-tracker-credential half is PLN-4"
     },
     {
       "ids": "R075",

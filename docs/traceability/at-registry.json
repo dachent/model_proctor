@@ -1,6 +1,7 @@
 {
-  "schema_version": 1,
-  "about": "Every requirement id named by plan section 5 or 5.1, its owner step, and where its acceptance test lives. `built` names tests this repository holds today (the script resolves each one); `pending` names the step that writes the test, so a row is never silently empty; `alias` is an id plan 5.1 still mentions under its old name (R10 merged it). `remaining` names the half a `built` row does not cover yet.",
+  "was_ids": {
+    "RUN-1 (was RUN-5)": "RUN-5"
+  },
   "entries": {
     "AB-1": {
       "step": "S11-inc, S10, S6",
@@ -84,7 +85,7 @@
       "source": "plan 5.1 row AG, SoT D8, I10",
       "parts": [
         {
-          "text": "three bar cases in the S5 row",
+          "text": "three bar cases in S5 row",
           "remaining": "S5"
         },
         {
@@ -103,23 +104,12 @@
       "source": "plan 5 row 20 and 5.1 row Neon 2026-12 (R24)",
       "parts": [
         {
-          "text": "empty, missing or unreadable input fails with a count",
-          "test": [
-            "core/tests/test_incidents.py::StoreFailClosedTest",
-            "core/tests/test_retroactive_audit.py::Records"
-          ]
-        },
-        {
-          "text": "read less than found = fail",
-          "test": "core/tests/test_retroactive_audit.py::Records.test_a_path_that_is_not_there_is_a_mismatch_not_a_zero"
-        },
-        {
-          "text": "long paths with the \\\\?\\ prefix",
-          "test": "core/tests/test_sweeper.py::LongPathTest"
+          "text": "empty and long-path input fail with count",
+          "remaining": "S4"
         },
         {
           "text": "one readable file among unreadable ones fails with the counts",
-          "test": "core/tests/test_retroactive_audit.py::Records.test_an_unreadable_source_is_not_clean"
+          "remaining": "S4"
         }
       ]
     },
@@ -149,15 +139,15 @@
       "source": "plan 5.1 row AG, SoT D9",
       "parts": [
         {
-          "text": "a `CLAUDE.md` in the tree turns CI red",
+          "text": "CLAUDE.md -> CI red",
           "test": "core/tests/test_agent_files.py::RepoScanTest"
         },
         {
-          "text": "a global-file write is denied",
+          "text": "global-file write denied",
           "test": "core/tests/test_agent_files.py::AllowlistTest"
         },
         {
-          "text": "onboarding leaves the target's agent files unchanged",
+          "text": "onboarding leaves target agent files unchanged",
           "remaining": "S-E2Ea"
         }
       ]
@@ -193,23 +183,30 @@
     "LED-1": {
       "step": "S2, S9",
       "status": "built",
-      "source": "plan 5 row 30 and 5.1 rows R059 and Neon 2026-12 (R24)",
+      "source": "plan 5 rows 30 and 62 and 5.1 row R059",
       "parts": [
         {
-          "text": "the reconcile flags drift in one tick",
+          "text": "reconcile flags drift in one tick",
           "remaining": "S6"
         },
         {
-          "text": "a stale revision is refused",
-          "test": "core/tests/test_state_vocabulary.py::CasRuleTest.test_a_ledger_change_kind_declares_a_revision_cas"
+          "text": "the board shows the ledger state",
+          "remaining": "S6"
         },
         {
-          "text": "a duplicate event is refused",
-          "test": "core/tests/test_state_vocabulary.py::TransitionRefusalTest.test_an_illegal_transition_is_refused_naming_the_pair"
+          "text": "the reconcile flags the divergent ticket",
+          "remaining": "S6"
         },
         {
-          "text": "the ledger's CAS and journal",
-          "remaining": "S2, P02"
+          "text": "stale revision and duplicate event refused",
+          "test": [
+            "core/tests/test_ledger.py::Cas.test_a_stale_expected_revision_is_refused",
+            "core/tests/test_ledger.py::Cas.test_a_duplicate_event_id_is_refused"
+          ]
+        },
+        {
+          "text": "revision CAS",
+          "remaining": "S2"
         }
       ]
     },
@@ -228,14 +225,14 @@
     "LED-6": {
       "step": "S2, S11-inc",
       "status": "built",
-      "source": "plan 5 row OM1-01",
+      "source": "plan 5 row OM1-01 and the LED-6 requirement",
       "parts": [
         {
-          "text": "mid-turn owner input captured and the session count equals the host log",
+          "text": "mid-turn owner input captured and session count equals host log",
           "test": "core/tests/test_owner_coverage.py::Count"
         },
         {
-          "text": "one owner input and one governor steer are told apart by message id",
+          "text": "one owner input and one governor steer in one session are told apart by message id",
           "test": "core/tests/test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input"
         },
         {
@@ -243,12 +240,12 @@
           "test": "core/tests/test_owner_coverage.py::Count.test_a_user_message_with_no_id_is_unattributed"
         },
         {
-          "text": "the replay is reported incomplete with the 44 uncovered messages and the undumped window",
+          "text": "evidence pass reported incomplete with the 44 uncovered messages and the undumped window",
           "test": "core/tests/test_owner_coverage.py::Coverage"
         },
         {
-          "text": "the capture and the reconcile into trace.db",
-          "remaining": "S2, P09"
+          "text": "session capture stores every owner input",
+          "remaining": "S2"
         }
       ]
     },
@@ -314,7 +311,7 @@
           "remaining": "S10"
         },
         {
-          "text": "an enabled surface without producer (RQ1-46 shape) fails",
+          "text": "enabled surface without producer (RQ1-46 shape) fails",
           "remaining": "S10"
         }
       ]
@@ -333,12 +330,12 @@
       "source": "plan 5.1 row R031-R037",
       "parts": [
         {
-          "text": "pinned skills are seeded in the child home per role",
+          "text": "pinned skills seeded in the child home per role",
           "test": "core/tests/test_skill_pins.py::SeedTest"
         },
         {
-          "text": "the invocation is observed in a real child home",
-          "remaining": "3.8 (live)"
+          "text": "the invocation observed in a real child home",
+          "remaining": "S11f"
         }
       ]
     },
@@ -349,7 +346,16 @@
       "parts": [
         {
           "text": "lock mismatch refuses launch",
-          "test": "core/tests/test_preflight.py::CheckTest"
+          "test": "core/tests/test_preflight.py::CheckTest",
+          "checked_by": {
+            "review": "PR #152 round 6",
+            "words": "the review confirmed the lock check",
+            "test_hash": "031a7dab61788d046ae107a222535e329d7c7eb894bff20e86560890e07d5d4b"
+          }
+        },
+        {
+          "text": "the governor installed from the permitted sandbox integration head ticks",
+          "remaining": "S7a"
         }
       ]
     },
@@ -363,15 +369,19 @@
       "source": "plan 5 row 64, its R9 rows and 5.1 row Sprint 2026-12 (R23)",
       "parts": [
         {
-          "text": "`paths.resolve()` refuses out-of-root writes for all workers",
+          "text": "paths.resolve() refuses out-of-root writes for all workers",
           "test": "core/tests/test_paths.py::PathResolveTest"
         },
         {
           "text": "the direct write is probed and recorded as refused or possible",
-          "test": "core/tests/test_paths_gate.py::GatePathsTest"
+          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
         },
         {
-          "text": "the release lock and the gov-root probe at install",
+          "text": "a process the governor starts is killed with its whole tree",
+          "remaining": "S7a"
+        },
+        {
+          "text": "the same three tries are repeated on the real release files",
           "remaining": "S7a"
         }
       ]
@@ -386,31 +396,38 @@
       "source": "plan 5 row 12",
       "parts": [
         {
-          "text": "an agent delete and overwrite in custody is denied",
-          "test": "core/tests/test_paths.py::PathResolveTest"
+          "text": "agent delete and overwrite in custody denied through the state service",
+          "remaining": "S2"
         },
         {
-          "text": "the direct file write is probed and recorded as refused or possible",
-          "test": "core/tests/test_paths_gate.py::GatePathsTest"
+          "text": "the direct file write probed and recorded",
+          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
         },
         {
-          "text": "governor deletion without a manifest diff is refused",
-          "remaining": "S2, P01"
+          "text": "governor deletion without a manifest diff refused",
+          "remaining": "S2"
         }
       ]
     },
     "STO-4": {
       "step": "S1b, S2, S9",
       "status": "built",
-      "source": "plan 5 rows 34 and 35",
+      "source": "plan 5 rows 34 and 35 and 5.1 row Neon 2026-12 (R24)",
       "parts": [
         {
-          "text": "a synthetic key in the host transcript opens an incident and blocks custody",
+          "text": "synthetic key in host transcript -> incident, custody blocked",
           "test": "core/tests/test_incidents.py::IncidentLifecycleTest"
         },
         {
-          "text": "the incident and the lane block stay until you close the incident with a record",
+          "text": "incident and lane block stay until you close the incident with a record",
           "test": "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record"
+        },
+        {
+          "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
+          "test": [
+            "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked"
+          ]
         }
       ]
     },
@@ -425,16 +442,16 @@
       "source": "plan 5 row 35 and 5.1 row SoT I14, Q3",
       "parts": [
         {
-          "text": "an outbound write is blocked under a fixture `data_policy` that fails closed",
+          "text": "an outbound write blocked under a fixture `data_policy` that fails closed",
           "test": "core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks"
         },
         {
-          "text": "the same write passes under a policy that permits it (clean twin)",
+          "text": "passed under one that permits it",
           "test": "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin"
         },
         {
-          "text": "the adapter gate every write passes",
-          "remaining": "S2, P10"
+          "text": "each outbound write calls STO-6",
+          "remaining": "S2"
         }
       ]
     },
@@ -444,15 +461,14 @@
       "source": "plan 5.1 row Owner 2026-12-04",
       "parts": [
         {
-          "text": "config with an invalid `data_policy` is refused",
-          "test": "core/tests/test_data_policy.py::ValidationTest"
+          "text": "config with an invalid `data_policy` or an unwired scan refused",
+          "test": [
+            "core/tests/test_data_policy.py::ValidationTest.test_an_invalid_policy_never_allows_a_write",
+            "core/tests/test_data_policy.py::ValidationTest.test_an_unwired_scan_is_refused"
+          ]
         },
         {
-          "text": "config naming an unwired scan is refused",
-          "test": "core/tests/test_data_policy.py::ValidationTest.test_an_unwired_scan_is_refused"
-        },
-        {
-          "text": "dispatch to it is refused",
+          "text": "dispatch to it refused",
           "remaining": "S7a"
         }
       ]
@@ -467,15 +483,11 @@
       "source": "plan 5.1 row R092, SoT D3, D13",
       "parts": [
         {
-          "text": "the conformance suite is green on the fake",
-          "test": "core/tests/test_contract_suite.py::BenchPassesTest"
+          "text": "conformance suite green on Jira, Bitbucket and fake",
+          "remaining": "S-PLN"
         },
         {
-          "text": "adapters that do not conform are refused",
-          "test": "core/tests/test_contract_suite.py::FakesFailTest"
-        },
-        {
-          "text": "the same suite on the Jira test project and the Bitbucket test repo, carried as a host receipt",
+          "text": "Jira and Bitbucket on the test project and test repo, carried in the final report as a host receipt",
           "remaining": "S11f"
         }
       ]
@@ -490,7 +502,7 @@
       "source": "plan 5.1 row R001-R116, AC01-AC27 (R11)",
       "parts": [
         {
-          "text": "every #121 id has an AT, a 3.8 deferral, a D-11 drop or the 'superseded 2026-12-04' disposition",
+          "text": "every #121 id has an AT",
           "test": "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once"
         },
         {

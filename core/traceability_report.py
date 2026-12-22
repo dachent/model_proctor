@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The traceability report (plan 4.3 S11-inc R7/R11, plan 5 and 5.1).
 
-Four tables, one report, and three counts -- **covered now**, **pending on a
-step**, **gap** -- stated in the same line as the verdict:
+Four tables, one report, and five counts -- **covered now**, **partly covered**,
+**named not checked**, **pending on a step**, **gap** -- stated in the same line
+as the verdict:
 
 1. **Every in-scope lesson** of plan 1.1 and 1.2, with the AT ids section 5 gives
    it and the step that owns them.
@@ -12,12 +13,33 @@ step**, **gap** -- stated in the same line as the verdict:
    an AT id, a 3.8 deferral, a D-11 drop, or the 2026-12-04 supersession.
 
 Every AT id -- in a row or in a disposition -- is **resolved** through
-`docs/traceability/at-registry.json`: a `built` entry must name a test this
-repository holds, as a real `def` or `class` (a word in a docstring is not a
-test); a `pending` entry must name a step that exists in plan 4.3; an `alias`
-must point at an id the registry holds. An id with no entry is a gap. A
-disposition of kind `at` whose ids do not resolve is a gap too, and so is a
-deferral, a drop or a supersession with no source named.
+`docs/traceability/at-registry.json`: a `built` entry carries the plan's sentence
+cut into **parts**, and a `pending` entry must name a step that exists in plan
+4.3. A part is one of three things, and the registry cannot make a part better
+than it is:
+
+* `remaining` names the step of plan 4.3 that still owes it -- nothing is shown;
+* `named` gives a test that `unittest`'s own loader collects, and no more: the
+  author saying a test shows the part is not evidence;
+* `checked` is a named part plus `checked_by` = {`review`, `test_hash`}, where
+  `review` names the independent review and `test_hash` is the sha256 of the
+  named test's own source text. If the test's source changes, the hash differs
+  and the part falls back to `named` by itself.
+
+A part's `text` is a literal quote of the plan (whitespace and markdown emphasis
+folded): a paraphrase is refused by name. A row reads **covered now** only when
+every part of every AT it rests on is `checked`; **partly** when at least one
+part is checked; **named, not checked** when tests are only named; **pending**
+when nothing is. An `alias` takes the state of its target, and an alias cycle is
+refused by its links. An id with no entry is a gap, and so is a disposition of
+kind `at` whose ids do not resolve, a deferral, a drop or a supersession with no
+source named.
+
+`unittest`'s loader sees a skip written as a decorator, but not one raised in
+`setUp`, `setUpClass`, `setUpModule` or the test body, and an
+`expectedFailure` looks like a pass here. `--skipped-tests` takes the list of
+test ids a run skipped (a JSON list or one id per line) and demotes any part
+whose named test is on it to `named`, with a note naming the test.
 
 The plan's sets are compared with the committed index
 `docs/traceability/plan-trace-index.json` (its `source_revision` names the plan
@@ -35,7 +57,9 @@ Python 3.10, standard library only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
+import inspect
 import json
 import re
 import sys
@@ -55,7 +79,9 @@ AC_ID = re.compile(r"^AC\d{2}$")
 DEF = re.compile(r"^\s*(?:async )?def (\w+)\s*\(", re.M)
 CLASS = re.compile(r"^class (\w+)\b", re.M)
 
-COVERED, PARTLY, PENDING, GAP = "covered", "partly", "pending", "gap"
+COVERED, PARTLY, NAMED, PENDING, GAP = ("covered", "partly", "named",
+                                        "pending", "gap")
+CHECKED, SHOWN_NAMED, REMAINING = "checked", "named", "remaining"
 
 
 class ReportRefused(RuntimeError):
@@ -86,6 +112,7 @@ class Report:
     notes: List[str] = field(default_factory=list)
     covered: int = 0
     partly: int = 0
+    named: int = 0
     pending: int = 0
     pending_steps: Dict[str, int] = field(default_factory=dict)
 
@@ -100,16 +127,16 @@ class Report:
     def summary(self) -> str:
         if self.gap_count:
             word = "GAPS"
-        elif self.pending or self.partly:
-            word = "NO GAPS, %d pending" % (self.pending + self.partly)
+        elif self.pending or self.partly or self.named:
+            word = "NO GAPS, %d pending" % (self.pending + self.partly + self.named)
         else:
             word = "COMPLETE"
         head = ("%s: %d lesson row(s), %d row(s) of 5.1, %d extra row(s), %d "
-                "#121 id(s) -- covered now %d, partly covered %d, pending on a "
-                "step %d, gaps %d"
+                "#121 id(s) -- covered now %d, partly covered %d, named not "
+                "checked %d, pending on a step %d, gaps %d"
                 % (word, len(self.lessons), len(self.five_one), len(self.extra),
-                   len(self.issue121), self.covered, self.partly, self.pending,
-                   self.gap_count))
+                   len(self.issue121), self.covered, self.partly, self.named,
+                   self.pending, self.gap_count))
         lines = [head]
         if self.pending_steps:
             lines.append("  pending: " + ", ".join(
@@ -144,9 +171,10 @@ class Report:
         for row in self.issue121:
             lines.append("| %s | %s | %s |" % (row.key, row.state, row.detail))
         lines += ["", "## Counts", "",
-                  "covered now **%d**, partly covered **%d**, pending on a step "
-                  "**%d**, gaps **%d**"
-                  % (self.covered, self.partly, self.pending, self.gap_count)]
+                  "covered now **%d**, partly covered **%d**, named not checked "
+                  "**%d**, pending on a step **%d**, gaps **%d**"
+                  % (self.covered, self.partly, self.named, self.pending,
+                     self.gap_count)]
         if self.gaps:
             lines += ["", "## Gaps (each one fails the report)"]
             lines += ["- %s" % gap for gap in self.gaps]
@@ -193,15 +221,12 @@ def _is_separator(cells: Sequence[str]) -> bool:
     return bool(cells) and all(set(cell) <= set("-: ") for cell in cells)
 
 
-WAS_WHOLE = re.compile(r"^\s*([A-Z][A-Z0-9]{1,4}-\d{1,2}[A-Za-z]?)\s*"
-                       r"\(was ([A-Z][A-Z0-9]{1,4}-\d{1,2}[A-Za-z]?)\)\s*$")
-
-
-def req_ids(text: str) -> List[str]:
-    # "RUN-1 (was RUN-5)": the cell names one requirement, whose id was the
-    # parenthesized one before a split; anywhere else a parenthetical id counts.
-    if WAS_WHOLE.match(text or ""):
-        return [WAS_WHOLE.match(text).group(2)]
+def req_ids(text: str, was_ids: Optional[Dict[str, str]] = None) -> List[str]:
+    # "X (was Y)" is one requirement whose id was Y, but only for the rows the
+    # registry names in `was_ids`: the form is not a general rule.
+    key = (text or "").strip()
+    if was_ids and key in was_ids:
+        return [was_ids[key]]
     found = []
     for match in REQ_ID.findall(text or "") + PLAN_ID.findall(text or ""):
         if match not in found:
@@ -245,7 +270,8 @@ def parse_lessons(text: str) -> Dict[str, str]:
     return out
 
 
-def parse_section5(text: str) -> List[Dict[str, Any]]:
+def parse_section5(text: str,
+                   was_ids: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     rows = []
     for line in _section(text, r"^## 5\. ", r"^### 5\.1"):
         if not line.startswith("|") or line.startswith("| # |"):
@@ -253,14 +279,15 @@ def parse_section5(text: str) -> List[Dict[str, Any]]:
         cells = _cells(line)
         if len(cells) < 4 or _is_separator(cells):
             continue
-        rows.append({"key": cells[0], "ids": req_ids(cells[1]),
+        rows.append({"key": cells[0], "ids": req_ids(cells[1], was_ids),
                      "step": cells[2], "at": cells[3]})
     if not rows:
         raise ReportRefused("plan_unreadable", "section 5 holds no row")
     return rows
 
 
-def parse_section51(text: str) -> List[Dict[str, Any]]:
+def parse_section51(text: str,
+                    was_ids: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     rows = []
     for line in _section(text, r"^### 5\.1", r"^### 5\.2"):
         if not line.startswith("|") or line.startswith("| Source |"):
@@ -268,7 +295,7 @@ def parse_section51(text: str) -> List[Dict[str, Any]]:
         cells = _cells(line)
         if len(cells) < 4 or _is_separator(cells):
             continue
-        ids = req_ids(cells[1]) or [cells[1]]
+        ids = req_ids(cells[1], was_ids) or [cells[1]]
         rows.append({"key": "%s / %s" % (cells[0], cells[1]), "ids": ids,
                      "step": cells[2], "at": cells[3]})
     if not rows:
@@ -340,11 +367,34 @@ def load_dispositions(path) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def load_registry(path) -> Dict[str, Dict[str, Any]]:
+def load_registry(path) -> Dict[str, Any]:
     data = _load_json(path, "registry")
     if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
         raise ReportRefused("registry_invalid", "the file is not {\"entries\": {}}")
-    return data["entries"]
+    was_ids = data.get("was_ids") or {}
+    if not isinstance(was_ids, dict) or not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in was_ids.items()):
+        raise ReportRefused("registry_invalid", "was_ids is not {cell: id}")
+    return data
+
+
+def load_skipped(path) -> List[str]:
+    """The test ids a run skipped: a JSON list or one id per line."""
+    if path is None:
+        return []
+    text = _read(path, "skipped")
+    stripped = text.strip()
+    if stripped.startswith("["):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            raise ReportRefused("skipped_invalid", "not JSON") from None
+    else:
+        data = [line.strip() for line in stripped.splitlines() if line.strip()]
+    if not isinstance(data, list) or not all(isinstance(one, str) for one in data):
+        raise ReportRefused("skipped_invalid", "the list is not one id per entry")
+    return data
 
 
 def _module_for(root: Path, path_text: str) -> Tuple[Optional[Any], Optional[str]]:
@@ -442,10 +492,120 @@ def _resolve_test(ref: str, root: Path) -> Optional[str]:
     return None
 
 
+def _folded(text: str) -> str:
+    """The plan's text with whitespace and markdown emphasis folded away."""
+    out = "".join(ch for ch in (text or "") if ch not in "*`")
+    return " ".join(out.split())
+
+
+def test_source_hash(ref: str, root) -> str:
+    """sha256 of the named test's own source text, its newlines normalized."""
+    path_text, _, name = ref.partition("::")
+    module, problem = _module_for(Path(root), path_text)
+    if problem:
+        raise ReportRefused("test_unreadable", "%s: %s" % (ref, problem))
+    target = module
+    for part in [one for one in name.split(".") if one]:
+        target = getattr(target, part, None)
+        if target is None:
+            raise ReportRefused("test_unreadable", "%s: not found" % ref)
+    stem = Path(path_text).stem
+    previous = sys.modules.get(stem)
+    sys.modules[stem] = module
+    try:
+        source = inspect.getsource(target)
+    except (OSError, TypeError) as exc:
+        raise ReportRefused("test_unreadable",
+                            "%s: %s" % (ref, type(exc).__name__)) from None
+    finally:
+        if previous is not None:
+            sys.modules[stem] = previous
+        else:
+            sys.modules.pop(stem, None)
+    return hashlib.sha256(source.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def _tail(text: str) -> str:
+    parts = [one for one in str(text).replace("::", ".").split(".") if one]
+    return ".".join(parts[-2:])
+
+
+def _is_skipped(ref_name: str, skipped: Sequence[str]) -> bool:
+    tail = _tail(ref_name)
+    for item in skipped or []:
+        other = _tail(item)
+        if other == tail or other.startswith(tail + "."):
+            return True
+    return False
+
+
+def _part_state(part, at_id: str, index: int, root: Path,
+                plan_folded: str, steps: Sequence[str], skipped: Sequence[str],
+                notes: List[str], gaps: List[str]) -> Optional[str]:
+    """checked / named / remaining for one part; None when the part is refused."""
+    if not isinstance(part, dict):
+        gaps.append("%s part %d is not an object" % (at_id, index))
+        return None
+    text = part.get("text")
+    if not isinstance(text, str) or not text.strip():
+        gaps.append("%s part %d names no sentence of the plan" % (at_id, index))
+        return None
+    if plan_folded and _folded(text) not in plan_folded:
+        gaps.append("%s part %d is not a quote of the plan: %r"
+                    % (at_id, index, text[:70]))
+        return None
+    step = part.get("remaining")
+    refs = part.get("test")
+    refs = [refs] if isinstance(refs, str) else list(refs or [])
+    if not refs and not step:
+        gaps.append("%s part %d names neither a test nor the step that brings it"
+                    % (at_id, index))
+        return None
+    if step:
+        if str(step) not in steps:
+            gaps.append("%s part %d is remaining on %r, which is not a step of "
+                        "plan 4.3" % (at_id, index, step))
+            return None
+        return REMAINING
+    refused = False
+    for ref in refs:
+        problem = _resolve_test(str(ref), root)
+        if problem:
+            gaps.append("%s part %d: %s" % (at_id, index, problem))
+            refused = True
+    if refused:
+        return None
+    checked_by = part.get("checked_by")
+    if not checked_by:
+        return SHOWN_NAMED
+    if not isinstance(checked_by, dict) or not str(
+            checked_by.get("review") or "").strip():
+        notes.append("%s part %d: a test is named and no review confirms it -- "
+                     "named, not checked" % (at_id, index))
+        return SHOWN_NAMED
+    recorded = checked_by.get("test_hash")
+    live = [test_source_hash(str(ref), root) for ref in refs]
+    if isinstance(recorded, str) or recorded is None:
+        recorded = [recorded] * len(live)
+    if not isinstance(recorded, list) or len(recorded) != len(live) or \
+            any(one != two for one, two in zip(recorded, live)):
+        notes.append("%s part %d: the test's source changed since the review, or "
+                     "no hash was recorded -- named, not checked" % (at_id, index))
+        return SHOWN_NAMED
+    skipped_refs = [str(ref) for ref in refs
+                    if _is_skipped(str(ref).partition("::")[2], skipped)]
+    if skipped_refs:
+        notes.append("%s part %d: the run skipped %s -- named, not checked"
+                     % (at_id, index, ", ".join(skipped_refs)))
+        return SHOWN_NAMED
+    return CHECKED
+
+
 def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
                   steps: Sequence[str], gaps: List[str],
-                  pending_steps: Dict[str, int], resolve=None,
-                  seen: Sequence[str] = ()) -> Row:
+                  pending_steps: Dict[str, int], plan_folded: str = "",
+                  skipped: Sequence[str] = (), notes: Optional[List[str]] = None,
+                  resolve=None, seen: Sequence[str] = ()) -> Row:
     entry = registry.get(at_id)
     row = Row(key=at_id, at_ids=[at_id])
     if entry is None:
@@ -475,13 +635,15 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
             gaps.append("%s is an alias of %r, which the registry does not hold"
                         % (at_id, target))
             row.state = GAP
-        elif target == at_id or target in seen:
-            gaps.append("%s is an alias of itself" % at_id)
+        elif target in seen:
+            gaps.append("%s: an alias cycle %s" % (at_id, " -> ".join(
+                tuple(seen) + (target,))))
             row.state = GAP
         else:
+            chain = tuple(seen) + (at_id,)
             other = resolve(target) if resolve else _registry_row(
-                target, registry, root, steps, gaps, pending_steps, None,
-                tuple(seen) + (at_id,))
+                target, registry, root, steps, gaps, pending_steps, plan_folded,
+                skipped, notes or [], None, chain)
             # an alias takes the state of what it points to, never a better one
             row.state = other.state
             row.step = other.step or row.step
@@ -496,36 +658,32 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
         gaps.append("%s is built but lists no parts of the plan's sentence" % at_id)
         row.state = GAP
         return row
-    problems: List[str] = []
+    if not plan_folded:
+        notes = notes if notes is not None else []
+        notes.append("%s: no plan text supplied, so the quote check did not run"
+                     % at_id)
+    states: List[str] = []
     remaining: List[str] = []
     for index, part in enumerate(parts, 1):
-        if not isinstance(part, dict):
-            problems.append("%s part %d is not an object" % (at_id, index))
+        state = _part_state(part, at_id, index, root, plan_folded, steps,
+                            skipped, notes if notes is not None else [], gaps)
+        if state is None:
+            row.state = GAP
             continue
-        text = part.get("text")
-        if not isinstance(text, str) or not text.strip():
-            problems.append("%s part %d names no sentence of the plan"
-                            % (at_id, index))
-        refs = part.get("test")
-        refs = [refs] if isinstance(refs, str) else list(refs or [])
-        step = part.get("remaining")
-        if not refs and not step:
-            problems.append("%s part %d names neither a test nor the step that "
-                            "brings it" % (at_id, index))
-        for ref in refs:
-            problem = _resolve_test(str(ref), root)
-            if problem:
-                problems.append("%s part %d: %s" % (at_id, index, problem))
-        if step:
-            remaining.append(str(step))
-    if problems:
-        gaps.extend(problems)
-        row.state = GAP
-    elif remaining:
-        row.state = PARTLY
-        row.detail = "; ".join(remaining)
-    else:
+        states.append(state)
+        if state == REMAINING and part.get("remaining"):
+            remaining.append(str(part["remaining"]))
+    if row.state == GAP:
+        return row
+    if states and all(state == CHECKED for state in states):
         row.state = COVERED
+    elif any(state == CHECKED for state in states):
+        row.state = PARTLY
+    elif any(state == SHOWN_NAMED for state in states):
+        row.state = NAMED
+    else:
+        row.state = PENDING
+    row.detail = "; ".join(dict.fromkeys(remaining))
     return row
 
 
@@ -540,29 +698,35 @@ def _detail_of(at_ids: Sequence[str], resolve) -> str:
 
 
 def _state_of(at_ids: Sequence[str], resolve) -> str:
-    """covered / partly / pending / gap for one row's AT ids."""
+    """covered / partly / named / pending / gap for one row's AT ids."""
     states = [resolve(at_id).state for at_id in at_ids]
     if GAP in states:
         return GAP
-    if PARTLY in states:
+    if states and all(state == COVERED for state in states):
+        return COVERED
+    if COVERED in states or PARTLY in states:
         return PARTLY
-    if PENDING in states:
-        return PARTLY if COVERED in states else PENDING
-    return COVERED
+    if NAMED in states:
+        return NAMED
+    return PENDING
 
 
 def check(*, plan, contract, registry, dispositions, root, id_index=None,
-          trace_index=None) -> Report:
+          trace_index=None, skipped=None) -> Report:
     """Build the report; every gap it names fails it."""
     plan_text = _read(plan, "plan")
-    registry_data = load_registry(registry)
+    plan_folded = _folded(plan_text)
+    registry_file = load_registry(registry)
+    registry_data = registry_file["entries"]
+    was_ids = registry_file.get("was_ids") or {}
     disposition_data = load_dispositions(dispositions)
+    skipped_ids = load_skipped(skipped)
     root_path = Path(root)
     steps = parse_steps(plan_text)
 
     lessons = parse_lessons(plan_text)
-    section5 = parse_section5(plan_text)
-    section51 = parse_section51(plan_text)
+    section5 = parse_section5(plan_text, was_ids)
+    section51 = parse_section51(plan_text, was_ids)
     report = Report()
 
     numeric: Dict[str, Dict[str, Any]] = {}
@@ -581,14 +745,24 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             extra_rows.append(row)
 
     resolved: Dict[str, Row] = {}
+    stack: List[str] = []
 
     def resolve(at_id: str) -> Row:
-        if at_id not in resolved:
-            resolved[at_id] = _registry_row(at_id, registry_data, root_path,
-                                            steps, report.gaps,
-                                            report.pending_steps,
-                                            resolve=lambda one: resolve(one),
-                                            seen=(at_id,))
+        if at_id in resolved:
+            return resolved[at_id]
+        if at_id in stack:
+            row = Row(key=at_id, state=GAP)
+            report.gaps.append("%s: an alias cycle %s"
+                               % (stack[-1], " -> ".join(stack + [at_id])))
+            return row
+        stack.append(at_id)
+        try:
+            resolved[at_id] = _registry_row(
+                at_id, registry_data, root_path, steps, report.gaps,
+                report.pending_steps, plan_folded, skipped_ids, report.notes,
+                resolve=lambda one: resolve(one), seen=tuple(stack))
+        finally:
+            stack.pop()
         return resolved[at_id]
 
     for lesson in sorted(lessons, key=int):
@@ -762,6 +936,7 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
              [row.state for row in report.extra]
     report.covered = sum(1 for state in states if state == COVERED)
     report.partly = sum(1 for state in states if state == PARTLY)
+    report.named = sum(1 for state in states if state == NAMED)
     report.pending = sum(1 for state in states if state == PENDING)
     return report
 
@@ -778,13 +953,16 @@ def main(argv=None) -> int:
     parser.add_argument("--trace-index",
                         default="docs/traceability/plan-trace-index.json")
     parser.add_argument("--root", default=".")
+    parser.add_argument("--skipped-tests",
+                        help="the test ids a run skipped; such a part is named only")
     parser.add_argument("--out", help="write the report markdown here")
     args = parser.parse_args(argv)
     try:
         report = check(plan=args.plan, contract=args.contract,
                        registry=args.registry, dispositions=args.dispositions,
                        root=args.root, id_index=args.id_index,
-                       trace_index=args.trace_index)
+                       trace_index=args.trace_index,
+                       skipped=args.skipped_tests)
     except ReportRefused as exc:
         print(f"{exc.code}: {exc.detail}", file=sys.stderr)
         return 2

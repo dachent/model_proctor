@@ -93,31 +93,40 @@ CONTRACT = """# Contract
 """
 
 
-def part(text, test=None, remaining=None):
+def part(text, test=None, remaining=None, checked=False, checked_by=None,
+         review="PR #152 round 6"):
     out = {"text": text}
     if test is not None:
         out["test"] = test
     if remaining is not None:
         out["remaining"] = remaining
+    if checked_by is not None:
+        out["checked_by"] = checked_by
+    elif checked and test is not None:
+        try:
+            out["checked_by"] = {"review": review,
+                                 "test_hash": tr.test_source_hash(test, _ROOT)}
+        except tr.ReportRefused:
+            pass  # a ref the report is about to refuse needs no hash
     return out
 
 
-def built(step, text, test, **overrides):
+def built(step, text, test, checked=True, **overrides):
     entry = {"step": step, "status": "built",
-             "parts": [part(text, test=test)]}
+             "parts": [part(text, test=test, checked=checked)]}
     entry.update(overrides)
     return entry
 
 
 def registry(**overrides):
     entries = {
-        "CLO-1": built("S6", "close-at-own-merge replays",
+        "CLO-1": built("S6", "close-at-own-merge",
                        "core/tests/test_state_schema.py::VersionTest"),
         "P0-c": {"step": "S0", "status": "pending"},
         "CLO-5": {"step": "S6", "status": "pending"},
         "CTL-5": {"step": "S4", "status": "pending"},
         "CTL-1": {"step": "S4", "status": "pending"},
-        "STO-1": built("S-IMP", "the probe is recorded", "core/tests/test_paths.py"),
+        "STO-1": built("S-IMP", "probe recorded", "core/tests/test_paths.py"),
         "LED-6": {"step": "S2", "status": "pending"},
         "COU-2": {"step": "S8", "status": "pending"},
         "SES-1": {"step": "S7a", "status": "pending"},
@@ -185,9 +194,11 @@ class Lessons(_Temp):
         report = self.report()
         line = report.summary().splitlines()[0]
         rows = len(report.lessons) + len(report.five_one) + len(report.extra)
-        self.assertEqual(report.covered + report.partly + report.pending, rows)
+        self.assertEqual(report.covered + report.partly + report.named
+                         + report.pending, rows)
         self.assertIn("covered now %d" % report.covered, line)
         self.assertIn("partly covered %d" % report.partly, line)
+        self.assertIn("named not checked %d" % report.named, line)
         self.assertIn("pending on a step %d" % report.pending, line)
         self.assertIn("gaps 0", line)
         self.assertTrue(line.startswith("NO GAPS"), line)
@@ -196,7 +207,7 @@ class Lessons(_Temp):
         entries = dict(registry()["entries"])
         for name in ("P0-c", "CLO-5", "CTL-5", "CTL-1", "COU-2", "SES-1",
                      "LED-6"):
-            entries[name] = built("S6", "the plan's sentence",
+            entries[name] = built("S6", "broken seed not live",
                                   "core/tests/test_paths.py")
         report = self.report(registry=self.json("r-built.json", {"entries": entries}))
         self.assertTrue(report.summary().startswith("COMPLETE"),
@@ -505,7 +516,7 @@ class BuiltParts(_Temp):
         entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built",
                             "parts": [{"text": "close-at-own-merge"},
-                                      part("the amended item",
+                                      part("healed without a re-run",
                                            test="core/tests/test_paths.py")]}
         report = self.report(registry=self.json("rq.json", {"entries": entries}))
         self.assertTrue(any("CLO-1" in gap and "neither" in gap
@@ -522,8 +533,9 @@ class BuiltParts(_Temp):
     def test_a_part_left_to_a_later_step_makes_the_row_partly(self):
         entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built", "parts": [
-            part("close-at-own-merge", test="core/tests/test_paths.py"),
-            part("the amended item cleared", remaining="S6")]}
+            part("close-at-own-merge", test="core/tests/test_paths.py",
+                 checked=True),
+            part("healed without a re-run", remaining="S6")]}
         report = self.report(registry=self.json("rr.json", {"entries": entries}))
         row = dict((item.key, item) for item in report.lessons)
         self.assertEqual(row["2"].state, "partly", report.summary())
@@ -534,8 +546,9 @@ class BuiltParts(_Temp):
     def test_a_row_resting_only_on_a_partly_entry_reads_partly(self):
         entries = dict(registry()["entries"])
         entries["CLO-5"] = {"step": "S6", "status": "built", "parts": [
-            part("healed without a re-run", test="core/tests/test_paths.py"),
-            part("the twin", remaining="S6")]}
+            part("healed without a re-run", test="core/tests/test_paths.py",
+                 checked=True),
+            part("healed without a re-run", remaining="S6")]}
         report = self.report(registry=self.json("rs.json", {"entries": entries}))
         row = dict((item.key, item) for item in report.lessons)
         self.assertEqual(row["9"].state, "partly", report.summary())
@@ -557,8 +570,9 @@ class Aliases(_Temp):
     def test_an_alias_of_a_partly_entry_reads_partly(self):
         entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built", "parts": [
-            part("close-at-own-merge", test="core/tests/test_paths.py"),
-            part("the amended item", remaining="S6")]}
+            part("close-at-own-merge", test="core/tests/test_paths.py",
+                 checked=True),
+            part("healed without a re-run", remaining="S6")]}
         entries["STO-9"] = {"status": "alias", "of": "CLO-1"}
         plan_text = PLAN.replace("| 14 | CTL-1 | S4 | broken seed not live |",
                                  "| 14 | STO-9 | S6 | old name |")
@@ -578,7 +592,7 @@ class Aliases(_Temp):
                              plan=self.write("plan-alias3.md", plan_text),
                              trace_index=self.json("ic.json",
                                                    self.index_for(plan_text)))
-        self.assertTrue(any("itself" in gap for gap in report.gaps), report.gaps)
+        self.assertTrue(any("cycle" in gap for gap in report.gaps), report.gaps)
 
 
 class Issue121(_Temp):
@@ -666,7 +680,7 @@ class PerIdTable(_Temp):
     def test_a_table_row_that_records_gaps_is_not_covered(self):
         entries = dict(registry()["entries"])
         entries["per-id table"] = built(
-            "S11-inc", "every id has a disposition",
+            "S11-inc", "every id",
             "core/tests/test_traceability_report.py::Issue121."
             "test_every_id_has_exactly_one_disposition")
         text = PLAN.replace(
@@ -695,13 +709,161 @@ class PerIdTable(_Temp):
         self.assertIn("at CFG-1", by_id["R001"].detail)
         self.assertEqual(by_id["AC01"].state, "pending", by_id["AC01"].state)
 
-    def test_a_disposition_on_a_built_at_reads_covered(self):
+    def test_a_disposition_on_a_named_at_reads_named_not_covered(self):
         entries = dict(registry()["entries"])
-        entries["CFG-1"] = built("S6", "mixed providers refused",
-                                 "core/tests/test_paths.py")
+        entries["CFG-1"] = built("S6", "broken seed not live",
+                                 "core/tests/test_paths.py", checked=False)
         report = self.report(registry=self.json("rp3.json", {"entries": entries}))
         by_id = dict((row.key, row) for row in report.issue121)
-        self.assertEqual(by_id["R001"].state, "covered", by_id["R001"].state)
+        self.assertEqual(by_id["R001"].state, "named", by_id["R001"].state)
+
+
+SAMPLE = ("import unittest\n\n\nclass Half(unittest.TestCase):\n"
+          "    def test_one(self):\n        pass\n")
+
+
+class PartStates(_Temp):
+    """Round 6: a part is remaining, named or checked -- never declared shown."""
+
+    def setUp(self):
+        super().setUp()
+        self.tests = self.tmp / "sample"
+        self.tests.mkdir()
+        (self.tests / "test_part.py").write_text(SAMPLE, encoding="utf-8")
+        # lesson #2 rests on CLO-1 alone here, so its state is CLO-1's state
+        text = PLAN.replace("| 2 | CLO-1, P0-c | S-IMP, S6 | close-at-own-merge refused |",
+                            "| 2 | CLO-1 | S6 | close-at-own-merge refused |")
+        self.plan = self.write("plan-parts.md", text)
+        self.index = self.json("i-parts.json", self.index_for(text))
+
+    def entry(self, *parts, **overrides):
+        body = {"step": "S6", "status": "built", "parts": list(parts)}
+        body.update(overrides)
+        return self.json("rp-%d.json" % abs(hash(repr(parts))),
+                         {"entries": {"CLO-1": body}})
+
+    def state(self, *parts, **overrides):
+        report = self.report(registry=self.entry(*parts, **overrides),
+                             root=self.tmp)
+        return dict((row.key, row) for row in report.lessons)["2"], report
+
+    def test_a_part_with_an_unknown_step_is_refused(self):
+        _, report = self.state(part("close-at-own-merge", remaining="S99"))
+        self.assertTrue(any("S99" in gap and "CLO-1" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_named_part_is_not_covered(self):
+        row, report = self.state(part("close-at-own-merge",
+                                      test="sample/test_part.py::Half"))
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertEqual(report.covered, 0)
+        self.assertEqual(report.named, 1)
+        self.assertIn("named not checked **1**", report.brief())
+
+    def test_a_checked_part_needs_the_review_and_the_hash(self):
+        ref = "sample/test_part.py::Half"
+        row, report = self.state(part("close-at-own-merge", test=ref,
+                                      checked_by={"review": "PR #152 round 6"}))
+        self.assertEqual(row.state, "named", report.summary())
+
+    def test_a_changed_test_source_demotes_a_checked_part_by_itself(self):
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        row, report = self.state(part("close-at-own-merge", test=ref,
+                                      checked_by={"review": "PR #152 round 6",
+                                                  "test_hash": digest}))
+        self.assertEqual(row.state, "covered", report.summary())
+        (self.tests / "test_part.py").write_text(
+            SAMPLE.replace("pass", "self.assertTrue(True)"), encoding="utf-8")
+        row, report = self.state(part("close-at-own-merge", test=ref,
+                                      checked_by={"review": "PR #152 round 6",
+                                                  "test_hash": digest}))
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertTrue(any("source changed" in note for note in report.notes),
+                        report.notes)
+
+    def test_a_row_with_one_checked_part_of_two_is_partly(self):
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        row, report = self.state(
+            part("close-at-own-merge", test=ref,
+                 checked_by={"review": "PR #152 round 6", "test_hash": digest}),
+            part("healed without a re-run", remaining="S6"))
+        self.assertEqual(row.state, "partly", report.summary())
+        self.assertEqual((report.covered, report.partly), (0, 1))
+
+    def test_a_row_with_every_part_checked_is_covered(self):
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        row, report = self.state(part("close-at-own-merge", test=ref,
+                                      checked_by={"review": "PR #152 round 6",
+                                                  "test_hash": digest}))
+        self.assertEqual(row.state, "covered", report.summary())
+        self.assertEqual(report.covered, 1)
+
+    def test_a_paraphrased_part_is_refused(self):
+        _, report = self.state(part("closing happens at the merge itself",
+                                    remaining="S6"))
+        self.assertTrue(any("quote" in gap and "CLO-1" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_skipped_test_from_the_run_demotes_a_checked_part(self):
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        skipped = self.json("skipped.json", ["test_part.Half.test_one"])
+        report = tr.check(plan=self.plan, contract=self.contract,
+                          registry=self.entry(
+                              part("close-at-own-merge", test=ref,
+                                   checked_by={"review": "PR #152 round 6",
+                                               "test_hash": digest})),
+                          dispositions=self.dispositions, root=self.tmp,
+                          trace_index=self.index, skipped=skipped)
+        row = dict((item.key, item) for item in report.lessons)["2"]
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertTrue(any("skipped" in note for note in report.notes),
+                        report.notes)
+
+
+class WasIds(_Temp):
+    def test_the_was_form_counts_only_where_the_registry_lists_it(self):
+        entries = dict(registry()["entries"])
+        entries["RUN-5"] = built("S1b", "lock mismatch refuses launch",
+                                 "core/tests/test_paths.py")
+        entries["RUN-1"] = {"step": "S10", "status": "pending",
+                            "parts": [part("missing credential fails before launch",
+                                           remaining="S10")]}
+        plan_text = PLAN.replace(
+            "| Owner 2026-12-05 | SES-1 | S3, S7a | contract test |",
+            "| row | RUN-1 (was RUN-5) | S1b | lock mismatch refuses launch |")
+        index = self.index_for(plan_text)
+        listed = self.json("r-was.json", {
+            "was_ids": {"RUN-1 (was RUN-5)": "RUN-5"}, "entries": entries})
+        report = self.report(registry=listed,
+                             plan=self.write("plan-was.md", plan_text),
+                             trace_index=self.json("i-was.json", index))
+        row = [item for item in report.five_one if "RUN-1" in item.key][0]
+        self.assertEqual(row.at_ids, ["RUN-5"], row.at_ids)
+        unlisted = self.json("r-was2.json", {"entries": entries})
+        report = self.report(registry=unlisted,
+                             plan=self.write("plan-was2.md", plan_text),
+                             trace_index=self.json("i-was2.json", index))
+        row = [item for item in report.five_one if "RUN-1" in item.key][0]
+        self.assertEqual(sorted(row.at_ids), ["RUN-1", "RUN-5"], row.at_ids)
+
+
+class Cycles(_Temp):
+    def test_an_alias_cycle_is_refused_and_names_its_links(self):
+        entries = dict(registry()["entries"])
+        entries["STO-8"] = {"status": "alias", "of": "STO-9"}
+        entries["STO-9"] = {"status": "alias", "of": "STO-8"}
+        plan_text = PLAN.replace("| 14 | CTL-1 | S4 | broken seed not live |",
+                                 "| 14 | STO-8 | S6 | old name |")
+        report = self.report(registry=self.json("r-cyc.json", {"entries": entries}),
+                             plan=self.write("plan-cyc.md", plan_text),
+                             trace_index=self.json("i-cyc.json",
+                                                   self.index_for(plan_text)))
+        self.assertTrue(any("cycle" in gap and "STO-8" in gap
+                            for gap in report.gaps), report.gaps)
 
 
 class Inputs(_Temp):
@@ -740,7 +902,8 @@ class CommittedData(unittest.TestCase):
         self.assertEqual(len(index["ac"]), 28)
 
     def test_every_committed_registry_entry_resolves_or_is_pending(self):
-        entries = tr.load_registry(_ROOT / "docs/traceability/at-registry.json")
+        entries = tr.load_registry(
+            _ROOT / "docs/traceability/at-registry.json")["entries"]
         steps = ["S0", "S-IMP", "V1", "S3", "FS", "S-FX", "S1a", "S1b", "S2",
                  "S2-IF", "S4", "S5", "S6", "S7a", "S7b", "S8", "S9", "S10",
                  "S-PLN", "S-E2Ea", "S-E2Eb", "S11-inc", "S11f"]
@@ -750,7 +913,8 @@ class CommittedData(unittest.TestCase):
         self.assertEqual(gaps, [])
 
     def test_every_at_id_the_dispositions_use_is_in_the_registry(self):
-        entries = tr.load_registry(_ROOT / "docs/traceability/at-registry.json")
+        entries = tr.load_registry(
+            _ROOT / "docs/traceability/at-registry.json")["entries"]
         rows = tr.load_dispositions(
             _ROOT / "docs/traceability/issue121-dispositions.json")
         used = set()
@@ -759,7 +923,8 @@ class CommittedData(unittest.TestCase):
         self.assertEqual(sorted(used - set(entries)), [])
 
     def test_the_registry_aliases_point_at_ids_it_holds(self):
-        entries = tr.load_registry(_ROOT / "docs/traceability/at-registry.json")
+        entries = tr.load_registry(
+            _ROOT / "docs/traceability/at-registry.json")["entries"]
         aliases = {key: value for key, value in entries.items()
                    if value.get("status") == "alias"}
         for key, value in aliases.items():
