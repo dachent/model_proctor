@@ -108,6 +108,12 @@ class Report:
         return self.coverage_complete and not self.unattributed
 
     def summary(self) -> str:
+        if self.total == 0:
+            attribution = "nothing to attribute"
+        elif self.unattributed:
+            attribution = "unattributed"
+        else:
+            attribution = "attributed"
         head = ("%s: session %s, %d owner message(s), %d uncovered, %d not "
                 "captured, %d unattributed (%d of them uncovered), coverage %s, "
                 "attribution %s, %d undumped window(s)"
@@ -115,8 +121,7 @@ class Report:
                    self.total, len(self.uncovered), len(self.not_captured),
                    len(self.unattributed), len(self.unattributed_not_covered),
                    "complete" if self.coverage_complete else "incomplete",
-                   "attributed" if not self.unattributed else "unattributed",
-                   len(self.windows)))
+                   attribution, len(self.windows)))
         lines = [head]
         if self.total == 0:
             lines.append("  no owner message in the log: an empty input is not a "

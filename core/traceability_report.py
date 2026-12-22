@@ -35,12 +35,14 @@ Python 3.10, standard library only.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
+import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REQ_ID = re.compile(r"\b([A-Z][A-Z0-9]{1,4}-\d{1,2}[A-Za-z]?)\b")
 PLAN_ID = re.compile(r"\b(P0-[abc])\b")
@@ -142,8 +144,9 @@ class Report:
         for row in self.issue121:
             lines.append("| %s | %s | %s |" % (row.key, row.state, row.detail))
         lines += ["", "## Counts", "",
-                  "covered now **%d**, pending on a step **%d**, gaps **%d**"
-                  % (self.covered, self.pending, self.gap_count)]
+                  "covered now **%d**, partly covered **%d**, pending on a step "
+                  "**%d**, gaps **%d**"
+                  % (self.covered, self.partly, self.pending, self.gap_count)]
         if self.gaps:
             lines += ["", "## Gaps (each one fails the report)"]
             lines += ["- %s" % gap for gap in self.gaps]
@@ -190,7 +193,15 @@ def _is_separator(cells: Sequence[str]) -> bool:
     return bool(cells) and all(set(cell) <= set("-: ") for cell in cells)
 
 
+WAS_WHOLE = re.compile(r"^\s*([A-Z][A-Z0-9]{1,4}-\d{1,2}[A-Za-z]?)\s*"
+                       r"\(was ([A-Z][A-Z0-9]{1,4}-\d{1,2}[A-Za-z]?)\)\s*$")
+
+
 def req_ids(text: str) -> List[str]:
+    # "RUN-1 (was RUN-5)": the cell names one requirement, whose id was the
+    # parenthesized one before a split; anywhere else a parenthetical id counts.
+    if WAS_WHOLE.match(text or ""):
+        return [WAS_WHOLE.match(text).group(2)]
     found = []
     for match in REQ_ID.findall(text or "") + PLAN_ID.findall(text or ""):
         if match not in found:
@@ -336,44 +347,105 @@ def load_registry(path) -> Dict[str, Dict[str, Any]]:
     return data["entries"]
 
 
-def _resolve_test(ref: str, root: Path) -> Optional[str]:
-    """None when the ref is a real test; else why it is not."""
-    path_text, _, name = ref.partition("::")
+def _module_for(root: Path, path_text: str) -> Tuple[Optional[Any], Optional[str]]:
+    """The module a cited test file defines, loaded from that exact file."""
     path = root / path_text
-    if not path.is_file():
-        return "%s: no such file" % path_text
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return "%s: unreadable" % path_text
     if path.suffix != ".py":
-        return "%s: not a Python test file" % path_text
-    if not name:
-        if not re.search(r"^\s*def test_\w+\(", text, re.M):
-            return "%s: holds no test function" % path_text
-        return None
+        return None, "%s: not a Python test file" % path_text
+    if not path.is_file():
+        return None, "%s: no such file" % path_text
+    name = path.stem
+    directory = str(path.parent)
+    previous = sys.modules.get(name)
+    added = directory not in sys.path
+    if added:
+        sys.path.insert(0, directory)
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            return None, "%s: cannot be loaded" % path_text
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    except Exception as exc:  # a bad import is a refusal, never a traceback
+        return None, "%s: cannot be imported (%s)" % (path_text, type(exc).__name__)
+    finally:
+        if added:
+            try:
+                sys.path.remove(directory)
+            except ValueError:
+                pass
+        if previous is not None:
+            sys.modules[name] = previous
+        else:
+            sys.modules.pop(name, None)
+    return module, None
+
+
+def _flatten(suite) -> List[Any]:
+    out = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            out.extend(_flatten(item))
+        else:
+            out.append(item)
+    return out
+
+
+def _count(suite) -> int:
+    return len(_flatten(suite))
+
+
+def _skipped(suite) -> Optional[Tuple[str, str]]:
+    """The first test the loader would skip, by id and reason (as unittest sees it)."""
+    for test in _flatten(suite):
+        cls = type(test)
+        method = getattr(test, getattr(test, "_testMethodName", ""), None)
+        if getattr(cls, "__unittest_skip__", False):
+            return (test.id(), str(getattr(cls, "__unittest_skip_why__", "")))
+        if getattr(method, "__unittest_skip__", False):
+            return (test.id(), str(getattr(method, "__unittest_skip_why__", "")))
+    return None
+
+
+def _resolve_test(ref: str, root: Path) -> Optional[str]:
+    """None when the loader really loads this test and it is not skipped."""
+    path_text, _, name = ref.partition("::")
+    module, problem = _module_for(root, path_text)
+    if problem:
+        return problem
+    loader = unittest.TestLoader()
     parts = [part for part in name.split(".") if part]
-    if len(parts) == 1:
-        classes = dict((match.group(1), match.start()) for match in CLASS.finditer(text))
-        functions = [match.group(1) for match in DEF.finditer(text)]
-        if parts[0] not in classes and parts[0] not in functions:
+    if not parts:
+        suite = loader.loadTestsFromModule(module)
+        if not _count(suite):
+            return "%s: holds no test function" % path_text
+    elif len(parts) == 1:
+        owner = getattr(module, parts[0], None)
+        if not (isinstance(owner, type) and issubclass(owner, unittest.TestCase)):
             return "%s: no class or function %s" % (path_text, parts[0])
-        return None
-    class_name, method = parts[0], parts[1]
-    match = re.search(r"^class %s\b" % re.escape(class_name), text, re.M)
-    if not match:
-        return "%s: no class %s" % (path_text, class_name)
-    body = text[match.end():]
-    following = re.search(r"^class \w+", body, re.M)
-    body = body[:following.start()] if following else body
-    if not re.search(r"^\s+(?:async )?def %s\s*\(" % re.escape(method), body, re.M):
-        return "%s: %s has no method %s" % (path_text, class_name, method)
+        suite = loader.loadTestsFromTestCase(owner)
+        if not _count(suite):
+            return "%s: %s holds no test" % (path_text, parts[0])
+    else:
+        owner = getattr(module, parts[0], None)
+        if not (isinstance(owner, type) and issubclass(owner, unittest.TestCase)):
+            return "%s: no class %s" % (path_text, parts[0])
+        if not callable(getattr(owner, parts[1], None)):
+            return "%s: %s has no method %s" % (path_text, parts[0], parts[1])
+        suite = unittest.TestSuite(
+            [test for test in _flatten(loader.loadTestsFromTestCase(owner))
+             if getattr(test, "_testMethodName", "") == parts[1]])
+    skipped = _skipped(suite)
+    if skipped:
+        return "%s: %s is skipped (%s)" % (path_text, skipped[0], skipped[1])
     return None
 
 
 def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
                   steps: Sequence[str], gaps: List[str],
-                  pending_steps: Dict[str, int]) -> Row:
+                  pending_steps: Dict[str, int], resolve=None,
+                  seen: Sequence[str] = ()) -> Row:
     entry = registry.get(at_id)
     row = Row(key=at_id, at_ids=[at_id])
     if entry is None:
@@ -403,31 +475,68 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
             gaps.append("%s is an alias of %r, which the registry does not hold"
                         % (at_id, target))
             row.state = GAP
+        elif target == at_id or target in seen:
+            gaps.append("%s is an alias of itself" % at_id)
+            row.state = GAP
         else:
-            row.state = COVERED
+            other = resolve(target) if resolve else _registry_row(
+                target, registry, root, steps, gaps, pending_steps, None,
+                tuple(seen) + (at_id,))
+            # an alias takes the state of what it points to, never a better one
+            row.state = other.state
+            row.step = other.step or row.step
+            row.detail = other.detail
         return row
     if status != "built":
         gaps.append("%s has status %r" % (at_id, status))
         row.state = GAP
         return row
-    tests = entry.get("tests") or []
-    if not tests:
-        gaps.append("%s is built but names no test" % at_id)
+    parts = entry.get("parts")
+    if not isinstance(parts, list) or not parts:
+        gaps.append("%s is built but lists no parts of the plan's sentence" % at_id)
         row.state = GAP
         return row
-    problems = [_resolve_test(ref, root) for ref in tests]
-    problems = [problem for problem in problems if problem]
+    problems: List[str] = []
+    remaining: List[str] = []
+    for index, part in enumerate(parts, 1):
+        if not isinstance(part, dict):
+            problems.append("%s part %d is not an object" % (at_id, index))
+            continue
+        text = part.get("text")
+        if not isinstance(text, str) or not text.strip():
+            problems.append("%s part %d names no sentence of the plan"
+                            % (at_id, index))
+        refs = part.get("test")
+        refs = [refs] if isinstance(refs, str) else list(refs or [])
+        step = part.get("remaining")
+        if not refs and not step:
+            problems.append("%s part %d names neither a test nor the step that "
+                            "brings it" % (at_id, index))
+        for ref in refs:
+            problem = _resolve_test(str(ref), root)
+            if problem:
+                problems.append("%s part %d: %s" % (at_id, index, problem))
+        if step:
+            remaining.append(str(step))
     if problems:
-        gaps.extend("%s: %s" % (at_id, problem) for problem in problems)
+        gaps.extend(problems)
         row.state = GAP
-    elif entry.get("remaining"):
-        # built, and a named half is still open: a row that rests on it alone is
-        # partly covered, not covered
+    elif remaining:
         row.state = PARTLY
-        row.detail = str(entry["remaining"])
+        row.detail = "; ".join(remaining)
     else:
         row.state = COVERED
     return row
+
+
+def _detail_of(at_ids: Sequence[str], resolve) -> str:
+    """What the partly-covered AT ids leave to a later step, joined."""
+    out = []
+    for at_id in at_ids:
+        detail = resolve(at_id).detail
+        if detail and detail not in out:
+            out.append(detail)
+    return "; ".join(out)
 
 
 def _state_of(at_ids: Sequence[str], resolve) -> str:
@@ -435,10 +544,10 @@ def _state_of(at_ids: Sequence[str], resolve) -> str:
     states = [resolve(at_id).state for at_id in at_ids]
     if GAP in states:
         return GAP
-    if COVERED in states and (PENDING in states or PARTLY in states):
+    if PARTLY in states:
         return PARTLY
-    if PENDING in states or PARTLY in states:
-        return PENDING
+    if PENDING in states:
+        return PARTLY if COVERED in states else PENDING
     return COVERED
 
 
@@ -477,7 +586,9 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
         if at_id not in resolved:
             resolved[at_id] = _registry_row(at_id, registry_data, root_path,
                                             steps, report.gaps,
-                                            report.pending_steps)
+                                            report.pending_steps,
+                                            resolve=lambda one: resolve(one),
+                                            seen=(at_id,))
         return resolved[at_id]
 
     for lesson in sorted(lessons, key=int):
@@ -498,6 +609,8 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             report.gaps.append("lesson #%s names no step" % lesson)
         else:
             entry.state = _state_of(entry.at_ids, resolve)
+            if entry.state == PARTLY:
+                entry.detail = _detail_of(entry.at_ids, resolve)
         report.lessons.append(entry)
 
     for row in extra_rows:
@@ -511,6 +624,8 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             report.gaps.append("section 5 row %s names no step" % key)
         else:
             entry.state = _state_of(entry.at_ids, resolve)
+            if entry.state == PARTLY:
+                entry.detail = _detail_of(entry.at_ids, resolve)
         report.extra.append(entry)
 
     for row in section51:
@@ -523,6 +638,8 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             report.gaps.append("5.1 row %s names no step" % row["key"])
         else:
             entry.state = _state_of(entry.at_ids, resolve)
+            if entry.state == PARTLY:
+                entry.detail = _detail_of(entry.at_ids, resolve)
         report.five_one.append(entry)
 
     # The plan's sets against the committed index: a removed lesson or row fails.
@@ -591,7 +708,9 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
                         if row.state == GAP:
                             report.gaps.append("%s names the AT %s, which does not "
                                                "resolve" % (row_id, at_id))
-                            entry.state = GAP
+                    # the table shows what the AT reaches, not the word "at"
+                    entry.state = _state_of(at_ids, resolve)
+                    entry.detail = "at " + entry.detail
             elif disposition["kind"] == "deferral":
                 if not (disposition.get("deferral")
                         and disposition.get("trigger")):
@@ -618,6 +737,15 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
     for row_id in sorted(disposition_data):
         if row_id not in known:
             raise ReportRefused("disposition_unknown_id", row_id)
+
+    # A table that records ids with no plan AT is not a covered row itself.
+    gap_ids = [row.key for row in report.issue121 if row.state == GAP]
+    for row in report.five_one:
+        if row.at_ids == ["per-id table"] and row.state != GAP:
+            if gap_ids:
+                row.state = PARTLY
+                row.detail = ("%d id(s) with no plan AT: %s"
+                              % (len(gap_ids), ", ".join(gap_ids)))
 
     # The registry must not be wider than the plan: an entry nothing names is a
     # note (a successor id may be named by a disposition only).

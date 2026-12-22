@@ -93,16 +93,31 @@ CONTRACT = """# Contract
 """
 
 
+def part(text, test=None, remaining=None):
+    out = {"text": text}
+    if test is not None:
+        out["test"] = test
+    if remaining is not None:
+        out["remaining"] = remaining
+    return out
+
+
+def built(step, text, test, **overrides):
+    entry = {"step": step, "status": "built",
+             "parts": [part(text, test=test)]}
+    entry.update(overrides)
+    return entry
+
+
 def registry(**overrides):
     entries = {
-        "CLO-1": {"step": "S6", "status": "built",
-                  "tests": ["core/tests/test_state_schema.py::VersionTest"]},
+        "CLO-1": built("S6", "close-at-own-merge replays",
+                       "core/tests/test_state_schema.py::VersionTest"),
         "P0-c": {"step": "S0", "status": "pending"},
         "CLO-5": {"step": "S6", "status": "pending"},
         "CTL-5": {"step": "S4", "status": "pending"},
         "CTL-1": {"step": "S4", "status": "pending"},
-        "STO-1": {"step": "S-IMP", "status": "built",
-                  "tests": ["core/tests/test_paths.py"]},
+        "STO-1": built("S-IMP", "the probe is recorded", "core/tests/test_paths.py"),
         "LED-6": {"step": "S2", "status": "pending"},
         "COU-2": {"step": "S8", "status": "pending"},
         "SES-1": {"step": "S7a", "status": "pending"},
@@ -181,8 +196,8 @@ class Lessons(_Temp):
         entries = dict(registry()["entries"])
         for name in ("P0-c", "CLO-5", "CTL-5", "CTL-1", "COU-2", "SES-1",
                      "LED-6"):
-            entries[name] = {"step": "S6", "status": "built",
-                             "tests": ["core/tests/test_paths.py"]}
+            entries[name] = built("S6", "the plan's sentence",
+                                  "core/tests/test_paths.py")
         report = self.report(registry=self.json("r-built.json", {"entries": entries}))
         self.assertTrue(report.summary().startswith("COMPLETE"),
                         report.summary())
@@ -308,39 +323,42 @@ class Registry(_Temp):
 
     def test_a_built_test_the_repo_does_not_hold_is_reported(self):
         entries = dict(registry()["entries"])
-        entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_not_here.py"]}
+        entries["CLO-1"] = built("S6", "close-at-own-merge",
+                                 "core/tests/test_not_here.py")
         report = self.report(registry=self.json("r2.json", {"entries": entries}))
         self.assertTrue(any("test_not_here.py: no such file" in gap
                             for gap in report.gaps), report.gaps)
 
     def test_a_word_from_a_docstring_is_not_a_test(self):
         entries = dict(registry()["entries"])
-        entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_traceability_report.py::brief.warranty"]}
+        entries["CLO-1"] = built(
+            "S6", "close-at-own-merge",
+            "core/tests/test_traceability_report.py::brief.warranty")
         report = self.report(registry=self.json("r3.json", {"entries": entries}))
         self.assertTrue(any("no class brief" in gap for gap in report.gaps),
                         report.gaps)
 
     def test_a_single_name_that_is_not_a_test_or_class_is_reported(self):
         entries = dict(registry()["entries"])
-        entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_traceability_report.py::not_a_name"]}
+        entries["CLO-1"] = built(
+            "S6", "close-at-own-merge",
+            "core/tests/test_traceability_report.py::not_a_name")
         report = self.report(registry=self.json("r11.json", {"entries": entries}))
         self.assertTrue(any("no class or function not_a_name" in gap
                             for gap in report.gaps), report.gaps)
 
     def test_a_method_outside_its_class_is_not_a_test(self):
         entries = dict(registry()["entries"])
-        entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_traceability_report.py::Lessons.weakened"]}
+        entries["CLO-1"] = built(
+            "S6", "close-at-own-merge",
+            "core/tests/test_traceability_report.py::Lessons.weakened")
         report = self.report(registry=self.json("r4.json", {"entries": entries}))
         self.assertTrue(any("has no method weakened" in gap for gap in report.gaps),
                         report.gaps)
 
     def test_a_file_with_no_test_function_is_not_a_test(self):
         entries = dict(registry()["entries"])
-        entries["CLO-1"] = {"step": "S6", "status": "built", "tests": ["README.md"]}
+        entries["CLO-1"] = built("S6", "close-at-own-merge", "README.md")
         report = self.report(registry=self.json("r5.json", {"entries": entries}))
         self.assertTrue(any("not a Python test file" in gap
                             for gap in report.gaps), report.gaps)
@@ -365,7 +383,7 @@ class Registry(_Temp):
     def test_a_registry_status_that_is_not_a_known_one_is_reported(self):
         entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "done",
-                            "tests": ["core/tests/test_paths.py"]}
+                            "parts": [part("x", test="core/tests/test_paths.py")]}
         report = self.report(registry=self.json("r12.json", {"entries": entries}))
         self.assertTrue(any("CLO-1 has status 'done'" in gap
                             for gap in report.gaps), report.gaps)
@@ -386,6 +404,181 @@ class Registry(_Temp):
                              trace_index=self.json("i9.json",
                                                    self.index_for(plan_text)))
         self.assertTrue(any("alias of 'NOPE-1'" in gap for gap in report.gaps))
+
+
+
+class Loader(unittest.TestCase):
+    """Round 5: a cited test counts only if the loader really loads it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="s11-loader-"))
+        self.plan = self.tmp / "plan.md"
+        self.plan.write_text(PLAN, encoding="utf-8")
+        self.contract = self.tmp / "contract.md"
+        self.contract.write_text(CONTRACT, encoding="utf-8")
+        self.dispositions = self.tmp / "dispositions.json"
+        self.dispositions.write_text(json.dumps(DISPOSITIONS), encoding="utf-8")
+        self.index = self.tmp / "index.json"
+        self.index.write_text(json.dumps({
+            "schema_version": 1,
+            "source_revision": {"revision": "test", "plan_sha256":
+                                hashlib.sha256(PLAN.encode()).hexdigest()},
+            "lessons": ["2", "9", "10", "14"],
+            "extra_rows": ["R9", "OM1-01"],
+            "five_one": ["Sprint 2026-12 (R23) / COU-2",
+                         "Owner 2026-12-05 / SES-1"]}), encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def sample(self, text, name):
+        path = self.tmp / "sample" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return "sample/" + name
+
+    def gaps_for(self, ref, name):
+        registry = self.tmp / ("registry-%s.json" % name)
+        registry.write_text(json.dumps({"entries": {
+            "CLO-1": {"step": "S6", "status": "built",
+                      "parts": [{"text": "close-at-own-merge", "test": ref}]}}}),
+            encoding="utf-8")
+        report = tr.check(plan=self.plan, contract=self.contract,
+                          registry=registry, dispositions=self.dispositions,
+                          root=self.tmp, trace_index=self.index)
+        return report.gaps
+
+    def test_a_class_with_real_tests_resolves(self):
+        ref = self.sample("import unittest\n\n\nclass Half(unittest.TestCase):\n"
+                          "    def test_one(self):\n        pass\n", "t_ok.py")
+        self.assertFalse([gap for gap in self.gaps_for(ref + "::Half", "ok")
+                          if "CLO-1" in gap])
+
+    def test_a_skipped_class_is_not_a_test(self):
+        ref = self.sample("import unittest\n\n\n@unittest.skip('later')\n"
+                          "class Half(unittest.TestCase):\n"
+                          "    def test_one(self):\n        pass\n", "t_class.py")
+        gaps = self.gaps_for(ref + "::Half", "class")
+        self.assertTrue(any("skipped" in gap for gap in gaps), gaps)
+
+    def test_a_skipped_method_is_not_a_test(self):
+        ref = self.sample("import unittest\n\n\nclass Half(unittest.TestCase):\n"
+                          "    @unittest.skip('later')\n"
+                          "    def test_one(self):\n        pass\n\n"
+                          "    def test_two(self):\n        pass\n", "t_method.py")
+        gaps = self.gaps_for(ref + "::Half.test_one", "method")
+        self.assertTrue(any("skipped" in gap for gap in gaps), gaps)
+
+    def test_a_class_with_no_test_methods_is_not_a_test(self):
+        ref = self.sample("import unittest\n\n\nclass Half(unittest.TestCase):\n"
+                          "    def helper(self):\n        pass\n", "t_none.py")
+        gaps = self.gaps_for(ref + "::Half", "none")
+        self.assertTrue(any("holds no test" in gap for gap in gaps), gaps)
+
+    def test_a_helper_function_is_not_a_test(self):
+        ref = self.sample("def helper():\n    pass\n", "t_helper.py")
+        gaps = self.gaps_for(ref + "::helper", "helper")
+        self.assertTrue(any("no class or function helper" in gap for gap in gaps),
+                        gaps)
+
+    def test_a_def_inside_a_docstring_is_not_a_test(self):
+        ref = self.sample('"""A note.\n\ndef test_ghost():\n    pass\n"""\n\n'
+                          "import unittest\n\n\nclass Half(unittest.TestCase):\n"
+                          "    def test_one(self):\n        pass\n", "t_doc.py")
+        gaps = self.gaps_for(ref + "::test_ghost", "doc")
+        self.assertTrue(any("no class or function test_ghost" in gap
+                            for gap in gaps), gaps)
+
+
+class BuiltParts(_Temp):
+    """Round 5: a built entry says which parts of the plan's sentence it covers."""
+
+    def test_a_built_entry_without_parts_is_refused(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built",
+                            "tests": ["core/tests/test_paths.py"]}
+        report = self.report(registry=self.json("rn.json", {"entries": entries}))
+        self.assertTrue(any("CLO-1" in gap and "parts" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_part_with_neither_a_test_nor_a_step_is_refused(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built",
+                            "parts": [{"text": "close-at-own-merge"},
+                                      part("the amended item",
+                                           test="core/tests/test_paths.py")]}
+        report = self.report(registry=self.json("rq.json", {"entries": entries}))
+        self.assertTrue(any("CLO-1" in gap and "neither" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_part_with_no_plan_sentence_is_refused(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built",
+                            "parts": [part("", test="core/tests/test_paths.py")]}
+        report = self.report(registry=self.json("rt.json", {"entries": entries}))
+        self.assertTrue(any("CLO-1" in gap and "sentence" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_part_left_to_a_later_step_makes_the_row_partly(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built", "parts": [
+            part("close-at-own-merge", test="core/tests/test_paths.py"),
+            part("the amended item cleared", remaining="S6")]}
+        report = self.report(registry=self.json("rr.json", {"entries": entries}))
+        row = dict((item.key, item) for item in report.lessons)
+        self.assertEqual(row["2"].state, "partly", report.summary())
+        self.assertIn("S6", row["2"].detail)
+        self.assertEqual(report.partly, 1)
+        self.assertIn("partly covered **1**", report.brief())
+
+    def test_a_row_resting_only_on_a_partly_entry_reads_partly(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-5"] = {"step": "S6", "status": "built", "parts": [
+            part("healed without a re-run", test="core/tests/test_paths.py"),
+            part("the twin", remaining="S6")]}
+        report = self.report(registry=self.json("rs.json", {"entries": entries}))
+        row = dict((item.key, item) for item in report.lessons)
+        self.assertEqual(row["9"].state, "partly", report.summary())
+
+
+class Aliases(_Temp):
+    def test_an_alias_takes_the_state_of_what_it_points_to(self):
+        entries = dict(registry()["entries"])
+        entries["STO-9"] = {"status": "alias", "of": "CLO-5"}
+        plan_text = PLAN.replace("| 14 | CTL-1 | S4 | broken seed not live |",
+                                 "| 14 | STO-9 | S6 | old name |")
+        report = self.report(registry=self.json("ra.json", {"entries": entries}),
+                             plan=self.write("plan-alias.md", plan_text),
+                             trace_index=self.json("ia.json",
+                                                   self.index_for(plan_text)))
+        row = dict((item.key, item) for item in report.lessons)
+        self.assertEqual(row["14"].state, "pending", report.summary())
+
+    def test_an_alias_of_a_partly_entry_reads_partly(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built", "parts": [
+            part("close-at-own-merge", test="core/tests/test_paths.py"),
+            part("the amended item", remaining="S6")]}
+        entries["STO-9"] = {"status": "alias", "of": "CLO-1"}
+        plan_text = PLAN.replace("| 14 | CTL-1 | S4 | broken seed not live |",
+                                 "| 14 | STO-9 | S6 | old name |")
+        report = self.report(registry=self.json("rb.json", {"entries": entries}),
+                             plan=self.write("plan-alias2.md", plan_text),
+                             trace_index=self.json("ib.json",
+                                                   self.index_for(plan_text)))
+        row = dict((item.key, item) for item in report.lessons)
+        self.assertEqual(row["14"].state, "partly", report.summary())
+
+    def test_an_alias_of_itself_is_refused(self):
+        entries = dict(registry()["entries"])
+        entries["STO-9"] = {"status": "alias", "of": "STO-9"}
+        plan_text = PLAN.replace("| 14 | CTL-1 | S4 | broken seed not live |",
+                                 "| 14 | STO-9 | S6 | old name |")
+        report = self.report(registry=self.json("rc.json", {"entries": entries}),
+                             plan=self.write("plan-alias3.md", plan_text),
+                             trace_index=self.json("ic.json",
+                                                   self.index_for(plan_text)))
+        self.assertTrue(any("itself" in gap for gap in report.gaps), report.gaps)
 
 
 class Issue121(_Temp):
@@ -467,6 +660,48 @@ class Issue121(_Temp):
         with self.assertRaises(tr.ReportRefused) as ctx:
             self.report(dispositions=dispositions)
         self.assertEqual(ctx.exception.code, "disposition_duplicate")
+
+
+class PerIdTable(_Temp):
+    def test_a_table_row_that_records_gaps_is_not_covered(self):
+        entries = dict(registry()["entries"])
+        entries["per-id table"] = built(
+            "S11-inc", "every id has a disposition",
+            "core/tests/test_traceability_report.py::Issue121."
+            "test_every_id_has_exactly_one_disposition")
+        text = PLAN.replace(
+            "| Owner 2026-12-05 | SES-1 | S3, S7a | contract test |",
+            "| R001-R116, AC01-AC27 | per-id table | S11-inc | every id |")
+        dispositions = {"dispositions": [
+            {"ids": "R001", "kind": "at", "at": "CFG-1 (S2)", "about": "x"},
+            {"ids": "R002", "kind": "gap", "about": "no plan AT"},
+            {"ids": "R003", "kind": "at", "at": "CFG-1 (S2)", "about": "x"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2 (S2)", "about": "y"}]}
+        report = self.report(registry=self.json("rp2.json", {"entries": entries}),
+                             plan=self.write("plan-pid.md", text),
+                             dispositions=self.json("d-perid.json", dispositions),
+                             trace_index=self.json("i-pid.json",
+                                                   self.index_for(text)))
+        row = [item for item in report.five_one if item.at_ids == ["per-id table"]][0]
+        self.assertEqual(row.state, "partly", report.summary())
+        self.assertIn("R002", row.detail)
+        self.assertFalse(report.ok)
+
+
+    def test_a_disposition_shows_what_its_at_reaches_not_the_word_at(self):
+        report = self.report()
+        by_id = dict((row.key, row) for row in report.issue121)
+        self.assertEqual(by_id["R001"].state, "pending", by_id["R001"].state)
+        self.assertIn("at CFG-1", by_id["R001"].detail)
+        self.assertEqual(by_id["AC01"].state, "pending", by_id["AC01"].state)
+
+    def test_a_disposition_on_a_built_at_reads_covered(self):
+        entries = dict(registry()["entries"])
+        entries["CFG-1"] = built("S6", "mixed providers refused",
+                                 "core/tests/test_paths.py")
+        report = self.report(registry=self.json("rp3.json", {"entries": entries}))
+        by_id = dict((row.key, row) for row in report.issue121)
+        self.assertEqual(by_id["R001"].state, "covered", by_id["R001"].state)
 
 
 class Inputs(_Temp):

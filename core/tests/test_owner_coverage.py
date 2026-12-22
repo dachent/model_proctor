@@ -170,6 +170,13 @@ class Count(_Temp):
         self.assertFalse(report.complete)
 
 
+    def test_a_log_with_no_owner_message_says_there_was_nothing_to_attribute(self):
+        report = self.check([injection("msg_x")])
+        text = report.summary()
+        self.assertIn("nothing to attribute", text)
+        self.assertNotIn("attribution attributed", text)
+
+
 class Coverage(_Temp):
     def test_every_uncovered_message_is_listed(self):
         report = self.check([prompt("msg_1"), prompt("msg_2", at=2000)],

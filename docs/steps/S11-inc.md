@@ -48,12 +48,25 @@ sidecar and a detector that throws.
 ## WP2 — traceability, the per-id table and the LED-6 check
 
 `core/traceability_report.py` resolves every AT id in a plan row **and in a
-disposition**, requires a pending step to exist in plan 4.3, resolves a test
-reference to a real `def`/`class` in a Python file, checks the 14 `R9`/`OM1` rows
-of section 5, and compares the plan's sets with the committed
-`docs/traceability/plan-trace-index.json` (source revision and sha256 included).
-Its verdict line carries four counts: covered now, partly covered, pending on a
-step, gaps; the word COMPLETE is used only when nothing is pending.
+disposition**, requires a pending step to exist in plan 4.3, loads a test
+reference through `unittest`'s loader and refuses one it does not collect (a
+name from a docstring, a class with no test, a helper function) and one the
+loader would skip, checks the 14 `R9`/`OM1` rows of section 5, and compares the
+plan's sets with the committed `docs/traceability/plan-trace-index.json` (source
+revision and sha256 included). A `built` entry carries the plan's sentence cut
+into parts: each part names the test that shows it or the step that still owes
+it (`remaining`), and an entry whose parts are missing, empty or silent on both
+is refused. A row that rests on a partly covered entry reads **partly**, and an
+alias reads the state of what it points to. The per-id table shows what each id's
+AT reaches, not the word `at`, and a table that records ids with no plan AT is
+itself partly covered, never covered. Its verdict line carries four counts:
+covered now, partly covered, pending on a step, gaps; the word COMPLETE is used
+only when nothing is pending, and the same line states the pending count.
+
+`RUN-1` is two requirements in the plan's own words (`Run/publish`, row 43 and
+row 57 on S10; `R10 (was RUN-5)`, the `versions.lock.json` check on S1b): the
+registry splits them, `RUN-1` is pending on S10 and `RUN-5` is built, and the
+5.1 row whose Req cell reads `RUN-1 (was RUN-5)` rests on `RUN-5`.
 
 `core/owner_coverage.py` counts the host log's own user messages, keeps every one
 (no id, no origin, an unknown origin, an id with more than one text, a steer)
@@ -66,9 +79,13 @@ brings the second attribution source when it is absent.
 | every in-scope lesson and 5.1 row with its AT; a missing AT is reported | `test_traceability_report.Lessons.test_every_in_scope_lesson_carries_its_at_id`, `test_traceability_report.Lessons.test_a_lesson_absent_from_section_5_is_reported` |
 | a disposition AT that does not resolve, a text that is not an AT, a gap disposition, a duplicate, an unknown id | `test_traceability_report.Issue121.test_a_disposition_at_id_that_does_not_resolve_is_a_gap`, `test_traceability_report.Issue121.test_a_disposition_that_is_not_an_at_id_is_a_gap`, `test_traceability_report.Issue121.test_a_gap_disposition_is_reported_and_fails`, `test_traceability_report.Issue121.test_a_duplicate_disposition_is_refused`, `test_traceability_report.Issue121.test_a_disposition_for_an_unknown_id_is_refused` |
 | a test reference resolves to a real test; a pending step must exist | `test_traceability_report.Registry.test_a_word_from_a_docstring_is_not_a_test`, `test_traceability_report.Registry.test_a_pending_entry_counts_and_needs_a_step_of_the_plan` |
+| a test the loader does not collect, and one it skips, are not tests | `test_traceability_report.Loader.test_a_class_with_real_tests_resolves`, `test_traceability_report.Loader.test_a_skipped_class_is_not_a_test`, `test_traceability_report.Loader.test_a_skipped_method_is_not_a_test`, `test_traceability_report.Loader.test_a_class_with_no_test_methods_is_not_a_test`, `test_traceability_report.Loader.test_a_helper_function_is_not_a_test`, `test_traceability_report.Loader.test_a_def_inside_a_docstring_is_not_a_test` |
+| a built entry carries the plan's sentence in parts, each with a test or the step that owes it | `test_traceability_report.BuiltParts.test_a_built_entry_without_parts_is_refused`, `test_traceability_report.BuiltParts.test_a_part_with_neither_a_test_nor_a_step_is_refused`, `test_traceability_report.BuiltParts.test_a_part_with_no_plan_sentence_is_refused`, `test_traceability_report.BuiltParts.test_a_part_left_to_a_later_step_makes_the_row_partly`, `test_traceability_report.BuiltParts.test_a_row_resting_only_on_a_partly_entry_reads_partly` |
+| an alias reads the state of what it points to; an alias of itself is refused | `test_traceability_report.Aliases.test_an_alias_takes_the_state_of_what_it_points_to`, `test_traceability_report.Aliases.test_an_alias_of_a_partly_entry_reads_partly`, `test_traceability_report.Aliases.test_an_alias_of_itself_is_refused` |
+| the per-id table shows its AT's state and its own recorded gaps | `test_traceability_report.PerIdTable.test_a_disposition_shows_what_its_at_reaches_not_the_word_at`, `test_traceability_report.PerIdTable.test_a_disposition_on_a_built_at_reads_covered`, `test_traceability_report.PerIdTable.test_a_table_row_that_records_gaps_is_not_covered` |
 | a removed lesson or row fails against the index | `test_traceability_report.Lessons.test_a_removed_lesson_fails_against_the_committed_index`, `test_traceability_report.Lessons.test_a_row_removed_from_5_1_fails_against_the_index` |
 | the 14 R9/OM1 rows are checked | `test_traceability_report.ExtraRows.test_every_r9_and_om1_row_is_checked` |
-| the count is the log's own; nothing is lost; attribution is separate | `test_owner_coverage.Count.test_the_count_is_the_logs_own_role_count`, `test_owner_coverage.Count.test_the_same_id_with_other_text_is_unattributed`, `test_owner_coverage.Count.test_a_user_message_with_no_id_is_unattributed`, `test_owner_coverage.Coverage.test_a_covered_session_is_still_not_attributed` |
+| the count is the log's own; nothing is lost; attribution is separate | `test_owner_coverage.Count.test_the_count_is_the_logs_own_role_count`, `test_owner_coverage.Count.test_the_same_id_with_other_text_is_unattributed`, `test_owner_coverage.Count.test_a_user_message_with_no_id_is_unattributed`, `test_owner_coverage.Count.test_a_log_with_no_owner_message_says_there_was_nothing_to_attribute`, `test_owner_coverage.Coverage.test_a_covered_session_is_still_not_attributed` |
 | the plan's recorded 44 are marked; windows are named by dates; the second source is named | `test_owner_coverage.PlanNames.test_the_plan_recorded_uncovered_ids_are_marked`, `test_owner_coverage.PlanNames.test_a_window_is_named_by_its_dates`, `test_owner_coverage.PlanNames.test_attribution_is_named_incomplete_with_its_owner_step`, `test_owner_coverage.PlanNames.test_a_field_that_is_named_but_not_read_changes_nothing` |
 
 ## WP3 — the retroactive-audit script

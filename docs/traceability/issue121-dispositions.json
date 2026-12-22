@@ -607,7 +607,7 @@
     {
       "ids": "R101",
       "kind": "at",
-      "at": "AUT-2, RUN-1 (S0, S1b)",
+      "at": "AUT-2, RUN-5 (S0, S1b)",
       "about": "the G0 manifest pins the scopes and rulings; `versions.lock.json` pins the tools"
     },
     {
@@ -618,7 +618,7 @@
     {
       "ids": "R103",
       "kind": "at",
-      "at": "RUN-1, RUN-4 (S1b)",
+      "at": "RUN-5, RUN-4 (S1b)",
       "about": "the lock check and the child-home pins"
     },
     {
@@ -691,7 +691,7 @@
     {
       "ids": "R115",
       "kind": "at",
-      "at": "RUN-1 (S1b)",
+      "at": "RUN-5 (S1b)",
       "about": "the pinned tool tree and the installed-build test"
     },
     {
