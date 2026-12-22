@@ -31,7 +31,15 @@ Nothing here invents a second rule:
     construction, so a store of another shape is refused rather than read as
     "no leases". A busy store refuses `lock_held` (retryable), never a raw
     `sqlite3` error.
-  * **A path rule, not a delete.** See `close_worktree` and `_path_key`.
+  * **A fact a write depends on is read again inside the write's
+    transaction.** Every writing method does its slow observation first (a
+    process walk, a folder listing), then, under one `BEGIN IMMEDIATE`, re-reads
+    the rows it decided on and either writes or refuses/retries; no writer can
+    slip a conflicting row between the decision and the write. The methods and
+    what they re-read are listed in the docstrings.
+  * **A path rule.** `_path_key` is the one spelling of a folder, and a
+    worktree lease is refused when its folder is the class root, outside it, or
+    reached through a link.
 
 Conventions this module fixes (P06 and S7a read them, `docs/steps/S2-P05.md`
 records them):
@@ -50,10 +58,7 @@ Stdlib only, Python 3.10.
 """
 import os
 import re
-import shutil
 import sqlite3
-import stat
-import subprocess
 import sys
 import uuid
 from contextlib import contextmanager
@@ -87,15 +92,11 @@ MAX_TTL_SECONDS = 10 * 365 * 86400
 # A lease past its end pages after this long (GOV-1's 15 min dead-man interval).
 OVERDUE_GRACE_SECONDS = 900
 
-# Where a close moves a tree before deleting it: inside the same class root, so
-# the move is one rename on one volume and either happens or does not.
-TRASH_NAME = ".trash"
-TRASH_GLOB = None  # set below: "<lease id>-<uuid>"
-
 # What the store needs from the file (the schema names it per requirement).
 REQUIRED_TABLES = schema.REQUIRED_TABLES["sto-2"]
 
 _MAX_PID = 0xFFFFFFFF
+_NO_ROW = object()   # "no process row for this pid", distinct from a NULL time
 _SYNCHRONIZE = 0x00100000
 _WAIT_TIMEOUT = 0x00000102
 _ERROR_INVALID_PARAMETER = 87
@@ -281,7 +282,11 @@ def _running(pid):
 
 
 def _process_table():
-    """{pid: ppid} for every process, by Toolhelp; {} where it cannot be read."""
+    """{pid: ppid} for every process by Toolhelp, or None when it cannot be read.
+
+    None is not an empty table: a snapshot that failed must read as "unreadable"
+    and hold a lease, never as "this process has no children".
+    """
     if os.name != "nt":
         return {}
     import ctypes
@@ -314,13 +319,13 @@ def _process_table():
     invalid = wintypes.HANDLE(-1).value
     snapshot = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
     if not snapshot or snapshot == invalid:
-        return {}
+        return None
     table = {}
     try:
         entry = PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
         if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
-            return {}
+            return None
         while True:
             table[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
             if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
@@ -330,34 +335,48 @@ def _process_table():
     return table
 
 
-def _descendants(pids, table=None, depth_cap=32):
-    """Living descendants of `pids` by the parent links, as a sorted list.
+def _descendants(pids, created, depth_cap=32):
+    """Living descendants of `pids` that are younger than their parent.
 
-    Windows keeps the parent id in the child after the parent exits, so this
-    finds a grandchild that outlived its parent while that number is not reused.
-    A reused number can make an unrelated process look like a child: that only
-    *holds* a lease, which is the safe direction.
+    `created` maps a recorded pid to its creation time. Windows keeps the
+    parent id in the child after the parent exits, so this finds a grandchild
+    that outlived its parent — but a number that was reused can make an
+    unrelated, *older* process look like a child, so a candidate whose creation
+    time is not later than its parent's is not a descendant (should-fix 8).
+
+    Returns (found, unreadable): a descendant whose creation time cannot be read
+    is listed in `unreadable`, and a snapshot that cannot be taken returns
+    None, which the caller treats as "unreadable" (should-fix 7).
     """
-    table = _process_table() if table is None else table
+    table = _process_table()
+    if table is None:
+        return None
     children = {}
     for pid, parent in table.items():
         children.setdefault(parent, []).append(pid)
     found = []
+    unreadable = []
     seen = set(int(one) for one in pids)
-    queue = list(seen)
+    queue = [(int(one), created.get(int(one))) for one in pids]
     depth = 0
     while queue and depth < depth_cap:
         later = []
-        for parent in queue:
+        for parent, parent_created in queue:
             for child in children.get(parent, ()):
                 if child in seen:
                     continue
                 seen.add(child)
-                found.append(child)
-                later.append(child)
+                child_created = ifc.process_creation_time(child)
+                if child_created is None:
+                    unreadable.append(child)
+                elif parent_created and _creation_shape(parent_created)                         and child_created <= parent_created:
+                    continue                  # older than its "parent": a reuse
+                else:
+                    found.append(child)
+                later.append((child, child_created))
         queue = later
         depth += 1
-    return sorted(found)
+    return sorted(found), sorted(unreadable)
 
 
 def _creation_shape(value):
@@ -369,123 +388,19 @@ def _creation_shape(value):
 # git: the lead's ruling on unsaved work.
 # ---------------------------------------------------------------------------
 
-def _git(exe, tree, *args, timeout=60):
-    try:
-        return subprocess.run([exe, "-C", str(tree), "-c", "core.fsmonitor=false"]
-                              + list(args), capture_output=True, text=True,
-                              timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def _git_exe():
-    return shutil.which("git")
-
-
-def _unsaved(tree, exe=None):
-    """What the ruling protects in this tree: None, or (kind, detail).
-
-    An unreadable answer is ("git-unknown", detail) — a refusal, never a pass.
-    """
-    marker = Path(str(tree)) / ".git"
-    if not os.path.lexists(sweeper.extended_path(marker)):
-        return None                     # not a git tree: nothing to protect
-    exe = exe or _git_exe()
-    if exe is None:
-        return ("git-unknown", "git is not on PATH, so the tree cannot be read")
-    status = _git(exe, tree, "status", "--porcelain", "--untracked-files=all")
-    if status is None or status.returncode != 0:
-        detail = (status.stdout + status.stderr).strip()[:200] if status \
-            else "git did not answer"
-        return ("git-unknown", detail)
-    dirty = [line for line in status.stdout.splitlines() if line.strip()]
-    if dirty:
-        return ("unsaved", "; ".join(dirty[:5]) +
-                (f" (+{len(dirty) - 5} more)" if len(dirty) > 5 else ""))
-    unpushed = _git(exe, tree, "rev-list", "--count", "HEAD", "--not",
-                    "--remotes")
-    if unpushed is None or unpushed.returncode != 0:
-        detail = (unpushed.stdout + unpushed.stderr).strip()[:200] \
-            if unpushed else "git did not answer"
-        return ("git-unknown", detail)
-    try:
-        ahead = int(unpushed.stdout.strip() or "0")
-    except ValueError:
-        return ("git-unknown", f"git printed {unpushed.stdout.strip()!r}")
-    if ahead > 0:
-        return ("unpushed", f"{ahead} commit(s) on no remote-tracking branch")
-    return None
-
-
-def _git_registration(tree):
-    """The common git dir of a *linked* worktree, or None (B2 of the ruling)."""
-    marker = Path(str(tree)) / ".git"
-    if not os.path.isfile(sweeper.extended_path(marker)):
-        return None
-    try:
-        text = marker.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return None
-    if not text.lower().startswith("gitdir:"):
-        return None
-    gitdir = text.split(":", 1)[1].strip()
-    if not os.path.isabs(gitdir):
-        gitdir = os.path.join(str(tree), gitdir)
-    worktrees = Path(os.path.abspath(gitdir))
-    if worktrees.parent.name != "worktrees":
-        return None
-    return worktrees.parent.parent
-
-
-def _make_writable(tree):
-    """Clear the read-only bit so the sweeper can remove (links are not walked).
-
-    Read-only files are ordinary in a checkout (git objects are read-only), and
-    a removal that stops on one leaves a lease no call could free.
-    """
-    stack = [str(tree)]
-    while stack:
-        current = stack.pop()
-        extended = sweeper.extended_path(current)
-        try:
-            info = os.lstat(extended)
-        except OSError:
-            continue
-        is_link = sweeper.is_reparse_point(current)
-        mode = stat.S_IWRITE | stat.S_IREAD
-        if stat.S_ISDIR(info.st_mode) and not is_link:
-            mode |= stat.S_IEXEC
-        try:
-            os.chmod(extended, mode)
-        except OSError:
-            pass
-        if not stat.S_ISDIR(info.st_mode) or is_link:
-            continue
-        try:
-            with os.scandir(extended) as entries:
-                for entry in entries:
-                    if not sweeper.is_reparse_point(entry.path):
-                        stack.append(entry.path)
-        except OSError:
-            continue
-
-
 class LeaseStore:
     """The `LeaseStore` implementation; one `control.db`, opened by the schema.
 
     `clock` is a zero-argument callable returning the one UTC format, so a test
     can age a lease without writing to the table; production passes nothing.
     `environ` is the table `paths` resolves against (a test points `wt` at a
-    temporary class root); production passes nothing. `git_exe` names the git
-    binary, so a test can show the refusal when git cannot answer.
+    temporary class root); production passes nothing.
     """
 
-    def __init__(self, path, create=False, clock=None, environ=None,
-                 git_exe=None):
+    def __init__(self, path, create=False, clock=None, environ=None):
         self.path = Path(path)
         self._clock = clock or wall_clock
         self._environ = environ
-        self._git_exe = git_exe
         self._conn = schema.open_control(self.path, create=create)
         try:
             schema.require_tables(self._conn, REQUIRED_TABLES)
@@ -632,29 +547,36 @@ class LeaseStore:
                          row["ends_at"], row["state"], row["release_owner_id"],
                          row["release_reason"], row["note"])
 
-    def _record_process(self, conn, lease_id, process, role, call):
+    def _record_process(self, conn, lease_id, process, role, call,
+                        observed=_NO_ROW):
+        """Write one process row; the identity rule is the caller's decision.
+
+        `observed` is what the caller saw for this pid inside its transaction
+        (`_NO_ROW` when it saw none), so a row that changed under it is refused
+        rather than silently merged.
+        """
         pid = self._identity(process, call)
-        existing = conn.execute(
-            "SELECT created_at, role FROM lease_processes "
-            "WHERE lease_id=? AND pid=?", (lease_id, pid)).fetchone()
-        if existing is None:
+        if observed is _NO_ROW:
+            current = conn.execute(
+                "SELECT created_at FROM lease_processes "
+                "WHERE lease_id=? AND pid=?", (lease_id, pid)).fetchone()
+            if current is not None:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, call, ifc.LEASE_NOT_HELD,
+                    f"pid {pid} appeared on the lease while it was checked")
             conn.execute(
                 "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
                 "VALUES(?, ?, ?, ?)",
                 (lease_id, pid, process.created_at, role))
             return
-        if existing["created_at"] == process.created_at:
-            return
-        known = ifc.ProcessIdentity(pid, existing["created_at"])
-        if self._state_of(known) == "alive":
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.LEASE_INVALID,
-                f"pid {pid} is alive as {known.as_dict()}; a live process is "
-                f"not re-identified")
-        conn.execute(
+        cursor = conn.execute(
             "UPDATE lease_processes SET created_at=?, role=COALESCE(?, role) "
-            "WHERE lease_id=? AND pid=?",
-            (process.created_at, role, lease_id, pid))
+            "WHERE lease_id=? AND pid=? AND created_at IS ?",
+            (process.created_at, role, lease_id, pid, observed))
+        if cursor.rowcount != 1:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.LEASE_NOT_HELD,
+                f"pid {pid} changed on the lease while it was checked")
 
     @staticmethod
     def _state_of(process):
@@ -674,12 +596,26 @@ class LeaseStore:
         return "alive" if current == process.created_at else "dead"
 
     def _children_alive(self, processes):
-        """The first living descendant of any of `processes`, or None."""
+        """The first living descendant of `processes`, or None.
+
+        Returns ("alive", pid) / ("unreadable", pid) / ("none", None). A
+        snapshot that cannot be taken is unreadable, never "no children"
+        (should-fix 7); a candidate older than its parent is not a descendant
+        (should-fix 8).
+        """
         pids = [int(one.pid) for one in processes]
         if not pids:
-            return None
-        found = _descendants(pids)
-        return found[0] if found else None
+            return ("none", None)
+        created = {int(one.pid): one.created_at for one in processes}
+        walked = _descendants(pids, created)
+        if walked is None:
+            return ("unreadable", None)
+        found, unreadable = walked
+        if found:
+            return ("alive", found[0])
+        if unreadable:
+            return ("unreadable", unreadable[0])
+        return ("none", None)
 
     def _expired(self, row, now, call):
         return _parse(row["ends_at"], call) <= _parse(now, call)
@@ -721,10 +657,15 @@ class LeaseStore:
         except ifc.InterfaceRefused:
             return None
 
-    def _other_folders(self, key, exclude=None):
-        """Held or expired worktree folders that are `key` or overlap it."""
+    def _other_folders(self, key, exclude=None, conn=None):
+        """Held or expired worktree folders that are `key` or overlap it.
+
+        Called with the writing transaction's connection, so the answer is the
+        one the insert is decided on (N1).
+        """
+        connection = conn if conn is not None else self._conn
         clashes = []
-        for row in self._conn.execute(
+        for row in connection.execute(
                 "SELECT * FROM leases WHERE state IN ('held', 'expired') "
                 "AND kind='worktree' AND tmp_dir IS NOT NULL").fetchall():
             if exclude is not None and row["id"] == exclude:
@@ -733,6 +674,36 @@ class LeaseStore:
             if other is not None and _under(key, other):
                 clashes.append((row["id"], row["tmp_dir"]))
         return clashes
+
+    def _leftover(self, row):
+        """The worktree folder still on disk for this lease, or None."""
+        if row["kind"] != "worktree" or not row["tmp_dir"]:
+            return None
+        if os.path.lexists(sweeper.extended_path(row["tmp_dir"])):
+            return row["tmp_dir"]
+        return None
+
+    def _refuse_leftover(self, row, call, conn=None):
+        """A worktree whose folder is on disk is not released or reclaimed.
+
+        With `conn` the check runs inside the writing transaction, so the tree
+        cannot appear between the check and the write.
+        """
+        leftover = None
+        if conn is not None:
+            fresh = conn.execute("SELECT kind, tmp_dir FROM leases WHERE id=?",
+                                 (row["id"],)).fetchone()
+            leftover = self._leftover(fresh if fresh is not None else row)
+        else:
+            leftover = self._leftover(row)
+        if leftover is None:
+            return
+        raise ifc.InterfaceRefused(
+            INTERFACE, call, ifc.LEASE_NOT_HELD,
+            f"leftover worktree at {leftover}: it is still on disk, so the "
+            f"scope is not freed under it; the worktree is closed by S7a's "
+            f"close, and the lead's release_overdue frees the lease and "
+            f"records it")
 
     def _root(self, call):
         root = paths.get("wt", self._environ)
@@ -746,6 +717,24 @@ class LeaseStore:
         return Path(root)
 
     # -- leases -----------------------------------------------------------
+    def _scope_of(self, kind, scope, tmp_dir, call):
+        """The scope as the key stores it, for every kind (should-fix 10).
+
+        A remote-write scope is `owner/name`; a worktree scope that is a path
+        (a lease with no `tmp_dir`, or one whose scope names the folder) is the
+        path's key; every other scope is the caller's text, and the schema's
+        index folds its case.
+        """
+        if kind == "remote_write":
+            return _repo_scope(scope, call)
+        if kind == "worktree":
+            text = scope.strip()
+            looks_like_path = (tmp_dir is None and
+                               (os.path.isabs(text) or text.startswith("\\?\\")))
+            if looks_like_path:
+                return _path_key(text, call)
+        return scope
+
     def acquire(self, kind, scope, owner_id, processes=(),
                 ttl_seconds=0, tmp_dir=None):
         """Take a lease.
@@ -756,6 +745,12 @@ class LeaseStore:
         (no owner, a ttl that is not a finite number of seconds, a process that
         is not a ProcessIdentity, a non-string scope), `lock_held` (the store
         is busy: nothing changed, retry).
+
+        The folder key, the class-root check and the link walk are read before
+        the transaction; the **overlap check runs inside it** with the insert
+        (N1), so no second writer can take an overlapping folder between the
+        two. The folder and the scope are stored as their keys, so two
+        spellings of one folder are one holder.
         """
         if not kind or kind not in schema.LEASE_KINDS:
             raise ifc.InterfaceRefused(INTERFACE, "acquire", ifc.LEASE_INVALID,
@@ -773,6 +768,7 @@ class LeaseStore:
         folder = None
         if tmp_dir is not None:
             folder = _path_key(tmp_dir, "acquire")
+        scope = self._scope_of(kind, scope, folder, "acquire")
         if kind == "worktree" and folder is not None:
             root = self._root("acquire")
             root_key = _path_key(root, "acquire")
@@ -788,15 +784,16 @@ class LeaseStore:
                     f"{folder if link == 'outside' else link} is a link "
                     f"between the worktree root and the folder; a folder "
                     f"reached through a link is not leased")
-            clashes = self._other_folders(folder)
-            if clashes:
-                raise ifc.InterfaceRefused(
-                    INTERFACE, "acquire", ifc.LEASE_HELD,
-                    f"another lease holds an overlapping folder: "
-                    f"{clashes[0][1]} ({clashes[0][0]})")
         now = self._now()
         lease_id = "lease-" + uuid.uuid4().hex
         with self._writing("acquire") as conn:
+            if folder is not None and kind == "worktree":
+                clashes = self._other_folders(folder, conn=conn)
+                if clashes:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, "acquire", ifc.LEASE_HELD,
+                        f"another lease holds an overlapping folder: "
+                        f"{clashes[0][1]} ({clashes[0][0]})")
             try:
                 conn.execute(
                     "INSERT INTO leases(id, kind, scope, owner_id, tmp_dir, "
@@ -816,37 +813,82 @@ class LeaseStore:
         `lease_not_held` (no such held lease), `argument_missing`, `lease_invalid`
         (the pid is already on the lease as a *different* identity and that
         process is alive), `lock_held`.
+
+        The liveness of the identity already on the lease is decided before the
+        transaction; inside it the lease row and that process row are read again
+        and compared, and a change is refused rather than overwritten.
         """
         if not lease_id:
             raise ifc.InterfaceRefused(INTERFACE, "add_process",
                                        ifc.ARGUMENT_MISSING)
+        pid = self._identity(process, "add_process")
+        existing = self._conn.execute(
+            "SELECT created_at FROM lease_processes WHERE lease_id=? AND pid=?",
+            (lease_id, pid)).fetchone()
+        observed = None if existing is None else existing["created_at"]
+        live = False
+        if observed is not None and observed != process.created_at:
+            live = self._state_of(ifc.ProcessIdentity(pid, observed)) == "alive"
         with self._writing("add_process") as conn:
             row = conn.execute("SELECT state FROM leases WHERE id=?",
                                (lease_id,)).fetchone()
             if row is None or row["state"] != "held":
                 raise ifc.InterfaceRefused(INTERFACE, "add_process",
                                            ifc.LEASE_NOT_HELD)
-            self._record_process(conn, lease_id, process, role, "add_process")
+            again = conn.execute(
+                "SELECT created_at FROM lease_processes "
+                "WHERE lease_id=? AND pid=?", (lease_id, pid)).fetchone()
+            now_there = None if again is None else again["created_at"]
+            if now_there != observed:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "add_process", ifc.LEASE_NOT_HELD,
+                    f"pid {pid} changed on the lease while it was checked")
+            if live:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "add_process", ifc.LEASE_INVALID,
+                    f"pid {pid} is alive as "
+                    f"{ifc.ProcessIdentity(pid, observed).as_dict()}; a live "
+                    f"process is not re-identified")
+            self._record_process(
+                conn, lease_id, process, role, "add_process",
+                observed=now_there if now_there is not None else _NO_ROW)
         return self._lease(lease_id)
+
+    def _own_held(self, lease_id, owner_id, call):
+        """One held lease of this owner, or `lease_not_held`."""
+        row = self._row(lease_id)
+        if row is None or row["state"] != "held" or row["owner_id"] != owner_id:
+            raise ifc.InterfaceRefused(INTERFACE, call, ifc.LEASE_NOT_HELD,
+                                       "not a held lease of this owner")
+        return row
+
+    def _recorded(self, conn, lease_id):
+        """[(pid, created_at)] as the transaction sees them."""
+        return [(one["pid"], one["created_at"]) for one in conn.execute(
+            "SELECT pid, created_at FROM lease_processes WHERE lease_id=? "
+            "ORDER BY pid", (lease_id,)).fetchall()]
 
     def release(self, lease_id, owner_id, reason=None):
         """Release a held lease by its owner.
 
         `lease_not_held` (not a held lease of this owner, or a worktree whose
-        folder is still on disk), `argument_missing`, `lock_held`. The checks
-        run with no transaction open and the update is one conditional
+        folder is still on disk), `argument_missing`, `lock_held`. The folder is
+        read again inside the transaction, and the update is one conditional
         statement, so a race with another close ends as `lease_not_held`.
         """
         if not lease_id or not owner_id:
             raise ifc.InterfaceRefused(INTERFACE, "release",
                                        ifc.ARGUMENT_MISSING)
-        row = self._row(lease_id)
-        if row is None or row["state"] != "held" or row["owner_id"] != owner_id:
-            raise ifc.InterfaceRefused(INTERFACE, "release", ifc.LEASE_NOT_HELD,
-                                       "not a held lease of this owner")
-        self._refuse_leftover(row, "release")
+        self._own_held(lease_id, owner_id, "release")
         now = self._now()
         with self._writing("release") as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id=?",
+                               (lease_id,)).fetchone()
+            if row is None or row["state"] != "held" or row["owner_id"] != owner_id:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "release", ifc.LEASE_NOT_HELD,
+                    "the lease ended while it was checked")
+            self._refuse_leftover(row, "release", conn=conn)
             cursor = conn.execute(
                 "UPDATE leases SET state='released', released_at=?, "
                 "release_owner_id=?, release_reason=? "
@@ -863,7 +905,10 @@ class LeaseStore:
 
         The recorded processes are kept and the supplied ones added, as
         evidence; a worktree folder that is still on disk is *recorded* in the
-        release reason and the note, and is not deleted (B4).
+        note, and is not deleted (B4). An entry in the lead's list that cannot
+        be read as a process is **recorded in the note** as an observation and
+        the lease is still freed (should-fix 11): nothing the lead passes can
+        stop a stuck lease from being released.
         `lease_not_held` (no such held lease), `lease_not_expired`,
         `argument_missing`, `lock_held`.
         """
@@ -879,13 +924,33 @@ class LeaseStore:
             raise ifc.InterfaceRefused(INTERFACE, "release_overdue",
                                        ifc.LEASE_NOT_EXPIRED,
                                        f"the lease ends at {row['ends_at']}")
-        for process in process_list or ():
-            self._identity(process, "release_overdue")
+        usable, unusable = [], []
+        for entry in process_list or ():
+            if isinstance(entry, ifc.ProcessIdentity):
+                try:
+                    self._identity(entry, "release_overdue")
+                except ifc.InterfaceRefused:
+                    unusable.append(repr(entry))
+                else:
+                    usable.append(entry)
+            else:
+                unusable.append(repr(entry))
         leftover = self._leftover(row)
-        note = f"leftover at release: {leftover}" if leftover else None
+        notes = []
+        if leftover:
+            notes.append(f"leftover at release: {leftover}")
+        if unusable:
+            notes.append("unreadable at release: " + ", ".join(unusable[:5]))
+        note = "; ".join(notes) if notes else None
         with self._writing("release_overdue") as conn:
-            for process in process_list or ():
-                self._record_process(conn, lease_id, process, None,
+            row = conn.execute("SELECT state FROM leases WHERE id=?",
+                               (lease_id,)).fetchone()
+            if row is None or row["state"] != "held":
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "release_overdue", ifc.LEASE_NOT_HELD,
+                    "the lease ended while it was checked")
+            for entry in usable:
+                self._record_process(conn, lease_id, entry, None,
                                      "release_overdue")
             cursor = conn.execute(
                 "UPDATE leases SET state='released', released_at=?, "
@@ -918,35 +983,61 @@ class LeaseStore:
         `lease_not_held` (no such held lease, or a worktree folder still on
         disk), `lease_not_expired`, `lease_child_alive` (a recorded process, a
         supplied one, or a living descendant of either), `lease_child_unreadable`
-        (an identity without a usable creation time, an unobservable process),
-        `argument_missing`, `lock_held`.
+        (an identity without a usable creation time, an unobservable process, a
+        snapshot that cannot be taken), `argument_missing`, `lock_held`.
+
+        The slow part — the process rows read and then classified, the
+        descendant walk, the folder — happens first. Inside one
+        `BEGIN IMMEDIATE` the lease row, its end time, the process rows and the
+        folder are **read again and compared with what was observed**; a
+        difference starts the observation again (three attempts), so a child
+        added while the walk ran cannot be reclaimed past (N2).
         """
         if not lease_id:
             raise ifc.InterfaceRefused(INTERFACE, "reclaim",
                                        ifc.ARGUMENT_MISSING)
-        row = self._row(lease_id)
-        if row is None or row["state"] != "held":
-            raise ifc.InterfaceRefused(INTERFACE, "reclaim", ifc.LEASE_NOT_HELD)
-        now = self._now()
-        if not self._expired(row, now, "reclaim"):
-            raise ifc.InterfaceRefused(INTERFACE, "reclaim",
-                                       ifc.LEASE_NOT_EXPIRED,
-                                       f"the lease ends at {row['ends_at']}")
-        recorded = [ifc.ProcessIdentity(one["pid"], one["created_at"])
-                    for one in self._conn.execute(
-                        "SELECT pid, created_at FROM lease_processes "
-                        "WHERE lease_id=?", (lease_id,)).fetchall()]
-        self._refuse_living(recorded, live, "reclaim")
-        self._refuse_leftover(row, "reclaim")
-        with self._writing("reclaim") as conn:
-            cursor = conn.execute(
-                "UPDATE leases SET state='reclaimed' "
-                "WHERE id=? AND state='held'", (lease_id,))
-            if cursor.rowcount != 1:
-                raise ifc.InterfaceRefused(
-                    INTERFACE, "reclaim", ifc.LEASE_NOT_HELD,
-                    "the lease ended while it was checked")
-        return self._lease(lease_id)
+        supplied = [self._checked(one, "reclaim") for one in (live or ())]
+        for _attempt in range(3):
+            row = self._row(lease_id)
+            if row is None or row["state"] != "held":
+                raise ifc.InterfaceRefused(INTERFACE, "reclaim",
+                                           ifc.LEASE_NOT_HELD)
+            now = self._now()
+            if not self._expired(row, now, "reclaim"):
+                raise ifc.InterfaceRefused(INTERFACE, "reclaim",
+                                           ifc.LEASE_NOT_EXPIRED,
+                                           f"the lease ends at {row['ends_at']}")
+            observed = self._recorded(self._conn, lease_id)
+            recorded = [ifc.ProcessIdentity(pid, created)
+                        for pid, created in observed]
+            self._refuse_living(recorded, supplied, "reclaim")
+            fresh = True
+            with self._writing("reclaim") as conn:
+                again = conn.execute("SELECT * FROM leases WHERE id=?",
+                                     (lease_id,)).fetchone()
+                if again is None or again["state"] != "held" \
+                        or again["ends_at"] != row["ends_at"] \
+                        or self._recorded(conn, lease_id) != observed:
+                    fresh = False                      # someone wrote; re-observe
+                else:
+                    self._refuse_leftover(again, "reclaim", conn=conn)
+                    cursor = conn.execute(
+                        "UPDATE leases SET state='reclaimed' "
+                        "WHERE id=? AND state='held'", (lease_id,))
+                    if cursor.rowcount != 1:
+                        fresh = False
+                    else:
+                        return self._lease(lease_id)
+            if not fresh:
+                continue
+        raise ifc.InterfaceRefused(
+            INTERFACE, "reclaim", ifc.LEASE_NOT_HELD,
+            "the lease kept changing while it was checked; nothing was written")
+
+    def _checked(self, process, call):
+        """One supplied identity, or `argument_missing`."""
+        self._identity(process, call)
+        return process
 
     def _refuse_living(self, recorded, supplied, call):
         seen = set()
@@ -966,12 +1057,18 @@ class LeaseStore:
                     INTERFACE, call, ifc.LEASE_CHILD_UNREADABLE,
                     f"pid {process.pid}: its creation time cannot be read, so "
                     f"a dead process cannot be told from it")
-        descendant = self._children_alive(list(recorded) + list(supplied or ()))
-        if descendant is not None:
+        everything = list(recorded) + list(supplied or ())
+        state, pid = self._children_alive(everything)
+        if state == "unreadable":
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.LEASE_CHILD_UNREADABLE,
+                f"the process snapshot cannot be read"
+                + (f" for pid {pid}" if pid else "")
+                + "; a descendant cannot be ruled out")
+        if state == "alive":
             raise ifc.InterfaceRefused(
                 INTERFACE, call, ifc.LEASE_CHILD_ALIVE,
-                f"pid {descendant} is a living descendant of a recorded "
-                f"process")
+                f"pid {pid} is a living descendant of a recorded process")
 
     def acquire_remote_write(self, repo, owner_id, processes, ttl_seconds):
         """The one remote-write holder for a repo; the key is `owner/name`.
@@ -987,238 +1084,17 @@ class LeaseStore:
         return self.acquire("remote_write", key, owner_id, processes,
                             ttl_seconds, None)
 
-    # -- worktrees --------------------------------------------------------
-    def _trash_root(self, root):
-        return Path(root) / TRASH_NAME
-
-    def _trash_entries(self, root, lease_id):
-        folder = self._trash_root(root)
-        if not os.path.isdir(sweeper.extended_path(folder)):
-            return []
-        try:
-            names = os.listdir(sweeper.extended_path(folder))
-        except OSError:
-            return []
-        return sorted(folder / name for name in names
-                      if name.startswith(lease_id + "-"))
-
-    def _leftover(self, row):
-        """The path a close still has to deal with for this lease, or None."""
-        if row["kind"] != "worktree" or not row["tmp_dir"]:
-            return None
-        if os.path.lexists(sweeper.extended_path(row["tmp_dir"])):
-            return row["tmp_dir"]
-        root = self._root("close_worktree")
-        entries = self._trash_entries(root, row["id"])
-        return str(entries[0]) if entries else None
-
-    def _refuse_leftover(self, row, call):
-        """A worktree whose folder is on disk is closed, never released (B4)."""
-        leftover = self._leftover(row)
-        if leftover is None:
-            return
-        raise ifc.InterfaceRefused(
-            INTERFACE, call, ifc.LEASE_NOT_HELD,
-            f"leftover worktree at {leftover}: it is still on disk, so the "
-            f"scope is not freed under it; close_worktree removes it, and the "
-            f"lead's release_overdue frees the lease and records it")
-
-    def close_worktree(self, lease_id, owner_id, reason=None,
-                       discard_unsaved=False):
-        """Close a worktree lease: check, move the tree aside, release, delete.
-
-        `lease_not_held` (not a held lease of this owner; a recorded process is
-        alive; the folder could not be moved aside; the tree holds unsaved work
-        or a commit on no remote-tracking branch), `lease_invalid` (the folder
-        is the class root itself or outside it, a link lies between the root and
-        the tree, the folder overlaps another lease's, git cannot answer),
-        `argument_missing` (`discard_unsaved` without a reason), `lock_held`.
-
-        The order is the one that makes a kill repeatable: every check runs
-        with no transaction open; the tree is then **renamed** into
-        `<root>/.trash/<lease id>-<uuid>` — one rename on one volume, which
-        fails cleanly while any process holds the tree, so nothing is ever
-        half-deleted at the leased path; the git registration of a linked
-        worktree is pruned; the renamed tree is deleted outside any
-        transaction; and the lease is released in one short transaction that
-        records a remaining trash entry in `note`.
-
-        **The window that remains:** between the component check and the
-        rename, another writer could replace a component with a link and
-        redirect the rename. The two calls are adjacent, the tree must be a
-        strict child of the class root, and the harness's own processes do not
-        write the worktree root (3.1); a link found at either moment is
-        refused. That is a stated limit, not a defence.
-        """
-        if not lease_id or not owner_id:
-            raise ifc.InterfaceRefused(INTERFACE, "close_worktree",
-                                       ifc.ARGUMENT_MISSING)
-        if discard_unsaved and not (isinstance(reason, str) and reason.strip()):
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.ARGUMENT_MISSING,
-                "discarding unsaved work needs an explicit reason, which is "
-                "recorded")
-        row = self._row(lease_id)
-        if row is None or row["state"] != "held" or row["owner_id"] != owner_id:
-            raise ifc.InterfaceRefused(INTERFACE, "close_worktree",
-                                       ifc.LEASE_NOT_HELD,
-                                       "not a held lease of this owner")
-        tree = row["tmp_dir"]
-        if not tree or row["kind"] != "worktree":
-            # a lease of another kind has no tree this call may remove; closing
-            # it is releasing it
-            return self._finish_close(lease_id, owner_id, reason, None)
-        root = self._root("close_worktree")
-        key = _path_key(tree, "close_worktree")
-        root_key = _path_key(root, "close_worktree")
-        if key == root_key:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"{tree} is the worktree class root itself, not a tree in it")
-        if not _within_key(key, root_key):
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"{tree} is not inside the worktree class root {root}")
-        found = paths.root_of(Path(key), environ=self._environ)
-        if found is None or found[0] != "wt":
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"{tree} resolves outside the worktree class root "
-                f"({found[0] if found else 'no declared root'})")
-        link = _first_link(root, tree)
-        if link == "outside":
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"{tree} is not under the worktree class root {root} as spelled")
-        if link is not None:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"{link} is a link between the worktree root and {tree}; a "
-                f"close never removes through one")
-        clashes = self._other_folders(key, exclude=lease_id)
-        if clashes:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"{tree} is one folder with another held lease's tree: "
-                f"{clashes[0][1]} ({clashes[0][0]})")
-        recorded = [ifc.ProcessIdentity(one["pid"], one["created_at"])
-                    for one in self._conn.execute(
-                        "SELECT pid, created_at FROM lease_processes "
-                        "WHERE lease_id=?", (lease_id,)).fetchall()]
-        self._refuse_living(recorded, (), "close_worktree")
-
-        # what has to move: the leased tree, or what a killed close left behind
-        source = None
-        if os.path.lexists(sweeper.extended_path(tree)):
-            source = Path(tree)
-        else:
-            entries = self._trash_entries(root, lease_id)
-            if entries:
-                source = entries[0]
-        registration = None
-        if source is not None:
-            unsaved = _unsaved(source, self._git_exe)
-            if unsaved is not None:
-                kind, detail = unsaved
-                if kind == "git-unknown":
-                    raise ifc.InterfaceRefused(
-                        INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                        f"git cannot answer for {source}: {detail}; the tree is "
-                        f"not deleted on an unknown")
-                if not discard_unsaved:
-                    found = ("unsaved work" if kind == "unsaved"
-                             else "a commit on no remote-tracking branch")
-                    raise ifc.InterfaceRefused(
-                        INTERFACE, "close_worktree", ifc.LEASE_NOT_HELD,
-                        f"{source} holds {found}: {detail}. The lead may "
-                        f"discard it with an explicit reason")
-            registration = _git_registration(source)
-            trash = self._trash_root(root)
-            try:
-                os.makedirs(sweeper.extended_path(trash), exist_ok=True)
-            except OSError as exc:
-                raise ifc.InterfaceRefused(
-                    INTERFACE, "close_worktree", ifc.LEASE_NOT_HELD,
-                    f"no trash folder under {root}: {exc}; nothing was moved"
-                ) from None
-            moved = trash / ("%s-%s" % (lease_id, uuid.uuid4().hex))
-            # the check again, immediately before the move
-            again = _first_link(root, source)
-            if again is not None:
-                raise ifc.InterfaceRefused(
-                    INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                    f"{source if again == 'outside' else again} is a link at "
-                    f"the moment of the move; nothing was moved")
-            try:
-                os.rename(sweeper.extended_path(source),
-                          sweeper.extended_path(moved))
-            except OSError as exc:
-                raise ifc.InterfaceRefused(
-                    INTERFACE, "close_worktree", ifc.LEASE_NOT_HELD,
-                    f"{source} could not be moved aside ({type(exc).__name__}: "
-                    f"{exc}); it is held open or on another volume, and "
-                    f"nothing was changed") from None
-            source = moved
-        if registration is not None:
-            self._prune_registration(registration)
-        note = None
-        if source is not None:
-            _make_writable(source)
-            sweeper.apply({"removed": [{"path": str(source)}]})
-            if os.path.lexists(sweeper.extended_path(source)):
-                note = (f"trash remainder at {source}: the sweeper removes it "
-                        f"on its next pass")
-        return self._finish_close(lease_id, owner_id, reason, note,
-                                  discarded=bool(discard_unsaved))
-
-    def _prune_registration(self, common):
-        exe = self._git_exe or _git_exe()
-        if exe is None:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"the tree is moved aside but git is not on PATH, so its "
-                f"registration under {common} cannot be removed")
-        try:
-            proc = subprocess.run([exe, "--git-dir", str(common), "worktree",
-                                   "prune"], capture_output=True, text=True,
-                                  timeout=120)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"git worktree prune did not run: {exc}") from None
-        if proc.returncode != 0:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "close_worktree", ifc.LEASE_INVALID,
-                f"git worktree prune failed: "
-                f"{(proc.stdout + proc.stderr).strip()[:200]}")
-
-    def _finish_close(self, lease_id, owner_id, reason, note, discarded=False):
-        now = self._now()
-        if discarded and reason:
-            reason = f"discarded unsaved work: {reason}"
-        with self._writing("close_worktree") as conn:
-            row = conn.execute("SELECT state, owner_id FROM leases WHERE id=?",
-                               (lease_id,)).fetchone()
-            if row is None or row["state"] != "held" or row["owner_id"] != owner_id:
-                # another close released it while this one moved the tree; the
-                # tree is already gone, so only the lease row is left alone
-                return self._lease(lease_id)
-            conn.execute(
-                "UPDATE leases SET state='released', released_at=?, "
-                "release_owner_id=?, release_reason=?, note=COALESCE(?, note) "
-                "WHERE id=?", (now, owner_id,
-                               reason if reason is not None
-                               else "worktree closed", note, lease_id))
-        return self._lease(lease_id)
-
     # -- slots ------------------------------------------------------------
     def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None):
         """One slot of the dynamic cap (GOV-6).
 
-        `lease_held` (this session holds a slot), `argument_missing`,
+        `lease_held` (this session holds a slot), `argument_missing` (no lane or
+        session; a `lease_id` that is not a held lease — should-fix 6),
         `lock_held`. The slot records the `session` lease it belongs to: the
         `lease_id` the caller names, or the held lease of kind `session` whose
-        scope is this session id. P06 reads it with `slot_link`.
+        scope is this session id, compared with the same case-folded rule the
+        key uses (should-fix 9). Both lookups run inside the transaction that
+        inserts the slot.
         """
         if not lane or not session_id:
             raise ifc.InterfaceRefused(INTERFACE, "acquire_slot",
@@ -1227,21 +1103,31 @@ class LeaseStore:
         lane = _text(lane, "acquire_slot", "a lane")
         session_id = _text(session_id, "acquire_slot", "a session")
         ttl = self._ttl(ttl_seconds, "acquire_slot")
-        if lease_id is None:
-            row = self._conn.execute(
-                "SELECT id FROM leases WHERE kind='session' AND scope=? "
-                "AND state='held' ORDER BY granted_at, id", (session_id,)
-            ).fetchone()
-            lease_id = row["id"] if row else None
         now = self._now()
         slot_id = "slot-" + uuid.uuid4().hex
         with self._writing("acquire_slot") as conn:
+            if lease_id is None:
+                row = conn.execute(
+                    "SELECT id FROM leases WHERE kind='session' "
+                    "AND lower(scope)=lower(?) AND state='held' "
+                    "ORDER BY granted_at, id", (session_id,)).fetchone()
+                link = row["id"] if row else None
+            else:
+                row = conn.execute(
+                    "SELECT id FROM leases WHERE id=? AND state='held'",
+                    (lease_id,)).fetchone()
+                if row is None:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, "acquire_slot", ifc.ARGUMENT_MISSING,
+                        f"{lease_id!r} is not a held lease; a slot links a "
+                        f"held session lease")
+                link = lease_id
             try:
                 conn.execute(
                     "INSERT INTO slot_leases(id, lane, session_id, agent, "
                     "lease_id, taken_at, ends_at, state) VALUES(?, ?, ?, ?, ?, "
                     "?, ?, 'held')",
-                    (slot_id, lane, session_id, agent, lease_id, now,
+                    (slot_id, lane, session_id, agent, link, now,
                      self._ends_at(now, ttl, "acquire_slot") if ttl else None))
             except sqlite3.IntegrityError as exc:
                 raise (self._conflict("acquire_slot", exc) or exc) from None
@@ -1275,41 +1161,66 @@ class LeaseStore:
         has not passed; a slot without one is released, never reclaimed),
         `lease_child_alive` / `lease_child_unreadable` (the session lease it is
         linked to, or a supplied process, is alive or unreadable),
-        `argument_missing`, `lock_held`.
+        `argument_missing` (no slot id; a slot with no session link and no
+        process supplied — should-fix 9: no link, no evidence, no reclaim),
+        `lock_held`.
+
+        The linked lease's processes and their liveness are read first; inside
+        one transaction the slot row, its end time and the linked process rows
+        are read again and compared before the write.
         """
         if not slot_id:
             raise ifc.InterfaceRefused(INTERFACE, "reclaim_slot",
                                        ifc.ARGUMENT_MISSING)
-        row = self._conn.execute("SELECT * FROM slot_leases WHERE id=?",
-                                 (slot_id,)).fetchone()
-        if row is None or row["state"] != "held":
-            raise ifc.InterfaceRefused(INTERFACE, "reclaim_slot",
-                                       ifc.LEASE_NOT_HELD)
-        if not row["ends_at"]:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "reclaim_slot", ifc.LEASE_NOT_EXPIRED,
-                "a slot with no end time is released, never reclaimed")
-        if _parse(row["ends_at"], "reclaim_slot") > _parse(self._now(),
-                                                           "reclaim_slot"):
-            raise ifc.InterfaceRefused(
-                INTERFACE, "reclaim_slot", ifc.LEASE_NOT_EXPIRED,
-                f"the slot ends at {row['ends_at']}")
-        recorded = []
-        if row["lease_id"]:
-            recorded = [ifc.ProcessIdentity(one["pid"], one["created_at"])
-                        for one in self._conn.execute(
-                            "SELECT pid, created_at FROM lease_processes "
-                            "WHERE lease_id=?", (row["lease_id"],)).fetchall()]
-        self._refuse_living(recorded, live, "reclaim_slot")
-        with self._writing("reclaim_slot") as conn:
-            cursor = conn.execute(
-                "UPDATE slot_leases SET state='reclaimed' "
-                "WHERE id=? AND state='held'", (slot_id,))
-            if cursor.rowcount != 1:
+        supplied = [self._checked(one, "reclaim_slot") for one in (live or ())]
+        for _attempt in range(3):
+            row = self._conn.execute("SELECT * FROM slot_leases WHERE id=?",
+                                     (slot_id,)).fetchone()
+            if row is None or row["state"] != "held":
+                raise ifc.InterfaceRefused(INTERFACE, "reclaim_slot",
+                                           ifc.LEASE_NOT_HELD)
+            if not row["ends_at"]:
                 raise ifc.InterfaceRefused(
-                    INTERFACE, "reclaim_slot", ifc.LEASE_NOT_HELD,
-                    "the slot ended while it was checked")
-        return self._slot(slot_id)
+                    INTERFACE, "reclaim_slot", ifc.LEASE_NOT_EXPIRED,
+                    "a slot with no end time is released, never reclaimed")
+            if _parse(row["ends_at"], "reclaim_slot") > _parse(
+                    self._now(), "reclaim_slot"):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "reclaim_slot", ifc.LEASE_NOT_EXPIRED,
+                    f"the slot ends at {row['ends_at']}")
+            if not row["lease_id"] and not supplied:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "reclaim_slot", ifc.ARGUMENT_MISSING,
+                    "this slot names no session lease and no process was "
+                    "supplied: there is no evidence that its session is gone")
+            observed = (self._recorded(self._conn, row["lease_id"])
+                        if row["lease_id"] else [])
+            recorded = [ifc.ProcessIdentity(pid, created)
+                        for pid, created in observed]
+            self._refuse_living(recorded, supplied, "reclaim_slot")
+            fresh = True
+            with self._writing("reclaim_slot") as conn:
+                again = conn.execute("SELECT * FROM slot_leases WHERE id=?",
+                                     (slot_id,)).fetchone()
+                if again is None or again["state"] != "held" \
+                        or again["ends_at"] != row["ends_at"] \
+                        or again["lease_id"] != row["lease_id"] \
+                        or (self._recorded(conn, again["lease_id"])
+                            if again["lease_id"] else []) != observed:
+                    fresh = False
+                else:
+                    cursor = conn.execute(
+                        "UPDATE slot_leases SET state='reclaimed' "
+                        "WHERE id=? AND state='held'", (slot_id,))
+                    if cursor.rowcount != 1:
+                        fresh = False
+                    else:
+                        return self._slot(slot_id)
+            if not fresh:
+                continue
+        raise ifc.InterfaceRefused(
+            INTERFACE, "reclaim_slot", ifc.LEASE_NOT_HELD,
+            "the slot kept changing while it was checked; nothing was written")
 
     def release_slot(self, slot_id, session_id):
         """Release a slot; `lease_not_held` when the caller is not the holder."""
