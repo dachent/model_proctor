@@ -139,6 +139,12 @@ def _stable(value):
     if isinstance(value, dict):
         return "{" + ",".join(f"{_stable(key)}={_stable(value[key])}"
                               for key in sorted(value)) + "}"
+    if is_dataclass(value) and not isinstance(value, type):
+        # a record in a CALLS tuple hashes by its values, not by its class name
+        return "d:" + type(value).__name__ + _stable(
+            {field.name: getattr(value, field.name) for field in fields(value)})
+    if callable(value):
+        return "fn:" + str(getattr(value, "__name__", "anonymous"))
     return "o:" + type(value).__name__
 
 
@@ -298,22 +304,40 @@ def _codec_definitions():
             "codec:snapshot": _hash(snapshot)}
 
 
+def _source_of(func):
+    """A function's body, whitespace-normalised; a missing source is a fact."""
+    try:
+        return " ".join(inspect.getsource(func).split())
+    except (OSError, TypeError):
+        return "no source"
+
+
 def _suite_definitions():
-    calls = [f"{call.interface}.{call.method}" for call in contract_suite.CALLS]
-    cases = [f"{case.interface}.{case.method}:{_stable(sorted(case.codes))}"
+    """F4: the cases, the calls *with their arguments*, and every scenario body.
+
+    A gutted scenario, a changed argument or a loosened `check_scenarios` is a
+    change to what a consumer runs, so all three are inside the freeze.
+    """
+    calls = [f"{call.interface}.{call.method}:{_stable(call.args)}:"
+             f"{_stable(call.prepare)}:"
+             f"{getattr(call.returns, '__name__', '')}"
+             for call in contract_suite.CALLS]
+    cases = [f"{case.interface}.{case.method}:{_stable(sorted(case.codes))}:"
+             f"{_stable(case.args)}:{case.why}"
              for case in contract_suite.CASES]
     scenarios = [f"{scenario.interface}.{scenario.name}:"
-                 f"{_stable(sorted(scenario.codes))}"
+                 f"{_stable(sorted(scenario.codes))}:"
+                 f"{_source_of(scenario.run)}"
                  for scenario in contract_suite.SCENARIOS]
-    signature = _signature_text(contract_suite.check_interface)
-    try:
-        # the shipped body too: a gutted check_interface is a change (E2)
-        body = " ".join(inspect.getsource(contract_suite.check_interface).split())
-    except (OSError, TypeError):
-        body = "no source"
-    text = "\n".join(["check_interface" + signature, body,
-                      _stable(sorted(calls)), _stable(sorted(cases)),
-                      _stable(sorted(scenarios))])
+    text = NL.join([
+        "check_interface" + _signature_text(contract_suite.check_interface),
+        _source_of(contract_suite.check_interface),
+        "check_scenarios" + _signature_text(contract_suite.check_scenarios),
+        _source_of(contract_suite.check_scenarios),
+        "seed" + _signature_text(contract_suite.seed),
+        _source_of(contract_suite.seed),
+        _stable(sorted(calls)), _stable(sorted(cases)),
+        _stable(sorted(scenarios))])
     return {"suite:contract": _hash(text)}
 
 

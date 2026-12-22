@@ -704,17 +704,32 @@ class AuthorityRegister(Protocol):
 
 @runtime_checkable
 class Ledger(Protocol):
+    def connection(self):
+        """A migrated connection on the real schema, owned by this ledger.
+
+        The contract suite appends on this connection, so an implementation whose
+        foreign keys are on meets the rows the cases need
+        (`contract_suite.seed`). The suite never opens a database of its own and
+        keeps no module-global connection, so it runs twice in one process (F1).
+        """
+
     def append(self, conn, event: Event, expected_revision: int) -> Event:
         """Append one event on the caller's connection (LED-1).
 
-        `conn` is the caller's open connection, and the call runs inside the
-        caller's transaction: it never commits and never opens its own, so P03,
-        P04, P07 and P12 compose it with their own writes. `expected_revision`
-        is compared with the entity's current revision — the highest
-        `revision_after` recorded for (entity_type, entity_id), 0 when there is
-        none — and the event's own `revision_after` becomes the new current
-        revision. STALE_REVISION when they differ, DUPLICATE_EVENT for an id
-        already used, ILLEGAL_TRANSITION for a closed-vocabulary pair.
+        `conn` is the connection `connection()` handed out, and the call runs
+        inside the caller's transaction: it never commits and never opens its
+        own, so P03, P04, P07 and P12 compose it with their own writes.
+
+        One revision rule (F2), for every entity: the entity's current revision
+        is the highest `revision_after` recorded for (entity_type, entity_id),
+        0 when there is none. `expected_revision` is compared with it —
+        STALE_REVISION when they differ — and the stored event carries
+        `revision_before` = current and `revision_after` = current + 1, whether
+        or not it changes a state. No caller supplies either number: the
+        ledger computes them, and a `revision_before`/`revision_after` on the
+        incoming event is overwritten. A creation event (state_from is None) is
+        the first revision of its entity. DUPLICATE_EVENT for an id already
+        used, ILLEGAL_TRANSITION for a closed-vocabulary pair.
         """
 
     def events(self, entity_type: str, entity_id: str) -> List[Event]:
@@ -887,6 +902,7 @@ DOCUMENTED_REFUSALS = {
                                 NOT_IMPLEMENTED),
     },
     "Ledger": {
+        "connection": (NOT_IMPLEMENTED,),
         "append": (STALE_REVISION, DUPLICATE_EVENT, ILLEGAL_TRANSITION,
                    ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "events": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
@@ -1083,6 +1099,9 @@ class UnimplementedAuthorityRegister(_Unimplemented):
 
 class UnimplementedLedger(_Unimplemented):
     interface = "Ledger"
+
+    def connection(self, *args, **kwargs):
+        self._refuse("connection")
 
     def append(self, *args, **kwargs):
         self._refuse("append")

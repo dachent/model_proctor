@@ -22,6 +22,7 @@ shows both directions:
 
 Run: python -m unittest discover -s core/tests -v
 """
+import dataclasses
 import json
 import shutil
 import sqlite3
@@ -137,7 +138,7 @@ class BenchLeaseStore:
             raise ifc.InterfaceRefused("LeaseStore", "release_overdue",
                                        ifc.ARGUMENT_MISSING)
         row = self.rows.get(lease_id)
-        if row is None:
+        if row is None or row.state != "held":
             raise ifc.InterfaceRefused("LeaseStore", "release_overdue",
                                        ifc.LEASE_NOT_HELD)
         if not self._expired(row):
@@ -157,7 +158,7 @@ class BenchLeaseStore:
         if not lease_id:
             raise ifc.InterfaceRefused("LeaseStore", "reclaim", ifc.ARGUMENT_MISSING)
         row = self.rows.get(lease_id)
-        if row is None:
+        if row is None or row.state != "held":
             raise ifc.InterfaceRefused("LeaseStore", "reclaim", ifc.LEASE_NOT_HELD)
         if not self._expired(row):
             raise ifc.InterfaceRefused("LeaseStore", "reclaim",
@@ -271,6 +272,12 @@ class BenchAuthorityRegister:
         self.relays = {}
         self.definitional = {}
         self.measurements = {}
+        # the rows every case may assume (contract_suite.seed, in memory)
+        for ruling_id, met in (("D-1", "t"), ("D-2", None)):
+            self.definitional[ruling_id] = ifc.DefinitionalRuling(
+                ruling_id, "what does it mean", "the owner said", ("a", "b"),
+                "when X lands", "OPEN", None, "scripts/measure.py", "abc",
+                "0" * 40, met, "seeded" if met else None)
 
     def revision(self, ticket_key=None):
         return 1
@@ -466,14 +473,32 @@ class BenchAuthorityRegister:
             raise ifc.InterfaceRefused("AuthorityRegister",
                                        "decide_definitional",
                                        ifc.ARGUMENT_MISSING)
-        raise ifc.InterfaceRefused("AuthorityRegister", "decide_definitional",
-                                   ifc.ADJUDICATION_OPEN, "the condition is unmet")
+        if not ruling.condition_met_at:
+            raise ifc.InterfaceRefused("AuthorityRegister", "decide_definitional",
+                                       ifc.ADJUDICATION_OPEN,
+                                       "the condition is unmet")
+        if candidate not in ruling.candidates:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                       "decide_definitional",
+                                       ifc.ARGUMENT_MISSING,
+                                       "no such candidate")
+        closed = dataclasses.replace(ruling, condition_state="CLOSED",
+                                     chosen_candidate=candidate)
+        self.definitional[ruling_id] = closed
+        return closed
 
 
 class BenchLedger:
     def __init__(self):
         self.rows = {}
         self.current = {}
+        self._conn = None
+
+    def connection(self):
+        if self._conn is None:
+            self._conn = suite.memory_connection()
+            suite.seed(self._conn)
+        return self._conn
 
     def append(self, conn, event, expected_revision):
         if not event.event_id or not event.entity_id:
@@ -492,10 +517,11 @@ class BenchLedger:
                 raise ifc.InterfaceRefused("Ledger", "append",
                                            ifc.ILLEGAL_TRANSITION,
                                            str(exc)) from None
-        self.rows[event.event_id] = event
-        self.current[key] = (event.revision_after if event.revision_after
-                             is not None else current + 1)
-        return event
+        stored = dataclasses.replace(event, revision_before=current,
+                                     revision_after=current + 1)
+        self.rows[stored.event_id] = stored
+        self.current[key] = current + 1
+        return stored
 
     def events(self, entity_type, entity_id):
         if not entity_type or not entity_id:
@@ -1087,6 +1113,55 @@ class FakesFailTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             suite.check_interface(_Inner(), "CodeHost", BENCH["CodeHost"](),
                                   expect="maybe")
+
+    def test_a_merge_that_ignores_a_moved_head_or_base_fails(self):
+        """F5: a merge that swallows HEAD_MOVED/BASE_MOVED would pass the rest."""
+        class Swallows(BenchCodeHost):
+            def merge(self, number, expected_head, expected_base, message,
+                      intent_key):
+                try:
+                    return super().merge(number, expected_head, expected_base,
+                                         message, intent_key)
+                except ifc.InterfaceRefused as exc:
+                    if exc.code in (ifc.HEAD_MOVED, ifc.BASE_MOVED):
+                        return "merged-anyway"
+                    raise
+
+        self.fails("CodeHost", Swallows())
+
+    def test_a_decision_that_never_succeeds_fails(self):
+        class Never(BenchAuthorityRegister):
+            def decide_definitional(self, ruling_id, candidate, source_id):
+                if not candidate:
+                    raise ifc.InterfaceRefused("AuthorityRegister",
+                                               "decide_definitional",
+                                               ifc.ARGUMENT_MISSING)
+                raise ifc.InterfaceRefused("AuthorityRegister",
+                                           "decide_definitional",
+                                           ifc.ADJUDICATION_OPEN)
+
+        self.fails("AuthorityRegister", Never())
+
+    def test_a_release_overdue_that_returns_none_fails(self):
+        class Silent(BenchLeaseStore):
+            def release_overdue(self, lease_id, lead_id, reason, process_list):
+                super().release_overdue(lease_id, lead_id, reason, process_list)
+                return None
+
+        self.fails("LeaseStore", Silent())
+
+    def test_a_ledger_whose_revision_does_not_advance_fails(self):
+        class Stuck(BenchLedger):
+            def append(self, conn, event, expected_revision):
+                stored = super().append(conn, event, expected_revision)
+                if event.revision_after is None:
+                    key = (event.entity_type, event.entity_id)
+                    self.current[key] = expected_revision
+                    self.rows[stored.event_id] = dataclasses.replace(
+                        stored, revision_after=expected_revision)
+                return self.rows[stored.event_id]
+
+        self.fails("Ledger", Stuck())
 
 
 class DocumentationDriftTest(unittest.TestCase):

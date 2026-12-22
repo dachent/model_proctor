@@ -56,6 +56,12 @@ def index_names(conn):
     return {row[0] for row in rows}
 
 
+def trigger_names(conn):
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'"
+                        ).fetchall()
+    return {row[0] for row in rows}
+
+
 def table_sql(conn, table):
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND "
                        "name=?", (table,)).fetchone()
@@ -1223,15 +1229,30 @@ class DefinitionalUpdateTest(_Base):
                            "definitional_rulings WHERE id='D'").fetchone()
         self.assertEqual(tuple(row), ("CLOSED", "a"))
 
-    def test_a_closed_ruling_can_still_record_its_evidence(self):
+    def test_a_closed_ruling_is_final(self):
+        """Closing is the last write: the evidence and the measurement are set.
+
+        The round-3 reading of A12 allowed a later evidence edit; a reviewer's
+        matrix (n.py, "then edit evidence on closed row") refuses it, and F9
+        names the measurement. The close statement carries the evidence.
+        """
         conn = self.fresh_control()
         self.add_ruling(conn)
         conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
                      "candidate_key, label) VALUES('C', 'D', 'a', 'A')")
         self.add_measurement(conn)
         self.close(conn)
-        conn.execute("UPDATE definitional_rulings SET condition_evidence='more' "
-                     "WHERE id='D'")
+        for statement in (
+                "UPDATE definitional_rulings SET condition_evidence='more' "
+                "WHERE id='D'",
+                "UPDATE measurements SET discriminating=0 WHERE id='M'",
+                "DELETE FROM definitional_rulings WHERE id='D'"):
+            with self.subTest(statement=statement):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(statement)
+        row = conn.execute("SELECT condition_state, condition_evidence FROM "
+                           "definitional_rulings WHERE id='D'").fetchone()
+        self.assertEqual(tuple(row), ("CLOSED", "the PR merged"))
 
 
 class ReplaceTest(_Base):
@@ -1259,9 +1280,10 @@ class ReplaceTest(_Base):
 
     def add_grant(self, conn, grant_id="G-1", consumed="t1"):
         conn.execute("INSERT INTO grants(id, scope, state, source_id, "
-                     "source_kind, created_at, consumed_at, consumed_event_id) "
-                     "VALUES(?, 'merge', 'active', 'C-1', 'owner_comment', 't', ?, "
-                     "'EV')", (grant_id, consumed))
+                     "source_kind, created_at) VALUES(?, 'merge', 'active', 'C-1', "
+                     "'owner_comment', 't')", (grant_id,))
+        conn.execute("UPDATE grants SET consumed_at=?, consumed_event_id='EV' "
+                     "WHERE id=?", (consumed, grant_id))
 
     def test_an_event_cannot_be_replaced_by_id(self):
         conn = self.fresh_control()
@@ -1625,6 +1647,497 @@ class CompletenessTest(_Base):
         self.db.write_bytes(b"")
         with self.assertRaises(schema.SchemaRefused):
             schema.open_control(self.db, create=True)
+
+
+class GuardMatrixTest(_Base):
+    """B1: every guarded row, on every unique key, by every verb, two ways.
+
+    The keys come from the schema (`PRAGMA index_list` / `index_info`), not from
+    a list typed here, so a table that grows a unique key without a guard fails
+    this test. Each case runs once through the shipped open function (recursive
+    triggers on, so REPLACE fires the DELETE trigger) and once through a bare
+    `sqlite3.connect` (recursive triggers off, so only the INSERT guards can
+    hold). The seeded rows must be unchanged after every refused attempt.
+    """
+
+    # What an UPDATE probe changes: a column the guarded rule speaks about. A
+    # held lease and an open incident are editable in the ways their lifecycle
+    # allows, so their probe names the one edit that is not.
+    UPDATE_PROBE = {
+        "events": {"payload": "x"},
+        "grants": {"scope": "other"},
+        "receipts": {"evidence_hash": "x"},
+        "remote_write_intents": {"target": "other"},
+        "remote_write_results": {"outcome": "NOT_FOUND"},
+        "waivers": {"item": "other"},
+        "anchors": {"chain_head": "forged"},
+        "incidents": {"lane": "s1/b"},
+        "definitional_rulings": {"question": "other"},
+        "ab_verdicts": {"verdict": "FAIL"},
+    }
+    NO_DELETE_GUARD = ("ab_verdicts",)
+
+    def keys_of(self, conn, table):
+        keys = []
+        for row in conn.execute("PRAGMA index_list(%r)" % table).fetchall():
+            if not row[2]:
+                continue
+            columns = [info[2] for info in conn.execute(
+                "PRAGMA index_info(%r)" % row[1]).fetchall()]
+            keys.append((row[1], columns))
+        return keys
+
+    def pk_of(self, conn, table):
+        return [row[1] for row in conn.execute(
+            "PRAGMA table_info(%r)" % table).fetchall() if row[5]]
+
+    def seed(self, conn, table):
+        """One guarded row of `table`, with the neighbours it needs."""
+        if table == "events":
+            conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                         "entity_id) VALUES('E-1', 1, 't', 'note', 'ticket', "
+                         "'T1')")
+        elif table == "grants":
+            conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                         "source_kind, created_at) VALUES('G-1', 'merge', "
+                         "'active', 'C-1', 'owner_comment', 't')")
+            conn.execute("UPDATE grants SET consumed_at='t1', "
+                         "consumed_event_id='EV' WHERE id='G-1'")
+        elif table == "receipts":
+            self.add_ticket(conn)
+            conn.execute("INSERT INTO receipts(id, ticket_key, acceptance_item, "
+                         "assignment_id, provider_kind, provider_id, origin, "
+                         "input_hash, artifact_hash, tree_hash, "
+                         "observed_tree_hash, terminal_status, verified_tree, "
+                         "usage_state, issued_by, issued_at, evidence_hash) "
+                         "VALUES('R-1', 'PROJ-1', 'a', 'A', 'session', 's', "
+                         "'governor', 'i', 'a', 't', 't', 'passed', 't', "
+                         "'unknown', 'g', 't', 'e')")
+        elif table == "remote_write_intents":
+            self.seed_intent(conn, "CONFIRMED")
+        elif table == "remote_write_results":
+            self.seed_intent(conn, "WRITTEN", intent_id="I-2")
+            conn.execute("INSERT INTO remote_write_results(intent_id, outcome) "
+                         "VALUES('I-2', 'LANDED')")
+            conn.execute("UPDATE remote_write_intents SET state='CONFIRMED' "
+                         "WHERE intent_id='I-2'")
+        elif table == "waivers":
+            self.seed_verdict(conn)
+            conn.execute("INSERT INTO waivers(id, verdict_id, item, "
+                         "owner_source_id, text, created_at) VALUES('W-1', "
+                         "'V-1', 'row 17', 'C-1', 't', 't')")
+        elif table == "anchors":
+            conn.execute("INSERT INTO anchors(id, at, events_seq, chain_head, "
+                         "state) VALUES('AN-1', 't', 1, 'h', 'confirmed')")
+        elif table == "leases":
+            conn.execute("INSERT INTO leases(id, kind, scope, owner_id, "
+                         "granted_at, ends_at, state) VALUES('L-1', 'suite', "
+                         "'scope', 'A', 't', 't', 'held')")
+        elif table == "incidents":
+            conn.execute("INSERT INTO incidents(id, lane, target, rules, "
+                         "status, opened_at) VALUES('N-1', 's1/a', 'x', '[]', "
+                         "'open', 't')")
+        elif table == "definitional_rulings":
+            self.seed_closed_ruling(conn)
+        elif table == "ab_verdicts":
+            self.seed_verdict(conn)
+        else:                                 # pragma: no cover - a new table
+            raise AssertionError(f"no guarded row for {table}")
+
+    def seed_intent(self, conn, state, intent_id="I-1"):
+        conn.execute("INSERT INTO remote_write_intents(intent_id, key, kind, "
+                     "state, target, key_placement, body_hash, created_by, "
+                     "created_at) VALUES(?, ?, 'comment', ?, 't', 'b', 'h', 'g', "
+                     "'t')", (intent_id, "bvh:" + intent_id, state))
+
+    def seed_verdict(self, conn):
+        if conn.execute("SELECT COUNT(*) FROM ab_verdicts").fetchone()[0]:
+            return
+        conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, "
+                     "status) VALUES('A-1', 'A', 'tA', 'm', 'complete')")
+        conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, "
+                     "status) VALUES('A-2', 'A', 'tA2', 'm', 'complete')")
+        conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, "
+                     "status) VALUES('B-1', 'B', 'tB', 'm', 'complete')")
+        conn.execute("INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, "
+                     "b_run, a_tree_sha, b_tree_sha, verdict, planted_checked, "
+                     "compared_paths, created_at) VALUES('V-1', 's1', 'A-1', "
+                     "'A-2', 'B-1', 'tA', 'tB', 'PASS', 1, '[]', 't')")
+
+    def seed_closed_ruling(self, conn):
+        conn.execute("INSERT INTO definitional_rulings(id, question, "
+                     "owner_verbatim, condition_text, condition_state, "
+                     "measurement_script_path, measurement_script_sha256, "
+                     "measurement_script_commit, created_at) VALUES('D-1', 'q', "
+                     "'v', 'when X lands', 'OPEN', 's.py', 'abc', 'c', 't')")
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C-1', 'D-1', 'a', 'A')")
+        conn.execute("INSERT INTO measurements(id, definitional_id, attempt_no, "
+                     "script_path, script_sha256, script_commit, run_by, "
+                     "started_at, ended_at, discriminating) VALUES('M-1', "
+                     "'D-1', 1, 's.py', 'abc', 'c', 'gov', 't', 't', 1)")
+        conn.execute("UPDATE definitional_rulings SET condition_state='CLOSED', "
+                     "chosen_candidate='a', measurement_id='M-1', closed_at='t', "
+                     "condition_met_at='t', condition_evidence='e' WHERE "
+                     "id='D-1'")
+
+    def rows(self, conn, table):
+        return [dict(row) for row in conn.execute("SELECT * FROM %s" % table)]
+
+    def insert(self, conn, table, verb, values):
+        columns = list(values)
+        marks = ", ".join("?" for _ in columns)
+        prefix = "INSERT OR REPLACE" if verb == "REPLACE" else "INSERT"
+        sql = (f"{prefix} INTO {table}({', '.join(columns)}) "
+               f"VALUES({marks})")
+        if verb == "UPSERT":
+            keys = self.pk_of(conn, table)
+            updates = ", ".join("%s=excluded.%s" % (name, name)
+                                for name in columns if name not in keys)
+            sql += " ON CONFLICT(%s) DO UPDATE SET %s" % (
+                ", ".join(keys), updates or "%s=excluded.%s"
+                % (columns[0], columns[0]))
+        conn.execute(sql, tuple(values.values()))
+
+    def assertRefused(self, conn, table, verb, values, probe=None):
+        with self.assertRaises(sqlite3.IntegrityError):
+            if verb == "UPDATE":
+                sets = ", ".join("%s=?" % name for name in probe)
+                conn.execute("UPDATE %s SET %s" % (table, sets),
+                             tuple(probe.values()))
+            elif verb == "DELETE":
+                keys = self.pk_of(conn, table)
+                where = " AND ".join("%s=?" % name for name in keys)
+                conn.execute("DELETE FROM %s WHERE %s" % (table, where),
+                             tuple(values[name] for name in keys))
+            else:
+                self.insert(conn, table, verb, values)
+
+    def probes_for(self, conn, table, row):
+        """One row per unique key of `table` that conflicts on that key alone.
+
+        A probe for the primary key is the seeded row itself; a probe for any
+        other key keeps that key's columns and moves the primary key, so the
+        insert conflicts on that one key and nowhere else.
+        """
+        pk = self.pk_of(conn, table)
+        out = []
+        seen = set()
+        for key_name, columns in self.keys_of(conn, table):
+            if any(column is None for column in columns):
+                continue                      # an expression index
+            values = dict(row)
+            if sorted(columns) != sorted(pk):
+                for name in pk:
+                    values[name] = ("%s-2" % row[name]
+                                    if isinstance(row[name], str)
+                                    else row[name] + 1)
+            fingerprint = tuple(sorted(values.items()))
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            out.append((key_name, values, sorted(columns) == sorted(pk)))
+        return out
+
+    def test_every_guarded_row_is_protected_on_every_key_and_verb(self):
+        base = self.fresh_control()
+        for table in sorted(schema.GUARDS):
+            self.seed(base, table)
+        seeded = {table: self.rows(base, table) for table in sorted(schema.GUARDS)}
+        for table in sorted(schema.GUARDS):
+            every_key = self.keys_of(base, table)
+            keys = [key for key in every_key
+                    if not any(column is None for column in key[1])]
+            with self.subTest(table=table):
+                self.assertTrue(keys, f"{table} has no unique key")
+                guards = [name for name in trigger_names(base)
+                          if name.startswith(table + "_guard_ins")]
+                generated = [name for name in guards
+                             if name.startswith(table + "_guard_ins_")]
+                self.assertEqual(len(generated), len(keys),
+                                 f"{table}: {len(keys)} unique key(s) but "
+                                 f"{len(generated)} INSERT guard(s); a new key "
+                                 "needs a guard")
+                if len(every_key) > len(keys):
+                    others = [name for name in trigger_names(base)
+                              if name.startswith(table + "_")
+                              and not name.startswith(table + "_guard_")]
+                    self.assertTrue(
+                        others, f"{table}: an expression key has no guard of "
+                        "its own")
+            row = seeded[table][0]
+            for key_name, values, is_pk in self.probes_for(base, table, row):
+                for verb in ("INSERT", "REPLACE", "UPSERT"):
+                    with self.subTest(table=table, key=key_name, verb=verb):
+                        self.assertRefused(base, table, verb, values)
+                        self.assertEqual(self.rows(base, table), seeded[table])
+                if not is_pk or table not in self.UPDATE_PROBE:
+                    continue
+                with self.subTest(table=table, key=key_name, verb="UPDATE"):
+                    self.assertRefused(base, table, "UPDATE", values,
+                                       probe=self.UPDATE_PROBE[table])
+                    self.assertEqual(self.rows(base, table), seeded[table])
+                if table not in self.NO_DELETE_GUARD:
+                    with self.subTest(table=table, key=key_name, verb="DELETE"):
+                        self.assertRefused(base, table, "DELETE", values)
+                        self.assertEqual(self.rows(base, table), seeded[table])
+
+    def test_a_bare_connection_cannot_replace_a_guarded_row(self):
+        """recursive_triggers is a per-connection pragma; the guards are not."""
+        base = self.fresh_control()
+        for table in sorted(schema.GUARDS):
+            self.seed(base, table)
+        seeded = {table: self.rows(base, table) for table in sorted(schema.GUARDS)}
+        for table in sorted(schema.GUARDS):
+            row = seeded[table][0]
+            for key_name, values, _is_pk in self.probes_for(base, table, row):
+                for verb in ("INSERT", "REPLACE", "UPSERT"):
+                    conn = sqlite3.connect(str(self.db), isolation_level=None)
+                    conn.row_factory = sqlite3.Row
+                    try:
+                        with self.subTest(table=table, key=key_name, verb=verb):
+                            self.assertRefused(conn, table, verb, values)
+                            self.assertEqual(self.rows(conn, table),
+                                             seeded[table])
+                    finally:
+                        conn.close()
+
+
+class GuardedLegalPathTest(_Base):
+    """B1: the legal paths the guards must keep working."""
+
+    def add_ticket(self, conn, key="PROJ-1"):
+        super().add_ticket(conn, key=key)
+
+    def receipt(self, conn, receipt_id, status):
+        conn.execute("INSERT INTO receipts(id, ticket_key, acceptance_item, "
+                     "assignment_id, provider_kind, provider_id, origin, "
+                     "input_hash, artifact_hash, tree_hash, observed_tree_hash, "
+                     "terminal_status, verified_tree, usage_state, issued_by, "
+                     "issued_at, evidence_hash) VALUES(?, 'PROJ-1', 'a', 'A', "
+                     "'session', 's', 'governor', 'i', 'a', 't', 't', ?, 't', "
+                     "'unknown', 'g', 't', 'e')", (receipt_id, status))
+
+    def test_an_aborted_receipt_then_a_failed_one_then_a_passed_one(self):
+        conn = self.fresh_control()
+        self.add_ticket(conn)
+        self.receipt(conn, "R-1", "aborted")
+        conn.execute("UPDATE receipts SET terminal_status='failed' WHERE id='R-1'")
+        conn.execute("UPDATE receipts SET terminal_status='passed' WHERE id='R-1'")
+        row = conn.execute("SELECT terminal_status FROM receipts").fetchone()
+        self.assertEqual(row[0], "passed")
+
+    def test_a_result_goes_unknown_then_landed_then_the_intent_is_confirmed(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO remote_write_intents(intent_id, key, kind, "
+                     "state, target, key_placement, body_hash, created_by, "
+                     "created_at) VALUES('I-1', 'bvh:1', 'comment', 'WRITTEN', "
+                     "'t', 'b', 'h', 'g', 't')")
+        conn.execute("INSERT INTO remote_write_results(intent_id, outcome) "
+                     "VALUES('I-1', 'OUTCOME_UNKNOWN')")
+        conn.execute("UPDATE remote_write_results SET outcome='LANDED', "
+                     "remote_id='9', confirmed_at='t' WHERE intent_id='I-1'")
+        conn.execute("UPDATE remote_write_intents SET state='CONFIRMED' "
+                     "WHERE intent_id='I-1'")
+        row = conn.execute("SELECT state FROM remote_write_intents").fetchone()
+        self.assertEqual(row[0], "CONFIRMED")
+
+    def test_a_grant_expires_and_a_grant_is_revoked(self):
+        conn = self.fresh_control()
+        for grant_id, end in (("G-1", "expired"), ("G-2", "revoked")):
+            conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                         "source_kind, created_at) VALUES(?, 'merge', 'active', "
+                         "?, 'owner_comment', 't')", (grant_id, "C-" + grant_id))
+        conn.execute("UPDATE grants SET state='expired' WHERE id='G-1'")
+        conn.execute("UPDATE grants SET state='revoked', revoked_at='t' "
+                     "WHERE id='G-2'")
+        states = [row[0] for row in conn.execute(
+            "SELECT state FROM grants ORDER BY id")]
+        self.assertEqual(states, ["expired", "revoked"])
+
+    def test_an_outcome_unknown_grant_is_resolved_and_then_consumed(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                     "source_kind, created_at) VALUES('G-1', 'merge', "
+                     "'OUTCOME_UNKNOWN', 'C-1', 'owner_comment', 't')")
+        conn.execute("UPDATE grants SET state='active' WHERE id='G-1'")
+        conn.execute("UPDATE grants SET consumed_at='t', action_id='a' "
+                     "WHERE id='G-1'")
+        row = conn.execute("SELECT state, consumed_at FROM grants").fetchone()
+        self.assertEqual(tuple(row), ("active", "t"))
+
+    def test_a_pending_anchor_is_confirmed(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO anchors(id, at, events_seq, chain_head, state) "
+                     "VALUES('AN-1', 't', 1, 'h', 'posted')")
+        conn.execute("UPDATE anchors SET state='confirmed', confirmed_at='t', "
+                     "posted_readback='h' WHERE id='AN-1'")
+        row = conn.execute("SELECT state FROM anchors").fetchone()
+        self.assertEqual(row[0], "confirmed")
+
+    def test_a_measurement_crashes_is_retried_and_the_ruling_closes(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO definitional_rulings(id, question, "
+                     "owner_verbatim, condition_text, condition_state, created_at)"
+                     " VALUES('D-1', 'q', 'v', 'w', 'OPEN', 't')")
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C-1', 'D-1', 'a', 'A')")
+        for attempt in (1, 2):
+            conn.execute("INSERT INTO measurements(id, definitional_id, "
+                         "attempt_no, script_path, script_sha256, script_commit, "
+                         "run_by, started_at) VALUES(?, 'D-1', ?, 's.py', 'abc', "
+                         "'c', 'gov', 't')", ("M-%d" % attempt, attempt))
+        conn.execute("UPDATE measurements SET discriminating=1, ended_at='t' "
+                     "WHERE id='M-2'")
+        conn.execute("UPDATE definitional_rulings SET condition_state='CLOSED', "
+                     "chosen_candidate='a', measurement_id='M-2', closed_at='t', "
+                     "condition_met_at='t', condition_evidence='e' WHERE id='D-1'")
+        row = conn.execute("SELECT condition_state FROM definitional_rulings"
+                           ).fetchone()
+        self.assertEqual(row[0], "CLOSED")
+
+
+class LoopColumnTypeTest(_Base):
+    """F7: the loop columns carry the types loopctl writes."""
+
+    def test_the_version_is_an_integer(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO loop_state(loop_id, session_id, version, "
+                     "spec_hash, state, updated_at) VALUES('L', 's', 3, 'h', "
+                     "'bound', 't')")
+        row = conn.execute("SELECT version, typeof(version) FROM loop_state"
+                           ).fetchone()
+        self.assertEqual(tuple(row), (3, "integer"))
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE loop_state SET version='three'")
+
+    def test_job0_wires_and_stops_have_columns(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO loop_state(loop_id, session_id, spec_hash, "
+                     "job0_wires, job0_stops, state, updated_at) VALUES('L', "
+                     "'s', 'h', '[1, 2]', 1, 'bound', 't')")
+        row = conn.execute("SELECT job0_wires, job0_stops FROM loop_state"
+                           ).fetchone()
+        self.assertEqual(tuple(row), ("[1, 2]", 1))
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE loop_state SET job0_stops='one'")
+
+
+class GrantRevivalTest(_Base):
+    """F8: a grant is consumed once, only while it is live."""
+
+    def grant(self, conn, grant_id, **kwargs):
+        values = {"id": grant_id, "scope": "merge", "state": "active",
+                  "source_id": "C-" + grant_id, "source_kind": "owner_comment",
+                  "created_at": "t"}
+        values.update(kwargs)
+        columns = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        conn.execute(f"INSERT INTO grants({columns}) VALUES({marks})",
+                     tuple(values.values()))
+
+    def test_a_row_cannot_be_inserted_already_consumed(self):
+        conn = self.fresh_control()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.grant(conn, "G-1", consumed_at="t")
+
+    def test_an_expired_grant_cannot_be_consumed(self):
+        conn = self.fresh_control()
+        self.grant(conn, "G-1")
+        conn.execute("UPDATE grants SET state='expired' WHERE id='G-1'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE grants SET consumed_at='t' WHERE id='G-1'")
+
+    def test_a_grant_past_its_expiry_cannot_be_consumed(self):
+        conn = self.fresh_control()
+        self.grant(conn, "G-1", expires_at="2000-01-01")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE grants SET consumed_at='2026-01-01' "
+                         "WHERE id='G-1'")
+
+    def test_a_revoked_or_expired_grant_cannot_go_back_to_active(self):
+        conn = self.fresh_control()
+        self.grant(conn, "G-1")
+        self.grant(conn, "G-2")
+        conn.execute("UPDATE grants SET state='revoked' WHERE id='G-1'")
+        conn.execute("UPDATE grants SET state='expired' WHERE id='G-2'")
+        for grant_id in ("G-1", "G-2"):
+            with self.subTest(grant=grant_id):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute("UPDATE grants SET state='active' WHERE id=?",
+                                 (grant_id,))
+
+    def test_a_consumed_grant_may_still_be_revoked(self):
+        conn = self.fresh_control()
+        self.grant(conn, "G-1")
+        conn.execute("UPDATE grants SET consumed_at='t' WHERE id='G-1'")
+        conn.execute("UPDATE grants SET state='revoked', revoked_at='t' "
+                     "WHERE id='G-1'")
+        self.assertEqual(conn.execute("SELECT state FROM grants").fetchone()[0],
+                         "revoked")
+
+
+class JournalCheckTest(_Base):
+    """F9: each journal CHECK guards its own column, in the right order."""
+
+    def entry(self, conn, **kwargs):
+        values = {"id": "J", "source": "runner", "journal_id": "root",
+                  "seq": 0, "at": "t", "event": "dispatch_open"}
+        values.update(kwargs)
+        columns = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        conn.execute(f"INSERT INTO journal_entries({columns}) VALUES({marks})",
+                     tuple(values.values()))
+
+    def test_the_checks_are_bound_to_their_own_columns(self):
+        conn = self.fresh_control()
+        for kwargs in ({"heartbeats": "many"}, {"payload_seq": "x"},
+                       {"envelope_status": "junk"}, {"runner_pid": "x"},
+                       {"payload_heartbeat_status": "junk"}):
+            with self.subTest(**kwargs):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.entry(conn, **kwargs)
+
+    def test_the_numbers_are_stored_as_numbers(self):
+        conn = self.fresh_control()
+        self.entry(conn, heartbeats=4, payload_seq=2, runner_pid=99,
+                   envelope_status="interrupted",
+                   payload_heartbeat_status="ok", exit_code=1)
+        row = conn.execute("SELECT heartbeats, payload_seq, runner_pid, "
+                           "envelope_status, exit_code FROM journal_entries"
+                           ).fetchone()
+        self.assertEqual(tuple(row), (4, 2, 99, "interrupted", 1))
+
+
+class AbRepeatTest(_Base):
+    """F9: the repeated A is a second run, not the A run itself."""
+
+    def test_a_pass_refuses_the_same_run_as_its_repeat(self):
+        conn = self.fresh_control()
+        for run_id, arm in (("A-1", "A"), ("B-1", "B")):
+            conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, "
+                         "status) VALUES(?, ?, ?, 'm', 'complete')",
+                         (run_id, arm, "t" + arm))
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO ab_verdicts(id, sprint, a_run, "
+                         "a_repeat_run, b_run, a_tree_sha, b_tree_sha, verdict, "
+                         "planted_checked, compared_paths, created_at) VALUES("
+                         "'V', 's1', 'A-1', 'A-1', 'B-1', 'tA', 'tB', 'PASS', 1, "
+                         "'[]', 't')")
+
+    def test_a_written_verdict_cannot_change(self):
+        conn = self.fresh_control()
+        for run_id, arm in (("A-1", "A"), ("A-2", "A"), ("B-1", "B")):
+            conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, "
+                         "status) VALUES(?, ?, ?, 'm', 'complete')",
+                         (run_id, arm, "t" + arm))
+        conn.execute("INSERT INTO ab_verdicts(id, sprint, a_run, a_tree_sha, "
+                     "verdict, compared_paths, created_at) VALUES('V', 's1', "
+                     "'A-1', 'tA', 'NOT_MEASURED', '[]', 't')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE ab_verdicts SET verdict='PASS', b_run='B-1', "
+                         "b_tree_sha='tB', a_repeat_run='A-2', "
+                         "planted_checked=1 WHERE id='V'")
 
 
 if __name__ == "__main__":

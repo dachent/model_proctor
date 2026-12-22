@@ -33,6 +33,14 @@ class _Base(unittest.TestCase):
         self.conn = store.open_store(self.db, create=True)
         self.addCleanup(self.conn.close)
 
+    def source_file(self, rows, name="incidents.json"):
+        """A real S1b store: the import reads its source, it never assumes one."""
+        path = self.tmp / "state" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema": "bvh.incidents/v1",
+                                    "incidents": list(rows)}), encoding="utf-8")
+        return path
+
     def add_incident(self, incident_id="INC-1", lane="s1/a", target="art.txt",
                      status="open", closed=False):
         self.conn.execute(
@@ -78,7 +86,8 @@ class UnmigratedTest(_Base):
 class MigratedTest(_Base):
     def setUp(self):
         super().setUp()
-        store.mark_imported(self.conn, imported=0, path="incidents.json")
+        store.mark_imported(self.conn, imported=0,
+                            path=self.source_file([]))
 
     def test_a_migrated_empty_store_is_no_incidents(self):
         self.assertEqual(store.source(self.conn), "control.db")
@@ -111,15 +120,20 @@ class MigratedTest(_Base):
         self.assertFalse(store.lane_blocked(self.conn, "s1/a"))
 
     def test_a_second_import_is_refused(self):
+        rows = [{"id": "INC-1", "lane": "s1/a", "target": "f", "rules": [],
+                 "status": "open", "opened_at": "t"}]
         with self.assertRaises(store.ImportAlreadyDone):
-            store.mark_imported(self.conn, imported=1, path="incidents.json")
+            store.mark_imported(self.conn, imported=1,
+                                path=self.source_file(rows), rows=rows)
 
     def test_the_import_is_recorded_with_its_counts(self):
         rows = self.conn.execute("SELECT source, path, imported, skipped "
                                  "FROM incident_imports").fetchall()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["source"], "json")
-        self.assertEqual(rows[0]["path"], "incidents.json")
+        self.assertEqual(rows[0]["path"], str(self.source_file([])))
+        self.assertEqual(rows[0]["imported"], 0)
+        self.assertEqual(rows[0]["skipped"], 0)
 
     def test_an_unreadable_store_keeps_the_lane_blocked(self):
         self.conn.close()
@@ -140,7 +154,7 @@ class ImportTransactionTest(_Base):
     def test_the_rows_the_record_and_the_marker_land_together(self):
         rows = [self.row("INC-1", "s1/a", "shared.txt"),
                 self.row("INC-2", "s1/b", "shared.txt")]
-        store.mark_imported(self.conn, len(rows), "incidents.json", rows=rows)
+        store.mark_imported(self.conn, len(rows), self.source_file(rows), rows=rows)
         self.assertEqual(store.source(self.conn), "control.db")
         self.assertEqual(len(store.open_incidents(self.conn)), 2)
         self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
@@ -148,8 +162,9 @@ class ImportTransactionTest(_Base):
 
     def test_a_claim_that_does_not_match_refuses_and_nothing_lands(self):
         rows = [self.row("INC-1")]
+        source = self.source_file(rows)
         with self.assertRaises(store.ImportRefused) as caught:
-            store.mark_imported(self.conn, 5, "incidents.json", rows=rows)
+            store.mark_imported(self.conn, 5, source, rows=rows)
         self.assertEqual(caught.exception.code, "import_rows_mismatch")
         self.assertEqual(store.source(self.conn), "unmigrated")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incidents"
@@ -166,10 +181,11 @@ class ImportTransactionTest(_Base):
                 self.assertEqual(store.source(self.conn), "unmigrated")
 
     def test_a_failed_import_can_be_retried(self):
-        with self.assertRaises(store.ImportRefused):
-            store.mark_imported(self.conn, 1, "incidents.json")
         rows = [self.row()]
-        store.mark_imported(self.conn, 1, "incidents.json", rows=rows)
+        source = self.source_file(rows)
+        with self.assertRaises(store.ImportRefused):
+            store.mark_imported(self.conn, 2, source, rows=rows)
+        store.mark_imported(self.conn, 1, source, rows=rows)
         self.assertEqual(store.source(self.conn), "control.db")
 
 
@@ -208,7 +224,7 @@ class SourceGuardTest(_Base):
         rows = [{"id": "INC-9", "lane": "s1/a", "target": "f",
                  "rules": ["openai-style-key"], "status": "open",
                  "opened_at": "2026-12-21T00:00:00"}]
-        store.mark_imported(self.conn, 1, "incidents.json", rows=rows)
+        store.mark_imported(self.conn, 1, self.source_file(rows), rows=rows)
         stored = self.conn.execute("SELECT rules FROM incidents WHERE id='INC-9'"
                                    ).fetchone()[0]
         self.assertEqual(json.loads(stored), ["openai-style-key"])
@@ -235,6 +251,100 @@ class ErrorIsBlockedTest(_Base):
         self.conn.close()
         self.db.write_bytes(b"not a database" * 40)
         self.assertTrue(store.lane_blocked_path(self.db, "s1/a"))
+
+
+class SourceFidelityTest(_Base):
+    """F6: the import reads its source and compares every row with it."""
+
+    def row(self, incident_id="INC-1", lane="s1/a", target="f",
+            status="open", **extra):
+        row = {"id": incident_id, "lane": lane, "target": target,
+               "rules": ["k"], "status": status, "opened_at": "t"}
+        row.update(extra)
+        return row
+
+    def refused(self, code, *args, **kwargs):
+        with self.assertRaises(store.ImportRefused) as caught:
+            store.mark_imported(self.conn, *args, **kwargs)
+        self.assertEqual(caught.exception.code, code)
+        self.assertEqual(store.source(self.conn), "unmigrated")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incidents"
+                                           ).fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM "
+                                           "incident_imports").fetchone()[0], 0)
+
+    def test_a_missing_source_refuses(self):
+        self.refused("import_source_missing", 0, self.tmp / "state" / "nope.json")
+
+    def test_a_truncated_source_refuses(self):
+        path = self.tmp / "state" / "incidents.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = self.row()
+        path.write_text(json.dumps({"incidents": [row]})[:-3], encoding="utf-8")
+        self.refused("import_source_unreadable", 1, path, rows=[row])
+
+    def test_a_non_utf8_source_refuses(self):
+        path = self.tmp / "state" / "incidents.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'{"incidents": ["\xff\xfe"]}')
+        self.refused("import_source_unreadable", 1, path, rows=[self.row()])
+
+    def test_a_source_of_the_wrong_shape_refuses(self):
+        path = self.tmp / "state" / "incidents.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"rows": []}), encoding="utf-8")
+        self.refused("import_source_invalid", 1, path, rows=[self.row()])
+
+    def test_a_row_with_another_lane_than_its_source_refuses(self):
+        path = self.source_file([self.row()])
+        self.refused("import_row_mismatch", 1, path,
+                     rows=[self.row(lane="s1/b")])
+
+    def test_a_row_with_another_target_than_its_source_refuses(self):
+        path = self.source_file([self.row()])
+        self.refused("import_row_mismatch", 1, path,
+                     rows=[self.row(target="other")])
+
+    def test_a_source_row_turned_closed_refuses(self):
+        path = self.source_file([self.row()])
+        closed = self.row(status="closed", closed_at="t", close_record="r",
+                          close_source_id="C-1")
+        self.refused("import_row_mismatch", 1, path, rows=[closed])
+
+    def test_an_unknown_status_counts_as_open(self):
+        odd = self.row(status="OPEN")
+        path = self.source_file([odd])
+        # skipping it is skipping an open incident
+        self.refused("import_skips_open_incident", 0, path, skipped=1, rows=[])
+        # and it cannot be stored as a closed incident either
+        conn = self.conn
+        path2 = self.source_file([odd], name="b.json")
+        with self.assertRaises(store.ImportRefused):
+            store.mark_imported(conn, 1, path2, rows=[odd], skipped=0)
+        self.assertEqual(store.source(conn), "unmigrated")
+
+    def test_one_target_under_two_lanes_imports_both(self):
+        rows = [self.row("INC-1", "s1/a", "shared.txt"),
+                self.row("INC-2", "s1/b", "shared.txt")]
+        store.mark_imported(self.conn, 2, self.source_file(rows), rows=rows)
+        self.assertEqual(len(store.open_incidents(self.conn)), 2)
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+        self.assertTrue(store.lane_blocked(self.conn, "s1/b"))
+
+    def test_a_duplicate_open_row_merges_and_is_counted(self):
+        rows = [self.row("INC-1"), self.row("INC-2")]
+        store.mark_imported(self.conn, 2, self.source_file(rows), rows=rows)
+        merged = self.conn.execute("SELECT imported, merged FROM "
+                                   "incident_imports").fetchone()
+        self.assertEqual(tuple(merged), (2, 1))
+        self.assertEqual(len(store.open_incidents(self.conn)), 1)
+
+    def test_a_subset_whose_skips_add_up_still_refuses_an_open_row(self):
+        rows = [self.row("INC-1"), self.row("INC-2", target="g")]
+        path = self.source_file(rows)
+        with self.assertRaises(store.ImportRefused) as caught:
+            store.mark_imported(self.conn, 0, path, skipped=2, rows=[])
+        self.assertEqual(caught.exception.code, "import_skips_open_incident")
 
 
 class SchemaRefusalTest(unittest.TestCase):

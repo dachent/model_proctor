@@ -74,18 +74,34 @@ class StoreUnreadable(RuntimeError):
 
 
 def _read_source(path):
-    """S1b's JSON store at `path`, or None when the path is not one."""
+    """S1b's JSON store at `path`; a missing or unreadable one refuses (F6)."""
+    path = Path(path)
+    if not path.exists():
+        raise ImportRefused("import_source_missing",
+                            f"{path}: no incident store to import")
     try:
-        raw = Path(path).read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return None
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise ImportRefused("import_source_unreadable",
+                            f"{path}: {type(exc).__name__}: {exc}") from None
     try:
         data = json.loads(raw)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise ImportRefused("import_source_unreadable",
+                            f"{path}: truncated or invalid JSON: {exc}") from None
     if not isinstance(data, dict) or not isinstance(data.get("incidents"), list):
-        return None
+        raise ImportRefused("import_source_invalid",
+                            f"{path}: not an object with an incidents list")
+    for row in data["incidents"]:
+        if not isinstance(row, dict) or not row.get("id"):
+            raise ImportRefused("import_source_invalid",
+                                f"{path}: a row without an id")
     return data["incidents"]
+
+
+def _class_of(row):
+    """'open' or 'closed' for a source row; an unknown word counts as open."""
+    return "closed" if row.get("status") == "closed" else "open"
 
 
 def open_store(path, create=False):
@@ -133,9 +149,16 @@ def mark_imported(conn, imported, path, rows=None, skipped=0, sha256=None,
                   at=None):
     """Import the JSON rows, the import record and the marker in one transaction.
 
-    `imported` is the number claimed. When `rows` is given they are inserted
-    first; either way the number of incident rows present must equal the claim,
-    or the whole thing rolls back and the source stays `unmigrated`.
+    `imported` is the number claimed. The rows are the ones given, or the
+    source's own when `rows` is None; the claim must equal the rows present, and
+    every source row this import does not carry must be counted in `skipped`, or
+    nothing lands and the store stays `unmigrated` (A2, F6). Each row is compared
+    with the source it names — lane, target and open/closed — because a row that
+    rewrites the incident it claims to copy is not an import.
+
+    Two source rows that name the same open (lane, target) are one incident in
+    `control.db`; the second merges into the first and the merged count records
+    it (S1b's store may hold the same target twice, under two lanes or twice).
     """
     _require_tables(conn)
     if source(conn) == "control.db":
@@ -147,28 +170,66 @@ def mark_imported(conn, imported, path, rows=None, skipped=0, sha256=None,
     if not isinstance(skipped, int) or isinstance(skipped, bool) or skipped < 0:
         raise ImportRefused("import_count_invalid", f"skipped {skipped!r}")
     source_rows = _read_source(path)
-    if source_rows is not None:
-        open_in_source = [row for row in source_rows
-                          if (row.get("status") or "open") == "open"]
-        named = {row.get("id") for row in (rows or ())
-                 if (row.get("status") or "open") == "open"}
-        missing = [row["id"] for row in open_in_source if row["id"] not in named]
-        if missing:
+    by_id = {row["id"]: row for row in source_rows}
+    if len(by_id) != len(source_rows):
+        raise ImportRefused("import_source_invalid",
+                            f"{path}: two rows share one id")
+    given = list(source_rows if rows is None else rows)
+    if len(given) != imported:
+        raise ImportRefused(
+            "import_rows_mismatch",
+            f"claimed {imported}, {len(given)} row(s) given; nothing landed")
+    if imported + skipped != len(source_rows):
+        raise ImportRefused(
+            "import_count_mismatch",
+            f"claimed {imported} imported + {skipped} skipped, the source holds "
+            f"{len(source_rows)}")
+    for row in given:
+        original = by_id.get(row.get("id"))
+        if original is None:
+            raise ImportRefused("import_row_unknown",
+                                f"row {row.get('id')!r} is not in the source")
+        for field in ("lane", "target"):
+            if str(row.get(field)) != str(original.get(field)):
+                raise ImportRefused(
+                    "import_row_mismatch",
+                    f"row {row['id']}: {field} {row.get(field)!r} is not the "
+                    f"source's {original.get(field)!r}")
+        if _class_of(row) != _class_of(original):
             raise ImportRefused(
-                "import_skips_open_incident",
-                f"{len(missing)} open incident(s) would be skipped "
-                f"({missing[:3]}); an open incident must be imported")
+                "import_row_mismatch",
+                f"row {row['id']}: status {row.get('status')!r} is not the "
+                f"source's {original.get('status')!r}")
+        if str(row.get("status") or "open") not in schema.INCIDENT_STATUS:
+            # an unknown status is not closed, so it cannot be skipped; and the
+            # incident table has no word for it, so it cannot be stored either
+            raise ImportRefused(
+                "import_row_status_unknown",
+                f"row {row['id']}: status {row.get('status')!r} is not one of "
+                f"{list(schema.INCIDENT_STATUS)}")
+    imported_ids = {row.get("id") for row in given}
+    open_missing = [row["id"] for row in source_rows
+                    if _class_of(row) == "open" and row["id"] not in imported_ids]
+    if open_missing:
+        raise ImportRefused(
+            "import_skips_open_incident",
+            f"{len(open_missing)} open incident(s) would be skipped "
+            f"({open_missing[:3]}); an open incident must be imported")
     merged = 0
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for row in rows or ():
+        for row in given:
+            held = conn.execute(
+                "SELECT id FROM incidents WHERE lane=? AND target=? "
+                "AND status='open'", (row["lane"], row["target"])).fetchone()
+            if held is not None and _class_of(row) == "open":
+                merged += 1
+                continue
             try:
                 _insert_incident(conn, row)
             except sqlite3.IntegrityError as exc:
-                if "incidents.lane, incidents.target" in str(exc):
-                    merged += 1
-                    continue
-                raise
+                raise ImportRefused("import_row_invalid",
+                                    f"row {row.get('id')!r}: {exc}") from None
         present = conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
         if present + merged != imported:
             raise ImportRefused(

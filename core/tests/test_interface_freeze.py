@@ -21,6 +21,7 @@ Run: python -m unittest discover -s core/tests -v
 """
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -146,16 +147,42 @@ class StableTextTest(unittest.TestCase):
         for name, value in freeze.definitions(ROOT).items():
             self.assertNotIn("typing.", name + value)
 
-    def test_the_stored_hashes_are_this_tree_s(self):
-        """The freeze file is the stored expectation; a render change shows."""
-        data = json.loads((ROOT / freeze.FREEZE_RELATIVE).read_text(encoding="utf-8"))
-        current = freeze.definitions(ROOT)
-        for name in ("codec:snapshot", "codec:spool-request",
-                     "interface:CodeHost", "suite:contract",
-                     "const:Receipt.EVIDENCE_FIELDS"):
-            with self.subTest(definition=name):
-                self.assertEqual(data["definitions"][name], current[name])
-        self.assertEqual(data["combined"], freeze.combined(current))
+    def test_the_stable_render_matches_stored_literals(self):
+        """Stored literals, never the live tree.
+
+        The shipped tree is checked by `ShippedFreezeTest` through `check()`,
+        which applies the change notes; a package that adds a valid note must
+        not turn this test red (B2). What is pinned here is the renderer itself:
+        a spelling that changes between Python 3.10 and 3.14 shows up as a
+        literal that no longer matches.
+        """
+        stored = (
+            (None, "none"),
+            (True, "true"),
+            (False, "false"),
+            (0, "0"),
+            (1.5, "1.5"),
+            ("x", "s:x"),
+            (("a", 1), "[s:a,1]"),
+            (["a", None], "[s:a,none]"),
+            ({"b": 1, "a": "z"}, "{s:a=s:z,s:b=1}"),
+        )
+        for value, expected in stored:
+            with self.subTest(value=expected):
+                self.assertEqual(freeze._stable(value), expected)
+
+    def test_a_record_renders_by_its_fields(self):
+        self.assertEqual(
+            freeze._stable(freeze.interfaces.StateAnswer("R", True, code="x")),
+            "d:StateAnswer{s:answered_at=s:,s:code=s:x,s:ok=true,"
+            "s:payload={},s:register_revision=none,s:request_id=s:R}")
+        self.assertEqual(freeze._stable(freeze.definitions),
+                         "fn:definitions")
+
+    def test_the_shipped_tree_s_own_check_is_note_aware(self):
+        """`check()` is the arbiter for the live tree, and it reads the notes."""
+        result = freeze.check(ROOT, ROOT / freeze.FREEZE_RELATIVE)
+        self.assertTrue(result.ok, f"{result.reason}: {result.detail}")
 
 
 class FreezeFileTest(_Tree):
@@ -461,6 +488,105 @@ class CliTest(_Tree):
                                           "--freeze", str(self.freeze_path)]), 0)
         notes = list(freeze.notes_dir(self.freeze_path).glob("*.json"))
         self.assertEqual(len(notes), 1)
+
+
+class ChangeNoteEndToEndTest(unittest.TestCase):
+    """B2: a package with a valid note stays green, on a copy of the whole tree.
+
+    This is the case that used to turn CI red: a lane adds a column (or a
+    signature), writes the note the plan asks for, and every check it runs —
+    `--check` and the suite in `core/tests` — must stay green. Each case runs in
+    a subprocess, on a temporary copy, so the real tree is never touched and the
+    freeze module in the copy is the one that decides.
+    """
+
+    def setUp(self):
+        # One level only: this check avoids a tree that already carries a note
+        # (a copy of a copy would edit an edit), and the copy it spawns sets the
+        # marker. The shipped repository has no notes until a package adds one.
+        if os.environ.get("BVH_FREEZE_E2E") == "1":
+            self.skipTest("already inside the end-to-end copy")
+        directory = freeze.notes_dir(ROOT / freeze.FREEZE_RELATIVE)
+        if directory.is_dir() and any(directory.glob("*.json")):
+            self.skipTest("this tree already carries a change note")
+
+    def copy_tree(self):
+        import subprocess
+        temporary = Path(tempfile.mkdtemp(prefix="bvh-freeze-e2e-"))
+        self.addCleanup(shutil.rmtree, temporary, ignore_errors=True)
+        ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
+        shutil.copytree(ROOT / "core", temporary / "core", ignore=ignore)
+        for part in ("baseline", "steps"):
+            shutil.copytree(ROOT / "docs" / part, temporary / "docs" / part,
+                            ignore=ignore)
+        self.subprocess = subprocess
+        return temporary
+
+    def run_cli(self, root, *args):
+        result = self.subprocess.run(
+            [sys.executable, "-B", str(root / "core" / "interface_freeze.py"),
+             "--root", str(root), *args],
+            capture_output=True, text=True)
+        return result.returncode, result.stdout + result.stderr
+
+    def run_suite(self, root):
+        result = self.subprocess.run(
+            [sys.executable, "-B", "-m", "unittest",
+             "core.tests.test_interface_freeze"],
+            cwd=str(root), capture_output=True, text=True,
+            env={**os.environ, "BVH_FREEZE_E2E": "1"})
+        return result.returncode, result.stderr[-1500:]
+
+    def edit(self, root, relative, before, after):
+        path = root / relative
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(before, text)
+        path.write_text(text.replace(before, after, 1), encoding="utf-8")
+
+    def test_a_column_with_a_valid_note_keeps_the_check_and_the_suite_green(self):
+        root = self.copy_tree()
+        self.edit(root, "core/state_schema.py", "        met_evidence TEXT,",
+                  "        met_evidence TEXT,\n        extra_column TEXT,")
+        code, out = self.run_cli(root, "--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("changed_without_note", out)
+        code, out = self.run_cli(root, "--note", "--reason",
+                                 "wave 2 needs one more column", "--lead",
+                                 "lead")
+        self.assertEqual(code, 0, out)
+        code, out = self.run_cli(root, "--check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("change_note:1", out)
+        code, out = self.run_suite(root)
+        self.assertEqual(code, 0, f"the suite failed with a valid note:\n{out}")
+
+    def test_a_signature_change_with_a_valid_note_keeps_both_green(self):
+        root = self.copy_tree()
+        self.edit(root, "core/interfaces.py",
+                  "    def read_head(self, ref: str) -> str:",
+                  "    def read_head(self, ref: str, *, pinned: bool = False) "
+                  "-> str:")
+        code, out = self.run_cli(root, "--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("interface:CodeHost", out)
+        code, out = self.run_cli(root, "--note", "--reason",
+                                 "the head read takes a pin", "--lead", "lead")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.run_cli(root, "--check")[0], 0)
+        code, out = self.run_suite(root)
+        self.assertEqual(code, 0, f"the suite failed with a valid note:\n{out}")
+
+    def test_a_comment_only_edit_needs_no_note(self):
+        root = self.copy_tree()
+        self.edit(root, "core/interfaces.py", "# The interfaces.",
+                  "# The interfaces, spelled out.")
+        code, out = self.run_cli(root, "--check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("frozen", out)
+        self.assertFalse((root / "docs" / "baseline" /
+                          "interface-notes").exists()
+                         and any((root / "docs" / "baseline" /
+                                  "interface-notes").glob("*.json")))
 
 
 class ShippedFreezeTest(unittest.TestCase):

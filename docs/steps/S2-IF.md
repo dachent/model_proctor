@@ -92,6 +92,44 @@ touched by this lane: `loopctl.py`, `proctor_advancement_gate.ps1` and
 | Every acceptance item of the S2 row, scope and the 5/5.1 rows naming S2 has one owner; the order is acyclic and matches the text; a landed package needs no edit of the shared test | 4.3 S2 cell, scope, 5, 5.1; F1-F5 | `test_step_plan` | PASS (plan check) |
 | MRG-3 train, the writers of every record, and every behaviour row | 4.3 S2 cell | — | NOT_DONE here — wave 2 (`P01`-`P12`) and `S2-MT` |
 
+## Round 4: the two blockers
+
+Both reviewers' blockers were real and are fixed here; nothing has landed, so
+the schema is still migration 1 and the initial freeze is regenerated.
+
+**B1 (schema).** A guarded row could be evicted through a *second* unique key:
+`grants_guard` was written per primary key, so `INSERT OR REPLACE` on
+`grants_one_live (scope, source_id)` deleted the consumed row. The fix is the
+class, not the case: `_connect`/`_configure` set `PRAGMA recursive_triggers=ON`
+(so REPLACE's implicit DELETE fires the DELETE triggers on the shipped
+connection), and `state_schema.GUARDS` generates a `BEFORE INSERT` trigger for
+**every** unique key of every guarded table, read from the DDL itself
+(`PRAGMA index_list`/`index_info`), plus `BEFORE UPDATE`/`BEFORE DELETE`
+triggers for the final rows — consumed grants, passed receipts, CONFIRMED
+intents and their results, waivers, confirmed anchors, events, held leases and
+open incidents. `GuardMatrixTest` derives the same keys from the schema and
+tries INSERT, UPDATE, DELETE, INSERT OR REPLACE and UPSERT once through the
+shipped open function and once through a bare `sqlite3.connect`; a new unique
+key without a guard fails it. `GuardedLegalPathTest` keeps the paths that must
+still work: aborted→failed→passed, UNKNOWN→LANDED→CONFIRMED, expiry and
+revocation, OUTCOME_UNKNOWN→active→consumed, posted→confirmed, measurement
+retry→close.
+
+**B2 (freeze test).** `test_the_stored_hashes_are_this_tree_s` compared the live
+tree with the freeze file and ignored the notes, so any package that added a
+valid note turned CI red. It is replaced by stored-literal checks of the
+renderer (`_stable`, `_annotation_name`, `_signature_text`) and a note-aware
+`check()` of the shipped tree; `ChangeNoteEndToEndTest` proves the path on a
+temporary copy of the tree: a column (and a signature) with a valid note keeps
+`--check` and the shipped suite green, a comment-only edit needs no note.
+
+Also in this round: `Ledger.connection()` and `contract_suite.seed()` (F1, F3),
+the ledger's one revision rule (F2), success calls for every method (F5, 61
+calls), the scenario bodies and call arguments inside the freeze (F4), the
+incident import's fidelity rules (F6), `loop_state.version` as an INTEGER with
+Job 0's `wires`/`stops` columns (F7), grant revival rules (F8), the journal
+CHECK order and the A/B repeat rule (F9), and the SQLite test doubles (F10).
+
 ## Method
 
 Tests first: every file above is written and run against the unmodified tree

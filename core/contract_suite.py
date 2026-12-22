@@ -56,8 +56,9 @@ class Case(NamedTuple):
 class Call(NamedTuple):
     interface: str
     method: str
-    args: Tuple[Any, ...]
+    args: Any                 # a tuple, or prepare(impl) -> tuple
     returns: type
+    prepare: Any = None       # sets up the state this call needs, on `impl`
 
 
 class Scenario(NamedTuple):
@@ -649,33 +650,47 @@ def _scenario_measurement_discriminates(impl):
 
 
 def _scenario_ledger_cas(impl):
-    conn = sqlite3.connect(":memory:")
+    """One revision rule, for every entity, computed by the ledger (F1, F2)."""
+    conn = impl.connection()
+    seed(conn)
+    first = impl.append(conn, _event(event_id="EV-1", state_from="CODING",
+                                     state_to="VERIFY"), 0)
+    if not isinstance(first, ifc.Event):
+        raise ContractError(f"append returned {first!r}")
+    if (first.revision_before, first.revision_after) != (0, 1):
+        raise ContractError(f"the first event carries "
+                            f"{first.revision_before}/{first.revision_after}, "
+                            "not 0/1; the ledger computes both")
     try:
-        first = impl.append(conn, _event(event_id="EV-1", state_from="CODING",
-                                         state_to="VERIFY", revision_before=0,
-                                         revision_after=1), 0)
-        if not isinstance(first, ifc.Event):
-            raise ContractError(f"append returned {first!r}")
-        try:
-            impl.append(conn, _event(event_id="EV-2", revision_before=0,
-                                     revision_after=9), 0)
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.STALE_REVISION:
-                raise ContractError(f"a stale revision refused as {exc.code}")
-        else:
-            raise ContractError("a stale expected revision was accepted")
-        try:
-            impl.append(conn, _event(event_id="EV-1"), 1)
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.DUPLICATE_EVENT:
-                raise ContractError(f"a duplicate id refused as {exc.code}")
-        else:
-            raise ContractError("a duplicate event id was accepted")
-        # an event that records no revision still advances the expected one
-        impl.append(conn, _event(event_id="EV-3"), 1)
-        impl.append(conn, _event(event_id="EV-4"), 2)
-    finally:
-        conn.close()
+        impl.append(conn, _event(event_id="EV-2"), 0)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.STALE_REVISION:
+            raise ContractError(f"a stale revision refused as {exc.code}")
+    else:
+        raise ContractError("a stale expected revision was accepted")
+    try:
+        impl.append(conn, _event(event_id="EV-1"), 1)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a duplicate id refused as {exc.code}")
+    else:
+        raise ContractError("a duplicate event id was accepted")
+    # an event that records no state still advances the revision
+    third = impl.append(conn, _event(event_id="EV-3"), 1)
+    if (third.revision_before, third.revision_after) != (1, 2):
+        raise ContractError(f"a state-less event carries "
+                            f"{third.revision_before}/{third.revision_after}, "
+                            "not 1/2")
+    impl.append(conn, _event(event_id="EV-4"), 2)
+    # and every entity kind counts on its own, leases and grants included
+    for kind in ("lease", "grant", "hold", "incident"):
+        one = impl.append(conn, _event(
+            event_id="EV-%s-1" % kind, kind="state", entity_type=kind,
+            entity_id=kind + ":1", state_to=None), 0)
+        if (one.revision_before, one.revision_after) != (0, 1):
+            raise ContractError(f"a {kind} event carries "
+                                f"{one.revision_before}/{one.revision_after}, "
+                                "not 0/1")
 
 
 def _scenario_lookup_and_prs(impl):
@@ -719,6 +734,62 @@ def _scenario_branch_and_merge(impl):
                                 f"{exc.code}")
     else:
         raise ContractError("an approval landed on a head the caller did not name")
+
+
+def _scenario_definitional_closes(impl):
+    """F5: a register whose decide_definitional never succeeds cannot pass."""
+    closed = impl.decide_definitional("D-1", "a", "C-1")
+    if not isinstance(closed, ifc.DefinitionalRuling):
+        raise ContractError(f"decide_definitional returned {closed!r}")
+    if closed.condition_state != "CLOSED":
+        raise ContractError(f"a decided ruling is {closed.condition_state!r}, "
+                            "not CLOSED")
+    if closed.chosen_candidate != "a":
+        raise ContractError(f"the decided candidate is "
+                            f"{closed.chosen_candidate!r}, not 'a'")
+
+
+def _scenario_release_overdue(impl):
+    """F5: the lead's release of an overdue lease returns the released lease."""
+    lease = impl.acquire("suite", "overdue-scope", "run-1", (), 0, None)
+    released = impl.release_overdue(lease.lease_id, "lead-1", "past its end",
+                                    ())
+    if not isinstance(released, ifc.Lease):
+        raise ContractError(f"release_overdue returned {released!r}")
+    if released.state != "released" or released.release_owner_id != "lead-1":
+        raise ContractError(f"release_overdue returned {released!r}, not a "
+                            "release by the lead")
+    try:
+        impl.release_overdue(lease.lease_id, "lead-1", "again", ())
+    except ifc.InterfaceRefused as exc:
+        if exc.code not in (ifc.LEASE_NOT_HELD, ifc.LEASE_NOT_EXPIRED):
+            raise ContractError(f"a second release refused as {exc.code}")
+    else:
+        raise ContractError("an already released lease was released twice")
+
+
+def _scenario_merge_is_pinned(impl):
+    """F5: a merge that ignores a moved head or base would pass everything else."""
+    impl.create_branch("pinned", "rev-1", "bvh:p1")
+    number = impl.open_pr("pinned", "integration/s1", "t", "b", "bvh:p2")
+    state = impl.pr_state(number)
+    try:
+        impl.merge(number, "another-head", state.base_sha, "m", "bvh:p3")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.HEAD_MOVED:
+            raise ContractError(f"a merge on another head refused as {exc.code}")
+    else:
+        raise ContractError("a merge landed on a head the caller did not name")
+    try:
+        impl.merge(number, state.head_sha, "another-base", "m", "bvh:p4")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.BASE_MOVED:
+            raise ContractError(f"a merge on another base refused as {exc.code}")
+    else:
+        raise ContractError("a merge landed on a base the caller did not name")
+    merged = impl.merge(number, state.head_sha, state.base_sha, "m", "bvh:p5")
+    if not isinstance(merged, str) or not merged:
+        raise ContractError(f"merge returned {merged!r}")
 
 
 SCENARIOS: Tuple[Scenario, ...] = (
@@ -765,7 +836,124 @@ SCENARIOS: Tuple[Scenario, ...] = (
              (ifc.BRANCH_EXISTS, ifc.BASE_MOVED, ifc.HEAD_MOVED)),
     Scenario("CodeHost", "a write is found by its key, and PRs are listed",
              _scenario_lookup_and_prs, ()),
+    Scenario("CodeHost", "a merge is pinned to its head and its base",
+             _scenario_merge_is_pinned,
+             (ifc.BASE_MOVED, ifc.HEAD_MOVED)),
+    Scenario("LeaseStore", "the lead releases an overdue lease",
+             _scenario_release_overdue,
+             (ifc.LEASE_NOT_EXPIRED, ifc.LEASE_NOT_HELD)),
+    Scenario("AuthorityRegister", "a met condition lets the ruling close",
+             _scenario_definitional_closes,
+             (ifc.ADJUDICATION_OPEN, ifc.MEASUREMENT_UNREGISTERED)),
 )
+
+def _lease_args(kind, scope, owner, then, ttl=60):
+    def prepare(impl):
+        return then(impl.acquire(kind, scope, owner, (), ttl, None))
+    return prepare
+
+
+def _slot_args(lane, session_id):
+    def prepare(impl):
+        slot = impl.acquire_slot(lane, session_id, None, 60)
+        return (slot.slot_id, session_id)
+    return prepare
+
+
+def _grant_args(grant_id, scope, consume=False):
+    def prepare(impl):
+        impl.record_grant(_grant(grant_id=grant_id, scope=scope))
+        return ((grant_id, "action-1", "EV-1") if consume else (scope,))
+    return prepare
+
+
+def _hold_args(scope, release=False):
+    def prepare(impl):
+        hold = impl.place_hold(scope, "why", "C-1",
+                               (ifc.HoldPredicate("ticket_status",
+                                                  ticket_key=SEED_TICKET,
+                                                  ticket_state="DONE"),))
+        if release:
+            return (hold.hold_id, "the reason", "C-1")
+        return (hold.hold_id, {"ticket_status": {SEED_TICKET: "DONE"}})
+    return prepare
+
+
+def _receipt_args(receipt_id, tree, read=False):
+    def prepare(impl):
+        impl.issue(_receipt(receipt_id=receipt_id, tree_hash=tree,
+                            observed_tree_hash=tree, verified_tree=tree))
+        return (receipt_id,) if read else (receipt_id, tree)
+    return prepare
+
+
+def _ledger_args(event_id):
+    def prepare(impl):
+        return (impl.connection(), _event(event_id=event_id), 0)
+    return prepare
+
+
+def memory_connection():
+    """A `:memory:` control.db with the real schema, for a test double.
+
+    Opening through `state_schema.open_control` needs a path, so the double gets
+    the migrations applied here and the metamarker written; `PRAGMA
+    recursive_triggers` is on, as it is on every connection the schema module
+    opens, so the guards behave as they do in a file.
+    """
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA recursive_triggers=ON")
+    for migration in schema.CONTROL_MIGRATIONS:
+        for statement in migration.statements:
+            conn.execute(statement)
+    conn.execute("INSERT INTO schema_meta(key, value) VALUES('schema_version', ?)",
+                 (str(schema.CONTROL_VERSION),))
+    return conn
+
+
+# The rows a case needs, in one place (F3): an SQLite implementation with
+# foreign keys on has them before the first call. `seed` takes the connection a
+# ledger hands out, or any object that has one, and is idempotent, so a consumer
+# can call it as often as it likes.
+SEED_TICKET = "PROJ-1"
+SEED_RULING = "D-1"
+
+
+def seed(target):
+    """Insert the ticket and the ruling the cases assume; returns the connection."""
+    try:
+        conn = target.connection() if hasattr(target, "connection") else target
+    except ifc.InterfaceRefused:
+        return None          # an unimplemented ledger; the calls will say so
+    if not hasattr(conn, "execute"):
+        # not a store (a fake that answers with a list): the cases will fail on
+        # their own terms rather than here
+        return conn
+    conn.execute("INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
+                 "updated_at) VALUES(?, 'the seeded ticket', 'CODING', 't', 't')",
+                 (SEED_TICKET,))
+    for ruling_id, met in ((SEED_RULING, True), ("D-2", False)):
+        conn.execute(
+            "INSERT OR IGNORE INTO definitional_rulings(id, question, "
+            "owner_verbatim, condition_text, condition_state, "
+            "measurement_script_path, measurement_script_sha256, "
+            "measurement_script_commit, condition_met_at, condition_evidence, "
+            "created_at) VALUES(?, 'what does it mean', 'the owner said', "
+            "'when X lands', 'OPEN', 'scripts/measure.py', 'abc', ?, ?, ?, 't')",
+            (ruling_id, "0" * 40, "t" if met else None,
+             "seeded" if met else None))
+        conn.execute("INSERT OR IGNORE INTO ruling_candidates(id, "
+                     "definitional_id, candidate_key, label) VALUES(?, ?, 'a', "
+                     "'A')", ("C-" + ruling_id, ruling_id))
+        conn.execute("INSERT OR IGNORE INTO measurements(id, definitional_id, "
+                     "attempt_no, script_path, script_sha256, script_commit, "
+                     "run_by, started_at, ended_at, discriminating) VALUES(?, "
+                     "?, 1, 'scripts/measure.py', 'abc', ?, 'governor', 't', "
+                     "'t', 1)", ("M-" + ruling_id, ruling_id, "0" * 40))
+    return conn
+
 
 # A call with valid arguments must **succeed** and return the declared type.
 # None, a bare bool, an empty mapping and any refusal are failures.
@@ -777,21 +965,65 @@ CALLS: Tuple[Call, ...] = (
     Call("LeaseStore", "held_slots", (), list),
     Call("LeaseStore", "acquire", ("worktree", "wt-1", "run-1", (), 60, None),
          ifc.Lease),
+    Call("LeaseStore", "add_process", None, ifc.Lease, prepare=_lease_args(
+        "worktree", "wt-2", "run-1",
+        lambda lease: (lease.lease_id, ifc.ProcessIdentity(1, "1")))),
+    Call("LeaseStore", "release", None, ifc.Lease, prepare=_lease_args(
+        "worktree", "wt-3", "run-1",
+        lambda lease: (lease.lease_id, "run-1", "done"))),
+    Call("LeaseStore", "release_overdue", None, ifc.Lease, prepare=_lease_args(
+        "worktree", "wt-4", "run-1",
+        lambda lease: (lease.lease_id, "lead-1", "past its end", ()), ttl=0)),
+    Call("LeaseStore", "reclaim", None, ifc.Lease, prepare=_lease_args(
+        "worktree", "wt-5", "run-1",
+        lambda lease: (lease.lease_id, ()), ttl=0)),
+    Call("LeaseStore", "release_slot", None, ifc.SlotLease, prepare=_slot_args(
+        "s1/c", "sid-2")),
     Call("LeaseStore", "acquire_slot", ("s1/a", "sid-1", None, 60), ifc.SlotLease),
     Call("LeaseStore", "acquire_remote_write", ("example/repo", "run-1", (), 60),
          ifc.Lease),
     Call("ReceiptStore", "issue", (_receipt(receipt_id="R-C"),), ifc.Receipt),
+    Call("ReceiptStore", "read", None, ifc.Receipt,
+         prepare=_receipt_args("R-R", "tree-r", read=True)),
+    Call("ReceiptStore", "validate", None, ifc.Receipt,
+         prepare=_receipt_args("R-V", "tree-v")),
     Call("AuthorityRegister", "revision", (), int),
     Call("AuthorityRegister", "grants", ("a-scope",), list),
     Call("AuthorityRegister", "holds", (), list),
     Call("AuthorityRegister", "record_ruling", (_ruling(ruling_id="RU-C"),),
          ifc.Ruling),
+    Call("AuthorityRegister", "record_grant", (_grant(grant_id="G-C"),),
+         ifc.Grant),
+    Call("AuthorityRegister", "require_grant", None, ifc.Grant,
+         prepare=_grant_args("G-Q", "req-scope")),
+    Call("AuthorityRegister", "consume_grant", None, ifc.Grant,
+         prepare=_grant_args("G-U", "use-scope", consume=True)),
+    Call("AuthorityRegister", "place_hold",
+         ("hold-scope", "why", "C-1",
+          (ifc.HoldPredicate("ticket_status", ticket_key=SEED_TICKET,
+                             ticket_state="DONE"),)), ifc.Hold),
+    Call("AuthorityRegister", "evaluate_hold", None, ifc.Hold,
+         prepare=_hold_args("eval-scope")),
+    Call("AuthorityRegister", "release_hold", None, ifc.Hold,
+         prepare=_hold_args("release-scope", release=True)),
+    Call("AuthorityRegister", "record_definitional",
+         (ifc.DefinitionalRuling("D-9", "does it", "the owner said",
+                                 candidates=("a", "b"),
+                                 measurement_script="scripts/measure.py",
+                                 measurement_script_sha256="abc",
+                                 measurement_script_commit="0" * 40),
+          ), ifc.DefinitionalRuling),
+    Call("AuthorityRegister", "record_condition_met", ("D-2", "t", "the PR "
+                                                       "merged"),
+         ifc.DefinitionalRuling),
+    Call("AuthorityRegister", "decide_definitional", (SEED_RULING, "a", "C-1"),
+         ifc.DefinitionalRuling),
     Call("AuthorityRegister", "record_relay",
          (ifc.Relay("RL-C", "s", "s", 1, "r", "t", "h"),), ifc.Relay),
     Call("AuthorityRegister", "record_measurement",
          (_measurement(measurement_id="M-C"),), ifc.Measurement),
-    Call("Ledger", "append", (sqlite3.connect(":memory:"), _event(event_id="EV-C"), 0),
-         ifc.Event),
+    Call("Ledger", "connection", (), sqlite3.Connection),
+    Call("Ledger", "append", None, ifc.Event, prepare=_ledger_args("EV-C")),
     Call("Ledger", "events", ("ticket", "PROJ-1"), list),
     Call("TrackerAdapter", "read_ticket", ("PROJ-1",), ifc.TicketView),
     Call("TrackerAdapter", "list_ready", ({"keys": ["PROJ-1"]},), list),
@@ -920,7 +1152,8 @@ def check_return_types(tc, interface, impl, expect="implemented"):
             continue
         with tc.subTest(interface=interface, call=call.method):
             try:
-                value = getattr(impl, call.method)(*call.args)
+                args = call.prepare(impl) if call.prepare is not None else call.args
+                value = getattr(impl, call.method)(*args)
             except ifc.InterfaceRefused as exc:
                 if expect == "stub":
                     tc.assertEqual(exc.code, ifc.NOT_IMPLEMENTED)
@@ -989,6 +1222,8 @@ def check_interface(tc, interface, impl=None, expect="implemented", factory=None
     if impl is None and factory is None:
         raise ValueError("check_interface needs an impl or a factory")
     target = impl if impl is not None else factory()
+    if expect == "implemented" and hasattr(target, "connection"):
+        seed(target)
     check_method_set(tc, interface, target)
     check_documented_refusals(tc, interface, target, expect=expect)
     check_return_types(tc, interface, target, expect=expect)

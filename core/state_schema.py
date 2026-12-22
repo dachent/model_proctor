@@ -451,7 +451,10 @@ def _control_statements():
     )""" % (_nonneg("seq"), _in("state", ATTEMPT_STATES), _nonneg("revision")))
     # LED-1: unique event id (the primary key), one event per resulting
     # revision of an entity, and a state change that must carry both revisions.
-    # Append-only: the triggers below refuse UPDATE and DELETE.
+    # The CHECK is written so that a NULL cannot slip through it (SQLite passes a
+    # CHECK whose expression is NULL): a state event without both revisions is
+    # refused, a creation is revision 0 and may sit at revision 0 or 1, and a
+    # later change is exactly the next revision (B1, F2).
     s.append("""CREATE TABLE events (
         id TEXT PRIMARY KEY NOT NULL,
         seq INTEGER NOT NULL UNIQUE CHECK (%s),
@@ -474,13 +477,17 @@ def _control_statements():
         prev_hash TEXT,
         chain_hash TEXT,
         CHECK ((state_from IS NULL AND state_to IS NULL
-                AND (revision_before IS NULL OR revision_after IS NOT NULL))
+                AND (revision_before IS NULL
+                     OR (revision_after IS NOT NULL
+                         AND revision_after >= revision_before)))
                OR (state_from IS NULL AND state_to IS NOT NULL
-                   AND revision_before = 0 AND revision_after IN (0, 1))
+                   AND revision_before IS NOT NULL AND revision_before = 0
+                   AND revision_after IS NOT NULL
+                   AND revision_after IN (0, 1))
                OR (state_from IS NOT NULL AND state_to IS NOT NULL
-                   AND revision_before IS NOT NULL AND revision_after IS NOT NULL)),
-        CHECK (revision_before IS NULL OR revision_after IS NULL
-               OR revision_after >= revision_before)
+                   AND revision_before IS NOT NULL AND revision_before >= 0
+                   AND revision_after IS NOT NULL
+                   AND revision_after = revision_before + 1))
     )""" % (_nonneg("seq"), _in("kind", EVENT_KINDS),
             _int_or_null("revision_before"), _int_or_null("revision_after"),
             _int_or_null("register_revision")))
@@ -493,16 +500,17 @@ def _control_statements():
     s.append("""CREATE TRIGGER events_no_delete BEFORE DELETE ON events
         BEGIN SELECT RAISE(ABORT, 'events_append_only'); END""")
     # A2: INSERT OR REPLACE (and an UPSERT) would delete the old row and write a
-    # new one, which is a rewrite of the log. The trigger refuses any insert
-    # whose id, seq or CAS key is already there, whatever the conflict clause.
-    s.append("""CREATE TRIGGER events_no_replace BEFORE INSERT ON events
-        WHEN EXISTS (SELECT 1 FROM events
-                     WHERE id = NEW.id OR seq = NEW.seq
-                        OR (NEW.revision_after IS NOT NULL
-                            AND entity_type = NEW.entity_type
-                            AND entity_id = NEW.entity_id
-                            AND revision_after = NEW.revision_after))
-        BEGIN SELECT RAISE(ABORT, 'events_append_only'); END""")
+    # new one, which is a rewrite of the log. The generated guards below refuse
+    # any insert whose id, seq or CAS key is already there, whatever the conflict
+    # clause (a bare connection does not set recursive_triggers, so the INSERT
+    # guard is the one that holds there).
+    # B3: an entity is created once; a second creation event is refused.
+    s.append("""CREATE TRIGGER events_creation_once BEFORE INSERT ON events
+        WHEN NEW.state_to IS NOT NULL AND NEW.state_from IS NULL
+             AND EXISTS (SELECT 1 FROM events
+                         WHERE entity_type = NEW.entity_type
+                           AND entity_id = NEW.entity_id)
+        BEGIN SELECT RAISE(ABORT, 'events_creation_twice'); END""")
     # LED-4: the intent row written before the remote call (carrying its
     # lifecycle state and the key the remote object will carry) and the result
     # row written after it.
@@ -533,20 +541,24 @@ def _control_statements():
         confirmed_at TEXT,
         reconcile_seq INTEGER CHECK (%s)
     )""" % (_in("outcome", REMOTE_WRITE_OUTCOMES), _int_or_null("reconcile_seq")))
-    s.append("""CREATE TRIGGER remote_write_no_replace_result
-        BEFORE INSERT ON remote_write_results
-        WHEN EXISTS (SELECT 1 FROM remote_write_results
-                     WHERE intent_id = NEW.intent_id)
-        BEGIN SELECT RAISE(ABORT, 'remote_write_result_exists'); END""")
-    s.append("""CREATE TRIGGER remote_write_confirmed_is_final
-        BEFORE UPDATE OF state ON remote_write_intents
-        WHEN OLD.state = 'CONFIRMED' AND NEW.state <> 'CONFIRMED'
-        BEGIN SELECT RAISE(ABORT, 'remote_write_confirmed_is_final'); END""")
+    # B5: a result is written once (its primary key is the intent id, and the
+    # generated guards refuse a replace); once the intent is CONFIRMED or
+    # ABANDONED, neither the intent nor its result changes again.
     s.append("""CREATE TRIGGER remote_write_result_needs_intent
         BEFORE INSERT ON remote_write_results
         WHEN (SELECT state FROM remote_write_intents
               WHERE intent_id = NEW.intent_id) IN ('CONFIRMED', 'ABANDONED')
         BEGIN SELECT RAISE(ABORT, 'remote_write_intent_closed'); END""")
+    s.append("""CREATE TRIGGER remote_write_results_guard_upd
+        BEFORE UPDATE ON remote_write_results
+        WHEN (SELECT state FROM remote_write_intents
+              WHERE intent_id = OLD.intent_id) IN ('CONFIRMED', 'ABANDONED')
+        BEGIN SELECT RAISE(ABORT, 'remote_write_result_final'); END""")
+    s.append("""CREATE TRIGGER remote_write_results_guard_del
+        BEFORE DELETE ON remote_write_results
+        WHEN (SELECT state FROM remote_write_intents
+              WHERE intent_id = OLD.intent_id) IN ('CONFIRMED', 'ABANDONED')
+        BEGIN SELECT RAISE(ABORT, 'remote_write_result_final'); END""")
     # LED-3: the evidence fields are NOT NULL, the receipt is for the tree the
     # governor saw, a spool request never supplies one, and only one passed
     # receipt exists per ticket, item and tree (a failed one blocks nothing).
@@ -738,18 +750,27 @@ def _control_statements():
             _int_or_null("relay_seq")))
     s.append("""CREATE UNIQUE INDEX grants_one_live
         ON grants(scope, source_id) WHERE state = 'active'""")
+    # F8: a row cannot be inserted already consumed; consuming needs an active
+    # grant that has not passed its expiry; a revoked or expired grant cannot go
+    # back to active; the consume fields are written once.
+    s.append("""CREATE TRIGGER grants_not_inserted_consumed
+        BEFORE INSERT ON grants
+        WHEN NEW.consumed_at IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'grant_inserted_consumed'); END""")
     s.append("""CREATE TRIGGER grants_no_consume_when_not_active
         BEFORE UPDATE OF consumed_at ON grants
         WHEN NEW.consumed_at IS NOT NULL AND OLD.consumed_at IS NULL
              AND NEW.state <> 'active'
         BEGIN SELECT RAISE(ABORT, 'grant_not_active'); END""")
-    s.append("""CREATE TRIGGER grants_no_replace_consumed
-        BEFORE INSERT ON grants
-        WHEN EXISTS (SELECT 1 FROM grants
-                     WHERE id = NEW.id
-                       AND (consumed_at IS NOT NULL
-                            OR state IN ('revoked', 'expired', 'OUTCOME_UNKNOWN')))
-        BEGIN SELECT RAISE(ABORT, 'grant_already_consumed'); END""")
+    s.append("""CREATE TRIGGER grants_no_consume_when_past_expiry
+        BEFORE UPDATE OF consumed_at ON grants
+        WHEN NEW.consumed_at IS NOT NULL AND OLD.consumed_at IS NULL
+             AND OLD.expires_at IS NOT NULL AND NEW.consumed_at > OLD.expires_at
+        BEGIN SELECT RAISE(ABORT, 'grant_expired'); END""")
+    s.append("""CREATE TRIGGER grants_no_revival
+        BEFORE UPDATE OF state ON grants
+        WHEN OLD.state IN ('revoked', 'expired') AND NEW.state = 'active'
+        BEGIN SELECT RAISE(ABORT, 'grant_revoked_or_expired'); END""")
     s.append("""CREATE TRIGGER grants_consumed_once
         BEFORE UPDATE OF consumed_at, consumed_event_id, action_id ON grants
         WHEN OLD.consumed_at IS NOT NULL
@@ -757,6 +778,18 @@ def _control_statements():
                   OR NEW.consumed_at <> OLD.consumed_at
                   OR NEW.consumed_event_id IS NOT OLD.consumed_event_id
                   OR NEW.action_id IS NOT OLD.action_id)
+        BEGIN SELECT RAISE(ABORT, 'grant_already_consumed'); END""")
+    # A consumed grant keeps its scope, source and consume record; the one later
+    # change it takes is a revocation (n.py: "revoke consumed" is legal).
+    s.append("""CREATE TRIGGER grants_consumed_is_final
+        BEFORE UPDATE ON grants
+        WHEN OLD.consumed_at IS NOT NULL
+             AND (NEW.consumed_at IS NOT OLD.consumed_at
+                  OR NEW.consumed_event_id IS NOT OLD.consumed_event_id
+                  OR NEW.action_id IS NOT OLD.action_id
+                  OR NEW.scope IS NOT OLD.scope
+                  OR NEW.source_id IS NOT OLD.source_id
+                  OR NEW.state NOT IN ('active', 'revoked'))
         BEGIN SELECT RAISE(ABORT, 'grant_already_consumed'); END""")
     s.append("""CREATE TABLE owner_holds (
         id TEXT PRIMARY KEY NOT NULL,
@@ -899,6 +932,20 @@ def _control_statements():
                      AND definitional_id = NEW.id) IS NOT 1)
         BEGIN SELECT RAISE(ABORT, 'measurement_not_discriminating'); END"""
                  % (event.lower(), event))
+    # A closed ruling is final: its candidate, measurement, condition evidence
+    # and time cannot be edited afterwards, and its measurement cannot be rerun
+    # or re-marked under it (F9). The update and delete guards for the ruling row
+    # are generated from the schema (`definitional_rulings_guard_*`).
+    s.append("""CREATE TRIGGER measurements_final_when_ruling_closed
+        BEFORE UPDATE ON measurements
+        WHEN (SELECT condition_state FROM definitional_rulings
+              WHERE id = OLD.definitional_id) = 'CLOSED'
+        BEGIN SELECT RAISE(ABORT, 'measurement_final'); END""")
+    s.append("""CREATE TRIGGER measurements_no_delete_when_ruling_closed
+        BEFORE DELETE ON measurements
+        WHEN (SELECT condition_state FROM definitional_rulings
+              WHERE id = OLD.definitional_id) = 'CLOSED'
+        BEGIN SELECT RAISE(ABORT, 'measurement_final'); END""")
     s.append("""CREATE TABLE sessions (
         sid TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL,
@@ -945,7 +992,7 @@ def _control_statements():
     s.append("""CREATE TABLE loop_state (
         loop_id TEXT PRIMARY KEY NOT NULL,
         session_id TEXT NOT NULL,
-        version TEXT,
+        version INTEGER CHECK (version IS NULL OR typeof(version) = 'integer'),
         header TEXT,
         workspace TEXT,
         state_dir TEXT,
@@ -976,6 +1023,10 @@ def _control_statements():
         job0_journal TEXT,
         job0_wire_bytes INTEGER CHECK (%s),
         job0_findings INTEGER CHECK (%s),
+        job0_wires TEXT,
+        job0_stops INTEGER CHECK (job0_stops IS NULL
+                                  OR (typeof(job0_stops) = 'integer'
+                                      AND job0_stops >= 0)),
         stop_keys TEXT,
         finished_at INTEGER CHECK (%s),
         state TEXT NOT NULL CHECK (%s),
@@ -1041,47 +1092,47 @@ def _control_statements():
     )""" % _nonneg("revision"))
     # A10: each journal has its own identity, so two runner roots that both
     # number from 0 fit. Every field the three files persist today has a column;
-    # `payload` carries anything else.
+    # `payload` carries anything else. The CHECKs are named (F9: a positional
+    # arg order once bound heartbeats to the wrong column).
     s.append("""CREATE TABLE journal_entries (
         id TEXT PRIMARY KEY NOT NULL,
-        source TEXT NOT NULL CHECK (%s),
+        source TEXT NOT NULL CHECK (%(source)s),
         journal_id TEXT NOT NULL,
-        seq INTEGER NOT NULL CHECK (%s),
+        seq INTEGER NOT NULL CHECK (%(seq)s),
         at TEXT NOT NULL,
         event TEXT NOT NULL,
         task_id TEXT,
         dispatch_id TEXT,
-        dispatch_seq INTEGER CHECK (%s),
+        dispatch_seq INTEGER CHECK (%(dispatch_seq)s),
         agent TEXT,
-        envelope_status TEXT CHECK (envelope_status IS NULL OR %s),
+        envelope_status TEXT CHECK (%(envelope_status)s),
         detached INTEGER CHECK (detached IS NULL OR detached IN (0, 1)),
         duration_seconds REAL CHECK (duration_seconds IS NULL
                                      OR typeof(duration_seconds) = 'real'
                                      OR typeof(duration_seconds) = 'integer'),
-        heartbeats INTEGER CHECK (%s),
-        payload_heartbeats INTEGER CHECK (%s),
-        payload_heartbeat_status TEXT CHECK (payload_heartbeat_status IS NULL
-                                             OR %s),
-        payload_seq INTEGER CHECK (%s),
-        payload_pid INTEGER CHECK (%s),
+        heartbeats INTEGER CHECK (%(heartbeats)s),
+        payload_heartbeats INTEGER CHECK (%(payload_heartbeats)s),
+        payload_heartbeat_status TEXT CHECK (%(payload_heartbeat_status)s),
+        payload_seq INTEGER CHECK (%(payload_seq)s),
+        payload_pid INTEGER CHECK (%(payload_pid)s),
         stage TEXT,
         sub_stage TEXT,
         counters TEXT,
         payload_ts TEXT,
-        beat INTEGER CHECK (%s),
+        beat INTEGER CHECK (%(beat)s),
         reinit INTEGER CHECK (reinit IS NULL OR reinit IN (0, 1)),
-        reinit_count INTEGER CHECK (%s),
+        reinit_count INTEGER CHECK (%(reinit_count)s),
         lane TEXT,
         action TEXT,
         reason TEXT,
-        exit_code INTEGER CHECK (%s),
+        exit_code INTEGER CHECK (%(exit_code)s),
         for_dispatch_id TEXT,
         orphaned_dispatch_id TEXT,
         age_seconds REAL,
         timeout_s REAL CHECK (timeout_s IS NULL
                               OR (typeof(timeout_s) IN ('integer', 'real')
                                   AND timeout_s >= 0)),
-        runner_pid INTEGER CHECK (%s),
+        runner_pid INTEGER CHECK (%(runner_pid)s),
         child_session_id TEXT,
         child_home TEXT,
         kill_evidence TEXT,
@@ -1092,13 +1143,24 @@ def _control_statements():
         raw TEXT,
         line INTEGER CHECK (line IS NULL OR line >= 0),
         UNIQUE (source, journal_id, seq)
-    )""" % (_in("source", JOURNAL_SOURCES), _nonneg("seq"),
-            _int_or_null("dispatch_seq"), _int_or_null("heartbeats"),
-            _int_or_null("payload_heartbeats"), _int_or_null("payload_seq"),
-            _int_or_null("payload_pid"), _int_or_null("beat"),
-            _int_or_null("reinit_count"), _int_or_null("exit_code"),
-            _int_or_null("runner_pid"), _in("envelope_status", ENVELOPE_STATUSES),
-            _in("payload_heartbeat_status", PAYLOAD_STATUSES)))
+    )""" % {
+        "source": _in("source", JOURNAL_SOURCES),
+        "seq": _nonneg("seq"),
+        "dispatch_seq": _int_or_null("dispatch_seq"),
+        "envelope_status": ("envelope_status IS NULL OR "
+                            + _in("envelope_status", ENVELOPE_STATUSES)),
+        "heartbeats": _int_or_null("heartbeats"),
+        "payload_heartbeats": _int_or_null("payload_heartbeats"),
+        "payload_heartbeat_status": ("payload_heartbeat_status IS NULL OR "
+                                     + _in("payload_heartbeat_status",
+                                           PAYLOAD_STATUSES)),
+        "payload_seq": _int_or_null("payload_seq"),
+        "payload_pid": _int_or_null("payload_pid"),
+        "beat": _int_or_null("beat"),
+        "reinit_count": _int_or_null("reinit_count"),
+        "exit_code": _int_or_null("exit_code"),
+        "runner_pid": _int_or_null("runner_pid"),
+    })
     s.append("""CREATE TABLE anchors (
         id TEXT PRIMARY KEY NOT NULL,
         at TEXT NOT NULL,
@@ -1110,10 +1172,6 @@ def _control_statements():
         state TEXT NOT NULL CHECK (%s),
         note TEXT
     )""" % (_nonneg("events_seq"), _in("state", ANCHOR_STATES)))
-    s.append("""CREATE TRIGGER anchors_no_replace
-        BEFORE INSERT ON anchors
-        WHEN EXISTS (SELECT 1 FROM anchors WHERE id = NEW.id)
-        BEGIN SELECT RAISE(ABORT, 'anchor_exists'); END""")
     s.append("""CREATE TABLE backups (
         id TEXT PRIMARY KEY NOT NULL,
         at TEXT NOT NULL,
@@ -1163,8 +1221,15 @@ def _control_statements():
                OR (b_run IS NOT NULL AND b_tree_sha IS NOT NULL)),
         CHECK (verdict NOT IN ('PASS', 'NO OUTPUT CHANGE')
                OR planted_checked = 1),
-        CHECK (verdict <> 'PASS' OR a_repeat_run IS NOT NULL)
+        CHECK (verdict <> 'PASS' OR (a_repeat_run IS NOT NULL
+                                     AND a_repeat_run <> a_run))
     )""" % (_nonneg("attempt_no"), _in("verdict", VERDICTS)))
+    # A recorded verdict is written once: NOT_MEASURED cannot become PASS by a
+    # later UPDATE (n.py), and an arm may not be swapped after the fact.
+    s.append("""CREATE TRIGGER ab_verdict_written_once
+        BEFORE UPDATE OF verdict ON ab_verdicts
+        WHEN NEW.verdict IS NOT OLD.verdict
+        BEGIN SELECT RAISE(ABORT, 'ab_verdict_final'); END""")
     for event in ("INSERT", "UPDATE"):
         s.append("""CREATE TRIGGER ab_verdict_needs_right_arms_%s
         BEFORE %s ON ab_verdicts
@@ -1190,11 +1255,6 @@ def _control_statements():
         detail TEXT,
         UNIQUE (verdict_id, path)
     )""" % _in("result", AB_ITEM_RESULTS))
-    s.append("""CREATE TRIGGER receipts_no_replace_passed
-        BEFORE INSERT ON receipts
-        WHEN EXISTS (SELECT 1 FROM receipts
-                     WHERE id = NEW.id AND terminal_status = 'passed')
-        BEGIN SELECT RAISE(ABORT, 'receipt_already_passed'); END""")
     s.append("""CREATE TABLE waivers (
         id TEXT PRIMARY KEY NOT NULL,
         verdict_id TEXT NOT NULL REFERENCES ab_verdicts(id),
@@ -1204,10 +1264,6 @@ def _control_statements():
         created_at TEXT NOT NULL,
         transferable INTEGER NOT NULL DEFAULT 0 CHECK (transferable = 0)
     )""")
-    s.append("""CREATE TRIGGER waivers_no_replace
-        BEFORE INSERT ON waivers
-        WHEN EXISTS (SELECT 1 FROM waivers WHERE id = NEW.id)
-        BEGIN SELECT RAISE(ABORT, 'waiver_exists'); END""")
     s.append("""CREATE TABLE incidents (
         id TEXT PRIMARY KEY NOT NULL,
         lane TEXT NOT NULL,
@@ -1229,6 +1285,17 @@ def _control_statements():
     # blocked, so the lane is part of the key.
     s.append("""CREATE UNIQUE INDEX incidents_one_open_per_lane_target
         ON incidents(lane, target) WHERE status = 'open'""")
+    # An open incident's lane and target are its identity; a closed one is not
+    # reopened by an edit (that is a new incident with its own record).
+    s.append("""CREATE TRIGGER incidents_open_identity_is_final
+        BEFORE UPDATE ON incidents
+        WHEN OLD.status = 'open'
+             AND (NEW.lane IS NOT OLD.lane OR NEW.target IS NOT OLD.target)
+        BEGIN SELECT RAISE(ABORT, 'incident_open_identity'); END""")
+    s.append("""CREATE TRIGGER incidents_closed_is_final
+        BEFORE UPDATE ON incidents
+        WHEN OLD.status = 'closed' AND NEW.status IS NOT OLD.status
+        BEGIN SELECT RAISE(ABORT, 'incident_closed_is_final'); END""")
     s.append("""CREATE TABLE incident_imports (
         id TEXT PRIMARY KEY NOT NULL,
         at TEXT NOT NULL,
@@ -1320,8 +1387,173 @@ def _trace_statements():
     return tuple(s)
 
 
-_INITIAL_CONTROL = _control_statements()
 _INITIAL_TRACE = _trace_statements()
+
+# ---------------------------------------------------------------------------
+# B1: the rewrite guards, derived from the schema itself.
+#
+# A row that must not be rewritten is protected on every path a writer can take.
+# Two layers, because a pragma is per connection:
+#
+#   1. `_connect` (and `_configure`) set `PRAGMA recursive_triggers=ON`, so the
+#      DELETE that `INSERT OR REPLACE` performs fires the table's DELETE trigger;
+#   2. a BEFORE INSERT trigger refuses a conflict on **every** unique key of the
+#      table — primary key, UNIQUE constraints and unique indexes, partial ones
+#      included — so a bare `sqlite3.connect` cannot replace a final row either.
+#
+# The keys are read from the DDL, so a new unique key on a guarded table gets its
+# guard without a second edit, and a test walks the same PRAGMA to prove it.
+# ---------------------------------------------------------------------------
+
+# table -> the predicate over the existing row (insert) or the OLD row (update,
+# delete), per path. A missing path means "no generated trigger there" (the rule
+# is a hand-written trigger whose condition spans two tables). "1" means every
+# row. The insert predicate is evaluated inside `SELECT 1 FROM <table> WHERE …`
+# and the other two in the trigger's WHEN clause, so only the insert one may use
+# bare column names.
+GUARDS = {
+    "events": {"insert": "1", "update": "1", "delete": "1",
+               "code": "events_append_only"},
+    "grants": {"insert": "consumed_at IS NOT NULL OR state IN ('revoked', "
+                         "'expired', 'OUTCOME_UNKNOWN')",
+               "delete": "OLD.consumed_at IS NOT NULL",
+               "code": "grant_already_consumed"},
+    "receipts": {"insert": "terminal_status = 'passed'",
+                 "update": "OLD.terminal_status = 'passed'",
+                 "delete": "OLD.terminal_status = 'passed'",
+                 "code": "receipt_already_passed"},
+    "remote_write_intents": {"insert": "state IN ('CONFIRMED', 'ABANDONED')",
+                             "update": "OLD.state IN ('CONFIRMED', 'ABANDONED')",
+                             "delete": "OLD.state IN ('CONFIRMED', 'ABANDONED')",
+                             "code": "remote_write_intent_final"},
+    "remote_write_results": {"insert": "1",
+                             "code": "remote_write_result_exists"},
+    "waivers": {"insert": "1", "update": "1", "delete": "1",
+                "code": "waiver_exists"},
+    "anchors": {"insert": "1",
+                "update": "OLD.state IN ('confirmed', 'withheld')",
+                "delete": "OLD.state IN ('confirmed', 'withheld')",
+                "code": "anchor_exists"},
+    "leases": {"insert": "state IN ('held', 'expired')",
+               "update": "OLD.state IN ('released', 'reclaimed')",
+               "delete": "OLD.state IN ('held', 'expired')",
+               "code": "lease_held", "update_code": "lease_final"},
+    "incidents": {"insert": "status = 'open'", "delete": "OLD.status = 'open'",
+                  "code": "incident_open"},
+    "definitional_rulings": {"insert": "condition_state = 'CLOSED'",
+                             "update": "OLD.condition_state = 'CLOSED'",
+                             "delete": "OLD.condition_state = 'CLOSED'",
+                             "code": "definitional_closed"},
+    "ab_verdicts": {"insert": "1", "code": "ab_verdict_final"},
+}
+
+
+def _unique_keys(statements, mem=None):
+    """{table: [(index name, [columns], index WHERE)]} from the DDL itself.
+
+    An expression index reports no column name; it is listed with `None` in its
+    column list so a caller can see that it cannot build a NEW row from it.
+    """
+    own = mem is None
+    if own:
+        mem = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        mem.execute("PRAGMA foreign_keys=OFF")
+        for statement in statements:
+            mem.execute(statement)
+        tables = [row[0] for row in mem.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%'")]
+        out = {}
+        for table in tables:
+            keys = []
+            for index in mem.execute("PRAGMA index_list(%r)" % table).fetchall():
+                if not index[2]:
+                    continue
+                name = index[1]
+                columns = [row[2] for row in mem.execute(
+                    "PRAGMA index_info(%r)" % name).fetchall()]
+                sql = mem.execute("SELECT sql FROM sqlite_master WHERE "
+                                  "type='index' AND name=?", (name,)).fetchone()
+                where = ""
+                if sql and sql[0]:
+                    match = re.search(r"\bWHERE\b(.+)$", sql[0], re.S | re.I)
+                    if match:
+                        where = match.group(1).strip()
+                keys.append((name, columns, where))
+            out[table] = keys
+        return out
+    finally:
+        if own:
+            mem.close()
+
+
+def _guard_statements(statements):
+    """The generated guards for every guarded table, one trigger per key/path."""
+    out = []
+    keys = _unique_keys(statements)
+    for table in sorted(GUARDS):
+        if table not in keys:
+            continue
+        policy = GUARDS[table]
+        for path in ("insert", "update", "delete"):
+            predicate = policy.get(path)
+            if not predicate:
+                continue
+            code = policy.get(path + "_code") or policy["code"]
+            if path == "insert":
+                for number, (_name, columns, where) in enumerate(keys[table], 1):
+                    if not columns or any(column is None for column in columns):
+                        # an expression index: guarded by a hand-written
+                        # trigger (leases' one holder per scope is the only one)
+                        continue
+                    matches = ["%s = NEW.%s" % (column, column)
+                               for column in columns]
+                    if where:
+                        matches.append("(%s)" % where)
+                    matches.append("(%s)" % predicate)
+                    out.append("""CREATE TRIGGER %s_guard_ins_%d
+        BEFORE INSERT ON %s
+        WHEN EXISTS (SELECT 1 FROM %s WHERE %s)
+        BEGIN SELECT RAISE(ABORT, '%s'); END"""
+                               % (table, number, table, table,
+                                  " AND ".join(matches), code))
+            else:
+                event = "UPDATE" if path == "update" else "DELETE"
+                out.append("""CREATE TRIGGER %s_guard_%s
+        BEFORE %s ON %s
+        WHEN %s
+        BEGIN SELECT RAISE(ABORT, '%s'); END"""
+                           % (table, "upd" if path == "update" else "del",
+                              event, table, predicate, code))
+    return out
+
+
+def _guard_handwritten():
+    """The two guards whose condition spans a row and its neighbour.
+
+    The lease holder is a unique key over an expression (`CASE WHEN kind IN
+    ('suite', 'ab') …`), which a BEFORE INSERT trigger cannot rebuild from NEW
+    columns, so it is written out to match the index exactly.
+    """
+    return ["""CREATE TRIGGER leases_one_holder
+        BEFORE INSERT ON leases
+        WHEN NEW.state IN ('held', 'expired')
+             AND EXISTS (
+                 SELECT 1 FROM leases
+                 WHERE state IN ('held', 'expired')
+                   AND (CASE WHEN kind IN ('suite', 'ab')
+                             THEN 'run:' || lower(scope)
+                             ELSE kind || ':' || lower(scope) END)
+                     = (CASE WHEN NEW.kind IN ('suite', 'ab')
+                             THEN 'run:' || lower(NEW.scope)
+                             ELSE NEW.kind || ':' || lower(NEW.scope) END))
+        BEGIN SELECT RAISE(ABORT, 'lease_held'); END"""]
+
+
+_BASE_CONTROL = _control_statements()
+_INITIAL_CONTROL = (_BASE_CONTROL + tuple(_guard_statements(_BASE_CONTROL))
+                    + tuple(_guard_handwritten()))
 
 CONTROL_MIGRATIONS = (Migration(CONTROL_VERSION, "initial", _INITIAL_CONTROL),)
 TRACE_MIGRATIONS = (Migration(TRACE_VERSION, "initial", _INITIAL_TRACE),)
@@ -1411,10 +1643,21 @@ def _now(at=None):
 # ---------------------------------------------------------------------------
 
 def _connect(path):
-    """A connection with no journal switch yet (the inspection phase)."""
+    """A connection with no journal switch yet (the inspection phase).
+
+    `recursive_triggers` is on for every connection this module opens: an
+    `INSERT OR REPLACE` deletes the conflicting row, and SQLite fires a DELETE
+    trigger for that delete only when recursive triggers are enabled. With it
+    on, a guarded row (a consumed grant, a passed receipt, an event) is protected
+    from REPLACE by the same trigger that protects it from a plain DELETE.
+    """
     conn = sqlite3.connect(str(path), isolation_level=None,
                            timeout=BUSY_TIMEOUT_MS / 1000.0)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA recursive_triggers=ON")
+    except sqlite3.DatabaseError:
+        pass
     return conn
 
 
@@ -1428,6 +1671,7 @@ def _configure(conn, path=None):
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA recursive_triggers=ON")
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     except sqlite3.DatabaseError as exc:
         raise SchemaRefused("store_unreadable", path,
