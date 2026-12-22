@@ -235,7 +235,7 @@ def take(store, dest, at=None, backup_id=None):
     backup_id = backup_id or "backup-" + uuid.uuid4().hex[:12]
     record = BackupRecord(backup_id, str(dest), digest, size, 1, events, head)
     _write_record(record)
-    with ledger._Unit(source):
+    with store.unit(source):
         source.execute(
             "INSERT INTO backups(id, at, path, sha256, bytes, integrity_ok) "
             "VALUES(?, ?, ?, ?, ?, 1)",
@@ -377,7 +377,7 @@ def restore(backup_path, target, at=None, replace=False, backup_id=None,
                 "SELECT 1 FROM backups WHERE id=?", (backup_id,)).fetchone() is None:
             notes += ("; backup id %s was not in the copy" % backup_id)
             backup_id = None
-        with ledger._Unit(conn):
+        with restored.unit(conn):
             conn.execute(
                 "INSERT INTO restore_drills(id, at, backup_id, outcome, notes) "
                 "VALUES(?, ?, ?, 'passed', ?)",

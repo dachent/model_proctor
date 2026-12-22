@@ -130,7 +130,7 @@ def _record(conn, anchor_id, seq, head, at, poster, state, note=None):
 
 def _withhold(store, seq, head, at, reason, poster, tracker=None, local=None):
     conn = store.connection()
-    with ledger._Unit(conn):
+    with store.unit(conn):
         anchor_id = _next_id(conn, seq)
         _record(conn, anchor_id, seq, head, at, poster, "withheld", reason)
         store.append(conn, ifc.Event(
@@ -155,7 +155,7 @@ def _report_foreign(store, foreign, at):
         if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)
                         ).fetchone() is not None:
             continue
-        with ledger._Unit(conn):
+        with store.unit(conn):
             store.append(conn, ifc.Event(
                 event_id=event_id, kind="page", entity_type=ANCHOR_ENTITY,
                 entity_id=comment.comment_id, at=ledger._clock(at),
@@ -169,7 +169,7 @@ def _report_foreign(store, foreign, at):
 
 def _settle(store, anchor_id, at, state, note):
     conn = store.connection()
-    with ledger._Unit(conn):
+    with store.unit(conn):
         conn.execute("UPDATE anchors SET state=?, note=? WHERE id=?",
                      (state, note, anchor_id))
 
@@ -178,7 +178,7 @@ def _confirm(store, anchor_id, readback, at, note):
     conn = store.connection()
     row = conn.execute("SELECT events_seq, chain_head FROM anchors WHERE id=?",
                        (anchor_id,)).fetchone()
-    with ledger._Unit(conn):
+    with store.unit(conn):
         conn.execute("UPDATE anchors SET state='confirmed', posted_readback=?, "
                      "confirmed_at=?, note=? WHERE id=?",
                      (readback, at or "", note, anchor_id))
@@ -233,7 +233,7 @@ def accept_restored(store, withheld, actor, reason, at=None):
                                    ifc.ARGUMENT_MISSING,
                                    "the withholding compared no heads")
     conn = store.connection()
-    with ledger._Unit(conn):
+    with store.unit(conn):
         acceptance_id = "acc-%s" % hashlib.sha256(
             ("%s|%s|%s" % (withheld.anchor_id, withheld.tracker_head,
                            withheld.local_head)).encode("utf-8")).hexdigest()[:16]
@@ -376,7 +376,7 @@ def post(store, adapter, issue_key, at=None, poster="governor", author=None):
                     "reconciled by key: the write landed and the reply was lost",
                     low[0].comment_id)
     anchor_id = _next_id(conn, seq)
-    with ledger._Unit(conn):
+    with store.unit(conn):
         _record(conn, anchor_id, seq, head, at, poster, "posted")
     key = ledger.KEY_PREFIX + anchor_id
     try:

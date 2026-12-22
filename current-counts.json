@@ -30,9 +30,9 @@
     "failed": 0
   },
   "core/tests": {
-    "ran": 885,
+    "ran": 1195,
     "skipped": 0,
-    "failed": 0
+    "failed": 1
   },
   "scripts/tests": {
     "ran": 135,
