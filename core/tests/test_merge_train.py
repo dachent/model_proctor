@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -246,6 +247,97 @@ class Fixture:
         return (work / "counts.txt").read_text(encoding="utf-8")
 
 
+class StubRepo:
+    """The train's repo calls as plain data: no git process, no clone."""
+
+    def __init__(self, merged=()):
+        self.merged = set(merged)
+
+    def ensure(self, sha):
+        return None
+
+    def has_object(self, sha):
+        return True
+
+    def is_ancestor(self, maybe, rev):
+        return maybe in self.merged
+
+    def merge_base(self, left, right):
+        return left
+
+    def changed_paths(self, left, right):
+        return []
+
+    def blobs(self, rev, paths):
+        return {}
+
+    def read(self, rev, path):
+        return None
+
+
+class StubHost:
+    """A host whose reads come from dicts; its writes are never reached."""
+
+    def __init__(self, heads=None, runs=None):
+        self.heads = dict(heads or {})
+        self.runs = dict(runs or {})
+
+    def read_head(self, ref):
+        if ref not in self.heads:
+            raise mt.HostUnreadable(f"no head for {ref}")
+        return self.heads[ref]
+
+    def read_run(self, run_id):
+        if run_id not in self.runs:
+            raise mt.HostUnreadable(f"no run {run_id}")
+        return self.runs[run_id]
+
+    def tree_of(self, rev):
+        return "tree:" + str(rev)[:8]
+
+    def open_pr(self, *args, **kwargs):
+        raise AssertionError("a stub host is never written to")
+
+    def open_pr_state(self, number):
+        raise mt.HostUnreadable("no PR")
+
+    def merge(self, *args, **kwargs):
+        raise AssertionError("a stub host is never written to")
+
+
+class RecordedRunner:
+    """A stub CI that writes the run record directly.
+
+    The train acts on the host's own run record; a case that is not about what
+    the CI job computes does not need a clone, a checkout and a process.
+    """
+
+    def __init__(self, runs_dir, base_ref, status=mt.GREEN):
+        self.runs_dir = Path(runs_dir)
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        self.base_ref = base_ref
+        self.status = status
+        self.calls = []
+        self._count = 0
+
+    def write(self, sha, base_sha, label, status=None):
+        self._count += 1
+        run_id = f"run-{self._count:03d}-{uuid.uuid4().hex[:8]}"
+        record = {"run_id": run_id, "sha": sha, "status": status or self.status,
+                  "log": "", "base_ref": self.base_ref, "base_sha": base_sha,
+                  "label": label}
+        (self.runs_dir / f"{run_id}.json").write_text(json.dumps(record),
+                                                      encoding="utf-8")
+        self.calls.append(record)
+        return run_id
+
+    def run(self, sha, *, base_ref=None, base_sha=None, label=""):
+        if not base_sha:
+            raise mt.TrainRefused("the recorded runner needs a base SHA")
+        state = self.write(sha, base_sha, label)
+        return mt.RunState(state, sha, self.status, "")
+
+
 class HookRunner:
     """A runner that can act while a composed run is in flight."""
 
@@ -381,28 +473,34 @@ class TrainCase(unittest.TestCase):
 
     def setup(self, fx):
         self.runs = fx.root / "runs"
+        self.runs.mkdir(parents=True, exist_ok=True)
         self.records = fx.root / "records"
         self.runner = mt.LocalRunHost(fx.remote, self.runs,
                                       [sys.executable, "ci.py"], base_ref=BASE_REF)
+        self.recorded = RecordedRunner(self.runs, BASE_REF)
         self.host = mt.LocalGitHost(fx.remote, runs_dir=self.runs, base_ref=BASE_REF)
         self.repo = mt.ScratchRepo(fx.remote, fx.root / "scratch")
         self.lease = mt.RemoteWriteLease()
+        self.last_runner = self.recorded
         return self.host, self.runner, self.repo
 
     def train(self, fx, *, land=True, clock=time.time, host=None, runner=None,
               lease="default"):
         host = host if host is not None else self.host
-        runner = runner if runner is not None else self.runner
+        runner = runner if runner is not None else self.recorded
+        self.last_runner = runner
         if lease == "default":
             lease = self.lease if land else None
         return mt.MergeTrain(host, runner, self.repo, BASE_REF, land=land,
                              lease=lease, clock=clock, records_dir=self.records)
 
-    def entry(self, fx, ref, base_sha=None):
+    def entry(self, fx, ref, base_sha=None, real=False):
         base_sha = base_sha or fx.head(BASE_REF)
-        state = self.runner.run(fx.head(ref), base_ref=BASE_REF, base_sha=base_sha,
-                                label="entry")
-        return state.run_id
+        if real:
+            state = self.runner.run(fx.head(ref), base_ref=BASE_REF, base_sha=base_sha,
+                                    label="entry")
+            return state.run_id
+        return self.recorded.write(fx.head(ref), base_sha, "entry")
 
     def force_status(self, run_id, status):
         path = self.runs / f"{run_id}.json"
@@ -433,13 +531,150 @@ class TrainCase(unittest.TestCase):
         return report["batches"][0]
 
     def composed_calls(self):
-        return [call for call in self.runner.calls if call["label"] != "entry"]
+        return [call for call in self.last_runner.calls if call["label"] != "entry"]
 
     def record_state(self, fx):
         docs = []
         for path in sorted((fx.root / "records").glob("batch-*.json")):
             docs.append(json.loads(path.read_text(encoding="utf-8")))
         return docs
+
+
+class PureRuleTest(unittest.TestCase):
+    """The rules decided before any merge, without a git process.
+
+    Order, dependencies, the entry vocabulary, the path rules and the record
+    store are pure decisions on data; a real clone would only add process
+    starts.
+    """
+
+    def work(self):
+        if not hasattr(self, "_work"):
+            self._work = Path(tempfile.mkdtemp(prefix="pure-rules-"))
+            self.addCleanup(shutil.rmtree, str(self._work), True)
+        return self._work
+
+    def train(self, merged=()):
+        return mt.MergeTrain(StubHost(), StubHost(), StubRepo(merged), BASE_REF,
+                             land=False, records_dir=self.work() / "records")
+
+    def test_order_follows_dependencies_then_ready_time(self):
+        entries = [(mt.QueueEntry(1, "pr/1", ready_at=5), "h1"),
+                   (mt.QueueEntry(2, "pr/2", ready_at=1), "h2"),
+                   (mt.QueueEntry(3, "pr/3", depends_on=(1,)), "h3")]
+        record = {"prs": [{"number": number, "decision": None} for number in (1, 2, 3)]}
+        ordered = self.train()._order(entries, {1: "h1", 2: "h2", 3: "h3"},
+                                      "base", record)
+        self.assertEqual([item[0].number for item in ordered], [2, 1, 3])
+
+    def test_an_unmet_dependency_is_not_composed(self):
+        entries = [(mt.QueueEntry(1, "pr/1"), "h1"),
+                   (mt.QueueEntry(2, "pr/2", depends_on=(99,)), "h2")]
+        record = {"prs": [{"number": number, "decision": None} for number in (1, 2)]}
+        ordered = self.train()._order(entries, {1: "h1", 2: "h2"}, "base", record)
+        self.assertEqual([item[0].number for item in ordered], [1])
+        row = [row for row in record["prs"] if row["number"] == 2][0]
+        self.assertIn("dependency 99", row["decision"])
+
+    def test_a_chain_of_unmet_dependencies_is_not_composed(self):
+        entries = [(mt.QueueEntry(2, "pr/2", depends_on=(99,)), "h2"),
+                   (mt.QueueEntry(3, "pr/3", depends_on=(2,)), "h3")]
+        record = {"prs": [{"number": number, "decision": None} for number in (2, 3)]}
+        ordered = self.train()._order(entries, {2: "h2", 3: "h3"}, "base", record)
+        self.assertEqual(ordered, [])
+        rows = {row["number"]: row["decision"] for row in record["prs"]}
+        self.assertIn("dependency 99", rows[2])
+        self.assertIn("dependency 2", rows[3])
+
+    def test_a_cycle_holds_only_its_prs(self):
+        entries = [(mt.QueueEntry(1, "pr/1", depends_on=(2,)), "h1"),
+                   (mt.QueueEntry(2, "pr/2", depends_on=(1,)), "h2"),
+                   (mt.QueueEntry(3, "pr/3"), "h3")]
+        record = {"prs": [{"number": number, "decision": None} for number in (1, 2, 3)]}
+        ordered = self.train()._order(entries, {1: "h1", 2: "h2", 3: "h3"},
+                                      "base", record)
+        self.assertEqual([item[0].number for item in ordered], [3])
+        rows = {row["number"]: row["decision"] for row in record["prs"]}
+        self.assertIn("cycle", rows[1])
+        self.assertIn("cycle", rows[2])
+
+    def test_a_dependency_merged_earlier_counts_as_met(self):
+        entries = [(mt.QueueEntry(2, "pr/2", depends_on=(1,)), "h2")]
+        record = {"prs": [{"number": 2, "decision": None}]}
+        ordered = self.train(merged={"h1"})._order(
+            entries, {1: "h1", 2: "h2"}, "base", record)
+        self.assertEqual([item[0].number for item in ordered], [2])
+
+    def test_the_entry_vocabulary(self):
+        cases = {
+            "success": "queued",
+            "failure": "not entered: red on its own head",
+            "pending": "not entered: run pending",
+            "cancelled": "not entered: run cancelled",
+            "unknown": "not entered: run unknown",
+            "error": "not entered: run error",
+        }
+        for status, decision in cases.items():
+            with self.subTest(status=status):
+                host = StubHost(heads={"pr/1": "head1", BASE_REF: "base"},
+                                runs={"r1": mt.RunState("r1", "head1", status)})
+                train = mt.MergeTrain(host, StubHost(), StubRepo(), BASE_REF,
+                                      land=False, records_dir=self.work() / "records")
+                eligible, rows, _heads = train._eligible(
+                    [mt.QueueEntry(1, "pr/1", entry_run="r1")], "base")
+                self.assertEqual(rows[0]["decision"], decision)
+                self.assertEqual(bool(eligible), status == mt.GREEN)
+
+    def test_an_entry_run_for_another_head_does_not_enter(self):
+        host = StubHost(heads={"pr/1": "head1", BASE_REF: "base"},
+                        runs={"r1": mt.RunState("r1", "other", mt.GREEN)})
+        train = mt.MergeTrain(host, StubHost(), StubRepo(), BASE_REF, land=False,
+                              records_dir=self.work() / "records")
+        _eligible, rows, _heads = train._eligible(
+            [mt.QueueEntry(1, "pr/1", entry_run="r1")], "base")
+        self.assertIn("another head", rows[0]["decision"])
+
+    def test_an_unreadable_head_refuses(self):
+        trainer = mt.MergeTrain(StubHost(heads={BASE_REF: "base"}), StubHost(),
+                                StubRepo(), BASE_REF, land=False,
+                                records_dir=self.work() / "records")
+        report = trainer.run(lambda: [mt.QueueEntry(1, "pr/missing", entry_run="r1")])
+        self.assertIn("read_head", report["refused"])
+
+    def test_an_unreadable_run_refuses(self):
+        host = StubHost(heads={"pr/1": "head1", BASE_REF: "base"})
+        trainer = mt.MergeTrain(host, StubHost(), StubRepo(), BASE_REF, land=False,
+                                records_dir=self.work() / "records")
+        report = trainer.run(lambda: [mt.QueueEntry(1, "pr/1", entry_run="nope")])
+        self.assertIn("read_run", report["refused"])
+
+    def test_derived_paths_are_normalised_or_refused(self):
+        bad_paths = ["NUL", "con.txt", ".git/hooks/pre-commit", "a/../b", "/x",
+                     "C:x", "\\\\s\\x", 5, ".", "counts.txt.", "counts.txt ",
+                     "./counts.txt"]
+        for bad in bad_paths:
+            with self.subTest(path=str(bad)):
+                with self.assertRaises(mt.TrainRefused):
+                    mt._safe_repo_path(bad)
+        self.assertEqual(mt._safe_repo_path("caf\u00e9.txt"), "caf\u00e9.txt")
+
+    def test_a_corrupt_record_refuses(self):
+        work = Path(tempfile.mkdtemp(prefix="records-"))
+        self.addCleanup(shutil.rmtree, str(work), True)
+        store = mt.RecordStore(work)
+        (work / "batch-1-dead.json").write_text("{not json", encoding="utf-8")
+        with self.assertRaises(mt.TrainRefused):
+            store.pending()
+
+    def test_the_cli_refuses_an_unknown_resolution_key(self):
+        work = Path(tempfile.mkdtemp(prefix="queue-"))
+        self.addCleanup(shutil.rmtree, str(work), True)
+        queue = work / "q.json"
+        queue.write_text(json.dumps({"prs": [{"number": 1, "ref": "pr/1",
+                                              "entry_run": "x",
+                                              "resolution": {"keep": "a"}}]}))
+        with self.assertRaises(mt.TrainRefused):
+            mt._load_queue(queue)
 
 
 class TreadmillTest(TrainCase):
@@ -649,8 +884,8 @@ class TwoBatchTest(TrainCase):
         self.assertEqual(sorted(merge["number"] for merge in second["merges"]), [4, 5])
         held = [row for row in first["prs"] if row["number"] == 4][0]
         self.assertEqual(held["decision"], "held: not ready")
-        self.assertEqual(len(self.composed_calls()), 2, runner.calls)
-        self.assertEqual(len([call for call in runner.calls
+        self.assertEqual(len(self.composed_calls()), 2, hook.calls)
+        self.assertEqual(len([call for call in self.recorded.calls
                               if call["label"] == "entry"]), 5)
         held_row = [row for row in second["prs"] if row["number"] == 4][0]
         self.assertEqual(held_row["entry_run"], entries[3].entry_run)
@@ -740,7 +975,9 @@ class DryRunTest(TrainCase):
         report = train.run(lambda: entries)
         self.assertTrue(report["dry_run"])
         self.assertEqual(train.pushes, [])
-        self.assertEqual(runner.calls[-1]["label"], "entry")
+        self.assertEqual([call for call in self.recorded.calls
+                          if call["label"] != "entry"], [])
+        self.assertEqual(runner.calls, [])
         self.assertEqual(host.merges, [])
         self.assertEqual(host.opens, [])
         self.assertEqual(fx.head(BASE_REF), base)
@@ -1221,11 +1458,11 @@ class BaseRefTest(TrainCase):
         base = fx.head(BASE_REF)
         entries = [
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base, real=True)),
         ]
-        own = [call for call in runner.calls if call["label"] == "entry"][1]
+        own = [call for call in runner.calls if call["label"] == "entry"][0]
         self.assertEqual(own["status"], mt.GREEN)
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         red = [attempt for attempt in batch["attempts"] if attempt["status"] == mt.RED]
         self.assertTrue(red, "the composed run must be red on the frozen base")
@@ -1249,7 +1486,7 @@ class EjectTest(TrainCase):
             "    sys.exit(1)\n"
             "sys.exit(0)\n")})
         entries = self.queue(fx, prs)
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         # one initial run, one green probe, one red probe, one re-composed run
         self.assertEqual(len(self.composed_calls()), 4, runner.calls)
@@ -1317,7 +1554,7 @@ class EjectTest(TrainCase):
             mt.QueueEntry(4, "pr/4", depends_on=(3,),
                           entry_run=self.entry(fx, "pr/4", base)),
         ]
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         self.assertEqual(sorted(entry["number"] for entry in batch["ejects"]), [3, 4])
         dependent = [entry for entry in batch["ejects"] if entry["number"] == 4][0]
@@ -1340,7 +1577,7 @@ class EjectTest(TrainCase):
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
             mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
         ]
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
         self.assertIsNotNone(fx.show(fx.head(BASE_REF), "tests/test_value.py"))
@@ -1363,7 +1600,7 @@ class EjectTest(TrainCase):
             mt.QueueEntry(1, "pr/1", ready_at=1.0,
                           entry_run=self.entry(fx, "pr/1", base)),
         ]
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         self.assertEqual([entry["number"] for entry in batch["ejects"]], [1])
         ejected = batch["ejects"][0]
@@ -1390,7 +1627,7 @@ class BaseRedAndFlakeTest(TrainCase):
             # the entry ticket was green when it was recorded; the base is not
             self.force_status(run_id, mt.GREEN)
             entries.append(mt.QueueEntry(number, f"pr/{number}", entry_run=run_id))
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         self.assertTrue(batch["base_red"])
         self.assertEqual(batch["ejects"], [])
@@ -1424,7 +1661,7 @@ class BaseRedAndFlakeTest(TrainCase):
         base = fx.head(BASE_REF)
         entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
                    mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base))]
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
         self.assertTrue(batch["landed"])
@@ -1640,7 +1877,7 @@ class ReadFailTest(TrainCase):
         entries = self.queue(fx, prs)
         report = self.train(fx).run(lambda: entries)
         composed = self.batch(report)["composed_sha"]
-        composed_calls = [call for call in runner.calls if call["label"] != "entry"]
+        composed_calls = self.composed_calls()
         self.assertEqual(len(composed_calls), 1)
         self.assertEqual(composed_calls[0]["base_sha"], composed)
         self.assertEqual(composed_calls[0]["sha"], composed)
@@ -1718,7 +1955,7 @@ class UnionTest(TrainCase):
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
             mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
         ]
-        report = self.train(fx).run(lambda: entries)
+        report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         red = [attempt for attempt in batch["attempts"] if attempt["status"] == mt.RED]
         self.assertTrue(red, batch["attempts"])

@@ -62,38 +62,30 @@ stated rather than hidden: the base probe runs only when the first prefix is
 red, and the flake re-run happens only when every prefix was green and the full
 set was red.
 
-## Injected interfaces (to be reconciled with S2-IF's `CodeHost`)
+## Injected interfaces, mapped to the frozen `CodeHost` (S2-IF, `58b5506`)
 
-```
-CodeHost.read_head(ref) -> sha                 # or HostUnreadable
-CodeHost.read_run(run_id) -> RunState          # run_id, sha, status, log; or HostUnreadable
-CodeHost.tree_of(rev) -> tree sha
-CodeHost.push_ref(ref, sha, message) -> None   # the composed head; a remote write
-CodeHost.open_pr(head_ref, base_ref, title, body) -> number
-CodeHost.open_pr_state(number) -> PrState      # number, ref, head_sha, base_ref, state
-CodeHost.merge(number, *, expected_head, expected_base, message) -> sha | BaseMoved
+S2-IF froze `core/interfaces.py`; this module's host calls map onto it one for
+one, with two seams named at the end.
 
-Runner.run(sha, *, base_ref, base_sha, label) -> RunState
-```
-
-Mapping to the interface S2-IF is freezing (TRK-2: "PR state, pipeline run per
-commit, merge state", plus push/open-PR, which the train needs as the merge
-holder):
-
-| This module | S2-IF `CodeHost` | Note |
+| This module | Frozen `CodeHost` (`core/interfaces.py`) | Notes |
 |---|---|---|
-| `read_head(ref)` | branch/ref read | the head the train composes; unreadable refuses |
-| `open_pr_state(n)` | `pr_state(n)` | head, base, state |
-| `read_run(run_id)` | `run_for(sha)` / pipeline run read | this module keys on the run id and checks `sha == composed` itself; either key works if the state carries the SHA and a status vocabulary this module allow-lists to `success` |
-| `push_ref`, `open_pr`, `merge` | not in TRK-2's four clauses | the train holds the merge right (plan 3.2 R14 table, bootstrap: the agent bot through the train) |
-| `Runner.run` | not in `CodeHost` | a separate injected callable so a local stub can be given to the module without a code host; the governor (S5) passes its own |
+| `host.read_head(ref)` | `read_head(ref) -> str` | unreadable refuses (`ADAPTER_UNKNOWN`/`HostUnreadable`) |
+| `host.tree_of(rev)` | `tree_of(rev) -> str` | the read-back comparison |
+| `repo.read(rev, path)` | `read_blob(rev, path) -> bytes` | `derived.json` and the file comparisons |
+| `host.open_pr_state(n)` | `pr_state(n) -> PrView` | `head_sha`, `base_ref`, `state` are what the train reads |
+| `host.read_run(run_id)` | `read_run(run_id) -> RunView` | `RunView` is this module's `RunState` field for field (`run_id`, `sha`, `status`, `log`, `jobs`); `runs_for_commit(repo, sha)` is the other read, and `[]` is "no run", never a pass |
+| `repo.push(ref, sha, message)` | `create_branch(name, rev, intent_key)` then `update_branch(name, rev, expected_sha, intent_key)` | the intent key is the `bvh:` key the train already writes; `update_branch` carries the compare-and-swap the probe re-push needs |
+| `host.open_pr(head, base, title, body)` | `open_pr(head_ref, base_ref, title, body, intent_key) -> int` | the batch PR |
+| `host.merge(n, expected_head=, expected_base=, message=)` | `merge(n, expected_head, expected_base, message, intent_key) -> str` | the same compare-and-swap; the host's `BASE_MOVED`/`HEAD_MOVED` are this module's `BaseMoved` |
+| — | `lookup_by_key(intent_key) -> Found` | the record's intent key is written so a host that keeps it can answer LED-4; the reconciliation here reads the base head instead, and S5 may switch it |
+| `runner.run(sha, base_ref=, base_sha=, label=)` | not in `CodeHost` | starting the CI job is the project's own act; the host only *reads* runs (`runs_for_commit`/`read_run`). This module keeps the start behind its own injected callable, so the governor (S5) passes the launcher it already has, and the result is still re-read from the host |
 
-Three defaults this module fixes, stated so they are not invented twice: the
-derived declaration path (`derived.json`, a root-level file, itself a T3 path),
-the run status vocabulary (`success` is the only green value, `failure` the
-only red one, everything else refuses), and the remote-write key (4.3a default
-7: `bvh:merge-<base>-<batch>-<composed sha>` in the batch PR body and
-`bvh:merge-pr-<n>` in each merge commit).
+The train needs no host write outside that list: no status, no approval, no
+comment. Three defaults this module fixes: the declaration path
+(`derived.json`, a T3 path), the status vocabulary (`success` is the only green
+value, `failure` the only red one, everything else refuses), and the
+remote-write key (`bvh:merge-<base>-<batch>-<composed sha>` in the batch PR
+body, `bvh:merge-pr-<n>` in each merge commit).
 
 ## New file paths
 
