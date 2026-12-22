@@ -69,7 +69,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python core/placement.py --check
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Seed runner: every seed fails on its violation, its twin passes (CTL-1)
+      - name: "Seed runner: every seed fails on its violation, its twin passes (CTL-1)"
         shell: pwsh
         run: |
           # A control counts only when its own acceptance test, fed the seeded
