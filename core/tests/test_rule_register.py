@@ -306,15 +306,10 @@ class Shape(Base):
         report = self.check(rules_=rules()[:5])
         self.assertEqual(report["code"], "rule_set_mismatch")
 
-    def test_a_control_id_that_left_the_registry_is_red(self):
+    def test_the_control_ids_come_from_the_registry_folder(self):
         self.write()
-        document = json.loads((self.tmp / "docs" / "controls"
-                               / "rule-register.json").read_text(encoding="utf-8"))
-        document["control_ids"] = ["ctl-x-one", "ctl-x-gone"]
-        (self.tmp / "docs" / "controls" / "rule-register.json").write_text(
-            json.dumps(document), encoding="utf-8", newline="")
-        self.assertEqual(self.mod.check(root=self.tmp)["code"],
-                         "control_ids_mismatch")
+        report = self.mod.check(root=self.tmp)
+        self.assertEqual(report["control_ids"], ["ctl-x-one"])
 
 
 class RealRegister(unittest.TestCase):

@@ -68,6 +68,7 @@ SKIP_DIRS = (".git",)
 BULLET = re.compile(r"^(?P<marker>\s*(?:[-*+]\s+|\d{1,2}[.)]\s+|>\s*)?)")
 ID = re.compile(r"[A-Z]{2,5}-\d{1,3}")
 # The shapes an id can lead with, after the block marker is removed.
+LEADING_MARKS = re.compile(r"^(?:[`*_>\s]+|\[\s?[xX]?\s?\]\s*)+")
 LEADING_BRACKET = re.compile(r"^\[(?P<a>[A-Z]{2,5}-\d{1,3})\]\s*:?\s*")
 LEADING_BOLD_COLON = re.compile(r"^\*\*(?P<a>[A-Z]{2,5}-\d{1,3}):\*\*\s*")
 LEADING_BOLD = re.compile(r"^\*\*(?P<a>[A-Z]{2,5}-\d{1,3})\*\*\s*:?\s*")
@@ -187,49 +188,47 @@ def _block_item(line):
     return "paragraph", stripped
 
 
-def _table_id(text):
-    cells = [cell.strip() for cell in text.strip().strip("|").split("|")]
-    if cells and ID.fullmatch(cells[0]):
-        return cells[0], " ".join(cells[1:])
-    return None, ""
-
-
-def _leading_id(text):
-    """(id, residual) when the text leads with an id in a definition form."""
-    text = text.strip()
-    for pattern in (LEADING_BRACKET, LEADING_BOLD_COLON, LEADING_BOLD,
-                    LEADING_PLAIN):
-        match = pattern.match(text)
-        if match:
-            return match.group("a"), text[match.end():].strip()
-    return None, ""
-
-
-def _trailing_id(text):
-    """`... (CTL-8).` — the root file's own form puts the id inside the line."""
-    match = TRAILING_ID.search(text)
+def _starts_with_rule_id(text, known_ids):
+    """(id, residual) when the text starts with a known rule id, else (None, '')."""
+    stripped = LEADING_MARKS.sub("", text).strip()
+    opened = False
+    if stripped.startswith("["):
+        stripped = stripped[1:]
+        opened = True
+    match = re.match(r"(?P<a>[A-Z]{2,5}-\d{1,3})(?P<after>[^A-Za-z0-9-]|$)", stripped)
     if not match:
         return None, ""
-    residual = (text[:match.start()] + " " + text[match.end():]).strip()
-    return match.group("a"), residual
+    rule_id = match.group("a")
+    if rule_id not in known_ids:
+        return None, ""
+    rest = stripped[match.end():].lstrip("]:)- 	")
+    if opened and not rest:
+        return None, ""
+    return rule_id, rest
+
+
+def _table_cell_id(text, known_ids):
+    """A table row whose cell starts with a rule id is a definition too."""
+    for cell in [c.strip() for c in text.strip().strip("|").split("|")]:
+        rule_id, rest = _starts_with_rule_id(cell, known_ids)
+        if rule_id:
+            return rule_id, rest
+    return None, ""
 
 
 def scan_definitions(root, agents_text, records=(), known=()):
     """A rule defined by any file other than the root AGENTS.md.
 
-    The decision is per line and by block element (list item, table row, heading,
-    paragraph, quote), never by the line before it. A line counts only when its id
-    is one the register knows (`rule_ids`), its text is not the root file's own
-    wording, and the text states a rule (a modal or an imperative) rather than
-    citing one; every other id-led line is a citation and is counted.
-
-    `records` are the reviewed record directories: their citations are reported,
-    not refused.
+    The decision is per line and by block element, never by the line before it. A
+    line is a **definition** when, after its marks (a list mark, a checkbox,
+    backticks, bold or a bracket), it *starts* with a rule id the register knows —
+    on the line itself or at the start of any table cell. A rule id in the middle
+    of a line, or in brackets at the end of ordinary prose, is a **mention** and is
+    counted, not refused. There is no word list: the position decides.
     """
     root = os.path.abspath(root)
     allowed = os.path.normcase(os.path.join(root, AGENTS))
     known_ids = {ident.upper() for ident in known}
-    known_text = _normal(agents_text)
     offenders = []
     citations = 0
     for path in _text_files(root):
@@ -247,6 +246,9 @@ def scan_definitions(root, agents_text, records=(), known=()):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         file_in_fixture = any(rel.startswith(prefix + "/") or rel == prefix
                               for prefix in FIXTURE_ROOTS)
+        record = any(rel == prefix.rstrip("/")
+                     or rel.startswith(prefix.rstrip("/") + "/")
+                     for prefix in records)
         for number, line in enumerate(lines, 1):
             if line.strip().startswith("```"):
                 fence = not fence
@@ -256,25 +258,12 @@ def scan_definitions(root, agents_text, records=(), known=()):
             kind, text = _block_item(line)
             if kind is None:
                 continue
-            rule_id, residual = (None, "")
             if kind == "table":
-                rule_id, residual = _table_id(text)
+                rule_id, residual = _table_cell_id(text, known_ids)
+            else:
+                rule_id, residual = _starts_with_rule_id(text, known_ids)
             if rule_id is None:
-                rule_id, residual = _leading_id(text)
-            if rule_id is None and kind in ("paragraph", "item", "heading", "quote"):
-                rule_id, residual = _trailing_id(text)
-            if rule_id is None or rule_id not in known_ids:
                 continue
-            normal = _normal(residual)
-            if not normal or normal in known_text or len(normal.split()) < 2:
-                citations += 1
-                continue
-            if not MODAL.search(residual):
-                citations += 1
-                continue
-            record = any(rel == prefix.rstrip("/")
-                         or rel.startswith(prefix.rstrip("/") + "/")
-                         for prefix in records)
             if file_in_fixture:
                 citations += 1
                 continue
@@ -282,7 +271,7 @@ def scan_definitions(root, agents_text, records=(), known=()):
                 "file": rel, "line": number, "rule": rule_id,
                 "code": ("record_citation" if record
                          else "rule_defined_outside_agents_md"),
-                "detail": f"{rule_id} is defined outside the root {AGENTS}: "
+                "detail": f"{rule_id} starts a line outside the root {AGENTS}: "
                           f"{residual[:80]!r}"})
     return offenders, citations
 

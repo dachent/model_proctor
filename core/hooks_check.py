@@ -99,7 +99,58 @@ def _git(argv, cwd=None, timeout=PROBE_TIMEOUT, env=None):
         raise HookRefused("git_unavailable", f"{type(exc).__name__}: {exc}")
 
 
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+
+def _join_job(process):
+    """Put the running process in a kill-on-close job (best effort)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return
+        info = ctypes.create_string_buffer(144)
+        ctypes.c_uint32.from_buffer(info, 16).value = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if kernel32.SetInformationJobObject(
+                job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, info, 144):
+            kernel32.AssignProcessToJobObject(job, wintypes.HANDLE(int(process._handle)))
+        process._bvh_job = job
+    except Exception:
+        return
+
+
+def _job_kill_tree(process):
+    """Put the process in a job whose close kills the whole tree.
+
+    `taskkill /T` misses grandchildren whose parent has already exited; a job
+    object keeps them all in one place, and closing it (or terminating it) ends
+    every one of them.
+    """
+    if os.name != "nt":
+        return False
+    job = getattr(process, "_bvh_job", None)
+    if not job:
+        return False
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # Terminating the job ends every process in it, the hook's children too.
+        kernel32.TerminateJobObject(job, 1)
+        process.wait(timeout=60)
+        kernel32.CloseHandle(job)
+        return True
+    except Exception:
+        return False
+
+
 def _kill_tree(process):
+    if _job_kill_tree(process):
+        return
     try:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
                        capture_output=True, text=True, timeout=60)
@@ -118,6 +169,7 @@ def _git_tree(argv, cwd, timeout=PROBE_TIMEOUT, env=None):
                                    env=env, **kwargs)
     except OSError as exc:
         raise HookRefused("git_unavailable", f"{type(exc).__name__}: {exc}")
+    _join_job(process)
     try:
         out, err = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -126,17 +178,26 @@ def _git_tree(argv, cwd, timeout=PROBE_TIMEOUT, env=None):
     return process.returncode, out or "", err or "", None
 
 
+def _clean_env():
+    """Our own environment without GIT_*: git reads the target, not a hint."""
+    env = dict(os.environ)
+    for key in ISOLATION_KEYS:
+        env.pop(key, None)
+    return env
+
+
 def read_config(repo):
     """(path, origin, default_dir, code) from git's own answers."""
     repo = os.path.abspath(repo)
     has_git = os.path.exists(os.path.join(repo, ".git"))
-    run = _git(["rev-parse", "--git-dir"], cwd=repo)
+    run = _git(["rev-parse", "--git-dir"], cwd=repo, env=_clean_env())
     if run.returncode != 0:
         # A directory with a .git entry is a repository whose configuration git
         # cannot read; one without is not a repository at all.
         return (None, None, None,
                 "config_unreadable" if has_git else "repo_not_a_repository")
-    run = _git(["config", "--show-origin", "--get", "core.hooksPath"], cwd=repo)
+    run = _git(["config", "--show-origin", "--get", "core.hooksPath"], cwd=repo,
+               env=_clean_env())
     if run.returncode == 0:
         raw = (run.stdout or "").strip()
         # --show-origin prints "<origin>\t<value>"; the origin names the file that
@@ -153,7 +214,7 @@ def read_config(repo):
 
 
 def _default_hooks_dir(repo):
-    run = _git(["rev-parse", "--git-path", "hooks"], cwd=repo)
+    run = _git(["rev-parse", "--git-path", "hooks"], cwd=repo, env=_clean_env())
     if run.returncode != 0:
         return None
     path = (run.stdout or "").strip()
@@ -250,7 +311,14 @@ def probe(repo, hook, seeded, clean, timeout=None):
                           code="probe_missing_file", detail=f"{path} does not exist")
     area = tempfile.mkdtemp(prefix="bvh-hook-probe-")
     try:
-        run = _git(["init", "-q", area])
+        config = os.path.join(area, "gitconfig")
+        with open(config, "w", encoding="utf-8") as handle:
+            handle.write("")
+        # Every git call below, `git init` included, runs in the cleaned
+        # environment: with GIT_DIR set in ours, `git init` would re-initialise
+        # the repository that variable names.
+        env = _probe_env(area, config)
+        run = _git(["init", "-q", area], env=env)
         if run.returncode != 0:
             return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
                           report.hooks_dir, report.hook_file,
@@ -259,10 +327,6 @@ def probe(repo, hook, seeded, clean, timeout=None):
         hooks = os.path.join(area, ".git", "hooks")
         shutil.rmtree(hooks, ignore_errors=True)
         shutil.copytree(report.hooks_dir, hooks)
-        config = os.path.join(area, "gitconfig")
-        with open(config, "w", encoding="utf-8") as handle:
-            handle.write("")
-        env = _probe_env(area, config)
         bad = os.path.join(area, "seeded.txt")
         good = os.path.join(area, "clean.txt")
         for source, target in ((seeded, bad), (clean, good)):

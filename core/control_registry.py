@@ -228,7 +228,8 @@ def scan_modules(root):
             if name.endswith(".ps1") or name.endswith(".sh"):
                 if not _check_cli_scope(rel):
                     continue
-                text = open(path, encoding="utf-8", errors="replace").read()
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    text = handle.read()
                 if re.search(r"(?m)^\s*exit\s+[1-9]", text):
                     check_clis.append(rel)
                 continue
@@ -575,13 +576,43 @@ def _base_ids(root, base):
     return ids
 
 
-def base_from_environment():
-    """The base to compare with: the PR base, else the previous head on a push."""
-    for key in ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH"):
-        value = os.environ.get(key)
-        if value:
-            return value
-    return None
+ZERO_SHA = "0" * 40
+MERGE_KEYS = ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH")
+
+
+def _is_commit(root, sha):
+    if not sha or sha.strip() == ZERO_SHA:
+        return False
+    try:
+        run = subprocess.run(["git", "-C", root, "cat-file", "-e", sha + "^{commit}"],
+                             capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return run.returncode == 0
+
+
+def resolve_base(root=None):
+    """(base, source) for this run: what to compare with and where it came from.
+
+    The pull request's base first; on a push the previous head, but only when it
+    is a commit here (a fresh branch pushes zeros, and a force-pushed branch can
+    name an unreachable head); then the merge base with `origin/main`. Nothing is
+    skipped: `(None, None)` means there is no base to compare with.
+    """
+    root = repo_root(root)
+    candidates = [("pr-base", os.environ.get("BVH_BASE_SHA")),
+                  ("push-before", os.environ.get("BVH_BASE_SHA_PUSH"))]
+    for source, value in candidates:
+        if _is_commit(root, value):
+            return value, source
+    try:
+        run = subprocess.run(["git", "-C", root, "merge-base", "origin/main", "HEAD"],
+                             capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    if run.returncode == 0 and run.stdout.strip():
+        return run.stdout.strip(), "merge-base(origin/main, HEAD)"
+    return None, None
 
 
 def check(root=None, path=None, base=None, local=False):
@@ -589,16 +620,19 @@ def check(root=None, path=None, base=None, local=False):
     root = repo_root(root)
     resolved = registry_path(root, path)
     marked, scan_problems, check_clis = scan_modules(root)
+    source = "argument" if base else None
     if base is None and not local:
-        base = base_from_environment()
+        base, source = resolve_base(root)
     report = {"ok": False, "root": root, "registry": resolved,
-              "problems": list(scan_problems), "retired": [],
-              "base": base or ("local" if local else None)}
+              "problems": list(scan_problems), "retired": [], "demoted": [],
+              "base": base or ("local" if local else None),
+              "base_source": source or ("local" if local else None)}
     if base is None and not local:
         # A comparison without a base proves nothing; it is never skipped.
         report.update(code="base_missing",
-                      detail="no base to compare with (pass --base, set "
-                             "BVH_BASE_SHA/BVH_BASE_SHA_PUSH, or --local for a "
+                      detail="no base to compare with: no pull request base, "
+                             "no reachable previous head, and no merge base "
+                             "with origin/main (pass --base, or --local for a "
                              "run that says it compared nothing)")
         return report
     try:
@@ -662,6 +696,14 @@ def check(root=None, path=None, base=None, local=False):
         report.update(code=exc.code, detail=exc.detail)
         return report
     if base_ids is not None:
+        for control in sorted(base_ids & registered):
+            if registered_state.get(control) == "deferred":
+                report["demoted"].append({"id": control,
+                                          "base_state": "live",
+                                          "here": "deferred",
+                                          "reason": (dict(
+                                              (e.id, e.data) for e in entries
+                                          )[control].get("defer_reason") or "")})
         for control in sorted(base_ids - registered):
             if control not in retired:
                 report["problems"].append({

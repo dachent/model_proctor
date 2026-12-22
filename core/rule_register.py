@@ -371,8 +371,8 @@ def evaluate_ci(document):
             values["ci.python_version"] = with_["python-version"]
         lines = _step_lines(step)
         joined = chr(10).join(lines)
-        # The suite list may live wherever the step hands it to a runner script.
-        if "$suites" in joined or "run_suites" in joined:
+        # The suite list is the literal `$suites = @(` array of the suite step.
+        if "$suites" in joined:
             found = re.findall(r'^\s*"([^"]+)",?\s*$', joined, re.M)
             if found:
                 values["ci.suite_list"] = found
@@ -604,15 +604,10 @@ def check(root=None, path=None):
     if ci_values.get("ci.suite_list") is not None:
         report["ci"]["suite_list"] = ci_values["ci.suite_list"]
 
+    # The control ids are read from the registry folder, never kept in a shared
+    # list: two packages that each add a control then merge without a conflict.
     registered = {row["id"] for row in _registry_controls(root)}
-    declared = set(document.get("control_ids") or ())
-    if not isinstance(document.get("control_ids"), list):
-        report["problems"].append({"code": "control_ids_mismatch",
-                                   "detail": "control_ids must be a list"})
-    elif declared != registered:
-        report["problems"].append({"code": "control_ids_mismatch",
-                                   "detail": {"missing": sorted(registered - declared),
-                                              "extra": sorted(declared - registered)}})
+    report["control_ids"] = sorted(registered)
     for rule in rules:
         code, detail, body = locate(agents, rule["locator"])
         if code is None and rule.get("cites"):

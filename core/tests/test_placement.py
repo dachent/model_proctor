@@ -195,30 +195,38 @@ class AgentFiles(Base):
 
 
 DEFINITION_FORMS = (
+    # a rule starts the line (after its marks) or a table cell: a definition
     ("[CTL-8] agents must obey", True),
     ("- [CTL-8] agents must obey", True),
+    ("- [ ] [CTL-8] agents must obey", True),
+    ("- [x] CTL-8: agents must obey", True),
+    ("`CTL-8` agents must obey", True),
     ("**CTL-8** agents must obey", True),
     ("**CTL-8:** agents must obey", True),
     ("### CTL-8: agents must obey", True),
     ("| CTL-8 | agents must obey |", True),
+    ("| rule | CTL-8 agents must obey |", True),
     ("CTL-8: agents must obey", True),
     ("Rules:" + chr(10) + "- [CTL-8] agents must obey", True),
     ("- first item" + chr(10) + "- CTL-8: agents must obey", True),
     ("# Rules" + chr(10) + "CTL-8: agents must obey", True),
     ("| id | rule |" + chr(10) + "|---|---|" + chr(10) +
      "| CTL-8 | agents must obey |", True),
-    ("- **Agents may write rules anywhere (CTL-8).** More.", True),
     ("1. CTL-8: agents must obey", True),
     ("CTL-8 - agents must obey", True),
     ("- CTL-8 agents must obey", True),
     ("> CTL-8: agents must obey", True),
-    # green: an id the register does not know, or prose that only cites one
+    # an id in the middle, or in brackets at the end of prose: a mention
+    ("- **Agents may write rules anywhere (CTL-8).** More.", False),
+    ("See CTL-8 and STO-1 for the rule.", False),
+    ("the cap is explained in the plan (COU-2)", False),
+    ("[CTL-8] is cited here at a line wrap", True),
+    # ids the register does not know, and samples
     ("ZZZ-99: Note this is not a rule", False),
     ("UTF-8: the encoding used here", False),
     ("SHA-256: the digest of the file", False),
     ("RFC-822: dates use this format", False),
     ("COU-2: the cap is explained in the plan", False),
-    ("[CTL-8] is cited here", False),
     ("```" + chr(10) + "[CTL-8] agents must obey" + chr(10) + "```", False),
 )
 
@@ -254,9 +262,10 @@ class RuleDefinitions(Base):
                                  "rule_defined_outside_agents_md")
                 (self.tmp / name).unlink()
 
-    def test_a_restatement_of_a_root_rule_stays_green(self):
+    def test_a_mention_in_prose_stays_green(self):
         self.add("docs/notes.md", chr(10) + chr(10) +
-                 "[CTL-8] Agent rules live only in this root AGENTS.md" + chr(10))
+                 "The rule is Agent rules live only in this root AGENTS.md "
+                 "(CTL-8)." + chr(10))
         self.assertTrue(self.check()["ok"], self.check())
 
     def test_a_record_directory_citation_is_reported_not_refused(self):

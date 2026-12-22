@@ -191,6 +191,55 @@ class Probe(Base):
         self.assertFalse((self.repo / "PWNED").exists(),
                          "the hook ran inside the target repository")
 
+    def test_the_probe_cannot_reach_another_repository_through_git_dir(self):
+        other = self.tmp / "other"
+        other.mkdir()
+        git(["init", "-q", str(other)], self.tmp)
+        (other / "README").write_text("x", encoding="utf-8")
+        git(["add", "-A"], other)
+        git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "one"], other)
+        before = ((other / ".git" / "HEAD").read_bytes(),
+                  (other / ".git" / "config").read_bytes())
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) + "in=$(cat)" + chr(10) +
+                        'case "$in" in *SEEDED*) exit 1;; esac' + chr(10) +
+                        "exit 0" + chr(10))
+        bad, good = self.probe_files()
+        os.environ["GIT_DIR"] = str(other / ".git")
+        os.environ["GIT_WORK_TREE"] = str(other)
+        try:
+            report = self.mod.probe(str(self.repo), "pre-commit", str(bad),
+                                    str(good), timeout=30)
+        finally:
+            os.environ.pop("GIT_DIR", None)
+            os.environ.pop("GIT_WORK_TREE", None)
+        self.assertTrue(report.ok, report.as_dict())
+        after = ((other / ".git" / "HEAD").read_bytes(),
+                 (other / ".git" / "config").read_bytes())
+        self.assertEqual(before, after, "the other repository was touched")
+
+    def test_a_killed_hooks_child_is_gone_by_pid(self):
+        self.set_hooks_path(".git/hooks")
+        pidfile = self.tmp / "child.pid"
+        late = self.tmp / "late.txt"
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        "( sleep 6; echo late > '" + str(late) + "' ) &" + chr(10) +
+                        "echo $! > '" + str(pidfile) + "'" + chr(10) +
+                        "sleep 60" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=3)
+        self.assertEqual(report.code, "probe_timeout")
+        time.sleep(8)
+        self.assertFalse(late.exists(), "a child of the killed hook survived")
+        if pidfile.exists():
+            pid = pidfile.read_text().strip()
+            listing = subprocess.run(["tasklist", "/FI", "PID eq " + pid],
+                                     capture_output=True, text=True).stdout
+            self.assertNotIn(pid, listing, "the child pid is still listed")
+
     def test_a_hook_that_sources_a_sibling_works(self):
         self.set_hooks_path(".git/hooks")
         self.write_hook("_lib.sh", "refuse() { exit 1; }" + chr(10))
@@ -210,8 +259,9 @@ class Probe(Base):
         marker = self.tmp / "seen.txt"
         self.write_hook("pre-commit",
                         "#!/bin/sh" + chr(10) +
-                        'printf "GIT_DIR=%s\nHOME=%s\n" "${GIT_DIR:-none}" '
-                        '"${HOME:-none}" > "' + str(marker) + '"' + chr(10) +
+                        'printf "GIT_DIR=%s\nHOME=%s\nCONFIG=%s\n" '
+                        '"${GIT_DIR:-none}" "${HOME:-none}" '
+                        '"${GIT_CONFIG_GLOBAL:-none}" > "' + str(marker) + '"' + chr(10) +
                         "in=$(cat)" + chr(10) +
                         'case "$in" in *SEEDED*) exit 1;; esac' + chr(10) +
                         "exit 0" + chr(10))
@@ -222,6 +272,12 @@ class Probe(Base):
         seen = marker.read_text(encoding="utf-8")
         self.assertNotIn(str(self.repo), seen)
         self.assertIn("GIT_DIR=none", seen)
+        config = [line for line in seen.splitlines() if line.startswith("CONFIG=")]
+        self.assertTrue(config, seen)
+        config_path = config[0].split("=", 1)[1]
+        self.assertNotEqual(config_path, "none",
+                            "the global config must be pinned inside the probe area")
+        self.assertFalse(config_path.startswith(str(self.repo)), config_path)
 
     def test_a_killed_hooks_children_are_gone(self):
         self.set_hooks_path(".git/hooks")

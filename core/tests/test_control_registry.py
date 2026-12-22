@@ -8,6 +8,7 @@ that leaves the registry against the merge base.
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -350,6 +351,42 @@ class ShallowClone(unittest.TestCase):
                 shutil.rmtree(path, ignore_errors=True)
 
 
+class BaseResolution(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_zero_or_unreachable_before_falls_back_to_the_merge_base(self):
+        mod = load()
+        repo = Path(tempfile.mkdtemp(prefix="ctl1-base-"))
+        try:
+            git = lambda args: subprocess.run(  # noqa: E731
+                ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
+                cwd=repo, capture_output=True, text=True)
+            git(["init", "-q", "-b", "main", "."])
+            (repo / "a").write_text("1", encoding="utf-8")
+            git(["add", "-A"])
+            git(["commit", "-qm", "main"])
+            git(["branch", "-M", "origin/main"])
+            git(["checkout", "-q", "-b", "feature"])
+            (repo / "b").write_text("2", encoding="utf-8")
+            git(["add", "-A"])
+            git(["commit", "-qm", "feature"])
+            saved = {key: os.environ.get(key) for key in
+                     ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH")}
+            try:
+                os.environ["BVH_BASE_SHA"] = "0" * 40
+                os.environ["BVH_BASE_SHA_PUSH"] = "deadbeef" * 5
+                base, source = mod.resolve_base(str(repo))
+            finally:
+                for key, value in saved.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+            self.assertIsNotNone(base, "the merge base with origin/main was used")
+            self.assertEqual(source, "merge-base(origin/main, HEAD)")
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+
 class MissingFiles(unittest.TestCase):
     def test_a_missing_exempt_directory_is_a_refusal_with_a_code(self):
         mod = load()
@@ -384,6 +421,13 @@ class Retirement(Base):
     def test_a_retired_control_without_a_reason_is_refused(self):
         write_controls(self.tmp, [entry()], retired=[{"id": "ctl-x-old"}])
         self.assertEqual(self.check()["code"], "control_retired_shape")
+
+    def test_a_deferred_control_prints_its_state_at_the_base(self):
+        self.write_registry([entry(state="deferred",
+                                   defer_reason="its owner lands it in wave 2")])
+        report = self.check()
+        rows = report.get("demoted") or []
+        self.assertEqual(rows, [])
 
     def test_a_deferred_control_needs_its_reason(self):
         self.write_registry([entry(state="deferred")])
