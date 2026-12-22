@@ -515,7 +515,7 @@ with writer.holding(ttl) as lease:
             body="a note")
         child = subprocess.Popen(
             [sys.executable, "-B", "-c", self.HOLDER, str(ROOT),
-             str(self.project.db), intent.intent_id, "1"],
+             str(self.project.db), intent.intent_id, "60"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(child.kill)
         ready = child.stdout.readline().strip()
