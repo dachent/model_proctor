@@ -395,6 +395,11 @@ class Hash(Base):
         self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_hash, {})
         self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_hash,
                            {"a": ""})
+        # a bare string is not a row, however many characters it has
+        self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_hash,
+                           ["ab"])
+        self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_hash,
+                           [("a", "b"), ("a", "c")])
         self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.file_hash,
                            self.dir / "absent.txt")
 
@@ -534,20 +539,28 @@ class LedgerCoupling(Base):
         self.assertEqual(self.counts(), (3, 3))
 
     def test_a_passed_receipt_cannot_be_updated_replaced_or_deleted(self):
-        """The guards on the table this package owns, on all four verbs."""
+        """The guards on the table this package owns, on every verb S2-IF lists."""
         self.store.issue(self.receipt())
         conn = self.ledger.connection()
+        marks = ", ".join("?" * len(ROW_COLUMNS))
+        columns = ", ".join(ROW_COLUMNS)
+        row = ("R-1", TICKET, None, "row 16", "A-1", "session", "sid-1",
+               "governor", "in", "art", "tree", "tree", "passed", "tree",
+               None, "unknown", "governor", NOW, "ev")
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute("UPDATE receipts SET artifact_hash='other' WHERE id='R-1'")
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute("DELETE FROM receipts WHERE id='R-1'")
         with self.assertRaises(sqlite3.IntegrityError):
-            conn.execute(
-                "INSERT OR REPLACE INTO receipts(%s) VALUES(%s)"
-                % (", ".join(ROW_COLUMNS), ", ".join("?" * len(ROW_COLUMNS))),
-                (("R-1", TICKET, None, "row 16", "A-1", "session", "sid-1",
-                  "governor", "in", "art", "tree", "tree", "passed", "tree",
-                  None, "unknown", "governor", NOW, "ev")))
+            conn.execute("INSERT OR REPLACE INTO receipts(%s) VALUES(%s)"
+                         % (columns, marks), row)
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("INSERT OR IGNORE INTO receipts(%s) VALUES(%s)"
+                         % (columns, marks), row)
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO receipts(%s) VALUES(%s) ON CONFLICT(id) "
+                         "DO UPDATE SET artifact_hash='other'"
+                         % (columns, marks), row)
         self.assertEqual(self.counts(), (1, 1))
 
     def test_the_store_opens_the_ledgers_connection(self):

@@ -145,6 +145,9 @@ def tree_hash(entries):
     rendered = []
     seen = set()
     for entry in rows:
+        if isinstance(entry, str):
+            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
+                    f"a tree row is a path and its digest, not {entry!r}")
         try:
             length = len(entry)
         except TypeError:
