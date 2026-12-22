@@ -88,7 +88,57 @@ def _now(at=None):
     return str(at) if at is not None else time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _atomic_write(path, text):
+# A file that `os.replace` is putting in place can refuse an open for a few
+# milliseconds on Windows: a reader (or a second writer) that arrives in that
+# window must wait, not fail. Only these errors are retried; anything else is
+# answered at once, and nothing is ever read as empty or written as a success.
+SHARING_WINERRORS = (5, 32, 33)      # access denied, sharing, lock violation
+READ_RETRY_SECONDS = 0.5
+BUSY_PREFIX = "the spool file is being replaced (locked)"
+
+
+class SpoolBusy(RuntimeError):
+    """A sharing error that outlasted the short retry window."""
+
+    def __init__(self, path, error):
+        self.path = str(path)
+        self.error = error
+        super().__init__(f"{self.path}: {type(error).__name__}: {error}")
+
+
+def _sharing(error):
+    """True for the transient "a replace holds this file" errors, nothing else."""
+    if not isinstance(error, OSError):
+        return False
+    if getattr(error, "winerror", None) in SHARING_WINERRORS:
+        return True
+    return error.errno == 13 or isinstance(error, PermissionError)
+
+
+def _retrying(action, path, seconds=READ_RETRY_SECONDS, sleeper=time.sleep):
+    """Run one file action; retry a sharing error for at most `seconds`."""
+    deadline = time.monotonic() + float(seconds)
+    delay = 0.005
+    while True:
+        try:
+            return action()
+        except OSError as error:
+            if not _sharing(error):
+                raise
+            if time.monotonic() >= deadline:
+                raise SpoolBusy(path, error) from None
+            sleeper(delay)
+            delay = min(delay * 2, 0.05)
+
+
+def _busy_refusal(call, busy):
+    return ifc.InterfaceRefused(
+        "StateService", call, ifc.SPOOL_UNREADABLE,
+        f"{BUSY_PREFIX}: {busy.path}: {type(busy.error).__name__}: "
+        f"{busy.error}")
+
+
+def _atomic_write(path, text, call="write_request"):
     """Write beside the target and rename; a crash leaves a `.tmp-` file only."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +147,18 @@ def _atomic_write(path, text):
         handle.write(text)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(str(temporary), str(path))
+    try:
+        _retrying(lambda: os.replace(str(temporary), str(path)), path)
+    except Exception as exc:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        if isinstance(exc, SpoolBusy):
+            raise _busy_refusal(call, exc) from None
+        raise ifc.InterfaceRefused(
+            "StateService", call, ifc.SPOOL_UNREADABLE,
+            f"{type(exc).__name__}: {exc}") from None
     return path
 
 
@@ -199,7 +260,9 @@ def read_request(path):
     """Read one request file; its body must be the one its path names."""
     path = Path(path)
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = _retrying(lambda: path.read_text(encoding="utf-8"), path)
+    except SpoolBusy as busy:
+        raise _busy_refusal("read_request", busy) from None
     except (OSError, ValueError) as exc:  # ValueError: the file is not UTF-8
         raise ifc.InterfaceRefused("StateService", "read_request",
                                    ifc.SPOOL_UNREADABLE,
@@ -326,11 +389,19 @@ def read_answer(spool_root, sid, request_id):
     if not path.is_file():
         raise AnswerPending(sid, request_id)
     try:
-        body = json.loads(path.read_text(encoding="utf-8"))
+        raw = _retrying(lambda: path.read_text(encoding="utf-8"), path)
+    except SpoolBusy as busy:
+        raise _busy_refusal("read_answer", busy) from None
     except (OSError, ValueError) as exc:
         raise ifc.InterfaceRefused("StateService", "read_answer",
                                    ifc.SPOOL_UNREADABLE,
                                    f"{type(exc).__name__}: {exc}") from None
+    try:
+        body = json.loads(raw)
+    except ValueError as exc:
+        raise ifc.InterfaceRefused("StateService", "read_answer",
+                                   ifc.SPOOL_UNREADABLE,
+                                   f"not JSON: {exc}") from None
     if (not isinstance(body, dict) or not isinstance(body.get("ok"), bool)
             or "request_id" not in body):
         raise ifc.InterfaceRefused("StateService", "read_answer",
@@ -359,6 +430,13 @@ def await_answer(spool_root, sid, request_id, timeout=300.0, poll=0.25,
         except AnswerPending:
             if time.monotonic() >= deadline:
                 raise AnswerPending(sid, request_id) from None
+            sleeper(poll)
+        except ifc.InterfaceRefused as exc:
+            if not (exc.code == ifc.SPOOL_UNREADABLE
+                    and BUSY_PREFIX in (exc.detail or "")):
+                raise
+            if time.monotonic() >= deadline:
+                raise                       # the refusal, with the error in it
             sleeper(poll)
 
 
