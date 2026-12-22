@@ -130,6 +130,64 @@ incident import's fidelity rules (F6), `loop_state.version` as an INTEGER with
 Job 0's `wires`/`stops` columns (F7), grant revival rules (F8), the journal
 CHECK order and the A/B repeat rule (F9), and the SQLite test doubles (F10).
 
+## Follow-up round (step/S2-IF-2): the five review items, with notes
+
+The step merged at `58b5506` and five lanes build on the frozen files, so this
+round keeps every signature and every column and moves only what the reviewers
+named. Nothing has changed the *shape* of the schema, but the guard set, one
+CHECK and the contract suite's definitions moved, so every change is in by
+change note (`docs/baseline/interface-notes/`, reason "S2-IF round 4 review
+follow-up"). Migration 1 is still edited in place — `58b5506` is an integration
+branch and no real store exists; from the first real store on, only a new
+migration is allowed (see S2.md).
+
+- `contract_suite.seed` gives the seeded measurement its own script and hash, so
+  the `record_measurement` case is a second row; the SQLite doubles now cover
+  `ReceiptStore` and `AuthorityRegister` too, and the suite runs them on the
+  real schema.
+- the freeze test's renderer fixtures are `_fixture_*` functions in the test
+  module, never the live protocol; the end-to-end cases key off a depth marker
+  instead of the presence of a note, so they run in a tree that has one.
+- the freeze's `suite:contract` covers each prepare function's body,
+  `check_return_types` and `memory_connection`; the prepares are named functions
+  (their literals are in the hash) rather than closures.
+- S2.md says the factory calls `seed`, says P03/P04/P07/P12 take their
+  connection from the ledger, says `incident` has no transition table (a typed
+  refusal, not a `KeyError`), and gives the migration rule and the recipe for
+  rebuilding a guarded table.
+- `UPDATE OR REPLACE` is refused on every unique key of a guarded table on a
+  bare connection; a revoked grant cannot return to `pending`; a second grant
+  from a consumed scope/source is refused; closed incidents, verdicts and a
+  closed ruling's candidates are final; `expires_at` has one UTC spelling.
+- the expected-schema cache keys on the statements' content.
+
+## Round 2 of the follow-up: the blocker, five points, three additions
+
+The reviewer's blocker was a test that pinned the number of change notes:
+`assertRegex(out, "change_note:[12]")`. It now counts the note files it finds and
+expects exactly one more, and runs with 0, 1, 2 and 5 notes (the freeze suite in
+the copy for each; all of `core/tests` for each in `b1_notes_proof.py`).
+
+The five points: `seed` keeps D-1's registered script (`scripts/measure.py`,
+`abc`) and only its *measurement* is a different row, so a register that accepts
+only the registered script passes (a test does exactly that); the grant state
+table is enforced on every pair and one approval is one use on INSERT and on
+every UPDATE that could make a second one usable; `UPDATE OR REPLACE` cannot
+overwrite a closed incident, a candidate or a measurement on a bare connection,
+and neither a candidate nor a measurement can move into a closed ruling;
+`consumed_at` has the same UTC rule as `expires_at` (calendar-valid too), the
+sweep is documented as `consumed_at IS NULL`, and deleting a closed incident says
+`incident_closed`; the expected-schema cache keys on the statements' content.
+
+The three additions: every `CodeHost` and `TrackerAdapter` success call creates
+what it needs through the interface (one documented `contract_seed()` for the
+base branch, one blob, one run and one ticket), proved by a strict host with real
+40-character SHAs that starts empty; `ab_items` is guarded like `ab_verdicts`
+(`ab_item_final`) and both are in the guard matrix; and the rebuild recipe no
+longer renames a table — it copies into `<t>_seed`, recreates `<t>` from its
+stored DDL and re-creates its indexes and triggers, with the rename form tested
+and recorded but not relied on.
+
 ## Method
 
 Tests first: every file above is written and run against the unmodified tree
