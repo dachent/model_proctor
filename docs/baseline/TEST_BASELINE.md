@@ -7,7 +7,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
 | packages/arguspilot/tests | 34 | 0 | 0 |
-| core/tests | 1232 | 0 | 0 |
+| core/tests | 1282 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
 | harnesses/kimi-code/delegate/tests | 252 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
@@ -15,7 +15,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-| **Total** | 2049 | **4** | **0** |
+| **Total** | 2099 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
@@ -27,4 +27,4 @@ row was added by S-IMP and the total was not, which is corrected here.)
 
 ## Notes
 - No pre-existing failures at first measurement.
-- Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Recounted at S2-P07 on the merged head (not repeated from either side): integration/s1's own core/tests count is 1142 and this package adds 72, so the floor is 1214. Raised at S2-P08 for the definitional runner and its refusals (the registered script read with git, the candidates file, the name check, the refused attempts, the caller-versus-runner measurement and the verbatim rule reader); recounted on the merged head: integration/s1 is 1142 and this package adds 90 (75 in the register's file, 15 in `test_definitional.py`), so the floor is 1232.
+- Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Recounted at S2-P07 on the merged head (not repeated from either side): integration/s1's own core/tests count is 1142 and this package adds 72, so the floor is 1214. Recounted at S2-P08 on the merged head: discovery counts 1192 in `core/tests` on this tree (integration/s1's own file says 1264 — reported to the lead), and this package adds 90 (75 in the register's file, 15 in `test_definitional.py`), so the floor is 1282.
