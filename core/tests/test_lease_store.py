@@ -348,11 +348,32 @@ class Reclaim(LeaseCase):
                 self.store.release_overdue(lease.lease_id, "lead-1", "cleanup",
                                            ())
 
-    def test_an_unobservable_process_is_unreadable(self):
-        """Should-fix 2: access denied is unreadable, not dead."""
+    def test_an_unobservable_process_is_held(self):
+        """Should-fix 2: a process this login cannot observe never frees a lease.
+
+        On a login without the read right pid 4 is *unreadable*; on an elevated
+        one (the CI runner) the System process is observable and its tree is
+        alive. Both answers hold the lease, and both are what the caller gets:
+        the assertion is the refusal, not the route to it.
+        """
         lease = self.store.acquire("worktree", "lane-system", "run-1", (), 0, None)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.store.reclaim(lease.lease_id, (ifc.ProcessIdentity(4, "1"),))
+        self.assertIn(caught.exception.code,
+                      (ifc.LEASE_CHILD_UNREADABLE, ifc.LEASE_CHILD_ALIVE),
+                      caught.exception.detail)
+        self.assertEqual(self.held("lane-system"), [lease.lease_id])
+
+    def test_an_error_reading_a_process_is_unreadable(self):
+        """Should-fix 2: only "no such process" is dead; any other error holds."""
+        child, live = self.spawn()
+        lease = self.store.acquire("worktree", "lane-error", "run-1", (live,), 0,
+                                   None)
+        saved = lease_store._running
+        lease_store._running = lambda pid: None
+        self.addCleanup(setattr, lease_store, "_running", saved)
         self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
-                    lease.lease_id, (ifc.ProcessIdentity(4, "1"),))
+                    lease.lease_id, ())
 
     def test_a_running_pid_whose_creation_time_cannot_be_read_is_held(self):
         """Should-fix 2: a read that fails is unreadable, never dead.
