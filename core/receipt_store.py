@@ -76,8 +76,6 @@ ROW_COLUMNS = ("id", "ticket_key", "run_id", "acceptance_item", "assignment_id",
                "terminal_status", "verified_tree", "usage_id", "usage_state",
                "issued_by", "issued_at", "evidence_hash")
 
-# What the evidence hash covers: the row a receipt becomes.
-EVIDENCE_HASH_FIELDS = ROW_COLUMNS
 
 
 def _refuse(call, code, detail=None):
@@ -182,15 +180,31 @@ def tree_hash(entries):
 
 
 def evidence_hash(receipt):
-    """The hash of the row a receipt becomes, computed by the store."""
-    body = json.dumps({name: _column(name, receipt) for name in
-                       EVIDENCE_HASH_FIELDS},
-                      sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    """The hash of the row a receipt becomes, computed by the store.
+
+    A caller's own `evidence_hash` is a claim, not evidence: the store hashes
+    the fields it is about to write, in the normalised form it writes them (an
+    absent usage is `unknown`, as 4.3a item 5 says), so a row changed afterwards
+    no longer matches its own hash.
+    """
+    values = {
+        "id": receipt.receipt_id, "ticket_key": receipt.ticket_key,
+        "run_id": receipt.run_id, "acceptance_item": receipt.acceptance_item,
+        "assignment_id": receipt.assignment_id,
+        "provider_kind": receipt.provider_kind,
+        "provider_id": receipt.provider_id, "origin": receipt.origin,
+        "input_hash": receipt.input_hash,
+        "artifact_hash": receipt.artifact_hash,
+        "tree_hash": receipt.tree_hash,
+        "observed_tree_hash": receipt.observed_tree_hash,
+        "terminal_status": receipt.terminal_status,
+        "verified_tree": receipt.verified_tree, "usage_id": receipt.usage_id,
+        "usage_state": getattr(receipt, "usage_state", None) or "unknown",
+        "issued_by": receipt.issued_by, "issued_at": receipt.issued_at,
+    }
+    body = json.dumps(values, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
-def _column(name, receipt):
-    return getattr(receipt, "receipt_id" if name == "id" else name, None)
 
 
 # ---------------------------------------------------------------------------

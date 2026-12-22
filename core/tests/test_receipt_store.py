@@ -491,6 +491,26 @@ class LedgerCoupling(Base):
             observed_tree_hash="tree-k", verified_tree="tree-k")), ifc.Receipt)
         self.assertEqual(self.counts(), (1, 1))
 
+    def test_the_store_computes_the_evidence_hash_and_it_covers_the_row(self):
+        """A caller's evidence hash is a claim; the store hashes what it writes."""
+        first = self.store.issue(self.receipt(receipt_id="R-H1",
+                                             acceptance_item="row 1"))
+        self.assertNotEqual(first.evidence_hash, "ev")
+        self.assertEqual(first.evidence_hash,
+                         receipt_store.evidence_hash(
+                             self.receipt(receipt_id="R-H1",
+                                          acceptance_item="row 1")))
+        # an absent usage is hashed as the unknown it is stored as
+        self.assertEqual(
+            receipt_store.evidence_hash(self.receipt(usage_state=None)),
+            receipt_store.evidence_hash(self.receipt(usage_state="unknown")))
+        # one changed field is a different receipt
+        self.assertNotEqual(
+            first.evidence_hash,
+            receipt_store.evidence_hash(self.receipt(
+                receipt_id="R-H1", acceptance_item="row 1",
+                artifact_hash="other")))
+
     def test_the_same_receipt_id_is_refused_twice(self):
         self.store.issue(self.receipt())
         refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.issue,
