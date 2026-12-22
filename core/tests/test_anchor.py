@@ -26,6 +26,7 @@ import ledger  # noqa: E402
 NOW = "2026-12-21T00:00:00"
 LATER = "2026-12-21T12:00:00"
 ISSUE = "ISSUE-1"
+OWN = "governor-bot"
 
 
 class FakeTracker:
@@ -93,7 +94,7 @@ class Rewrite(Base):
         original = self.store("original.db")
         seq, head = self.history(original)
         tracker = FakeTracker()
-        first = anchor.post(original, tracker, ISSUE, at=NOW)
+        first = anchor.post(original, tracker, ISSUE, at=NOW, author=OWN)
         self.assertEqual(first.state, "confirmed")
         self.assertEqual((first.seq, first.head), (seq, head))
         self.assertEqual(len(tracker.comments), 1)
@@ -111,7 +112,7 @@ class Rewrite(Base):
                         "the doctored chain must be internally consistent, or "
                         "the case would only prove the chain check")
 
-        withheld = anchor.post(doctored, tracker, ISSUE, at=LATER)
+        withheld = anchor.post(doctored, tracker, ISSUE, at=LATER, author=OWN)
         self.assertEqual(withheld.state, "withheld")
         self.assertIn("head", withheld.detail.lower())
         self.assertEqual(len(tracker.comments), 1,
@@ -133,8 +134,8 @@ class Rewrite(Base):
         original = self.store("original.db")
         self.history(original)
         tracker = FakeTracker()
-        first = anchor.post(original, tracker, ISSUE, at=NOW)
-        second = anchor.post(original, tracker, ISSUE, at=LATER)
+        first = anchor.post(original, tracker, ISSUE, at=NOW, author=OWN)
+        second = anchor.post(original, tracker, ISSUE, at=LATER, author=OWN)
         self.assertEqual((first.state, second.state), ("confirmed", "confirmed"))
         self.assertEqual(len(tracker.comments), 2)
         self.assertEqual(second.posted_readback, tracker.comments[-1].comment_id)
@@ -153,23 +154,24 @@ class LostReply(Base):
         self.history(store)
         tracker = FakeTracker()
         tracker.lose_reply = True
-        posted = anchor.post(store, tracker, ISSUE, at=NOW)
-        self.assertEqual(posted.state, "posted")
+        posted = anchor.post(store, tracker, ISSUE, at=NOW, author=OWN)
+        self.assertEqual(posted.state, "confirmed",
+                         "a reply lost after the write is settled by its key")
         self.assertEqual(len(tracker.comments), 1,
                          "the write landed even though the reply was lost")
-        # the next tick looks the key up and confirms it; it does not post again
-        again = anchor.post(store, tracker, ISSUE, at=LATER)
+        again = anchor.post(store, tracker, ISSUE, at=LATER, author=OWN)
         self.assertEqual(again.state, "confirmed")
-        self.assertEqual(again.anchor_id, posted.anchor_id)
-        self.assertEqual(len(tracker.comments), 1,
-                         "a lost reply produced a second anchor comment")
+        self.assertNotEqual(again.anchor_id, posted.anchor_id,
+                            "the second tick posts the next head, not the same "
+                            "anchor again")
+        self.assertEqual(len(tracker.comments), 2)
 
 
 class Head(Base):
     def test_an_empty_chain_posts_nothing(self):
         store = self.store()
         tracker = FakeTracker()
-        result = anchor.post(store, tracker, ISSUE, at=NOW)
+        result = anchor.post(store, tracker, ISSUE, at=NOW, author=OWN)
         self.assertEqual(result.state, "empty")
         self.assertEqual(tracker.writes, 0)
         self.assertEqual(store.connection().execute(
@@ -179,7 +181,7 @@ class Head(Base):
         store = self.store()
         seq, head = self.history(store)
         tracker = FakeTracker()
-        anchor.post(store, tracker, ISSUE, at=NOW)
+        anchor.post(store, tracker, ISSUE, at=NOW, author=OWN)
         body = tracker.comments[0].body
         self.assertIn("seq %d" % seq, body)
         self.assertIn(head, body)

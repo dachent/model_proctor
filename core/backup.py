@@ -1,36 +1,45 @@
 #!/usr/bin/env python3
-"""backup — the hourly backup, the restore, and the schema change (LED-1, 3.4).
+"""backup — the hourly backup, the restore, the schema change, the rebuild.
 
-Three rules, each with a case that fails when it is broken:
+The backup is the SQLite backup API, never a file copy: a `control.db` in WAL
+mode keeps committed rows in `-wal`, and copying the main file alone loses them
+(`test_backup.py::Backup.test_the_backup_api_copies_what_a_file_copy_loses`).
 
-  * **The backup is the SQLite backup API, never a file copy.** A `control.db` in
-    WAL mode has committed rows in `-wal`; copying the main file alone loses
-    them, and copying main plus `-wal` without the coordination the API gives
-    takes a torn image. `take()` calls `Connection.backup` into a store the
-    shipped open function created, then opens the copy through the same function
-    and runs `PRAGMA integrity_check` and the object-by-object schema
-    comparison. Only then is the `backups` row written, with the file's
-    sha256 and size, so a later drill can prove it read the same bytes.
-  * **A failed schema change leaves the old file and the old release.** R24: the
-    change runs on a copy (`state_schema.upgrade_with_copy`), the original is
-    byte-identical afterwards, and the copy is gone; the backup of the moment
-    stays beside it. `change_schema()` compares the original's hash before and
-    after and reports a difference rather than hiding it.
-  * **A restore does not overwrite a live store without being told to.** The
-    restore reads the backup through the shipped open (a corrupt backup refuses
-    there, before anything is written), writes the target through the backup API
-    again, then opens the result and verifies it; the `restore_drills` row
-    records the outcome.
+Rules this module holds, each with a case that fails when it is broken:
 
-`rebuild_table()` is the recipe from `docs/steps/S2-P02.md` in code: a guarded
-table cannot be rebuilt while its guard triggers are in place, so they are
-lifted, the table is rebuilt, and they are put back from their stored SQL. The
-proof that it worked is the schema comparison on the next open, which is what
-the rebuild's caller gets for free.
+  * **`take` writes to a temporary name and renames only when the copy is
+    whole.** The source's event count and chain head are read before and after
+    the copy; a source that moved during it refuses. The copy is opened through
+    the shipped open function and checked — `integrity_check`, the schema
+    comparison, the chain, and the count and head equal to the snapshot — and
+    only then hashed, renamed and recorded, with a `<backup>.record.json`
+    beside it. Any failure leaves nothing at the final name. A take inside an
+    open write transaction refuses at once instead of hanging on the backup
+    API.
+  * **`restore` verifies before it writes.** The backup's recorded sha256, its
+    chain, and its event count and head must match the record beside it; a store
+    older than the record, or altered, refuses. The store it replaces is kept as
+    `<target>.replaced-<stamp>`, byte for byte (a corrupt one included), and the
+    replacement itself
+    goes through a temporary file and `os.replace`, so the target is whole or
+    untouched. `replace=True` works over a corrupt target and keeps it.
+  * **`change_schema` leaves the original byte-identical.** `prepare` writes
+    the backup and its record and settles the store's WAL — the last write the
+    old release sees — and the change then measures the file, migrates a copy
+    and measures it again. Success and failure are reported as they are
+    (`ChangeRecord.ok`), never as "unchanged" when the bytes moved.
+  * **`rebuild_table` is the recipe from `docs/steps/S2-P02.md`.** It works on
+    every guarded table, with rows and child rows in it, from a store opened by
+    the shipped function: the guards are lifted, the table is recreated from its
+    own stored DDL (no `RENAME`, so the DDL text is unchanged), the rows are
+    copied both ways with an explicit column list (a generated column is not
+    written), the guards are put back, and `foreign_key_check` runs. On any
+    failure a savepoint restores the original with all its guards.
 
 Stdlib only, Python 3.10.
 """
 import hashlib
+import json
 import os
 import sqlite3
 import sys
@@ -47,15 +56,19 @@ import interfaces as ifc  # noqa: E402
 import ledger  # noqa: E402
 import state_schema as schema  # noqa: E402
 
+RECORD_SUFFIX = ".record.json"
+
 
 class BackupRecord(NamedTuple):
-    """One backup: what it is, where it is, and what it hashed to."""
+    """One backup: what it is, where it is, what it hashed to, what it holds."""
 
     backup_id: str
     path: str
     sha256: str
     bytes: int
     integrity_ok: int
+    events: int = 0
+    head: str = ledger.EMPTY_HEAD
 
 
 class RestoreRecord(NamedTuple):
@@ -95,120 +108,285 @@ def _stamp(at=None):
                    else "-" for character in text)
 
 
+def _sidecars(path):
+    return [Path(str(path) + suffix) for suffix in ("-wal", "-shm")]
+
+
+def _drop_sidecars(path):
+    for sidecar in _sidecars(path):
+        try:
+            sidecar.unlink()
+        except OSError:
+            pass
+
+
+def _record_path(backup_path):
+    return Path(str(backup_path) + RECORD_SUFFIX)
+
+
+def _write_record(record):
+    _record_path(record.path).write_text(json.dumps({
+        "backup_id": record.backup_id, "path": record.path,
+        "sha256": record.sha256, "bytes": record.bytes,
+        "events": record.events, "head": record.head}, indent=2),
+        encoding="utf-8")
+
+
+def _read_record(backup_path):
+    path = _record_path(backup_path)
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise schema.SchemaRefused("record_unreadable", backup_path,
+                                   "the record beside the backup is not JSON")
+    needed = ("sha256", "bytes", "events", "head")
+    if not isinstance(raw, dict) or any(key not in raw for key in needed):
+        raise schema.SchemaRefused("record_unreadable", backup_path,
+                                   "the record beside the backup is incomplete")
+    return raw
+
+
+def _snapshot(store):
+    conn = store.connection()
+    seq, head = store.chain_head(conn)
+    return int(seq), head
+
+
+def _check_copy(path, events, head):
+    """Open the copy through the shipped function and check it is that snapshot."""
+    copy = schema.open_control(path, create=False)
+    try:
+        schema.verify(copy)
+        schema.verify_schema(copy)
+        reader = ledger.Ledger(conn=copy)
+        reader.verify_chain(copy)
+        seq, got = reader.chain_head(copy)
+    finally:
+        copy.close()
+    if int(seq) != int(events) or got != head:
+        raise schema.SchemaRefused(
+            "backup_incomplete", path,
+            f"the copy holds {seq} events at head {got[:12]}, the source "
+            f"{events} at {head[:12]}")
+    return int(seq), got
+
+
 def take(store, dest, at=None, backup_id=None):
     """Copy the live store into `dest` through the backup API and record it."""
     dest = Path(dest)
     if not hasattr(store, "connection"):
         raise ifc.InterfaceRefused("backup", "take", ifc.ARGUMENT_MISSING,
                                    "a store with a connection is required")
+    source = store.connection()
+    if source.in_transaction:
+        raise ifc.InterfaceRefused(
+            "backup", "take", ifc.LOCK_HELD,
+            "the store has an open write transaction; a backup of it would "
+            "either block or take an uncommitted image")
     if dest.exists():
         raise schema.SchemaRefused("store_exists", dest,
                                    "the backup path already holds a file")
+    if backup_id is not None and source.execute(
+            "SELECT 1 FROM backups WHERE id=?", (backup_id,)).fetchone():
+        raise ifc.InterfaceRefused("backup", "take", ifc.DUPLICATE_EVENT,
+                                   f"backup {backup_id!r} is already recorded")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    source = store.connection()
-    created = schema.open_control(dest, create=True, at=at)
+    events, head = _snapshot(store)
+    temporary = dest.with_name(".tmp-%s-%s" % (uuid.uuid4().hex[:12], dest.name))
     try:
-        source.backup(created)
-    except sqlite3.Error as exc:
-        created.close()
-        raise schema.SchemaRefused("backup_failed", dest,
-                                   f"{type(exc).__name__}: {exc}") from None
-    finally:
+        created = schema.open_control(temporary, create=True, at=at)
         try:
+            source.backup(created)
+        except sqlite3.Error as exc:
+            raise schema.SchemaRefused("backup_failed", dest,
+                                       f"{type(exc).__name__}: {exc}") from None
+        finally:
             created.close()
-        except sqlite3.Error:
-            pass
-    check = schema.open_control(dest, create=False)
-    try:
-        schema.verify(check)
-    finally:
-        check.close()
+        _check_copy(temporary, events, head)
+        after_events, after_head = _snapshot(store)
+        if (after_events, after_head) != (events, head):
+            raise schema.SchemaRefused(
+                "source_moved", dest,
+                f"the store moved during the copy ({events}/{head[:12]} -> "
+                f"{after_events}/{after_head[:12]}); take it again")
+        digest = _sha256_file(temporary)
+        size = temporary.stat().st_size
+        os.replace(str(temporary), str(dest))
+    except BaseException:
+        for leftover in (temporary,) + tuple(_sidecars(temporary)):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+        raise
     backup_id = backup_id or "backup-" + uuid.uuid4().hex[:12]
-    size = dest.stat().st_size
-    digest = _sha256_file(dest)
-    conn = store.connection()
-    conn.execute("INSERT INTO backups(id, at, path, sha256, bytes, integrity_ok) "
-                 "VALUES(?, ?, ?, ?, ?, 1)",
-                 (backup_id, at or "", str(dest), digest, size))
-    store.append(conn, ifc.Event(
-        event_id=backup_id, kind="backup", entity_type="backup",
-        entity_id=backup_id, at=at or "",
-        sha256=digest, payload={"path": str(dest), "bytes": size}), 0)
-    return BackupRecord(backup_id, str(dest), digest, size, 1)
+    record = BackupRecord(backup_id, str(dest), digest, size, 1, events, head)
+    _write_record(record)
+    with ledger._Unit(source):
+        source.execute(
+            "INSERT INTO backups(id, at, path, sha256, bytes, integrity_ok) "
+            "VALUES(?, ?, ?, ?, ?, 1)",
+            (backup_id, at or "", str(dest), digest, size))
+        store.append(source, ifc.Event(
+            event_id="backup:%s:create:1" % backup_id, kind="backup",
+            entity_type="backup", entity_id=backup_id, at=ledger._clock(at),
+            sha256=digest, payload={"path": str(dest), "bytes": size,
+                                    "events": events, "head": head}), 0)
+    return record
 
 
 def restore(backup_path, target, at=None, replace=False, backup_id=None,
             drill_id=None):
-    """Write `backup_path` over `target` through the backup API, then verify it."""
+    """Write `backup_path` over `target` after checking what it holds."""
     backup_path = Path(backup_path)
     target = Path(target)
     if not backup_path.exists():
         raise schema.SchemaRefused("store_missing", backup_path,
                                    "there is no backup at that path")
+    # Windows refuses a rename over a file another process holds open, so the
+    # caller closes the store it replaces; the error it gets if it does not is
+    # explicit and the target is untouched.
+    if target.resolve() == backup_path.resolve():
+        raise ifc.InterfaceRefused("backup", "restore", ifc.ARGUMENT_MISSING,
+                                   "a backup cannot be restored onto itself")
     if target.exists() and not replace:
         raise ifc.InterfaceRefused(
             "backup", "restore", ifc.SCHEMA_REFUSED,
             f"{target} already holds a file; replace=True is the caller's "
             "deliberate act")
+    recorded = _read_record(backup_path)
+    digest = _sha256_file(backup_path)
+    if recorded is not None and recorded["sha256"] != digest:
+        raise schema.SchemaRefused(
+            "backup_altered", backup_path,
+            f"the backup hashes to {digest}, not the {recorded['sha256']} its "
+            f"record names")
     source = schema.open_control(backup_path, create=False)
     try:
-        dest = (schema.open_control(target, create=False) if target.exists()
-                else schema.open_control(target, create=True, at=at))
-        try:
-            source.backup(dest)
-        except sqlite3.Error as exc:
-            raise schema.SchemaRefused("restore_failed", target,
-                                       f"{type(exc).__name__}: {exc}") from None
-        finally:
-            dest.close()
+        schema.verify(source)
+        schema.verify_schema(source)
+        reader = ledger.Ledger(conn=source)
+        reader.verify_chain(source)
+        events, head = reader.chain_head(source)
+        if recorded is not None:
+            if int(events) < int(recorded["events"]):
+                raise ifc.InterfaceRefused(
+                    "backup", "restore", ifc.INTENT_KEY_REQUIRED,
+                    f"the backup is older than its record: {events} events, "
+                    f"{recorded['events']} recorded")
+            if int(events) != int(recorded["events"]) \
+                    or head != recorded["head"]:
+                raise schema.SchemaRefused(
+                    "backup_altered", backup_path,
+                    f"the backup holds {events} events at head {head[:12]}; its "
+                    f"record names {recorded['events']} at "
+                    f"{str(recorded['head'])[:12]}")
     finally:
         source.close()
-    check = schema.open_control(target, create=False)
+    if target.exists():
+        kept = target.with_name(target.name + ".replaced-" + _stamp(at))
+        if any(kept.iterdir()) if kept.is_dir() else kept.exists():
+            kept = target.with_name(target.name + ".replaced-" + _stamp(at)
+                                    + "-" + uuid.uuid4().hex[:6])
+        _keep_replaced(target, kept)
+    temporary = target.with_name(".tmp-%s-%s" % (uuid.uuid4().hex[:12],
+                                                 target.name))
     try:
-        schema.verify(check)
-    finally:
-        check.close()
+        source = schema.open_control(backup_path, create=False)
+        try:
+            created = schema.open_control(temporary, create=True, at=at)
+            try:
+                source.backup(created)
+            finally:
+                created.close()
+        finally:
+            source.close()
+        _check_copy(temporary, events, head)
+        _drop_sidecars(target)
+        os.replace(str(temporary), str(target))
+    except BaseException:
+        for leftover in (temporary,) + tuple(_sidecars(temporary)):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+        raise
+    write_at = at or ""
     drill_id = drill_id or "drill-" + uuid.uuid4().hex[:12]
     restored = ledger.Ledger.open(target)
     try:
         conn = restored.connection()
         notes = "restored through the backup API and verified"
-        # the backup was taken before its own row was written, so a caller's id
-        # may not be in the copy: the note carries it and the row does not lie
         if backup_id is not None and conn.execute(
                 "SELECT 1 FROM backups WHERE id=?", (backup_id,)).fetchone() is None:
             notes += ("; backup id %s was not in the copy" % backup_id)
             backup_id = None
-        conn.execute(
-            "INSERT INTO restore_drills(id, at, backup_id, outcome, notes) "
-            "VALUES(?, ?, ?, 'passed', ?)",
-            (drill_id, at or "", backup_id, notes))
-        restored.append(conn, ifc.Event(
-            event_id="restore-" + drill_id, kind="restore",
-            entity_type="restore_drill", entity_id=drill_id, at=at or "",
-            payload={"outcome": "passed", "backup_id": backup_id}), 0)
+        with ledger._Unit(conn):
+            conn.execute(
+                "INSERT INTO restore_drills(id, at, backup_id, outcome, notes) "
+                "VALUES(?, ?, ?, 'passed', ?)",
+                (drill_id, write_at, backup_id, notes))
+            restored.append(conn, ifc.Event(
+                event_id="restore_drill:%s:create:1" % drill_id,
+                kind="restore", entity_type="restore_drill",
+                entity_id=drill_id, at=ledger._clock(at),
+                payload={"outcome": "passed", "backup_id": backup_id}), 0)
     finally:
         restored.close()
     return RestoreRecord(drill_id, backup_id, "passed",
                          "restored through the backup API and verified")
 
 
-def change_schema(path, migrations=None, at=None, backups_dir=None,
-                  backup_id=None):
-    """Back up, migrate a copy, and leave the original alone whatever happens."""
+def _keep_replaced(target, kept):
+    """Keep the file the restore replaces: its bytes, exactly as they were."""
+    Path(kept).write_bytes(Path(target).read_bytes())
+    for sidecar in _sidecars(target):
+        if sidecar.exists():
+            suffix = sidecar.name[len(target.name):]
+            Path(str(kept) + suffix).write_bytes(sidecar.read_bytes())
+    return str(kept)
+
+
+def prepare(path, at=None, backups_dir=None, backup_id=None):
+    """Back the store up and settle its WAL; returns the backup record.
+
+    The backup record is a row in the store, so it is written **before** a
+    schema change measures the old file: this call is the last write the old
+    release sees, which is what makes "the original is byte-identical" a fact
+    about the change and not about the settle.
+    """
     path = Path(path)
-    if not path.exists():
-        raise schema.SchemaRefused("store_missing", path,
-                                   "there is no store to change")
-    before = _sha256_file(path)
-    version_from = schema.version_of(path)
     store = ledger.Ledger.open(path)
     try:
         dest = Path(backups_dir or path.parent / "backups") / (
             path.stem + "-" + _stamp(at) + ".db")
         record = take(store, dest, at=at, backup_id=backup_id)
+        store.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         store.close()
+    return record
+
+
+def change_schema(path, migrations=None, at=None, backups_dir=None,
+                  backup_id=None, prepared=None):
+    """Back up, migrate a copy, and leave the original alone whatever happens.
+
+    `prepared` is the record `prepare` returned; without it this call prepares
+    first. The hash comparison is taken after the settle and before the change,
+    so a difference it reports is the change's, and a success or failure is
+    reported as it is (`ChangeRecord.ok`).
+    """
+    path = Path(path)
+    if not path.exists():
+        raise schema.SchemaRefused("store_missing", path,
+                                   "there is no store to change")
+    record = prepared or prepare(path, at=at, backups_dir=backups_dir,
+                                 backup_id=backup_id)
+    # read after the settle: opening a store writes its WAL header once
+    version_from = schema.version_of(path)
+    before = _sha256_file(path)
     try:
         result = schema.upgrade_with_copy(path, migrations)
     except schema.SchemaRefused as exc:
@@ -219,28 +397,19 @@ def change_schema(path, migrations=None, at=None, backups_dir=None,
                        f"({before} -> {after})")
         return ChangeRecord(False, str(path), str(path), version_from,
                             version_from, record.path, record.backup_id, detail)
+    after = _sha256_file(path)
+    if after != before:
+        return ChangeRecord(False, str(path), result.new_path, version_from,
+                            result.version_to, record.path, record.backup_id,
+                            f"the change succeeded but the old file CHANGED "
+                            f"({before} -> {after})")
     return ChangeRecord(True, result.old_path, result.new_path,
                         result.version_from, result.version_to, record.path,
                         record.backup_id, "")
 
 
 def rebuild_table(conn, table):
-    """Rebuild one guarded table on `conn` and put its guards back.
-
-    The recipe in `docs/steps/S2-P02.md`, and the reason it does not use
-    `ALTER TABLE ... RENAME`: the guards are `BEFORE INSERT/UPDATE/DELETE`
-    triggers, so they are lifted for the rebuild; and a rename either validates
-    the *other* tables' triggers against a name that does not exist yet (with
-    `legacy_alter_table` off) or leaves the table's own stored DDL naming the
-    temporary table (with it on), which the schema comparison then refuses. So:
-    create a copy under a temporary name, move the rows across, drop the table,
-    create it again from its stored DDL, move the rows back, drop the temporary
-    table, and restore the indexes and triggers from their stored SQL. The DDL
-    text is therefore the same before and after, which is the point.
-
-    Returns the number of indexes and triggers restored; the caller proves it by
-    opening the store again (the schema comparison is the proof).
-    """
+    """Rebuild one guarded table on `conn` and put its guards back."""
     objects = conn.execute(
         "SELECT type, name, sql FROM sqlite_master WHERE tbl_name=? AND "
         "sql IS NOT NULL", (table,)).fetchall()
@@ -257,23 +426,45 @@ def rebuild_table(conn, table):
     if table_sql is None:
         raise schema.SchemaRefused("schema_incomplete",
                                    detail=f"no table {table!r} to rebuild")
-    for kind, name, _sql in objects:
-        if kind == "trigger":
-            conn.execute("DROP TRIGGER %s" % _quote(name))
-        elif kind == "index" and not name.startswith("sqlite_"):
-            conn.execute("DROP INDEX %s" % _quote(name))
-    temporary = table + "_rebuild"
-    conn.execute(table_sql.replace("CREATE TABLE %s" % table,
-                                   "CREATE TABLE %s" % temporary, 1))
-    conn.execute("INSERT INTO %s SELECT * FROM %s"
-                 % (_quote(temporary), _quote(table)))
-    conn.execute("DROP TABLE %s" % _quote(table))
-    conn.execute(table_sql)
-    conn.execute("INSERT INTO %s SELECT * FROM %s"
-                 % (_quote(table), _quote(temporary)))
-    conn.execute("DROP TABLE %s" % _quote(temporary))
-    for sql in indexes + triggers:
-        conn.execute(sql)
+    columns = [row[1] for row in conn.execute(
+        "PRAGMA table_xinfo(%s)" % _quote(table)).fetchall() if row[6] == 0]
+    names = ", ".join(_quote(column) for column in columns)
+    # `PRAGMA foreign_keys` cannot change inside a transaction, so it is set
+    # around the unit, and a child row of the table does not stop the drop.
+    foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys=OFF")
+    savepoint = "bvh_rebuild_%s" % uuid.uuid4().hex[:8]
+    conn.execute("SAVEPOINT %s" % savepoint)
+    try:
+        for kind, name, _sql in objects:
+            if kind == "trigger":
+                conn.execute("DROP TRIGGER %s" % _quote(name))
+            elif kind == "index" and not name.startswith("sqlite_"):
+                conn.execute("DROP INDEX %s" % _quote(name))
+        temporary_table = table + "_rebuild"
+        conn.execute(table_sql.replace("CREATE TABLE %s" % table,
+                                       "CREATE TABLE %s" % temporary_table, 1))
+        conn.execute("INSERT INTO %s(%s) SELECT %s FROM %s"
+                     % (_quote(temporary_table), names, names, _quote(table)))
+        conn.execute("DROP TABLE %s" % _quote(table))
+        conn.execute(table_sql)
+        conn.execute("INSERT INTO %s(%s) SELECT %s FROM %s"
+                     % (_quote(table), names, names, _quote(temporary_table)))
+        conn.execute("DROP TABLE %s" % _quote(temporary_table))
+        for sql in indexes + triggers:
+            conn.execute(sql)
+        problems = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if problems:
+            raise schema.SchemaRefused(
+                "rebuild_failed", detail=f"foreign key violations after the "
+                                         f"rebuild of {table}: {problems[:3]}")
+        conn.execute("RELEASE %s" % savepoint)
+    except BaseException:
+        conn.execute("ROLLBACK TO %s" % savepoint)
+        conn.execute("RELEASE %s" % savepoint)
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=%d" % foreign_keys)
     return len(indexes) + len(triggers)
 
 

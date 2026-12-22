@@ -161,10 +161,10 @@ class Cas(Base):
         """CARRY (S2-IF round 4): `events_creation_twice`, under the request."""
         store = self.make()
         conn = store.connection()
-        store.append(conn, _event("EV-1", state_to="CODING"), 0)
+        store.append(conn, _event("EV-1", state_to="PLAN_DRAFT"), 0)
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             store.append(conn, _event(
-                "EV-2", state_to="CODING", ticket_key="PROJ-1",
+                "EV-2", state_to="PLAN_DRAFT", ticket_key="PROJ-1",
                 payload={"request_id": "REQ-9"}), 1)
         self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
         self.assertIn("events_creation_twice", str(caught.exception))
@@ -498,7 +498,8 @@ class TwoProcess(Base):
         store = self.make()
         conn = store.connection()
         conn.execute("BEGIN IMMEDIATE")
-        store.append(conn, _event("EV-1", state_to="VERIFY"), 0)
+        store.append(conn, _event("EV-1", kind="state", state_from="CODING",
+                                  state_to="VERIFY"), 0)
         conn.execute("UPDATE tickets SET state='VERIFY', revision=1 "
                      "WHERE key='PROJ-1'")
         conn.execute("ROLLBACK")
@@ -508,7 +509,8 @@ class TwoProcess(Base):
                          ("CODING", 0))
         # and the same pair committed lands together
         conn.execute("BEGIN IMMEDIATE")
-        store.append(conn, _event("EV-1", state_to="VERIFY"), 0)
+        store.append(conn, _event("EV-1", kind="state", state_from="CODING",
+                                  state_to="VERIFY"), 0)
         conn.execute("UPDATE tickets SET state='VERIFY', revision=1 "
                      "WHERE key='PROJ-1'")
         conn.execute("COMMIT")
@@ -621,16 +623,17 @@ class Manifest(Base):
 class Verdict(Base):
     def verdict(self, store, conn, verdict_id, sprint, tree, verdict="FAIL"):
         store.record_ab_run(conn, "A-" + verdict_id, "A", tree, "m" * 64,
-                            sprint=sprint, at=NOW)
+                            sprint=sprint, at=NOW, status="complete")
         store.record_ab_run(conn, "B-" + verdict_id, "B", tree + "b", "m" * 64,
-                            sprint=sprint, at=NOW)
+                            sprint=sprint, at=NOW, status="complete")
         store.record_verdict(conn, verdict_id, sprint, "A-" + verdict_id, tree,
                              verdict, compared_paths=["tests/a", "tests/b"],
                              b_run="B-" + verdict_id, b_tree_sha=tree + "b",
-                             at=NOW)
-        for path in ("tests/a", "tests/b"):
-            store.record_ab_item(conn, "%s-%s" % (verdict_id, path), verdict_id,
-                                 path, "changed")
+                             at=NOW,
+                             items=[("%s-tests/a" % verdict_id, "tests/a",
+                                     "changed"),
+                                    ("%s-tests/b" % verdict_id, "tests/b",
+                                     "changed")])
 
     def test_a_waiver_names_its_item_and_is_not_transferable(self):
         store = self.make()
@@ -674,6 +677,9 @@ class Rows(Base):
                           "a draft is not a published plan")
         store.record_plan(conn, "PLAN-2", "PROJ-1", "ticket:PROJ-1:plan",
                           "e" * 64, state="VERIFIED", at=NOW)
+        self.assertIsNone(store.plan_digest(conn, "PROJ-1"),
+                          "a verified plan with no council pass is not approved")
+        store.record_plan_round(conn, "RND-1", "PLAN-2", 1, "f" * 64, "PASS", 2)
         self.assertEqual(store.plan_digest(conn, "PROJ-1"), "e" * 64)
 
     def test_a_plan_round_records_its_verdict_and_hash(self):
@@ -699,7 +705,8 @@ class Rows(Base):
         store.open_run(conn, "RUN-1", "PROJ-1", at=NOW)
         store.advance_run(conn, "RUN-1", "ACTIVE", 1, at=NOW)
         store.record_attempt(conn, "ATT-1", "RUN-1", 1, "OPEN", at=NOW)
-        store.record_attempt(conn, "ATT-2", "RUN-1", 2, "COMPLETE", at=NOW)
+        store.record_attempt(conn, "ATT-2", "RUN-1", 2, "OPEN", at=NOW)
+        store.advance_attempt(conn, "ATT-2", "COMPLETE", 1, at=NOW)
         self.assertEqual(conn.execute("SELECT state, revision FROM runs WHERE "
                                       "id='RUN-1'").fetchone()[:],
                          ("ACTIVE", 2),
@@ -707,7 +714,7 @@ class Rows(Base):
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0],
                          2)
         self.assertEqual([e.event_id for e in store.events("run", "RUN-1")],
-                         ["RUN-1-open", "RUN-1-ACTIVE"])
+                         ["run:RUN-1:create:1", "run:RUN-1:ACTIVE:2"])
 
     def test_a_mission_is_created_once(self):
         store = self.make()
@@ -716,8 +723,9 @@ class Rows(Base):
         store.advance_mission(conn, "M-1", "ACTIVE", 1, at=NOW)
         self.assertEqual(conn.execute("SELECT state FROM missions WHERE "
                                       "id='M-1'").fetchone()[0], "ACTIVE")
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
             store.create_mission(conn, "M-1", "again", at=NOW)
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
 
     def test_a_ticket_is_created_with_its_first_event(self):
         store = self.make()

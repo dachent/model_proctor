@@ -11,45 +11,61 @@
     another version or of another shape refuses there — it never reads as empty.
   * `append(conn, event, expected_revision)` runs **inside the caller's
     transaction**: it never commits and never opens one. P03, P04, P07 and P12
-    compose it with their own writes, so a crash between the two is neither a
-    lost event nor a half row.
+    compose it with their own writes.
   * `events(entity_type, entity_id)` is a read; `[]` is a legitimate answer.
 
-Three rules the store and this module share, so a lost race cannot write a wrong
-row even when the read before it was stale:
+Rules the store and this module share, so a lost race cannot write a wrong row
+even when the read before it was stale:
 
 1. **One revision rule (F2).** The entity's current revision is the highest
    `revision_after` recorded for `(entity_type, entity_id)`, 0 when there is
    none. `expected_revision` is compared with it, and the stored event carries
    `revision_before = current`, `revision_after = current + 1` — on every event,
-   a state change or not. A caller never supplies either number; one it does
-   supply is overwritten. `events_cas`, a unique index on
-   `(entity_type, entity_id, revision_after)`, is the backstop: a second event
-   claiming the same next revision is refused by SQLite itself.
+   a state change or not. A caller never supplies either number; one it supplies
+   is overwritten. `events_cas`, a unique index on
+   `(entity_type, entity_id, revision_after)`, is the backstop.
 2. **The log is append-only.** `events_no_update`, `events_no_delete` and the
    generated key guards refuse `UPDATE`, `DELETE`, `INSERT OR REPLACE`,
-   `INSERT OR IGNORE` and an UPSERT on `events` (LED-1 R6). A row that must
-   change is a new event.
-3. **A creation happens once per entity.** `events_creation_once` refuses a
-   second creation. The refusal is logged as an `events` row under the
-   *request* — entity `request`, `ticket_key` NULL — never under the ticket:
-   a refused creation in a ticket's history reads as work in every view.
+   `INSERT OR IGNORE` and an UPSERT on `events`.
+3. **A creation happens once per entity**, starts in the entity's **initial
+   state**, and a state step must start where the entity is. The current state
+   is the entity's own row when it has one (the row is what a view renders),
+   else the last state event. A second creation is refused and logged as an
+   `events` row under the *request* — entity `request`, `ticket_key` NULL —
+   never under the ticket: a refused creation in a ticket's history reads as
+   work in every view. That refusal row **survives only if the caller commits
+   its transaction**; a caller that rolls back loses it with its own work, and
+   the typed refusal it received is the record it acts on.
+4. **Types are checked, never coerced.** Every field is a `str` (or NULL where
+   the column allows it), every revision an `int` — a `bool`, a numeric string,
+   a float, bytes or an out-of-range integer is refused as `argument_missing`
+   before anything is written (`True` is an `int` in Python and would otherwise
+   have been stored as `1`, which is exactly the class of bug that made the
+   chain and the row disagree). The payload must be JSON that SQLite can hold:
+   `str` keys, no sets, no bytes, no NaN or infinity, no integer outside
+   64-bit. The chain hash is then computed over the values **as they are
+   stored** — read back and rehashed after the insert — so a stored row always
+   recomputes.
 
 The chain is computed, never supplied: `prev_hash` is the previous event's
 `chain_hash` by `seq`, and `chain_hash` is the sha256 of a canonical JSON text
-over named fields (never `repr` or `ast.dump`), so the same tree hashes the same
-on Python 3.10 and 3.14. `verify_chain` recomputes every link; the anchor post
-compares the recomputed head with the head the tracker holds.
+over named fields (never `repr` or `ast.dump`). `verify_chain` recomputes every
+link; the anchor post compares the recomputed head with the head the tracker
+holds.
 
-The row writers below cover the tables this package owns (`docs/steps/S2.md`,
-P02). Each takes the caller's connection, CASes through `append` and mirrors the
-entity's own `revision` column in the same transaction, so a view can read the
-row and the event and never sees them disagree.
+**A row and its event are one unit.** Every writer below runs inside `_unit`:
+its own `BEGIN IMMEDIATE` when the caller has no transaction, a `SAVEPOINT` when
+it has one, and a rollback to that point on any refusal or error. So a caller
+that catches a refusal and commits leaves neither the row nor the event behind.
+Event ids carry the entity kind (`ticket:A:create`, `mission:A:create`) so two
+entities with one id never collide, and a state step's id carries the revision
+it produces, so `ACTIVE -> PAUSED -> ACTIVE` is three events.
 
 Stdlib only, Python 3.10.
 """
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -63,16 +79,15 @@ import interfaces as ifc  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 EMPTY_HEAD = "0" * 64
-# 4.3a item 7 and LED-1: the remote object carries this key.
 KEY_PREFIX = "bvh:"
 
-# The G0 manifest: the blob at the pinned repo, ref and SHA (AUT-2 R21).
 MANIFEST_PATH = "docs/g0/manifest.json"
-MANIFEST_SCOPE_COUNT = 12
+# The plan's twelve step scopes (docs/g0/scopes/, the G0 manifest 4.5 records).
+MANIFEST_SCOPE_IDS = ("S-IMP", "S1a", "S1b", "S2", "S4", "S-PLN", "S5", "S6",
+                      "S7a", "S7b", "S8", "S10")
 MANIFEST_RULING_COUNT = 9
+_SHA = __import__("re").compile(r"^[0-9a-fA-F]{40}$")
 
-# The fields the chain hash covers. A new column is a chain change, so the list
-# is explicit and the test pins the rendering.
 CHAIN_FIELDS = ("id", "seq", "at", "kind", "entity_type", "entity_id", "actor",
                 "actor_role", "ticket_key", "run_id", "state_from", "state_to",
                 "revision_before", "revision_after", "evidence_hash", "sha256",
@@ -84,7 +99,43 @@ INSERT_COLUMNS = ("id", "seq", "at", "kind", "entity_type", "entity_id",
                   "evidence_hash", "sha256", "register_revision", "payload",
                   "prev_hash", "chain_hash")
 
+# The entity kind -> the row that carries its state, and the state it starts in.
+STATE_ROWS = {
+    "ticket": ("tickets", "key", "state"),
+    "mission": ("missions", "id", "state"),
+    "run": ("runs", "id", "state"),
+    "attempt": ("attempts", "id", "state"),
+    "plan": ("plans", "id", "state"),
+    "lease": ("leases", "id", "state"),
+    "grant": ("grants", "id", "state"),
+    "hold": ("owner_holds", "id", "state"),
+    "remote_write": ("remote_write_intents", "intent_id", "state"),
+}
+INITIAL_STATES = {
+    "ticket": "PLAN_DRAFT",
+    "mission": "CREATED",
+    "run": "CREATED",
+    "attempt": "OPEN",
+    "plan": "DRAFT",
+    "lease": "held",
+    "grant": "pending",
+    "hold": "held",
+    "remote_write": "INTENDED",
+}
+# A/B runs are a status list, not a transition table in the schema (it has none),
+# so the order is here and is checked by `advance_ab_run`.
+AB_RUN_TRANSITIONS = {
+    "queued": ("running", "aborted", "incomplete"),
+    "running": ("complete", "failed", "aborted"),
+    "incomplete": ("running", "aborted"),
+    "complete": (),
+    "failed": (),
+    "aborted": (),
+}
+FINAL_VERDICTS = ("PASS", "FAIL", "NO OUTPUT CHANGE")
+_INT_MIN, _INT_MAX = -2 ** 63, 2 ** 63 - 1
 _SEQ_RETRIES = 5
+_UNIT_COUNTER = [0]
 
 
 class ManifestImport(NamedTuple):
@@ -99,6 +150,7 @@ class ManifestImport(NamedTuple):
     scopes: dict
     rulings: tuple
     pusher_recorded: bool
+    created: bool = True
 
 
 class Waiver(NamedTuple):
@@ -111,6 +163,10 @@ class Waiver(NamedTuple):
     text: str
     transferable: int
 
+
+# ---------------------------------------------------------------------------
+# The canonical rendering and the chain hash.
+# ---------------------------------------------------------------------------
 
 def canonical_text(values):
     """The canonical rendering the chain hash covers (no `repr`)."""
@@ -132,6 +188,32 @@ def text_hash(data):
     return hashlib.sha256(normalised).hexdigest()
 
 
+def state_path(kind, start, target):
+    """A shortest legal path of states from `start` to `target`, or None."""
+    table = schema.TRANSITIONS[kind]
+    if start == target:
+        return [start]
+    seen = {start: [start]}
+    frontier = [start]
+    while frontier:
+        upcoming = []
+        for state in frontier:
+            for nxt in table.get(state, ()):
+                if nxt in seen:
+                    continue
+                seen[nxt] = seen[state] + [nxt]
+                if nxt == target:
+                    return seen[nxt]
+                upcoming.append(nxt)
+        frontier = upcoming
+    return None
+
+
+def _clock(at):
+    """The time an event carries: the caller's, or now (never an empty string)."""
+    return at if isinstance(at, str) and at.strip() else         __import__("time").strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _payload_text(payload):
     return json.dumps(payload or {}, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=True)
@@ -139,6 +221,127 @@ def _payload_text(payload):
 
 def _refuse(call, code, detail=None):
     raise ifc.InterfaceRefused("Ledger", call, code, detail)
+
+
+# ---------------------------------------------------------------------------
+# Types: checked, never coerced.
+# ---------------------------------------------------------------------------
+
+def _check_text(call, name, value, required=False):
+    if value is None:
+        if required:
+            _refuse(call, ifc.ARGUMENT_MISSING, f"{name} is required")
+        return
+    if type(value) is not str:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{name} must be a string, not {type(value).__name__}")
+    if required and not value:
+        _refuse(call, ifc.ARGUMENT_MISSING, f"{name} is required")
+
+
+def _check_int(call, name, value, minimum=0):
+    if value is None:
+        return
+    if type(value) is not int:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{name} must be an integer, not {type(value).__name__}")
+    if value < minimum:
+        _refuse(call, ifc.ARGUMENT_MISSING, f"{name} is negative")
+    if not _INT_MIN <= value <= _INT_MAX:
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                f"{name} does not fit a 64-bit integer")
+
+
+def _check_json(call, name, value, path=""):
+    where = path or name
+    if value is None or type(value) is bool or type(value) is str:
+        return
+    if type(value) is int:
+        if not _INT_MIN <= value <= _INT_MAX:
+            _refuse(call, ifc.ARGUMENT_MISSING,
+                    f"{where} is an integer SQLite cannot hold")
+        return
+    if type(value) is float:
+        if not math.isfinite(value):
+            _refuse(call, ifc.ARGUMENT_MISSING,
+                    f"{where} is not a finite number")
+        return
+    if type(value) is list:
+        for number, item in enumerate(value):
+            _check_json(call, name, item, "%s[%d]" % (where, number))
+        return
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                _refuse(call, ifc.ARGUMENT_MISSING,
+                        f"{where} has a {type(key).__name__} key")
+            _check_json(call, name, item, "%s.%s" % (where, key))
+        return
+    _refuse(call, ifc.ARGUMENT_MISSING,
+            f"{where} is a {type(value).__name__}, which is not JSON")
+
+
+def _check_event(event):
+    """Refuse every field a store cannot hold exactly as it was given."""
+    _check_text("append", "event_id", event.event_id, required=True)
+    _check_text("append", "entity_type", event.entity_type, required=True)
+    _check_text("append", "entity_id", event.entity_id, required=True)
+    _check_text("append", "kind", event.kind, required=True)
+    _check_text("append", "at", event.at, required=True)
+    _check_text("append", "actor", event.actor)
+    _check_text("append", "actor_role", event.actor_role)
+    _check_text("append", "ticket_key", event.ticket_key)
+    _check_text("append", "run_id", event.run_id)
+    _check_text("append", "state_from", event.state_from)
+    _check_text("append", "state_to", event.state_to)
+    _check_text("append", "evidence_hash", event.evidence_hash)
+    _check_text("append", "sha256", event.sha256)
+    _check_int("append", "register_revision", event.register_revision)
+    if type(event.payload) is not dict:
+        _refuse("append", ifc.ARGUMENT_MISSING,
+                f"payload must be a dict, not {type(event.payload).__name__}")
+    _check_json("append", "payload", event.payload, "payload")
+
+
+# ---------------------------------------------------------------------------
+# One unit of work.
+# ---------------------------------------------------------------------------
+
+class _Unit:
+    """The caller's transaction, or its own; a refusal rolls back to here."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.own = not conn.in_transaction
+        self.name = None
+
+    def __enter__(self):
+        if self.own:
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                raise ifc.InterfaceRefused(
+                    "Ledger", "append", ifc.STALE_REVISION,
+                    f"the store is busy, retry: {exc}") from None
+        else:
+            _UNIT_COUNTER[0] += 1
+            self.name = "bvh_unit_%d" % _UNIT_COUNTER[0]
+            self.conn.execute("SAVEPOINT %s" % self.name)
+        return self
+
+    def __exit__(self, kind, exc, trace):
+        if self.own:
+            try:
+                self.conn.execute("COMMIT" if exc is None else "ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+        elif self.name is not None:
+            if exc is None:
+                self.conn.execute("RELEASE %s" % self.name)
+            else:
+                self.conn.execute("ROLLBACK TO %s" % self.name)
+                self.conn.execute("RELEASE %s" % self.name)
+        return False
 
 
 class Ledger:
@@ -154,15 +357,12 @@ class Ledger:
         else:
             raise ValueError("a Ledger needs a path or a connection")
 
-    # -- opening -----------------------------------------------------------
     @classmethod
     def create(cls, path, at=None):
-        """Create the store at `path` (it must not hold a schema yet)."""
         return cls(conn=schema.open_control(path, create=True, at=at))
 
     @classmethod
     def open(cls, path):
-        """Open an existing store; an unreadable or foreign file refuses."""
         return cls(conn=schema.open_control(path, create=False))
 
     def close(self):
@@ -184,27 +384,22 @@ class Ledger:
     def append(self, conn, event, expected_revision):
         if not isinstance(event, ifc.Event):
             _refuse("append", ifc.ARGUMENT_MISSING, "an Event is required")
-        for name in ("event_id", "entity_type", "entity_id"):
-            if not getattr(event, name):
-                _refuse("append", ifc.ARGUMENT_MISSING,
-                        f"an event has its {name}")
+        _check_event(event)
+        _check_int("append", "expected_revision", expected_revision)
+        if expected_revision is None:
+            _refuse("append", ifc.ARGUMENT_MISSING,
+                    "expected_revision is required (0 for a creation)")
         if event.kind not in schema.EVENT_KINDS:
             _refuse("append", ifc.ILLEGAL_TRANSITION,
-                    f"{event.kind!r} is not an event kind; known: "
-                    f"{list(schema.EVENT_KINDS)}")
-        if event.state_from is not None and event.state_to is None:
-            _refuse("append", ifc.ILLEGAL_TRANSITION,
-                    "a state left with nowhere to go")
-        if event.state_from is not None and event.state_to is not None:
-            kind = (event.entity_type if event.entity_type in schema.TRANSITIONS
-                    else "ticket")
-            try:
-                schema.check_transition(kind, event.state_from, event.state_to)
-            except schema.StateRefused as exc:
-                _refuse("append", ifc.ILLEGAL_TRANSITION, str(exc))
+                    f"{event.kind!r} is not an event kind")
+        self._check_state(conn, event)
         if conn is None:
             _refuse("append", ifc.ARGUMENT_MISSING, "no connection")
-        return self._insert(conn, event, expected_revision)
+        try:
+            return self._insert(conn, event, expected_revision)
+        except sqlite3.OperationalError as exc:
+            _refuse("append", ifc.STALE_REVISION,
+                    f"the store refused the append and it can be retried: {exc}")
 
     def events(self, entity_type, entity_id):
         if not entity_type or not entity_id:
@@ -215,7 +410,7 @@ class Ledger:
             "ORDER BY seq", (entity_type, entity_id)).fetchall()
         return [_event(row) for row in rows]
 
-    # -- the revision rule -------------------------------------------------
+    # -- the state rule ----------------------------------------------------
     def current_revision(self, conn, entity_type, entity_id):
         row = conn.execute(
             "SELECT MAX(revision_after) FROM events "
@@ -223,11 +418,73 @@ class Ledger:
             (entity_type, entity_id)).fetchone()
         return int(row[0]) if row[0] is not None else 0
 
+    def current_state(self, conn, entity_type, entity_id):
+        """The entity's state: its own row first, then its last state event."""
+        if conn is not None:
+            row_spec = STATE_ROWS.get(entity_type)
+            if row_spec is not None:
+                table, key, column = row_spec
+                row = conn.execute(
+                    "SELECT %s FROM %s WHERE %s=?" % (column, table, key),
+                    (entity_id,)).fetchone()
+                if row is not None:
+                    return row[0]
+            row = conn.execute(
+                "SELECT state_to FROM events WHERE entity_type=? AND "
+                "entity_id=? AND state_to IS NOT NULL ORDER BY seq DESC "
+                "LIMIT 1", (entity_type, entity_id)).fetchone()
+            if row is not None:
+                return row[0]
+        return None
+
+    def _check_state(self, conn, event):
+        """A step starts where the entity is; a creation starts at the initial."""
+        if event.state_to is None:
+            if event.state_from is not None:
+                _refuse("append", ifc.ILLEGAL_TRANSITION,
+                        "a state left with nowhere to go")
+            return
+        if event.entity_type not in schema.TRANSITIONS:
+            _refuse("append", ifc.ILLEGAL_TRANSITION,
+                    f"{event.entity_type!r} has no state table, so it has no "
+                    f"state step")
+        kind = event.entity_type
+        if event.state_from is None:
+            initial = INITIAL_STATES[kind]
+            if event.state_to != initial:
+                _refuse("append", ifc.ILLEGAL_TRANSITION,
+                        f"a {kind} is created in {initial!r}, not "
+                        f"{event.state_to!r}")
+            return
+        # the vocabulary first, so the answer does not depend on the store
+        try:
+            schema.check_transition(kind, event.state_from, event.state_to)
+        except schema.StateRefused as exc:
+            _refuse("append", ifc.ILLEGAL_TRANSITION, str(exc))
+        current = self.current_state(conn, event.entity_type, event.entity_id)
+        if current is None:
+            _refuse("append", ifc.ILLEGAL_TRANSITION,
+                    f"{kind} {event.entity_id!r} has no state to leave")
+        if event.state_from != current:
+            _refuse("append", ifc.ILLEGAL_TRANSITION,
+                    f"{kind} {event.entity_id!r} is in {current!r}, not "
+                    f"{event.state_from!r}")
+
+    # -- the insert --------------------------------------------------------
     def _insert(self, conn, event, expected_revision, attempt=1):
         if conn.execute("SELECT 1 FROM events WHERE id=?",
                         (event.event_id,)).fetchone():
             _refuse("append", ifc.DUPLICATE_EVENT,
                     f"{event.event_id!r} is already in the log")
+        if event.state_from is None and event.state_to is not None                 and self.current_revision(conn, event.entity_type,
+                                          event.entity_id) > 0:
+            # a creation happens once, whatever revision the caller passed: the
+            # refusal is logged under the request before the revision is compared
+            self._log_refusal(conn, event, "events_creation_twice")
+            _refuse("append", ifc.DUPLICATE_EVENT,
+                    f"events_creation_twice: {event.entity_type} "
+                    f"{event.entity_id} already has an event, so this is not its "
+                    f"creation")
         current = self.current_revision(conn, event.entity_type, event.entity_id)
         if expected_revision != current:
             _refuse("append", ifc.STALE_REVISION,
@@ -238,8 +495,7 @@ class Ledger:
         seq = (int(tail[0]) + 1) if tail is not None else 1
         prev = tail[1] if tail is not None else None
         payload = _payload_text(event.payload)
-        values = {"id": event.event_id, "seq": seq,
-                  "at": str(event.at) if event.at is not None else "",
+        values = {"id": event.event_id, "seq": seq, "at": event.at,
                   "kind": event.kind, "entity_type": event.entity_type,
                   "entity_id": event.entity_id, "actor": event.actor,
                   "actor_role": event.actor_role,
@@ -259,16 +515,15 @@ class Ledger:
         except sqlite3.IntegrityError as exc:
             return self._insert_refused(conn, event, expected_revision, exc,
                                         values, attempt)
-        return ifc.Event(
-            event_id=event.event_id, kind=event.kind,
-            entity_type=event.entity_type, entity_id=event.entity_id,
-            at=values["at"], actor=event.actor, actor_role=event.actor_role,
-            ticket_key=event.ticket_key, run_id=event.run_id,
-            state_from=event.state_from, state_to=event.state_to,
-            revision_before=current, revision_after=current + 1,
-            evidence_hash=event.evidence_hash, sha256=event.sha256,
-            register_revision=event.register_revision,
-            payload=dict(event.payload or {}))
+        # the row that is there is the row that was hashed
+        row = conn.execute("SELECT * FROM events WHERE id=?",
+                           (event.event_id,)).fetchone()
+        stored = {name: row[name] for name in INSERT_COLUMNS}
+        if stored["chain_hash"] != chain_hash(row["prev_hash"], stored):
+            _refuse("append", ifc.SCHEMA_REFUSED,
+                    f"event {event.event_id!r} does not recompute after the "
+                    f"insert: the stored value is not the hashed one")
+        return _event(row)
 
     def _insert_refused(self, conn, event, expected_revision, exc, values,
                         attempt):
@@ -294,11 +549,8 @@ class Ledger:
                     f"this append")
         if conn.execute("SELECT 1 FROM events WHERE seq=?",
                         (values["seq"],)).fetchone() and attempt < _SEQ_RETRIES:
-            # only the tail moved: read it again and keep the same revision
             return self._insert(conn, event, expected_revision,
                                 attempt=attempt + 1)
-        # what reaches here is an argument the store's own type and CHECK rules
-        # refused (a state pair, an id and a kind are checked before the write)
         _refuse("append", ifc.ARGUMENT_MISSING,
                 f"the store refused this event: {message}")
 
@@ -309,21 +561,19 @@ class Ledger:
             request_id = event.payload.get("request_id")
         entity_id = request_id if isinstance(request_id, str) and request_id \
             else "unattributed"
-        refused = ifc.Event(
-            event_id="refusal-%s-%s" % (event.event_id, entity_id),
+        made = ifc.Event(
+            event_id="refusal:%s:%s" % (event.event_id, entity_id),
             kind="refusal", entity_type="request", entity_id=entity_id,
-            at=str(event.at) if event.at is not None else "",
+            at=event.at or "",
             payload={"code": code, "request_id": request_id,
                      "attempted_event_id": event.event_id,
                      "attempted_ticket": event.ticket_key,
                      "attempted_entity": "%s %s" % (event.entity_type,
                                                     event.entity_id)})
         try:
-            self.append(conn, refused, self.current_revision(
-                conn, "request", entity_id))
+            self.append(conn, made,
+                        self.current_revision(conn, "request", entity_id))
         except (ifc.InterfaceRefused, sqlite3.IntegrityError):
-            # the log refuses even the refusal row: the caller's typed refusal
-            # is what matters, and it is raised next
             pass
 
     # -- the chain ---------------------------------------------------------
@@ -332,24 +582,23 @@ class Ledger:
                            "ORDER BY seq DESC LIMIT 1").fetchone()
         return (int(row[0]), row[1]) if row is not None else (0, EMPTY_HEAD)
 
-    def recompute_chain(self, conn, upto_seq):
+    def recompute_chain(self, conn, upto_seq, strict=True):
         """The head recomputed from the rows themselves, up to `upto_seq`."""
         head = EMPTY_HEAD
         for row in conn.execute("SELECT * FROM events WHERE seq <= ? "
                                 "ORDER BY seq", (int(upto_seq),)):
             values = {name: row[name] for name in INSERT_COLUMNS}
             expected = chain_hash(row["prev_hash"], values)
-            if row["chain_hash"] != expected:
+            if strict and row["chain_hash"] != expected:
                 raise ifc.InterfaceRefused(
                     "Ledger", "recompute_chain", ifc.SCHEMA_REFUSED,
                     f"event {row['id']!r} does not recompute: stored "
                     f"{row['chain_hash']}, recomputed {expected}")
-            if row["prev_hash"] != (head if row["seq"] > 1 else None) \
-                    and row["seq"] != 1:
+            if strict and row["seq"] > 1 and row["prev_hash"] != head:
                 raise ifc.InterfaceRefused(
                     "Ledger", "recompute_chain", ifc.SCHEMA_REFUSED,
                     f"event {row['id']!r} does not link to its predecessor")
-            head = row["chain_hash"]
+            head = row["chain_hash"] if not strict else expected
         return head
 
     def verify_chain(self, conn, upto_seq=None):
@@ -363,205 +612,329 @@ class Ledger:
                 f"the head at seq {seq} is {stored[0]}, recomputed {head}")
         return True
 
-    # -- the rows this package owns ---------------------------------------
+    # -- shared plumbing for the writers -----------------------------------
     def _row(self, conn, table, key_column, key):
         return conn.execute("SELECT * FROM %s WHERE %s=?" % (table, key_column),
                             (key,)).fetchone()
 
-    def _event_id(self, *parts):
-        return "-".join(str(part) for part in parts)
-
-    def _mirror(self, conn, table, key_column, key, state, revision, at):
-        conn.execute("UPDATE %s SET state=?, revision=?, updated_at=? "
-                     "WHERE %s=?" % (table, key_column),
+    def _mirror(self, conn, table, key_column, key, state, revision, at,
+                column="state"):
+        conn.execute("UPDATE %s SET %s=?, revision=?, updated_at=? "
+                     "WHERE %s=?" % (table, column, key_column),
                      (state, revision, at, key))
 
-    def create_ticket(self, conn, key, title, state="PLAN_DRAFT", mission_id=None,
-                      at=""):
-        if not key or not title:
-            _refuse("create_ticket", ifc.ARGUMENT_MISSING, "a ticket has a key")
-        if self._row(conn, "tickets", "key", key) is not None:
-            _refuse("create_ticket", ifc.DUPLICATE_EVENT,
-                    f"ticket {key!r} already exists; a creation happens once")
-        conn.execute("INSERT INTO tickets(key, mission_id, title, state, revision, "
-                     "opened_at, updated_at) VALUES(?, ?, ?, ?, 0, ?, ?)",
-                     (key, mission_id, title, state, at, at))
-        made = self.append(conn, ifc.Event(
-            event_id=self._event_id(key, "create"), kind="state",
-            entity_type="ticket", entity_id=key, at=at, state_to=state,
-            ticket_key=key), 0)
-        self._mirror(conn, "tickets", "key", key, state, made.revision_after, at)
-        return made
+    @staticmethod
+    def _event_id(kind, entity, action, revision=None):
+        parts = [kind, entity, action] + ([str(revision)]
+                                          if revision is not None else [])
+        return ":".join(parts)
+
+    def _step(self, conn, kind, entity, state_from, state_to, expected,
+              event_id, at="", **extra):
+        return self.append(conn, ifc.Event(
+            event_id=event_id, kind="state", entity_type=kind,
+            entity_id=entity, at=at, state_from=state_from, state_to=state_to,
+            **extra), expected)
+
+    # -- tickets, missions, runs, attempts, plans --------------------------
+    def create_ticket(self, conn, key, title, mission_id=None,
+                      state="PLAN_DRAFT", at=""):
+        at = _clock(at)
+        _check_text("create_ticket", "key", key, required=True)
+        _check_text("create_ticket", "title", title, required=True)
+        with _Unit(conn):
+            if self._row(conn, "tickets", "key", key) is not None:
+                _refuse("create_ticket", ifc.DUPLICATE_EVENT,
+                        f"ticket {key!r} already exists; a creation happens once")
+            conn.execute(
+                "INSERT INTO tickets(key, mission_id, title, state, revision, "
+                "opened_at, updated_at) VALUES(?, ?, ?, ?, 0, ?, ?)",
+                (key, mission_id, title, state, at, at))
+            made = self._step(conn, "ticket", key, None, state, 0,
+                              self._event_id("ticket", key, "create", 1),
+                              at=at, ticket_key=key)
+            self._mirror(conn, "tickets", "key", key, state,
+                         made.revision_after, at)
+            return made
 
     def advance_ticket(self, conn, key, state, expected_revision, at="",
                        actor=None, actor_role=None):
-        row = self._row(conn, "tickets", "key", key)
-        if row is None:
-            _refuse("advance_ticket", ifc.ARGUMENT_MISSING,
-                    f"no ticket {key!r}")
-        try:
-            schema.check_transition("ticket", row["state"], state)
-        except schema.StateRefused as exc:
-            _refuse("advance_ticket", ifc.ILLEGAL_TRANSITION, str(exc))
-        made = self.append(conn, ifc.Event(
-            event_id=self._event_id(key, state, expected_revision + 1),
-            kind="state", entity_type="ticket", entity_id=key, at=at,
-            actor=actor, actor_role=actor_role, ticket_key=key,
-            state_from=row["state"], state_to=state), expected_revision)
-        self._mirror(conn, "tickets", "key", key, state, made.revision_after, at)
-        return made
+        at = _clock(at)
+        _check_int("advance_ticket", "expected_revision", expected_revision)
+        with _Unit(conn):
+            row = self._row(conn, "tickets", "key", key)
+            if row is None:
+                _refuse("advance_ticket", ifc.ARGUMENT_MISSING,
+                        f"no ticket {key!r}")
+            made = self._step(
+                conn, "ticket", key, row["state"], state, expected_revision,
+                self._event_id("ticket", key, state, expected_revision + 1),
+                at=at, actor=actor, actor_role=actor_role, ticket_key=key)
+            self._mirror(conn, "tickets", "key", key, state,
+                         made.revision_after, at)
+            return made
 
     def create_mission(self, conn, mission_id, name, at=""):
-        if not mission_id or not name:
-            _refuse("create_mission", ifc.ARGUMENT_MISSING, "a mission has a name")
-        conn.execute("INSERT INTO missions(id, name, state, revision, created_at, "
-                     "updated_at) VALUES(?, ?, 'CREATED', 0, ?, ?)",
-                     (mission_id, name, at, at))
-        made = self.append(conn, ifc.Event(
-            event_id=self._event_id(mission_id, "create"), kind="state",
-            entity_type="mission", entity_id=mission_id, at=at,
-            state_to="CREATED"), 0)
-        self._mirror(conn, "missions", "id", mission_id, "CREATED",
-                     made.revision_after, at)
-        return made
+        at = _clock(at)
+        _check_text("create_mission", "mission", mission_id, required=True)
+        _check_text("create_mission", "name", name, required=True)
+        with _Unit(conn):
+            if self._row(conn, "missions", "id", mission_id) is not None:
+                _refuse("create_mission", ifc.DUPLICATE_EVENT,
+                        f"mission {mission_id!r} already exists")
+            conn.execute(
+                "INSERT INTO missions(id, name, state, revision, created_at, "
+                "updated_at) VALUES(?, ?, 'CREATED', 0, ?, ?)",
+                (mission_id, name, at, at))
+            made = self._step(
+                conn, "mission", mission_id, None, "CREATED", 0,
+                self._event_id("mission", mission_id, "create", 1), at=at)
+            self._mirror(conn, "missions", "id", mission_id, "CREATED",
+                         made.revision_after, at)
+            return made
 
-    def advance_mission(self, conn, mission_id, state, expected_revision, at=""):
-        row = self._row(conn, "missions", "id", mission_id)
-        if row is None:
-            _refuse("advance_mission", ifc.ARGUMENT_MISSING,
-                    f"no mission {mission_id!r}")
-        try:
-            schema.check_transition("mission", row["state"], state)
-        except schema.StateRefused as exc:
-            _refuse("advance_mission", ifc.ILLEGAL_TRANSITION, str(exc))
-        made = self.append(conn, ifc.Event(
-            event_id=self._event_id(mission_id, state, expected_revision + 1),
-            kind="state", entity_type="mission", entity_id=mission_id, at=at,
-            state_from=row["state"], state_to=state), expected_revision)
-        self._mirror(conn, "missions", "id", mission_id, state,
-                     made.revision_after, at)
-        return made
+    def advance_mission(self, conn, mission_id, state, expected_revision,
+                        at=""):
+        at = _clock(at)
+        _check_int("advance_mission", "expected_revision", expected_revision)
+        with _Unit(conn):
+            row = self._row(conn, "missions", "id", mission_id)
+            if row is None:
+                _refuse("advance_mission", ifc.ARGUMENT_MISSING,
+                        f"no mission {mission_id!r}")
+            made = self._step(
+                conn, "mission", mission_id, row["state"], state,
+                expected_revision,
+                self._event_id("mission", mission_id, state,
+                               expected_revision + 1), at=at)
+            self._mirror(conn, "missions", "id", mission_id, state,
+                         made.revision_after, at)
+            return made
 
     def open_run(self, conn, run_id, ticket_key, attempt_no=1, at=""):
-        if not run_id or not ticket_key:
-            _refuse("open_run", ifc.ARGUMENT_MISSING, "a run names its ticket")
-        conn.execute("INSERT INTO runs(id, ticket_key, attempt_no, state, "
-                     "revision, created_at) VALUES(?, ?, ?, 'CREATED', 0, ?)",
-                     (run_id, ticket_key, attempt_no, at))
-        made = self.append(conn, ifc.Event(
-            event_id=self._event_id(run_id, "open"), kind="state",
-            entity_type="run", entity_id=run_id, at=at, ticket_key=ticket_key,
-            state_to="CREATED"), 0)
-        conn.execute("UPDATE runs SET revision=? WHERE id=?",
-                     (made.revision_after, run_id))
-        return made
+        at = _clock(at)
+        _check_text("open_run", "run", run_id, required=True)
+        _check_text("open_run", "ticket", ticket_key, required=True)
+        with _Unit(conn):
+            conn.execute(
+                "INSERT INTO runs(id, ticket_key, attempt_no, state, revision, "
+                "created_at) VALUES(?, ?, ?, 'CREATED', 0, ?)",
+                (run_id, ticket_key, attempt_no, at))
+            made = self._step(
+                conn, "run", run_id, None, "CREATED", 0,
+                self._event_id("run", run_id, "create", 1), at=at,
+                ticket_key=ticket_key)
+            conn.execute("UPDATE runs SET revision=? WHERE id=?",
+                         (made.revision_after, run_id))
+            return made
 
     def advance_run(self, conn, run_id, state, expected_revision, at="",
                     reason=None):
-        row = self._row(conn, "runs", "id", run_id)
-        if row is None:
-            _refuse("advance_run", ifc.ARGUMENT_MISSING, f"no run {run_id!r}")
-        try:
-            schema.check_transition("run", row["state"], state)
-        except schema.StateRefused as exc:
-            _refuse("advance_run", ifc.ILLEGAL_TRANSITION, str(exc))
-        made = self.append(conn, ifc.Event(
-            event_id=self._event_id(run_id, state), kind="state",
-            entity_type="run", entity_id=run_id, at=at,
-            ticket_key=row["ticket_key"], state_from=row["state"],
-            state_to=state, payload={"reason": reason} if reason else {}),
-            expected_revision)
-        conn.execute("UPDATE runs SET state=?, revision=?, ended_at=? WHERE id=?",
-                     (state, made.revision_after,
-                      at if state in schema.TERMINAL["run"] else None, run_id))
-        return made
+        at = _clock(at)
+        _check_int("advance_run", "expected_revision", expected_revision)
+        with _Unit(conn):
+            row = self._row(conn, "runs", "id", run_id)
+            if row is None:
+                _refuse("advance_run", ifc.ARGUMENT_MISSING,
+                        f"no run {run_id!r}")
+            made = self._step(
+                conn, "run", run_id, row["state"], state, expected_revision,
+                self._event_id("run", run_id, state, expected_revision + 1),
+                at=at, ticket_key=row["ticket_key"],
+                payload={"reason": reason} if reason else {})
+            conn.execute("UPDATE runs SET state=?, revision=?, ended_at=? "
+                         "WHERE id=?",
+                         (state, made.revision_after,
+                          at if state in schema.TERMINAL["run"] else None,
+                          run_id))
+            return made
 
     def record_attempt(self, conn, attempt_id, run_id, seq, state, at="",
                        reason=None):
-        if not attempt_id or not run_id:
-            _refuse("record_attempt", ifc.ARGUMENT_MISSING,
-                    "an attempt names its run")
-        if state not in schema.ATTEMPT_STATES:
-            _refuse("record_attempt", ifc.ILLEGAL_TRANSITION,
-                    f"{state!r} is not an attempt state")
-        conn.execute("INSERT INTO attempts(id, run_id, seq, state, revision, "
-                     "reason, at) VALUES(?, ?, ?, ?, 0, ?, ?)",
-                     (attempt_id, run_id, seq, state, reason, at))
-        return self.append(conn, ifc.Event(
-            event_id=self._event_id(attempt_id, "open"), kind="state",
-            entity_type="attempt", entity_id=attempt_id, at=at, run_id=run_id,
-            state_to=state, payload={"reason": reason} if reason else {}), 0)
+        at = _clock(at)
+        _check_text("record_attempt", "attempt", attempt_id, required=True)
+        _check_text("record_attempt", "run", run_id, required=True)
+        _check_int("record_attempt", "seq", seq)
+        with _Unit(conn):
+            conn.execute(
+                "INSERT INTO attempts(id, run_id, seq, state, revision, reason, "
+                "at) VALUES(?, ?, ?, ?, 0, ?, ?)",
+                (attempt_id, run_id, seq, state, reason, at))
+            made = self._step(
+                conn, "attempt", attempt_id, None, state, 0,
+                self._event_id("attempt", attempt_id, "create", 1), at=at,
+                run_id=run_id,
+                payload={"reason": reason} if reason else {})
+            conn.execute("UPDATE attempts SET revision=? WHERE id=?",
+                         (made.revision_after, attempt_id))
+            return made
+
+    def advance_attempt(self, conn, attempt_id, state, expected_revision,
+                        at="", reason=None):
+        at = _clock(at)
+        _check_int("advance_attempt", "expected_revision", expected_revision)
+        with _Unit(conn):
+            row = self._row(conn, "attempts", "id", attempt_id)
+            if row is None:
+                _refuse("advance_attempt", ifc.ARGUMENT_MISSING,
+                        f"no attempt {attempt_id!r}")
+            made = self._step(
+                conn, "attempt", attempt_id, row["state"], state,
+                expected_revision,
+                self._event_id("attempt", attempt_id, state,
+                               expected_revision + 1), at=at,
+                run_id=row["run_id"],
+                payload={"reason": reason} if reason else {})
+            conn.execute("UPDATE attempts SET state=?, revision=? WHERE id=?",
+                         (state, made.revision_after, attempt_id))
+            return made
 
     def record_plan(self, conn, plan_id, ticket_key, locator, digest,
                     state="DRAFT", digest_source="read_back", at=""):
-        if not plan_id or not ticket_key or not digest:
-            _refuse("record_plan", ifc.ARGUMENT_MISSING,
-                    "a plan names its ticket and digest")
+        at = _clock(at)
+        _check_text("record_plan", "plan", plan_id, required=True)
+        _check_text("record_plan", "ticket", ticket_key, required=True)
+        _check_text("record_plan", "digest", digest, required=True)
         if state not in schema.PLAN_STATES:
             _refuse("record_plan", ifc.ILLEGAL_TRANSITION,
                     f"{state!r} is not a plan state")
-        conn.execute("INSERT INTO plans(id, ticket_key, locator, digest, "
-                     "digest_source, state, published_at, created_at) "
-                     "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                     (plan_id, ticket_key, locator, digest, digest_source, state,
-                      at if state != "DRAFT" else None, at))
-        return self.append(conn, ifc.Event(
-            event_id=self._event_id(plan_id, "plan"),
-            kind="state", entity_type="plan", entity_id=plan_id, at=at,
-            ticket_key=ticket_key, state_to=state,
-            evidence_hash=digest, payload={"locator": locator,
-                                           "digest_source": digest_source}), 0)
+        walk = state_path("plan", INITIAL_STATES["plan"], state)
+        if walk is None:
+            _refuse("record_plan", ifc.ILLEGAL_TRANSITION,
+                    f"a plan has no legal path to {state!r}")
+        with _Unit(conn):
+            conn.execute(
+                "INSERT INTO plans(id, ticket_key, locator, digest, "
+                "digest_source, state, published_at, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (plan_id, ticket_key, locator, digest, digest_source,
+                 INITIAL_STATES["plan"],
+                 at if INITIAL_STATES["plan"] != "DRAFT" else None, at))
+            made = self._step(
+                conn, "plan", plan_id, None, INITIAL_STATES["plan"], 0,
+                self._event_id("plan", plan_id, "create", 1), at=at,
+                ticket_key=ticket_key, evidence_hash=digest,
+                payload={"locator": locator, "digest_source": digest_source})
+            revision = made.revision_after
+            previous = INITIAL_STATES["plan"]
+            for step in walk[1:]:
+                made = self._step(
+                    conn, "plan", plan_id, previous, step, revision,
+                    self._event_id("plan", plan_id, step, revision + 1),
+                    at=at, ticket_key=ticket_key, evidence_hash=digest)
+                revision = made.revision_after
+                previous = step
+                conn.execute("UPDATE plans SET state=?, published_at=? "
+                             "WHERE id=?",
+                             (step, at if step == "PUBLISHED" else None,
+                              plan_id))
+            return made
+
+    def advance_plan(self, conn, plan_id, state, expected_revision, at=""):
+        at = _clock(at)
+        _check_int("advance_plan", "expected_revision", expected_revision)
+        with _Unit(conn):
+            row = self._row(conn, "plans", "id", plan_id)
+            if row is None:
+                _refuse("advance_plan", ifc.ARGUMENT_MISSING,
+                        f"no plan {plan_id!r}")
+            made = self._step(
+                conn, "plan", plan_id, row["state"], state, expected_revision,
+                self._event_id("plan", plan_id, state, expected_revision + 1),
+                at=at, ticket_key=row["ticket_key"],
+                evidence_hash=row["digest"])
+            conn.execute("UPDATE plans SET state=?, published_at=? WHERE id=?",
+                         (state,
+                          at if state == "PUBLISHED" else row["published_at"],
+                          plan_id))
+            return made
 
     def plan_digest(self, conn, ticket_key):
-        """The digest of the ticket's current plan, for `check_plan` (S5).
+        """The digest of the ticket's approved plan, for `check_plan` (S5).
 
-        A draft is not a plan a worker may code: only PUBLISHED or VERIFIED.
+        "Approved" is the plan document's: published to the ticket and read back
+        before any coding (PLN-3), and, where a council ran, carrying its round
+        record — a *PASS* bound to the plan (PLN-2). In this store that is a
+        plan in state VERIFIED (`core/state_schema.py:167`, the state after the
+        council) with at least one PASS round, and not superseded. A draft, a
+        plan only PUBLISHED, a plan whose council failed and a SUPERSEDED plan
+        are all not approved, and a newer unapproved plan does not replace an
+        approved one.
         """
         row = conn.execute(
-            "SELECT digest FROM plans WHERE ticket_key=? AND state IN "
-            "('PUBLISHED', 'VERIFIED') ORDER BY rowid DESC LIMIT 1",
-            (ticket_key,)).fetchone()
+            "SELECT p.digest FROM plans p WHERE p.ticket_key=? AND "
+            "p.state = 'VERIFIED' AND EXISTS (SELECT 1 FROM plan_rounds r "
+            "WHERE r.plan_id = p.id AND r.verdict = 'PASS') "
+            "ORDER BY p.rowid DESC LIMIT 1", (ticket_key,)).fetchone()
         return row[0] if row is not None else None
 
     def record_plan_round(self, conn, round_id, plan_id, round_no, artifact_hash,
                           verdict, reviewer_count, at=""):
-        if not round_id or not plan_id or not artifact_hash:
-            _refuse("record_plan_round", ifc.ARGUMENT_MISSING,
-                    "a round names its plan and artifact hash")
+        at = _clock(at)
+        _check_text("record_plan_round", "round", round_id, required=True)
+        _check_text("record_plan_round", "plan", plan_id, required=True)
+        _check_text("record_plan_round", "artifact", artifact_hash,
+                    required=True)
+        _check_int("record_plan_round", "round_no", round_no)
         if verdict not in schema.COUNCIL_VERDICTS:
             _refuse("record_plan_round", ifc.ILLEGAL_TRANSITION,
                     f"{verdict!r} is not a council verdict; known: "
                     f"{list(schema.COUNCIL_VERDICTS)}")
-        conn.execute("INSERT INTO plan_rounds(id, plan_id, round_no, "
-                     "artifact_hash, verdict, reviewer_count, created_at) "
-                     "VALUES(?, ?, ?, ?, ?, ?, ?)",
-                     (round_id, plan_id, round_no, artifact_hash, verdict,
-                      reviewer_count, at))
-        return self.append(conn, ifc.Event(
-            event_id=self._event_id(round_id, "round"), kind="decision",
-            entity_type="plan_round", entity_id=round_id, at=at,
-            evidence_hash=artifact_hash,
-            payload={"plan_id": plan_id, "verdict": verdict,
-                     "round_no": round_no}), 0)
+        with _Unit(conn):
+            conn.execute(
+                "INSERT INTO plan_rounds(id, plan_id, round_no, artifact_hash, "
+                "verdict, reviewer_count, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (round_id, plan_id, round_no, artifact_hash, verdict,
+                 reviewer_count, at))
+            return self.append(conn, ifc.Event(
+                event_id=self._event_id("plan_round", round_id, "create", 1),
+                kind="decision", entity_type="plan_round",
+                entity_id=round_id, at=at, evidence_hash=artifact_hash,
+                payload={"plan_id": plan_id, "verdict": verdict,
+                         "round_no": round_no}), 0)
 
     # -- the G0 manifest (AUT-2) -------------------------------------------
     def import_manifest(self, conn, host, repo, ref, sha, pusher=None, at="",
                         manifest_path=MANIFEST_PATH, manifest_id=None):
-        """Read the manifest at the pinned revision and record what it holds."""
-        if not repo or not ref or not sha:
+        at = _clock(at)
+        """Read the manifest at the pinned revision and record what it holds.
+
+        The pin is the commit: a 40-hex sha, never a branch name. The twelve
+        scope ids are the plan's twelve and each text is hashed with the
+        canonical hash (CRLF and LF agree) and compared with the hash the blob
+        declares. `g0_manifest` has room for the counts only, so the per-scope
+        hashes are stored in the import **event's payload** and read back with
+        `manifest_scopes` — the reader P07 checks a scope against. A second
+        import of the same blob is a no-op (`created=False`); the same pin with
+        other content is refused.
+        """
+        _check_text("import_manifest", "repo", repo, required=True)
+        _check_text("import_manifest", "ref", ref, required=True)
+        _check_text("import_manifest", "sha", sha, required=True)
+        if _SHA.match(sha) is None:
             _refuse("import_manifest", ifc.ARGUMENT_MISSING,
-                    "a manifest names its repo, ref and sha")
+                    f"{sha!r} is not a 40-hex commit sha; a branch name is not "
+                    f"a pin")
+        if pusher is not None:
+            _check_text("import_manifest", "pusher", pusher)
+            if not pusher.strip():
+                pusher = None
         raw = host.read_blob(sha, manifest_path)
         try:
             manifest = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, AttributeError) as exc:
             _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                     f"the manifest at {sha} is not JSON: {exc}")
-        scopes = manifest.get("scopes") if isinstance(manifest, dict) else None
-        if not isinstance(scopes, list) or len(scopes) != MANIFEST_SCOPE_COUNT:
+        if not isinstance(manifest, dict):
             _refuse("import_manifest", ifc.SCHEMA_REFUSED,
-                    f"the blob holds {len(scopes) if isinstance(scopes, list) else 0} "
-                    f"scopes, not {MANIFEST_SCOPE_COUNT}")
+                    "the manifest is not an object")
+        entries = manifest.get("scopes")
+        if not isinstance(entries, list) \
+                or len(entries) != len(MANIFEST_SCOPE_IDS):
+            _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                    f"the blob holds "
+                    f"{len(entries) if isinstance(entries, list) else 0} scopes, "
+                    f"not {len(MANIFEST_SCOPE_IDS)}")
         rulings = {}
         for section in ("rulings", "defaults"):
             found = manifest.get(section) or {}
@@ -574,85 +947,251 @@ class Ledger:
                     f"the blob holds {len(rulings)} rulings and defaults, not "
                     f"{MANIFEST_RULING_COUNT}")
         digests = {}
-        for entry in scopes:
-            if not isinstance(entry, dict) or not entry.get("id") \
-                    or not entry.get("file") or not entry.get("sha256"):
+        files = set()
+        for entry in entries:
+            if not isinstance(entry, dict) \
+                    or type(entry.get("id")) is not str \
+                    or type(entry.get("file")) is not str \
+                    or type(entry.get("sha256")) is not str:
                 _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                         f"a scope entry is incomplete: {entry!r}")
+            if entry["file"] in files:
+                _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                        f"two scopes name one file: {entry['file']!r}")
+            files.add(entry["file"])
             text = host.read_blob(sha, entry["file"])
             got = text_hash(text)
             if got != entry["sha256"]:
                 _refuse("import_manifest", ifc.SCHEMA_REFUSED,
                         f"scope {entry['id']} does not match its declared hash: "
                         f"{got} != {entry['sha256']}")
+            if entry["id"] not in MANIFEST_SCOPE_IDS:
+                _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                        f"{entry['id']!r} is not one of the plan's twelve "
+                        f"scopes {list(MANIFEST_SCOPE_IDS)}")
             digests[entry["id"]] = got
-        if len(digests) != MANIFEST_SCOPE_COUNT:
+        missing = sorted(set(MANIFEST_SCOPE_IDS) - set(digests))
+        if missing:
             _refuse("import_manifest", ifc.SCHEMA_REFUSED,
-                    f"{len(digests)} distinct scope ids, not "
-                    f"{MANIFEST_SCOPE_COUNT}")
-        manifest_id = manifest_id or "g0-" + sha[:12]
-        conn.execute("INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
-                     "scope_count, ruling_count, imported_at) "
-                     "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                     (manifest_id, repo, ref, sha, pusher, len(digests),
-                      len(rulings), at))
-        self.append(conn, ifc.Event(
-            event_id=self._event_id(manifest_id, "import"), kind="import",
-            entity_type="manifest", entity_id=manifest_id, at=at,
-            payload={"repo": repo, "ref": ref, "sha": sha,
-                     "scope_count": len(digests),
-                     "ruling_count": len(rulings)}), 0)
+                    f"the plan's scopes {missing} are missing from the blob")
+        with _Unit(conn):
+            existing = conn.execute(
+                "SELECT id FROM g0_manifest WHERE repo=? AND ref=? AND sha=?",
+                (repo, ref, sha)).fetchone()
+            if existing is not None:
+                recorded = self.manifest_scopes(conn, existing[0])
+                if recorded == digests:
+                    return ManifestImport(
+                        existing[0], repo, ref, sha, len(digests),
+                        len(rulings), digests, tuple(sorted(rulings)),
+                        pusher is not None, False)
+                _refuse("import_manifest", ifc.SCHEMA_REFUSED,
+                        f"the pin {repo}@{sha} is already recorded with other "
+                        f"scope hashes")
+            manifest_id = manifest_id or "g0-" + sha[:12]
+            conn.execute(
+                "INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
+                "scope_count, ruling_count, imported_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (manifest_id, repo, ref, sha, pusher, len(digests),
+                 len(rulings), at))
+            self.append(conn, ifc.Event(
+                event_id=self._event_id("manifest", manifest_id, "import", 1),
+                kind="import", entity_type="manifest", entity_id=manifest_id,
+                at=at, payload={"repo": repo, "ref": ref, "sha": sha,
+                                "scopes": digests,
+                                "scope_count": len(digests),
+                                "ruling_count": len(rulings),
+                                "rulings": sorted(rulings)}), 0)
         return ManifestImport(manifest_id, repo, ref, sha, len(digests),
                               len(rulings), digests, tuple(sorted(rulings)),
-                              pusher is not None)
+                              pusher is not None, True)
+
+    def manifest_scopes(self, conn, manifest_id=None):
+        """{scope id: canonical sha256} for the pin, read from its import event."""
+        if manifest_id is None:
+            row = conn.execute("SELECT id FROM g0_manifest ORDER BY rowid DESC "
+                               "LIMIT 1").fetchone()
+        else:
+            row = conn.execute("SELECT id FROM g0_manifest WHERE id=?",
+                               (manifest_id,)).fetchone()
+        if row is None:
+            return {}
+        event = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='manifest' AND "
+            "entity_id=? AND kind='import' ORDER BY seq DESC LIMIT 1",
+            (row[0],)).fetchone()
+        if event is None:
+            return {}
+        payload = json.loads(event[0] or "{}")
+        return dict(payload.get("scopes") or {})
 
     # -- the A/B verdict and the waiver record (AB-1) ----------------------
     def record_ab_run(self, conn, run_id, arm, tree_sha, manifest_hash,
                       sprint=None, attempt_no=1, status="queued", at=""):
+        at = _clock(at)
+        _check_text("record_ab_run", "run", run_id, required=True)
+        _check_text("record_ab_run", "tree", tree_sha, required=True)
+        _check_text("record_ab_run", "manifest", manifest_hash, required=True)
         if arm not in schema.ARMS:
             _refuse("record_ab_run", ifc.ILLEGAL_TRANSITION,
                     f"{arm!r} is not an arm")
         if status not in schema.AB_RUN_STATUSES:
             _refuse("record_ab_run", ifc.ILLEGAL_TRANSITION,
                     f"{status!r} is not a run status")
-        conn.execute("INSERT INTO ab_runs(id, arm, sprint, attempt_no, tree_sha, "
-                     "manifest_hash, started_at, status) "
-                     "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                     (run_id, arm, sprint, attempt_no, tree_sha, manifest_hash,
-                      at, status))
-        return self.append(conn, ifc.Event(
-            event_id=self._event_id(run_id, "ab-run"), kind="ab",
-            entity_type="ab_run", entity_id=run_id, at=at,
-            evidence_hash=manifest_hash,
-            payload={"arm": arm, "tree_sha": tree_sha, "status": status}), 0)
+        with _Unit(conn):
+            conn.execute(
+                "INSERT INTO ab_runs(id, arm, sprint, attempt_no, tree_sha, "
+                "manifest_hash, started_at, status) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, arm, sprint, attempt_no, tree_sha, manifest_hash, at,
+                 status))
+            return self.append(conn, ifc.Event(
+                event_id=self._event_id("ab_run", run_id, "create", 1),
+                kind="ab", entity_type="ab_run", entity_id=run_id, at=at,
+                evidence_hash=manifest_hash,
+                payload={"arm": arm, "tree_sha": tree_sha,
+                         "status": status}), 0)
+
+    def advance_ab_run(self, conn, run_id, status, expected_revision, at=""):
+        at = _clock(at)
+        _check_int("advance_ab_run", "expected_revision", expected_revision)
+        if status not in schema.AB_RUN_STATUSES:
+            _refuse("advance_ab_run", ifc.ILLEGAL_TRANSITION,
+                    f"{status!r} is not a run status")
+        with _Unit(conn):
+            row = self._row(conn, "ab_runs", "id", run_id)
+            if row is None:
+                _refuse("advance_ab_run", ifc.ARGUMENT_MISSING,
+                        f"no A/B run {run_id!r}")
+            if status not in AB_RUN_TRANSITIONS.get(row["status"], ()) \
+                    and status != row["status"]:
+                _refuse("advance_ab_run", ifc.ILLEGAL_TRANSITION,
+                        f"an A/B run goes {row['status']} -> "
+                        f"{AB_RUN_TRANSITIONS.get(row['status'], ())}, not "
+                        f"{status!r}")
+            current = self.current_revision(conn, "ab_run", run_id)
+            if expected_revision != current:
+                _refuse("advance_ab_run", ifc.STALE_REVISION,
+                        f"expected {expected_revision}, current {current}")
+            conn.execute("UPDATE ab_runs SET status=?, ended_at=? WHERE id=?",
+                         (status,
+                          at if status in ("complete", "failed", "aborted")
+                          else None, run_id))
+            # `ab_runs` is a status list with no transition table in the schema,
+            # so the step is in the payload and the table is checked above.
+            return self.append(conn, ifc.Event(
+                event_id=self._event_id("ab_run", run_id, status,
+                                        current + 1),
+                kind="ab", entity_type="ab_run", entity_id=run_id, at=at,
+                payload={"tree_sha": row["tree_sha"], "from": row["status"],
+                         "to": status}), current)
 
     def record_verdict(self, conn, verdict_id, sprint, a_run, a_tree_sha, verdict,
                        compared_paths, b_run=None, b_tree_sha=None,
                        a_repeat_run=None, planted_checked=0, noise_floor=None,
-                       declared_changes=None, attempt_no=1, at=""):
+                       declared_changes=None, attempt_no=1, items=(), at=""):
+        at = _clock(at)
+        """One recorded verdict, with its per-path items, inside one unit.
+
+        AB-1's comparability rules are refused here rather than recorded: a PASS
+        or a FAIL needs both runs complete, the two arms' manifests equal and
+        the trees the runs recorded; a FAIL on the same two trees is not turned
+        into a PASS (CTL-5's same-tree flip); and a final verdict takes no item
+        afterwards, so the items are written with it.
+        """
+        _check_text("record_verdict", "verdict id", verdict_id, required=True)
+        _check_text("record_verdict", "sprint", sprint, required=True)
+        _check_text("record_verdict", "a_run", a_run, required=True)
+        _check_text("record_verdict", "a_tree", a_tree_sha, required=True)
         if verdict not in schema.VERDICTS:
             _refuse("record_verdict", ifc.ILLEGAL_TRANSITION,
                     f"{verdict!r} is not a verdict; known: "
                     f"{list(schema.VERDICTS)}")
-        conn.execute(
-            "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
-            "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
-            "noise_floor, compared_paths, declared_changes, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (verdict_id, sprint, a_run, a_repeat_run, b_run, a_tree_sha,
-             b_tree_sha, attempt_no, verdict, planted_checked, noise_floor,
-             json.dumps(list(compared_paths), separators=(",", ":")),
-             json.dumps(declared_changes, separators=(",", ":"))
-             if declared_changes is not None else None, at))
-        return self.append(conn, ifc.Event(
-            event_id=self._event_id(verdict_id, "verdict"), kind="ab",
-            entity_type="ab_verdict", entity_id=verdict_id, at=at,
-            evidence_hash=a_tree_sha,
-            payload={"sprint": sprint, "verdict": verdict,
-                     "a_run": a_run, "b_run": b_run}), 0)
+        paths = list(compared_paths)
+        if not paths or any(type(path) is not str or not path for path in paths):
+            _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                    "compared_paths is a list of paths")
+        with _Unit(conn):
+            a_row = self._row(conn, "ab_runs", "id", a_run)
+            if a_row is None:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        f"no A/B run {a_run!r}")
+            b_row = self._row(conn, "ab_runs", "id", b_run) \
+                if b_run is not None else None
+            if b_run is not None and b_row is None:
+                _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                        f"no A/B run {b_run!r}")
+            if verdict in ("PASS", "FAIL", "NO OUTPUT CHANGE"):
+                for run, arm in ((a_row, "A"), (b_row, "B")):
+                    if run is None:
+                        _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                                f"a {verdict} needs both arms")
+                    if run["status"] != "complete":
+                        _refuse("record_verdict", ifc.STALE_REVISION,
+                                f"the {arm} run is {run['status']!r}, not "
+                                f"complete; a {verdict} needs a finished run")
+                if a_row["manifest_hash"] != b_row["manifest_hash"]:
+                    _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                            "the two arms ran different manifests, so they are "
+                            "not comparable")
+                if a_repeat_run is not None:
+                    repeat = self._row(conn, "ab_runs", "id", a_repeat_run)
+                    if repeat is None or repeat["manifest_hash"] != \
+                            a_row["manifest_hash"]:
+                        _refuse("record_verdict", ifc.ARGUMENT_MISSING,
+                                "the repeated A does not share A's manifest")
+                if verdict == "PASS":
+                    flip = conn.execute(
+                        "SELECT 1 FROM ab_verdicts WHERE verdict='FAIL' AND "
+                        "a_tree_sha=? AND b_tree_sha=?", (a_tree_sha,
+                                                          b_tree_sha)
+                    ).fetchone()
+                    if flip is not None:
+                        _refuse("record_verdict", ifc.STALE_REVISION,
+                                "the same two trees already recorded a FAIL; a "
+                                "same-tree flip is not a PASS (CTL-5)")
+            conn.execute(
+                "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
+                "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
+                "noise_floor, compared_paths, declared_changes, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (verdict_id, sprint, a_run, a_repeat_run, b_run, a_tree_sha,
+                 b_tree_sha, attempt_no, verdict, planted_checked, noise_floor,
+                 json.dumps(paths, separators=(",", ":")),
+                 json.dumps(declared_changes, separators=(",", ":"))
+                 if declared_changes is not None else None, at))
+            made = self.append(conn, ifc.Event(
+                event_id=self._event_id("ab_verdict", verdict_id, "create", 1),
+                kind="ab", entity_type="ab_verdict", entity_id=verdict_id,
+                at=at, evidence_hash=a_tree_sha,
+                payload={"sprint": sprint, "verdict": verdict, "a_run": a_run,
+                         "b_run": b_run, "paths": paths}), 0)
+            for item_id, path, result in items:
+                self._record_item(conn, item_id, verdict_id, path, result, None,
+                                  at=at)
+            return made
 
     def record_ab_item(self, conn, item_id, verdict_id, path, result,
-                       detail=None):
+                       detail=None, at=None):
+        """One item of a verdict that is still being collected."""
+        at = _clock(at)
+        with _Unit(conn):
+            row = self._row(conn, "ab_verdicts", "id", verdict_id)
+            if row is None:
+                _refuse("record_ab_item", ifc.ARGUMENT_MISSING,
+                        f"no verdict {verdict_id!r}")
+            if row["verdict"] in FINAL_VERDICTS:
+                _refuse("record_ab_item", ifc.STALE_REVISION,
+                        f"verdict {verdict_id!r} is final ({row['verdict']}); "
+                        f"an item is recorded with it, not after it")
+            return self._record_item(conn, item_id, verdict_id, path, result,
+                                     detail, at=at)
+
+    def _record_item(self, conn, item_id, verdict_id, path, result, detail,
+                     at=""):
+        at = _clock(at)
+        _check_text("record_ab_item", "item", item_id, required=True)
+        _check_text("record_ab_item", "path", path, required=True)
         if result not in schema.AB_ITEM_RESULTS:
             _refuse("record_ab_item", ifc.ILLEGAL_TRANSITION,
                     f"{result!r} is not an item result")
@@ -660,36 +1199,50 @@ class Ledger:
                      "VALUES(?, ?, ?, ?, ?)",
                      (item_id, verdict_id, path, result, detail))
         return self.append(conn, ifc.Event(
-            event_id=self._event_id(item_id, "item"), kind="ab",
-            entity_type="ab_item", entity_id=item_id, at="",
+            event_id=self._event_id("ab_item", item_id, "create", 1),
+            kind="ab", entity_type="ab_item", entity_id=item_id, at=at,
             payload={"verdict_id": verdict_id, "path": path,
                      "result": result}), 0)
 
     def waiver(self, conn, waiver_id, verdict_id, item, owner_source_id, text,
                at=""):
+        at = _clock(at)
         """One owner waiver of one item of one verdict (AB-1); never transferable."""
-        if not waiver_id or not verdict_id or not item:
+        _check_text("waiver", "waiver", waiver_id, required=True)
+        _check_text("waiver", "verdict", verdict_id, required=True)
+        _check_text("waiver", "item", item, required=True)
+        _check_text("waiver", "owner source", owner_source_id)
+        _check_text("waiver", "text", text)
+        if not owner_source_id or not owner_source_id.strip():
             _refuse("waiver", ifc.ARGUMENT_MISSING,
-                    "a waiver names its verdict and its item")
-        if not owner_source_id or not text:
-            _refuse("waiver", ifc.ARGUMENT_MISSING,
-                    "a waiver carries the owner's source id and text")
-        row = conn.execute("SELECT 1 FROM ab_items WHERE verdict_id=? AND path=?",
-                           (verdict_id, item)).fetchone()
-        if row is None:
-            _refuse("waiver", ifc.ARGUMENT_MISSING,
-                    f"verdict {verdict_id!r} has no item {item!r}; a waiver "
-                    "covers an item of a verdict, never another verdict's")
-        conn.execute("INSERT INTO waivers(id, verdict_id, item, owner_source_id, "
-                     "text, created_at, transferable) VALUES(?, ?, ?, ?, ?, ?, 0)",
-                     (waiver_id, verdict_id, item, owner_source_id, text, at))
-        self.append(conn, ifc.Event(
-            event_id=self._event_id(waiver_id, "waiver"), kind="ab",
-            entity_type="waiver", entity_id=waiver_id, at=at,
-            payload={"verdict_id": verdict_id, "item": item,
-                     "owner_source_id": owner_source_id,
-                     "text": text}), 0)
-        return Waiver(waiver_id, verdict_id, item, owner_source_id, text, 0)
+                    "a waiver carries the owner's source id")
+        if not text or not text.strip():
+            _refuse("waiver", ifc.ARGUMENT_MISSING, "a waiver carries its text")
+        with _Unit(conn):
+            row = conn.execute(
+                "SELECT result FROM ab_items WHERE verdict_id=? AND path=?",
+                (verdict_id, item)).fetchone()
+            if row is None:
+                _refuse("waiver", ifc.ARGUMENT_MISSING,
+                        f"verdict {verdict_id!r} has no item {item!r}; a "
+                        "waiver covers an item of a verdict, never another "
+                        "verdict's")
+            if row[0] == "same":
+                _refuse("waiver", ifc.ARGUMENT_MISSING,
+                        f"item {item!r} did not change; there is nothing to "
+                        "waive")
+            conn.execute("INSERT INTO waivers(id, verdict_id, item, "
+                         "owner_source_id, text, created_at, transferable) "
+                         "VALUES(?, ?, ?, ?, ?, ?, 0)",
+                         (waiver_id, verdict_id, item, owner_source_id, text,
+                          at))
+            self.append(conn, ifc.Event(
+                event_id=self._event_id("waiver", waiver_id, "create", 1),
+                kind="ab", entity_type="waiver", entity_id=waiver_id, at=at,
+                payload={"verdict_id": verdict_id, "item": item,
+                         "owner_source_id": owner_source_id,
+                         "text": text}), 0)
+            return Waiver(waiver_id, verdict_id, item, owner_source_id, text, 0)
 
     def waiver_for(self, conn, verdict_id, item):
         row = conn.execute(

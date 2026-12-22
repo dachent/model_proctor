@@ -139,9 +139,13 @@ class SchemaChange(Base):
 
     def test_the_old_file_stays_after_a_failed_migration(self):
         store = self.store()
+        # the backup and its record are the last write the old release sees, so
+        # the byte comparison is about the change and not about the settle
+        prepared = backup.prepare(self.db, at=NOW,
+                                  backups_dir=self.tmp / "backups")
         before = sha256(self.db)
         record = backup.change_schema(self.db, self.BROKEN, at=NOW,
-                                      backups_dir=self.tmp / "backups")
+                                      prepared=prepared)
         self.assertFalse(record.ok)
         self.assertIn("migration_failed", record.error)
         self.assertEqual(sha256(self.db), before,
@@ -162,9 +166,11 @@ class SchemaChange(Base):
 
     def test_a_successful_change_leaves_the_original_and_a_new_file(self):
         self.store()
+        prepared = backup.prepare(self.db, at=NOW,
+                                  backups_dir=self.tmp / "backups")
         before = sha256(self.db)
         record = backup.change_schema(self.db, self.GOOD, at=NOW,
-                                      backups_dir=self.tmp / "backups")
+                                      prepared=prepared)
         self.assertTrue(record.ok, record.error)
         self.assertEqual((record.version_from, record.version_to), (1, 2))
         self.assertNotEqual(record.new_path, str(self.db))
