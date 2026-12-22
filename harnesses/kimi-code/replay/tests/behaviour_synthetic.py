@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 LINKS = {
-    "session-alpha": "session-alpha.jsonl",
+    "session-alpha": {"root": "old", "path": "session-alpha.jsonl", "family": "claude"},
 }
 
 RECORDS = [
@@ -37,7 +37,7 @@ RECORDS = [
 
 SPEC = {
     "case_id": "synthetic-retry-identical-read",
-    "event_key": "GOV3-retry-unclassified",
+    "event_shape": "GOV3-retry-unclassified",
     "file": "session-alpha",
     "before": 2,
     "after": 1,
@@ -52,7 +52,7 @@ SPEC = {
 def write_archive(root):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    path = root / LINKS["session-alpha"]
+    path = root / LINKS["session-alpha"]["path"]
     with path.open("w", encoding="utf-8", newline="\n") as handle:
         for record in RECORDS:
             handle.write(json.dumps(record, sort_keys=True) + "\n")

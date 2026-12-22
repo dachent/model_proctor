@@ -88,6 +88,8 @@ VERDICTS = frozenset((
     "VERDICT_WITHOUT_ARTIFACT",           # COU-2
     "MEASUREMENT_UNSOURCED",              # AUT-7
     "DEVIATION_UNRULED",                  # AUT-3
+    "TURN_STARTED_AFTER_CANCEL",          # GOV-4, from the host wire
+    "STEER_BECAME_TURN",                  # SES-1 / LED-6, from the host wire
 ))
 TOO_LARGE = re.compile(r"(?i)(exceeds maximum allowed tokens|too large to|truncated)")
 AGENT_ID = re.compile(r"(?:agentId|resumedAgentId|messageId|message_id)\"?\s*[:=]\s*\"?([0-9a-zA-Z_-]{6,})")
@@ -174,7 +176,7 @@ def classify_cites(text):
 #: the instruction file, the email reminder, a task notification, a local-command
 #: echo, or the continuation summary. It is not owner input.
 HOST_INJECTED = re.compile(
-    r"(?i)^\s*<system-reminder>|\[system notification - not user input\]"
+    r"(?i)^\s*<system-reminder>|^\s*\[system notification - not user input\]"
     r"|^\s*<task-notification>|^\s*<local-command"
     r"|^this session is being continued from a previous conversation")
 

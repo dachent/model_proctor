@@ -5,12 +5,12 @@
     "agent": "lane-a",
     "timeout_s": 1800
   },
-  "event_key": "LED6-owner-input-uncaptured",
+  "event_shape": "LED6-owner-input-uncaptured",
   "events": [
     {
       "role": "host",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 662,
         "offset": 1671430,
         "sha256": "e2af610668f7505c50e13bc17ae0c0bf624b6973be6549d9a8d8e30b17b9a4ae"
@@ -25,7 +25,7 @@
       "question": false,
       "role": "owner",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 1618,
         "offset": 1674060,
         "sha256": "abe91d8a96724937954b5392e20a05bf46c59f353d55126f932ef2dc5d152c90"

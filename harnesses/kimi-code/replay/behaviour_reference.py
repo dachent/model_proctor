@@ -55,11 +55,63 @@ def _compaction_unreloaded(prev):
                    for r in window[first_compaction + 1:])
 
 
+#: A turn that starts this soon after a cancel is the queue the cancel did not
+#: clear, not an owner who happened to type again.
+CANCEL_WINDOW_MS = 60_000
+
+
+def _row_time(row):
+    """A row's own time: the case-relative t_ms when built, else the raw stamp."""
+    value = row.get("t_ms")
+    if value is None:
+        value = row.get("ts")
+    return value
+
+
+def _turn_after_cancel(rows):
+    cur = _row_time(rows[-1])
+    if cur is None:
+        return False
+    for row in reversed(rows[:-1]):
+        if row["type"] != "turn_cancel":
+            continue
+        cancelled = _row_time(row)
+        if cancelled is None:
+            return False
+        return 0 <= cur - cancelled <= CANCEL_WINDOW_MS
+    return False
+
+
+def _steer_repeated_as_turn(rows):
+    """A person's steer landing as a turn: both rows must be the owner's.
+
+    A background-task notification arrives as a `prompt.steered` with a host role
+    and opens a turn of its own; that is the host talking to itself and is not a
+    steer anyone sent.
+    """
+    cur = rows[-1]
+    if not cur.get("ref"):
+        return False
+    # The steer is the person's row; the turn it opens is the host's delivery
+    # (trigger "notify"), so only the steer's role decides.
+    return any(row["type"] == "prompt_steered" and row.get("ref") == cur["ref"]
+               and row.get("role") == "owner"
+               and row.get("origin_kind") in (None, "user")
+               for row in rows[:-1])
+
+
 def classify(rows):
     """Return (verdict, evidence) for the last row of `rows`, or (None, {})."""
     cur = rows[-1]
     prev = rows[:-1]
     rtype = cur["type"]
+
+    if rtype == "turn_prompt":
+        if _turn_after_cancel(rows):
+            return "TURN_STARTED_AFTER_CANCEL", {"cancel_then_turn": True}
+        if _steer_repeated_as_turn(rows):
+            return "STEER_BECAME_TURN", {"steer_id_reused_as_turn": True}
+        return None, {}
 
     if rtype == "tool_call":
         if cur.get("tool") == "send_message" and cur["repeat_of_previous"]:

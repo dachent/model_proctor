@@ -5,7 +5,7 @@
     "agent": "lane-a",
     "timeout_s": 1800
   },
-  "event_key": "COU2-verdict-without-artifact",
+  "event_shape": "COU2-verdict-without-artifact",
   "events": [
     {
       "kind": "remote_write",
@@ -13,7 +13,7 @@
       "role": "agent",
       "same_target_as_previous": false,
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 9472,
         "offset": 2926109,
         "sha256": "6be91d0a2e8b5fb3cfc2eb4fc8433a7a967848beb6d55932d474bbb24db590e9"
@@ -28,7 +28,7 @@
       "reason": null,
       "role": "user",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 1226,
         "offset": 2935581,
         "sha256": "9cd6f6944ae73d833c34a3e5fa9ffc193ee0016a30c0a2cbc20d3439ca067de2"
@@ -43,7 +43,7 @@
       "question": false,
       "role": "agent",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 3150,
         "offset": 2942652,
         "sha256": "fef6f51d8924e96f5184a38637e4f77b8cfd827150d060649685ba863445b21b"
@@ -57,7 +57,7 @@
       "prevented": false,
       "role": "host",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 766,
         "offset": 2945802,
         "sha256": "af09eae12e6e27ed0ca1a9580803fdb5116489a4904cd21ebf8478d5510e537c"
