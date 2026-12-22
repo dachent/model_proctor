@@ -4,12 +4,8 @@
   "entries": {
     "AB-1": {
       "step": "S11-inc, S10, S6",
-      "status": "built",
-      "tests": [
-        "core/tests/test_sprint_ab.py",
-        "core/tests/test_state_schema.py::AbTest"
-      ],
-      "remaining": "S10's SOP gate wires the compare; S6 refuses a Done without its verdict"
+      "status": "pending",
+      "remaining": "the compare itself is the second PR of this step (step/S11-inc-B); S10 wires it and S6 refuses a Done without its verdict"
     },
     "AUT-1": {
       "step": "S2, S6",
@@ -113,12 +109,9 @@
       "status": "pending"
     },
     "CTL-5": {
-      "step": "S4, S11-inc",
-      "status": "built",
-      "tests": [
-        "core/tests/test_sprint_ab.py::Verdicts.test_a_flip_is_not_a_pass"
-      ],
-      "remaining": "the S4 quarantine and the serial list"
+      "step": "S11-inc, S4",
+      "status": "pending",
+      "remaining": "the sprint A/B flip record is in the second PR of this step; S4 owns the quarantine and the serial list"
     },
     "CTL-6": {
       "step": "S4",

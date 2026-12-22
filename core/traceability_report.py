@@ -420,6 +420,11 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
     if problems:
         gaps.extend("%s: %s" % (at_id, problem) for problem in problems)
         row.state = GAP
+    elif entry.get("remaining"):
+        # built, and a named half is still open: a row that rests on it alone is
+        # partly covered, not covered
+        row.state = PARTLY
+        row.detail = str(entry["remaining"])
     else:
         row.state = COVERED
     return row

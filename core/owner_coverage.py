@@ -84,7 +84,6 @@ class Report:
     windows: List[Dict[str, Any]] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     recorded_uncovered: List[str] = field(default_factory=list)
-    attribution_source: str = "none"
 
     @property
     def unattributed_not_covered(self) -> List[Dict[str, Any]]:
@@ -159,7 +158,6 @@ class Report:
     def as_dict(self) -> Dict[str, Any]:
         return {"session": self.session, "log": self.log, "complete": self.complete,
                 "coverage_complete": self.coverage_complete,
-                "attribution_source": self.attribution_source,
                 "recorded_uncovered": self.recorded_uncovered,
                 "uncovered": self.uncovered,
                 "not_captured": self.not_captured, "unread": self.unread,
@@ -397,11 +395,6 @@ def check(spec: Dict[str, Any], record) -> Report:
 
     report.recorded_uncovered = [str(item) for item in
                                  (data.get("recorded_uncovered") or [])]
-    second = data.get("second_source")
-    if isinstance(second, dict) and second.get("path"):
-        report.attribution_source = str(second["path"])
-    elif data.get("second_source") is not None:
-        report.attribution_source = "named but unreadable"
     governor = {}
     for prompt in data.get("governor_prompts") or []:
         if isinstance(prompt, dict) and prompt.get("id"):
@@ -471,12 +464,13 @@ def check(spec: Dict[str, Any], record) -> Report:
                                  if item.get("recorded")
                                  and window["start_ms"] <= (item.get("at_ms") or 0)
                                  <= window["end_ms"])
-    if report.unattributed and report.attribution_source == "none":
+    if report.unattributed:
         report.notes.append(
-            "attribution is not complete: no second source names the owner's "
-            "messages, so a user message with no recorded prompt id is listed as "
-            "unattributed (R21). S2/P09 brings the reconcile against the custody "
-            "copy of the host log, which is the second source this check needs")
+            "attribution cannot be complete before S2/P09: no second source "
+            "identifies the owner's messages yet, so a user message with no "
+            "recorded prompt id is listed as unattributed (R21), never counted "
+            "as the owner's. S2/P09 brings the reconcile against the custody copy "
+            "of the host log, which is the second source this check reads")
     return report
 
 

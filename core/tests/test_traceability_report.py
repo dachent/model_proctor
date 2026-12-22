@@ -317,7 +317,7 @@ class Registry(_Temp):
     def test_a_word_from_a_docstring_is_not_a_test(self):
         entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_sprint_ab.py::brief.warranty"]}
+                            "tests": ["core/tests/test_traceability_report.py::brief.warranty"]}
         report = self.report(registry=self.json("r3.json", {"entries": entries}))
         self.assertTrue(any("no class brief" in gap for gap in report.gaps),
                         report.gaps)
@@ -325,7 +325,7 @@ class Registry(_Temp):
     def test_a_single_name_that_is_not_a_test_or_class_is_reported(self):
         entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_sprint_ab.py::not_a_name"]}
+                            "tests": ["core/tests/test_traceability_report.py::not_a_name"]}
         report = self.report(registry=self.json("r11.json", {"entries": entries}))
         self.assertTrue(any("no class or function not_a_name" in gap
                             for gap in report.gaps), report.gaps)
@@ -333,7 +333,7 @@ class Registry(_Temp):
     def test_a_method_outside_its_class_is_not_a_test(self):
         entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_sprint_ab.py::Verdicts.weakened"]}
+                            "tests": ["core/tests/test_traceability_report.py::Lessons.weakened"]}
         report = self.report(registry=self.json("r4.json", {"entries": entries}))
         self.assertTrue(any("has no method weakened" in gap for gap in report.gaps),
                         report.gaps)

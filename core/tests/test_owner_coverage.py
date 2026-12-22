@@ -372,12 +372,21 @@ class PlanNames(_Temp):
         self.assertRegex(report.windows[0]["label"],
                          r"^%s \d{4}-\d{2}-\d{2} .*UTC\)$" % SESSION[:8])
 
-    def test_an_absent_second_source_is_named_with_its_owner_step(self):
+    def test_attribution_is_named_incomplete_with_its_owner_step(self):
         report = self.check([prompt("msg_1")], captured_ids=["msg_1"],
                             covered_ids=["msg_1"])
-        self.assertEqual(report.attribution_source, "none")
-        self.assertTrue(any("S2/P09" in note for note in report.notes),
-                        report.notes)
+        self.assertTrue(any("cannot be complete before S2/P09" in note
+                            for note in report.notes), report.notes)
+
+    def test_a_field_that_is_named_but_not_read_changes_nothing(self):
+        """The second source is not an option: naming one changes no output."""
+        report = self.check([prompt("msg_1")], captured_ids=["msg_1"],
+                            covered_ids=["msg_1"])
+        record = self.record(captured_ids=["msg_1"], covered_ids=["msg_1"])
+        record["second_source"] = {"path": str(self.tmp / "owner-export.json")}
+        named = owner_coverage.check(
+            {"log": str(self.log([prompt("msg_1")])), "session": SESSION}, record)
+        self.assertEqual(named.as_dict(), report.as_dict())
 
 
 class Om1Reproduction(_Temp):
