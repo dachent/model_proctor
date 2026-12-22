@@ -187,6 +187,8 @@ def send(writer, adapter, *, key=None, body="a note", kind="comment",
 
 class _Base(unittest.TestCase):
     def setUp(self):
+        remote_writes._CALLS.clear()
+        remote_writes._LEFTOVERS.clear()
         self.tmp = Path(tempfile.mkdtemp(prefix="bvh-p03-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.project = Project(self.tmp)
@@ -468,9 +470,11 @@ class ReleaseTest(_Base):
             self.project.leases.release = real
         self.assertEqual(outcome.intent.state, "CONFIRMED")
         self.assertGreaterEqual(calls["n"], remote_writes.RELEASE_ATTEMPTS)
-        self.assertEqual(len(writer._leftover), 1, "the release was forgotten")
+        self.assertEqual(len(remote_writes._LEFTOVERS), 1,
+                         "the release was forgotten")
         send(writer, self.project.adapter, key="bvh:rel2")
-        self.assertEqual(writer._leftover, [], "the leftover was kept")
+        self.assertEqual(remote_writes._LEFTOVERS, [],
+                         "the leftover was kept")
         self.assertEqual(self.project.leases.held(scope=REPO), [])
 
     def test_settle_seconds_under_thirty_is_refused(self):
@@ -568,13 +572,14 @@ class LookupEdgesTest(_Base):
             self.project.gate.gated_tracker(remote))
 
     def test_a_hit_of_the_second_lookup_is_doubt_not_not_found(self):
-        remote = self.Late(self.project.remote_path)
+        remote = self.Late(self.project.remote_path, silent=True)
         outcomes = self.settle_twice(remote)
         self.assertEqual(outcomes[0].result.outcome, "OUTCOME_UNKNOWN")
         self.assertIn("appeared", outcomes[0].why)
 
     def test_a_failed_second_lookup_is_doubt_not_not_found(self):
-        remote = self.Late(self.project.remote_path, fail_second=True)
+        remote = self.Late(self.project.remote_path, silent=True,
+                           fail_second=True)
         outcomes = self.settle_twice(remote)
         self.assertEqual(outcomes[0].result.outcome, "OUTCOME_UNKNOWN")
         self.assertIn("second lookup failed", outcomes[0].why)
@@ -839,6 +844,264 @@ class ContractTest(_Base):
 
     def test_the_gated_tracker_adapter_meets_the_frozen_contract(self):
         self.run_leg("TrackerAdapter", adapter_doubles.StrictTracker)
+
+
+class Round4Test(_Base):
+    """The five blockers and six should-fix items of round 4, one test each."""
+
+    def settle_with(self, key, body="a note"):
+        intent, _, _ = self.project.writer.begin(
+            self.project.adapter, "comment", "PROJ-1", key=key, body=body)
+        return intent
+
+    def to_not_found(self, key):
+        intent = self.settle_with(key)
+        with self.project.writer.holding() as lease:
+            self.project.writer._held_owner = lease.owner_id
+            try:
+                claimed = self.project.writer.claim(intent, lease)
+                self.project.writer._returned(claimed)
+            finally:
+                self.project.writer._held_owner = None
+        self.project.clock.now += 200
+        with self.project.writer.holding() as lease:
+            self.project.writer._held_owner = lease.owner_id
+            try:
+                outcome = self.project.writer.settle(
+                    self.project.adapter,
+                    self.project.writer.intent(claimed.intent_id), lease)
+                self.assertEqual(outcome.result.outcome, "NOT_FOUND",
+                                 outcome.why)
+            finally:
+                self.project.writer._held_owner = None
+
+    # 1 [listing_sees]
+    def test_the_listing_showing_it_is_doubt_not_not_found(self):
+        class Listed(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment(comment_id="C-1", author_id="a person",
+                                    at="t", body="a note", key="bvh:listed")]
+
+        outcome = send(self.project.writer,
+                       self.project.gate.gated_tracker(
+                           Listed(self.project.remote_path, silent=True)),
+                       key="bvh:listed")
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
+        self.assertIn("the listing shows it", outcome.why)
+        self.assertEqual(self.project.writer.result(
+            outcome.intent.intent_id).outcome, "OUTCOME_UNKNOWN")
+
+    def test_the_listing_on_the_second_look_stops_not_found(self):
+        key = "bvh:late-listing"
+
+        class LateListing(Remote):
+            answer = False
+            lookups = 0
+
+            def lookup_by_key(self, intent_key):
+                LateListing.lookups += 1
+                if LateListing.lookups >= 2:
+                    LateListing.answer = True
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING)
+
+            def read_comments(self, ticket):
+                if not LateListing.answer:
+                    return []
+                return [ifc.Comment(comment_id="C-1", author_id="a person",
+                                    at="t", body="a note", key=key)]
+
+        remote = LateListing(self.project.remote_path, silent=True)
+        send(self.project.writer, self.project.gate.gated_tracker(remote),
+             key=key)
+        self.project.clock.now += 200
+        outcomes = self.project.writer.reconcile(
+            self.project.gate.gated_tracker(remote))
+        self.assertEqual(outcomes[0].result.outcome, "OUTCOME_UNKNOWN")
+        self.assertIn("the listing shows it", outcomes[0].why)
+
+    # 2 [samethread]
+    def test_a_thread_inside_the_call_keeps_the_own_process_living(self):
+        intent = self.settle_with("bvh:thread")
+        with self.project.writer.holding() as lease:
+            self.project.writer.claim(intent, lease)
+            stored = self.project.writer.intent(intent.intent_id)
+            self.assertTrue(stored.body_ref.startswith("lease:"))
+            self.assertFalse(self.project.writer._lease_process_lives(stored))
+            with remote_writes._in_call(stored, lease):
+                self.assertTrue(
+                    self.project.writer._lease_process_lives(stored),
+                    "the own process reads dead while a thread is in the call")
+            self.assertFalse(self.project.writer._lease_process_lives(stored))
+
+    # 3 [closure]
+    def test_a_call_that_used_another_adapter_is_doubt(self):
+        other = self.project.gate.gated_tracker(
+            Remote(self.project.remote_path))
+
+        def uses_another(gated, intent_key):
+            return other.comment("PROJ-1", remote_writes.body_with_key(
+                "a note", intent_key), intent_key)
+
+        outcome = self.project.writer.send(
+            self.project.adapter, uses_another, kind="comment",
+            target="PROJ-1", body="a note", key="bvh:other-adapter")
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
+        self.assertIn("without entering", outcome.why)
+        self.assertEqual(len(self.project.remote.objects()), 1)
+
+    def test_a_plain_exception_before_entry_is_doubt_not_withdrawn(self):
+        def explodes(gated, intent_key):
+            raise ValueError("not the gate's refusal")
+
+        outcome = self.project.writer.send(
+            self.project.adapter, explodes, kind="comment", target="PROJ-1",
+            body="a note", key="bvh:plain")
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
+        self.assertNotEqual(outcome.intent.state, "INTENDED")
+        self.assertIn("raised", outcome.why)
+
+    # 4 [transition]
+    def test_a_tracker_status_write_confirms_on_transition(self):
+        remote = Remote(self.project.remote_path, kind="transition")
+        outcome = send(self.project.writer,
+                       self.project.gate.gated_tracker(remote),
+                       kind="status_write", target="PROJ-1", body="CODING",
+                       key="bvh:tr")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+
+    # 5 [intended_found]
+    def test_an_intended_intent_with_the_object_confirms_with_a_landed_row(self):
+        key = "bvh:found-intended"
+        intent, mode, _ = self.project.writer.begin(
+            self.project.adapter, "comment", "PROJ-1", key=key, body="a note")
+        self.assertEqual((mode, intent.state), ("new", "INTENDED"))
+        self.assertIsNone(self.project.writer.result(intent.intent_id))
+        self.project.remote.comment("PROJ-1", remote_writes.body_with_key(
+            "a note", key), key)
+        outcome = self.project.writer.settle(self.project.adapter, intent,
+                                             None)
+        self.assertEqual(outcome.intent.state, "CONFIRMED")
+        self.assertEqual(self.project.writer.result(
+            outcome.intent.intent_id).outcome, "LANDED")
+
+    # 6 [busy_after]
+    def test_a_store_lost_after_landing_returns_doubt(self):
+        def lands_then_loses_the_store(gated, intent_key):
+            result = gated.comment("PROJ-1", remote_writes.body_with_key(
+                "a note", intent_key), intent_key)
+            self.project.writer._conn = None
+            return result
+
+        outcome = self.project.writer.send(
+            self.project.adapter, lands_then_loses_the_store, kind="comment",
+            target="PROJ-1", body="a note", key="bvh:busy")
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
+        self.assertIn("did not take the doubt row", outcome.why)
+        self.assertEqual(len(self.project.remote.objects()), 1)
+
+    # 7 [starve]
+    def test_the_sweep_settles_unsettled_first_and_not_found_last(self):
+        self.to_not_found("bvh:a-settled")
+        self.project.clock.now += 5
+        self.settle_with("bvh:b-unsettled")
+        outcomes = self.project.writer.reconcile(self.project.adapter)
+        self.assertEqual([one.intent.key for one in outcomes],
+                         ["bvh:b-unsettled", "bvh:a-settled"])
+
+    def test_the_sweep_takes_a_lease_per_intent(self):
+        for index in range(3):
+            self.settle_with("bvh:many-%d" % index)
+        real = self.project.writer.settle
+
+        def advancing(*args, **kwargs):
+            self.project.clock.now += 40
+            return real(*args, **kwargs)
+
+        self.project.writer.settle = advancing
+        outcomes = self.project.writer.reconcile(self.project.adapter)
+        self.assertEqual(len(outcomes), 3)
+        for outcome in outcomes:
+            self.assertNotIn("refused while settling", outcome.why,
+                             "one lease was shared by the sweep")
+
+    # 8 [leftover_new_writer]
+    def test_a_new_writer_releases_what_this_process_left(self):
+        real = self.project.leases.release
+
+        def failing(*args, **kwargs):
+            raise ifc.InterfaceRefused("LeaseStore", "release", ifc.LOCK_HELD)
+
+        self.project.leases.release = failing
+        try:
+            send(self.project.writer, self.project.adapter, key="bvh:left")
+        finally:
+            self.project.leases.release = real
+        self.assertEqual(len(remote_writes._LEFTOVERS), 1)
+        self.assertEqual(len(self.project.leases.held(scope=REPO)), 1)
+        second = self.project.writer_for()
+        self.addCleanup(second.close)
+        with second.holding():
+            pass
+        self.assertEqual(remote_writes._LEFTOVERS, [])
+        self.assertEqual(self.project.leases.held(scope=REPO), [])
+
+    # 9 [ended, ttl0]
+    def test_a_claim_under_an_ended_lease_is_refused(self):
+        intent = self.settle_with("bvh:ended")
+        with self.project.writer.holding(1) as lease:
+            self.project.clock.now += 2
+            with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+                self.project.writer.claim(intent, lease)
+        self.assertEqual(caught.exception.code, ifc.LEASE_NOT_HELD)
+        self.assertEqual(self.project.writer.intent(intent.intent_id).state,
+                         "INTENDED")
+
+    def test_a_ttl_that_is_not_a_positive_number_is_refused(self):
+        for ttl in (0, -1, float("inf"), float("nan"), "60", True):
+            with self.subTest(ttl=ttl):
+                with self.assertRaises(remote_writes.RemoteWriteRefused):
+                    send(self.project.writer, self.project.adapter,
+                         key="bvh:ttl", ttl_seconds=ttl)
+
+    # 10 [ctrlc]
+    def test_a_keyboard_interrupt_after_entry_records_doubt_and_raises(self):
+        def interrupted(gated, intent_key):
+            gated.comment("PROJ-1", remote_writes.body_with_key(
+                "a note", intent_key), intent_key)
+            raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.project.writer.send(
+                self.project.adapter, interrupted, kind="comment",
+                target="PROJ-1", body="a note", key="bvh:ctrlc")
+        intent = self.project.writer.intent_by_key("bvh:ctrlc")
+        self.assertEqual(intent.state, "OUTCOME_UNKNOWN")
+        self.assertEqual(len(self.project.remote.objects()), 1)
+
+    # 11 the three surviving mutants
+    def test_a_duplicate_listing_is_doubt(self):
+        class Twice(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment(comment_id="C-1", author_id="a person",
+                                    at="t", body="a note", key="bvh:dup"),
+                        ifc.Comment(comment_id="C-2", author_id="a person",
+                                    at="t", body="a note", key="bvh:dup")]
+
+        outcome = send(self.project.writer,
+                       self.project.gate.gated_tracker(
+                           Twice(self.project.remote_path, silent=True)),
+                       key="bvh:dup")
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
+        self.assertIn("duplicate", outcome.why)
+
+    def test_a_claim_without_not_found_is_refused(self):
+        intent = self.settle_with("bvh:claim-twice")
+        with self.project.writer.holding() as lease:
+            self.project.writer.claim(intent, lease)
+            with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+                self.project.writer.claim(intent, lease)
+        self.assertEqual(caught.exception.code, ifc.ILLEGAL_TRANSITION)
 
 
 if __name__ == "__main__":

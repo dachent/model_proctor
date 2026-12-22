@@ -17,13 +17,17 @@ The module is a small state machine around two tables (`remote_write_intents`,
     is doubt; `NOT_FOUND` needs the lease, the return mark older than
     `settle_seconds` and two lookups ten seconds apart;
   * one table (`KIND_TABLE`) says which `Found.kind` each write kind of the
-    frozen vocabulary reports and whether the comment listing decides;
+    frozen vocabulary reports — a status write is `check` on a code host and
+    `transition` on a tracker — and whether the comment listing decides; a
+    listing that shows the key while the lookup misses is doubt;
   * a repeat starts only from `NOT_FOUND`, through the claim again;
   * an attempt is withdrawn only when **no adapter method was entered** (the
     inner adapter below the gate records that), and a gate refusal is such a
     case; every other failure is doubt;
   * after the adapter was entered `send()` never raises: it returns the stored
-    state;
+    state, and the only withdrawal is the gate's own refusal before entry;
+  * the attempts inside `call()` right now are kept in a lock-protected set, so
+    a process whose thread is still in a call is not called dead;
   * success is returned only after `COMMIT`, and every sqlite3 or adapter error
     is a documented refusal;
   * the adapter is used only through `OutboundGate.gated_tracker(...)` /
@@ -38,6 +42,7 @@ import math
 import os
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -71,22 +76,67 @@ NOT_COMPARED = "content not compared"
 # comment that mentions you"); a custody export lands in the custody store and
 # reports its own kind. A kind the table does not know cannot confirm.
 KIND_TABLE = {
-    "comment": ("comment", True),
-    "plan_publish": ("plan", False),
-    "pr_open": ("pr", False),
-    "pr_merge": ("merge", False),
-    "prompt": ("comment", True),
-    "approval": ("approval", False),
-    "push": ("branch", False),
-    "status_write": ("check", False),
-    "anchor_post": ("comment", True),
-    "custody_export": ("custody", False),
-    "page": ("comment", True),
+    #  kind              tracker                 code host               listing
+    "comment": (("comment",), ("comment",), True),
+    "plan_publish": (("plan",), ("plan",), False),
+    "pr_open": (("pr",), ("pr",), False),
+    "pr_merge": (("merge",), ("merge",), False),
+    "prompt": (("comment",), ("comment",), True),
+    "approval": (("approval",), ("approval",), False),
+    "push": (("branch",), ("branch",), False),
+    "status_write": (("transition",), ("check",), False),
+    "anchor_post": (("comment",), ("comment",), True),
+    "custody_export": (("custody",), ("custody",), False),
+    "page": (("comment",), ("comment",), True),
 }
 assert set(KIND_TABLE) == set(KINDS), "the table covers the frozen vocabulary"
 
 
 REFUSALS = set(ifc.CODES) | set(outbound_gate.CODES)
+
+# Attempts inside call() right now: (intent id, lease id). A thread of this
+# process may be in the call while another reconciles, so the own identity only
+# answers "dead" when no thread of it is inside the call for this attempt.
+_CALLS = set()
+_CALLS_LOCK = threading.Lock()
+# Leases this process could not release; the next writer of the process tries.
+_LEFTOVERS = []
+_LEFTOVERS_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _in_call(intent, lease):
+    key = (intent.intent_id, getattr(lease, "lease_id", None))
+    with _CALLS_LOCK:
+        _CALLS.add(key)
+    try:
+        yield
+    finally:
+        with _CALLS_LOCK:
+            _CALLS.discard(key)
+
+
+def _remember_leftover(lease_id, owner_id):
+    with _LEFTOVERS_LOCK:
+        _LEFTOVERS.append((lease_id, owner_id))
+
+
+def _take_leftovers():
+    """The left-overs of this process that no live attempt is using now."""
+    with _LEFTOVERS_LOCK:
+        with _CALLS_LOCK:
+            busy = {lease_id for _intent, lease_id in _CALLS}
+        take = [one for one in _LEFTOVERS if one[0] not in busy]
+        _LEFTOVERS[:] = [one for one in _LEFTOVERS if one[0] in busy]
+    return take
+
+
+def _expected(kind, adapter):
+    """(the Found kinds this write may report, whether the listing decides)."""
+    tracker, host, uses_listing = KIND_TABLE[kind]
+    if isinstance(adapter, outbound_gate.GatedTrackerAdapter):
+        return tracker, uses_listing
+    return host, uses_listing
 
 
 class RemoteWriteRefused(RuntimeError):
@@ -242,8 +292,6 @@ class RemoteWriter:
             raise RemoteWriteRefused("start", ifc.ARGUMENT_MISSING,
                                      "a write takes the lease with its own "
                                      "process in the list")
-        self._leftover = []
-        self._leftover_owner = {}
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -357,20 +405,25 @@ class RemoteWriter:
                                 ident.created_at, uuid.uuid4().hex[:8])
 
     def _release_own_leftovers(self):
-        for lease_id in list(self._leftover):
-            for _attempt in range(RELEASE_ATTEMPTS):
-                try:
-                    self._leases.release(lease_id, self._leftover_owner[lease_id],
-                                         "left over from an earlier call")
-                except ifc.InterfaceRefused as exc:
-                    if _locked(exc) or exc.code == ifc.LOCK_HELD:
-                        self._sleep(0.2)
-                        continue
-                break
-            else:
-                continue
-            self._leftover.remove(lease_id)
-            self._leftover_owner.pop(lease_id, None)
+        """Release what this process left behind, unless an attempt uses it."""
+        for lease_id, owner_id in _take_leftovers():
+            if not self._release_until(lease_id, owner_id,
+                                       "left over from an earlier call"):
+                _remember_leftover(lease_id, owner_id)
+
+    def _release_until(self, lease_id, owner_id, reason):
+        for _attempt in range(RELEASE_ATTEMPTS):
+            try:
+                self._leases.release(lease_id, owner_id, reason)
+                return True
+            except ifc.InterfaceRefused as exc:
+                if _locked(exc) or exc.code == ifc.LOCK_HELD:
+                    self._sleep(0.2)
+                    continue
+            except Exception:
+                pass
+            return False
+        return False
 
     @contextlib.contextmanager
     def holding(self, ttl_seconds=60):
@@ -404,20 +457,9 @@ class RemoteWriter:
         try:
             yield lease
         finally:
-            for _attempt in range(RELEASE_ATTEMPTS):
-                try:
-                    self._leases.release(lease.lease_id, owner,
-                                         "the write path is done")
-                except ifc.InterfaceRefused as exc:
-                    if _locked(exc) or exc.code == ifc.LOCK_HELD:
-                        self._sleep(0.2)
-                        continue
-                except Exception:
-                    pass
-                break
-            else:
-                self._leftover.append(lease.lease_id)
-                self._leftover_owner[lease.lease_id] = owner
+            if not self._release_until(lease.lease_id, owner,
+                                       "the write path is done"):
+                _remember_leftover(lease.lease_id, owner)
 
     def _require_lease(self, call):
         owner = getattr(self, "_held_owner", None)
@@ -499,7 +541,15 @@ class RemoteWriter:
 
     def claim(self, intent, lease):
         """One attempt, marked before the call; no return mark yet."""
+        lease_id = str(getattr(lease, "lease_id", "") or "")
         with self._writing("claim") as conn:
+            live = conn.execute("SELECT state, ends_at FROM leases WHERE id=?",
+                                (lease_id,)).fetchone() if lease_id else None
+            if live is None or live["state"] != "held" \
+                    or str(live["ends_at"]) <= self._now():
+                raise RemoteWriteRefused(
+                    "claim", ifc.LEASE_NOT_HELD,
+                    "this call's lease is not live; nothing is marked")
             row = conn.execute("SELECT * FROM remote_write_intents "
                                "WHERE intent_id=?",
                                (intent.intent_id,)).fetchone()
@@ -528,12 +578,17 @@ class RemoteWriter:
             held = conn.execute("SELECT 1 FROM remote_write_results WHERE "
                                 "intent_id=?", (intent.intent_id,)).fetchone()
             if held is None:
-                conn.execute(
-                    "INSERT INTO remote_write_results(intent_id, outcome, "
-                    "remote_id, read_back, body_hash, written_at, confirmed_at,"
-                    " reconcile_seq) VALUES(?, 'OUTCOME_UNKNOWN', NULL, NULL, ?,"
-                    " NULL, NULL, ?)",
-                    (intent.intent_id, intent.body_hash, attempt))
+                try:
+                    conn.execute(
+                        "INSERT INTO remote_write_results(intent_id, outcome, "
+                        "remote_id, read_back, body_hash, written_at, "
+                        "confirmed_at, reconcile_seq) VALUES(?, "
+                        "'OUTCOME_UNKNOWN', NULL, NULL, ?, NULL, NULL, ?)",
+                        (intent.intent_id, intent.body_hash, attempt))
+                except sqlite3.IntegrityError:
+                    raise RemoteWriteRefused(
+                        "claim", ifc.ILLEGAL_TRANSITION,
+                        "another taker wrote the result row") from None
             else:
                 conn.execute(
                     "UPDATE remote_write_results SET outcome='OUTCOME_UNKNOWN',"
@@ -556,12 +611,20 @@ class RemoteWriter:
                 "SELECT 1 FROM remote_write_results WHERE intent_id=?",
                 (intent.intent_id,)).fetchone()
             if present is None:
-                conn.execute(
-                    "INSERT INTO remote_write_results(intent_id, outcome, "
-                    "remote_id, read_back, body_hash, written_at, confirmed_at,"
-                    " reconcile_seq) VALUES(?, ?, ?, ?, ?, ?, NULL, 1)",
-                    (intent.intent_id, outcome, remote_id, read_back,
-                     intent.body_hash, self._now()))
+                try:
+                    conn.execute(
+                        "INSERT INTO remote_write_results(intent_id, outcome, "
+                        "remote_id, read_back, body_hash, written_at, "
+                        "confirmed_at, reconcile_seq) VALUES(?, ?, ?, ?, ?, ?, "
+                        "NULL, 1)",
+                        (intent.intent_id, outcome, remote_id, read_back,
+                         intent.body_hash, self._now()))
+                except sqlite3.IntegrityError:
+                    conn.execute(
+                        "UPDATE remote_write_results SET outcome=?, "
+                        "remote_id=?, read_back=?, written_at=? WHERE "
+                        "intent_id=?", (outcome, remote_id, read_back,
+                                        self._now(), intent.intent_id))
             else:
                 conn.execute(
                     "UPDATE remote_write_results SET outcome=?, remote_id=?, "
@@ -573,12 +636,17 @@ class RemoteWriter:
                 (intent.intent_id,)).fetchone())
 
     def _doubt(self, intent, why, result=None, state="OUTCOME_UNKNOWN"):
-        if result is None:
-            result = self.result(intent.intent_id)
-        with self._writing("doubt") as conn:
-            conn.execute("UPDATE remote_write_intents SET state=? WHERE "
-                         "intent_id=? AND state IN ('INTENDED', 'WRITTEN', "
-                         "'OUTCOME_UNKNOWN')", (state, intent.intent_id))
+        """A doubt outcome, recorded when the store takes it; never raises."""
+        try:
+            if result is None:
+                result = self.result(intent.intent_id)
+            with self._writing("doubt") as conn:
+                conn.execute("UPDATE remote_write_intents SET state=? WHERE "
+                             "intent_id=? AND state IN ('INTENDED', 'WRITTEN', "
+                             "'OUTCOME_UNKNOWN')", (state, intent.intent_id))
+        except Exception as exc:
+            why = (f"{why} (the store did not take the doubt row: "
+                   f"{type(exc).__name__})")
         return WriteOutcome(intent._replace(state=state), result, False, why)
 
     # -- the lookup decides -------------------------------------------------
@@ -606,7 +674,7 @@ class RemoteWriter:
         return gate.gated_tracker(_Probe(inner, entered)), entered
 
     def _listing(self, adapter, intent):
-        expected, uses_listing = KIND_TABLE[intent.kind]
+        _kinds, uses_listing = _expected(intent.kind, adapter)
         if not uses_listing:
             return []
         reader = getattr(adapter, "read_comments", None)
@@ -632,7 +700,7 @@ class RemoteWriter:
             return WriteOutcome(stored, self.result(stored.intent_id), False,
                                 "already confirmed")
         current = self.result(stored.intent_id)
-        expected, uses_listing = KIND_TABLE[stored.kind]
+        expected, uses_listing = _expected(stored.kind, adapter)
         listing = self._listing(adapter, stored)
         if uses_listing and listing is None:
             return self._doubt(stored, "the listing failed: in doubt, never "
@@ -645,7 +713,12 @@ class RemoteWriter:
             found = adapter.lookup_by_key(stored.key)
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.KEY_LOOKUP_MISSING:
-                return self._not_found(adapter, stored, lease, current)
+                if listing:
+                    return self._doubt(
+                        stored, "the listing shows it, the lookup does not "
+                                "yet: in doubt", current)
+                return self._not_found(adapter, stored, lease, current,
+                                       uses_listing)
             return self._doubt(stored, f"the lookup answered {exc.code}: in "
                                        f"doubt", current)
         except Exception:
@@ -653,11 +726,11 @@ class RemoteWriter:
         if getattr(found, "key", None) != stored.key:
             return self._doubt(stored, "the lookup answered another key: in "
                                        "doubt", current)
-        if getattr(found, "kind", None) != expected:
+        if getattr(found, "kind", None) not in expected:
             return self._doubt(
                 stored, f"the remote kind is "
-                        f"{getattr(found, 'kind', None)!r}, not {expected!r}: "
-                        f"in doubt", current)
+                        f"{getattr(found, 'kind', None)!r}, not one of "
+                        f"{list(expected)!r}: in doubt", current)
         remote_hash = getattr(found, "body_hash", None)
         if remote_hash and remote_hash != stored.body_hash:
             return self._doubt(stored, "the content differs: in doubt, never "
@@ -666,25 +739,63 @@ class RemoteWriter:
                           NOT_COMPARED if not remote_hash else None)
 
     def _land(self, stored, found, current, note):
+        """LANDED then CONFIRMED, in one transaction; a row is created when
+        the attempt never wrote one, and no CONFIRMED exists without it."""
         with self._writing("settle") as conn:
             row = conn.execute("SELECT state FROM remote_write_intents WHERE "
                                "intent_id=?", (stored.intent_id,)).fetchone()
-            if row is not None and row["state"] == "CONFIRMED":
+            if row is None:
+                raise RemoteWriteRefused("settle", ifc.ARGUMENT_MISSING,
+                                         "the intent row is gone")
+            if row["state"] == "CONFIRMED":
                 return WriteOutcome(stored._replace(state="CONFIRMED"),
                                     self.result(stored.intent_id), False,
                                     "already confirmed")
-            conn.execute(
-                "UPDATE remote_write_results SET outcome='LANDED', remote_id=?, "
-                "read_back=?, body_hash=?, written_at=COALESCE(written_at, ?), "
-                "confirmed_at=? WHERE intent_id=?",
-                (getattr(found, "remote_id", None),
-                 note or getattr(found, "body_hash", None), stored.body_hash,
-                 self._now(), self._now(), stored.intent_id))
-            conn.execute("UPDATE remote_write_intents SET state='CONFIRMED' "
-                         "WHERE intent_id=?", (stored.intent_id,))
+            present = conn.execute(
+                "SELECT 1 FROM remote_write_results WHERE intent_id=?",
+                (stored.intent_id,)).fetchone()
+            if present is None:
+                try:
+                    conn.execute(
+                        "INSERT INTO remote_write_results(intent_id, outcome, "
+                        "remote_id, read_back, body_hash, written_at, "
+                        "confirmed_at, reconcile_seq) VALUES(?, 'LANDED', ?, ?, "
+                        "?, ?, ?, 0)",
+                        (stored.intent_id, getattr(found, "remote_id", None),
+                         note or getattr(found, "body_hash", None),
+                         stored.body_hash, self._now(), self._now()))
+                except sqlite3.IntegrityError:
+                    raise RemoteWriteRefused(
+                        "settle", ifc.ILLEGAL_TRANSITION,
+                        "another taker wrote the result row") from None
+            else:
+                changed = conn.execute(
+                    "UPDATE remote_write_results SET outcome='LANDED', "
+                    "remote_id=?, read_back=?, body_hash=?, "
+                    "written_at=COALESCE(written_at, ?), confirmed_at=? WHERE "
+                    "intent_id=?",
+                    (getattr(found, "remote_id", None),
+                     note or getattr(found, "body_hash", None),
+                     stored.body_hash, self._now(), self._now(),
+                     stored.intent_id))
+                if changed.rowcount != 1:
+                    raise RemoteWriteRefused("settle", ifc.ILLEGAL_TRANSITION,
+                                             "the result row moved under the "
+                                             "confirmation")
+            cursor = conn.execute(
+                "UPDATE remote_write_intents SET state='CONFIRMED' WHERE "
+                "intent_id=? AND state IN ('INTENDED', 'WRITTEN', "
+                "'OUTCOME_UNKNOWN')", (stored.intent_id,))
+            if cursor.rowcount != 1:
+                raise RemoteWriteRefused("settle", ifc.ILLEGAL_TRANSITION,
+                                         "the intent moved under the "
+                                         "confirmation")
             landed = self._result(conn.execute(
                 "SELECT * FROM remote_write_results WHERE intent_id=?",
                 (stored.intent_id,)).fetchone())
+            if landed is None or landed.outcome != "LANDED":
+                raise RemoteWriteRefused("settle", ifc.SCHEMA_REFUSED,
+                                         "no LANDED row to confirm")
         return WriteOutcome(stored._replace(state="CONFIRMED"), landed, False,
                             "landed and confirmed" + (f" ({note})" if note else ""))
 
@@ -694,20 +805,24 @@ class RemoteWriter:
         The classification is the lease store's own (`liveness`: alive / dead /
         unreadable, with unreadable holding), never a second rule: a pid that
         has exited answers `OpenProcess` while a handle is still open, so a raw
-        creation-time compare would call a killed writer alive. A reconciling
-        process is never inside an earlier attempt's call, so its own identity
-        neither blocks nor answers the question; a process it did not record —
-        the slow writer of [other] — does.
+        creation-time compare would call a killed writer alive. The own
+        identity answers "living" exactly while a thread of this process is in
+        the call for this attempt (`_CALLS`); otherwise it is exempt. A process
+        this one did not record — the slow writer of [other] — always lives.
         """
         if not intent.body_ref or not intent.body_ref.startswith("lease:"):
             return False
         mine = {(ident.pid, ident.created_at) for ident in self._processes}
         lease_id = intent.body_ref[len("lease:"):]
+        with _CALLS_LOCK:
+            inside = (intent.intent_id, lease_id) in _CALLS
         rows = self._conn.execute(
             "SELECT pid, created_at FROM lease_processes WHERE lease_id=?",
             (lease_id,)).fetchall()
         for row in rows:
             if (row["pid"], row["created_at"]) in mine:
+                if inside:
+                    return True
                 continue
             try:
                 state = self._leases.liveness(
@@ -718,7 +833,8 @@ class RemoteWriter:
                 return True
         return False
 
-    def _not_found(self, adapter, stored, lease, current):
+    def _not_found(self, adapter, stored, lease, current,
+                   uses_listing=False):
         if self._lease_process_lives(stored):
             return self._doubt(stored, "a process of the attempt's lease lives: "
                                        "in doubt", current)
@@ -746,6 +862,14 @@ class RemoteWriter:
         else:
             return self._doubt(stored, "an object appeared between the two "
                                        "lookups: in doubt", current)
+        if uses_listing:
+            again = self._listing(adapter, stored)
+            if again is None:
+                return self._doubt(stored, "the listing failed on the second "
+                                           "look: in doubt", current)
+            if again:
+                return self._doubt(stored, "the listing shows it, the lookup "
+                                           "does not yet: in doubt", current)
         self._require_lease("settle")
         with self._writing("not_found") as conn:
             row = conn.execute("SELECT state FROM remote_write_intents WHERE "
@@ -781,10 +905,17 @@ class RemoteWriter:
     def send(self, adapter, call, *, kind, target, body="", key=None,
              ticket_key=None, run_id=None, key_placement="comment:last-line",
              ttl_seconds=60):
+        """One write. Withdraw only on the gate's own refusal before entry;
+        every other failure is doubt, and after entry this never raises."""
         self._require_gated(adapter, "send")
         if not callable(call):
             raise RemoteWriteRefused("send", ifc.ARGUMENT_MISSING,
                                      "the call is not callable")
+        if isinstance(ttl_seconds, bool) or not isinstance(
+                ttl_seconds, (int, float)) or not math.isfinite(
+                    float(ttl_seconds)) or ttl_seconds <= 0:
+            raise RemoteWriteRefused("send", ifc.ARGUMENT_MISSING,
+                                     "ttl_seconds must be a positive number")
         with self.holding(ttl_seconds) as lease:
             self._held_owner = lease.owner_id
             try:
@@ -800,22 +931,27 @@ class RemoteWriter:
                 intent = self.claim(intent, lease)
                 watched, entered = self._watch(adapter, "send")
                 try:
-                    call(watched, intent.key)
+                    with _in_call(intent, lease):
+                        call(watched, intent.key)
                 except BaseException as exc:
-                    if entered:
-                        return self._after(intent, lease, adapter,
-                                           raised=type(exc).__name__)
-                    self._withdraw(intent)
-                    if isinstance(exc, outbound_gate.OutboundGateRefused):
+                    if isinstance(exc, outbound_gate.OutboundGateRefused) \
+                            and not entered:
+                        self._withdraw(intent)
                         raise RemoteWriteRefused(
                             "send", exc.code,
                             f"the gate refused the write ({exc.reason}); "
                             f"nothing left") from None
-                    if isinstance(exc, RemoteWriteRefused):
+                    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                        self._doubt(intent, f"the call raised "
+                                            f"{type(exc).__name__}: in doubt")
                         raise
-                    raise RemoteWriteRefused(
-                        "send", ifc.ARGUMENT_MISSING,
-                        f"nothing was entered: {type(exc).__name__}") from None
+                    return self._after(intent, lease, adapter,
+                                       raised=type(exc).__name__)
+                if not entered:
+                    return self._doubt(
+                        intent, "the call returned without entering the "
+                                "watched adapter: it may have used another, so "
+                                "this is in doubt")
                 return self._after(intent, lease, adapter)
             finally:
                 self._held_owner = None
@@ -844,30 +980,43 @@ class RemoteWriter:
                          (intent.intent_id,))
         return intent._replace(state="INTENDED")
 
+    def _settled(self, intent):
+        result = self.result(intent.intent_id)
+        return result is not None and result.outcome == "NOT_FOUND"
+
+    def _sweep_order(self, keys=None):
+        """Oldest unsettled first, the settled NOT_FOUND intents last."""
+        rows = [intent for intent in self.pending()
+                if keys is None or intent.key in keys]
+        rank = lambda intent: (intent.created_at, intent.intent_id)
+        return (sorted((one for one in rows if not self._settled(one)),
+                       key=rank)
+                + sorted((one for one in rows if self._settled(one)),
+                         key=rank))
+
     def reconcile(self, adapter, keys=None):
+        """One intent, one lease: an intent that takes long cannot starve the
+        rest, and a sweep longer than a lease still finishes."""
         self._require_gated(adapter, "reconcile")
-        with self.holding() as lease:
-            self._held_owner = lease.owner_id
+        outcomes = []
+        for intent in self._sweep_order(keys):
             try:
-                outcomes = []
-                for intent in self.pending():
-                    if keys is not None and intent.key not in keys:
-                        continue
+                with self.holding() as lease:
+                    self._held_owner = lease.owner_id
                     try:
                         outcomes.append(self.settle(adapter, intent, lease))
-                    except RemoteWriteRefused as exc:
-                        outcomes.append(WriteOutcome(
-                            intent, self.result(intent.intent_id), False,
-                            f"refused while settling ({exc.code}); the sweep "
-                            f"goes on"))
-                    except Exception as exc:
-                        outcomes.append(WriteOutcome(
-                            intent, self.result(intent.intent_id), False,
-                            f"could not settle ({type(exc).__name__}); the "
-                            f"sweep goes on"))
-                return outcomes
-            finally:
-                self._held_owner = None
+                    finally:
+                        self._held_owner = None
+            except RemoteWriteRefused as exc:
+                outcomes.append(WriteOutcome(
+                    intent, self.result(intent.intent_id), False,
+                    f"refused while settling ({exc.code}); the sweep goes on"))
+            except Exception as exc:
+                outcomes.append(WriteOutcome(
+                    intent, self.result(intent.intent_id), False,
+                    f"could not settle ({type(exc).__name__}); the sweep goes "
+                    f"on"))
+        return outcomes
 
     # -- drift -------------------------------------------------------------
     def drift(self, adapter, ticket_key):
