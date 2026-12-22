@@ -32,6 +32,13 @@ NOW = "2026-12-21T00:00:00"
 LATER = "2026-12-21T01:00:00"
 
 
+def _utc_shaped(text):
+    """The one time shape (the double does not parse dates, only the shape)."""
+    import re
+    return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
+                             str(text)))
+
+
 class SqliteLedger:
     """LED-1 on control.db: one event per revision of an entity, appends only."""
 
@@ -117,6 +124,9 @@ class SqliteLeaseStore:
     def __init__(self):
         self._conn = contract_suite.memory_connection()
         self._count = 0
+
+    def contract_seed(self):
+        return {}
 
     # -- helpers ----------------------------------------------------------
     def _id(self, prefix):
@@ -261,6 +271,30 @@ class SqliteLeaseStore:
         self._conn.execute("UPDATE leases SET state='reclaimed' WHERE id=?",
                            (lease_id,))
         return self._lease(self._row(lease_id))
+
+    def overdue(self, now=None, grace_seconds=60):
+        when = now or NOW
+        if not _utc_shaped(when) or not isinstance(grace_seconds, int):
+            raise ifc.InterfaceRefused("LeaseStore", "overdue",
+                                       ifc.LEASE_INVALID, when)
+        pages = []
+        for row in self._conn.execute(
+                "SELECT * FROM leases WHERE state='held' ORDER BY granted_at, id"
+        ).fetchall():
+            if not _utc_shaped(row["ends_at"]):
+                pages.append({"lease_id": row["id"], "kind": row["kind"],
+                              "scope": row["scope"], "owner_id": row["owner_id"],
+                              "ends_at": row["ends_at"],
+                              "page": "lease_unreadable",
+                              "overdue_seconds": None})
+                continue
+            if row["ends_at"] <= when:
+                pages.append({"lease_id": row["id"], "kind": row["kind"],
+                              "scope": row["scope"], "owner_id": row["owner_id"],
+                              "ends_at": row["ends_at"],
+                              "page": "lease_overdue",
+                              "overdue_seconds": int(grace_seconds)})
+        return pages
 
     def acquire_remote_write(self, repo, owner_id, processes=(), ttl_seconds=0):
         if not repo:
