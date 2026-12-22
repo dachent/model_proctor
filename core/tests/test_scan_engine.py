@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""core/scan_engine.py: one engine for the transcript/env scanner (STO-4) and
+`outbound_scan` (STO-6).
+
+Synthetic keys are assembled at run time from split literals, so no provider-shaped
+string exists in the tree: the repository's own `gitleaks dir` scan stays clean
+while the engine is still shown detecting a real shape. Findings carry the rule,
+the path and the position — never the matched text.
+"""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+MODULE = ROOT / "core" / "scan_engine.py"
+
+
+def load_engine():
+    spec = importlib.util.spec_from_file_location("_scan_engine_under_test", MODULE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def synthetic(kind="openai"):
+    """A provider-shaped key, assembled from parts so it is in no file."""
+    tail = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    if kind == "openai":
+        return "".join(["s", "k", "-", "live", "-"]) + tail
+    if kind == "aws":
+        return "".join(["AK", "IA"]) + uuid.uuid4().hex[:16].upper()
+    if kind == "github":
+        return "".join(["gh", "p", "_"]) + uuid.uuid4().hex + uuid.uuid4().hex
+    if kind == "slack":
+        return "".join(["xox", "b", "-"]) + uuid.uuid4().hex
+    if kind == "google":
+        return "".join(["AI", "za"]) + uuid.uuid4().hex + uuid.uuid4().hex[:3]
+    if kind == "private":
+        return "".join(["-----BEGIN ", "RSA PRIVATE KEY", "-----"])
+    raise AssertionError(kind)
+
+
+class DetectionTest(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_engine()
+
+    def assert_hit(self, text, rule):
+        result = self.mod.scan_text(text)
+        rules = result.rules
+        self.assertIn(rule, rules, f"{rule} not in {rules}")
+        return result
+
+    def test_openai_style_key(self):
+        key = synthetic("openai")
+        result = self.assert_hit(f"provider says {key} today", "openai-style-key")
+        finding = result.findings[0]
+        self.assertEqual(finding.line, 1)
+        self.assertGreater(finding.column, 0)
+        self.assertEqual(finding.length, len(key))
+
+    def test_aws_access_key_id(self):
+        self.assert_hit(f"creds: {synthetic('aws')}", "aws-access-key-id")
+
+    def test_github_token(self):
+        self.assert_hit(f"token {synthetic('github')}", "github-token")
+
+    def test_slack_token(self):
+        self.assert_hit(f"hook {synthetic('slack')}", "slack-token")
+
+    def test_google_api_key(self):
+        self.assert_hit(f"map key {synthetic('google')}", "google-api-key")
+
+    def test_private_key_block(self):
+        self.assert_hit(synthetic("private"), "private-key-block")
+
+    def test_bearer_token(self):
+        self.assert_hit("Authorization: Bearer " + uuid.uuid4().hex * 2,
+                        "bearer-token")
+
+    def test_assignment_shape(self):
+        self.assert_hit('api_key = "' + uuid.uuid4().hex + uuid.uuid4().hex[:8] + '"',
+                        "provider-key-assignment")
+
+    def test_a_finding_never_carries_the_matched_text(self):
+        key = synthetic("openai")
+        result = self.mod.scan_text(f"here: {key}")
+        self.assertTrue(result.findings)
+        blob = json.dumps(result.to_dict()) + repr(result.findings)
+        self.assertNotIn(key, blob)
+        self.assertNotIn(key[4:], blob)
+
+    def test_multiline_positions(self):
+        key = synthetic("github")
+        result = self.mod.scan_text("clean line\n\nkey " + key + "\n")
+        self.assertEqual(result.findings[0].line, 3)
+
+
+class AllowlistTest(unittest.TestCase):
+    """Known false patterns open nothing (5.1 Neon R24 row)."""
+
+    def setUp(self):
+        self.mod = load_engine()
+
+    def test_a_ticket_key_is_not_a_hit(self):
+        result = self.mod.scan_text("refs OPS-1234 and ABC-7, plus PROJ-2026-12")
+        self.assertEqual(result.findings, [])
+
+    def test_a_sha256_digest_is_not_a_hit(self):
+        digest = "".join([uuid.uuid4().hex, uuid.uuid4().hex])
+        self.assertEqual(len(digest), 64)
+        self.assertEqual(self.mod.scan_text(f"sha256 {digest}").findings, [])
+
+    def test_a_uuid_is_not_a_hit(self):
+        self.assertEqual(self.mod.scan_text(str(uuid.uuid4())).findings, [])
+
+    def test_a_marked_placeholder_is_not_a_hit(self):
+        """A fixture marker inside a key-shaped value is the reviewed escape."""
+        sample = "api_key = REDACTED" + uuid.uuid4().hex
+        self.assertEqual(self.mod.scan_text(sample).findings, [])
+        # The same shape without the marker is a hit: the escape is narrow.
+        self.assertTrue(self.mod.scan_text("api_key = " + uuid.uuid4().hex * 2).findings)
+
+    def test_a_digest_inside_a_provider_key_is_still_a_hit(self):
+        """The allowlist covers a whole token, not a part of one."""
+        key = synthetic("openai")
+        self.assertTrue(self.mod.scan_text(key).findings)
+
+    def test_a_project_allow_pattern_is_honoured(self):
+        key = synthetic("openai")
+        pattern = "".join(["s", "k", "-[A-Za-z0-9-]{20,}"])
+        self.assertTrue(self.mod.scan_text(f"x {key}").findings)
+        self.assertEqual(self.mod.scan_text(f"x {key}", allow=[pattern]).findings, [])
+
+    def test_the_builtin_allowlist_is_reviewed_in_repo(self):
+        """The allow rules are named, not a blanket 'ignore everything'."""
+        names = [name for name, _pattern in self.mod.ALLOW_RULES]
+        self.assertIn("issue-key", names)
+        self.assertIn("hex-digest", names)
+        self.assertIn("uuid", names)
+
+
+class FileScanTest(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_engine()
+        self.tmp = Path(tempfile.mkdtemp(prefix="scan-engine-"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_file_on_disk_is_scanned_with_its_path(self):
+        target = self.tmp / "wire.jsonl"
+        target.write_text('{"role":"user","text":"key ' + synthetic("openai")
+                          + '"}\n', encoding="utf-8")
+        result = self.mod.scan_file(target)
+        self.assertEqual(result.read, 1)
+        self.assertEqual(result.failed, 0)
+        self.assertEqual(result.findings[0].path, str(target))
+
+    def test_a_json_escaped_key_is_still_found(self):
+        key = synthetic("github")
+        target = self.tmp / "wire.jsonl"
+        target.write_text(json.dumps({"text": "x " + key}) + "\n", encoding="utf-8")
+        self.assertTrue(self.mod.scan_file(target).findings)
+
+    def test_a_tree_counts_found_read_and_failed(self):
+        (self.tmp / "a.txt").write_text("clean\n", encoding="utf-8")
+        (self.tmp / "b.txt").write_text(synthetic("openai") + "\n", encoding="utf-8")
+        (self.tmp / "sub").mkdir()
+        (self.tmp / "sub" / "c.txt").write_text("clean\n", encoding="utf-8")
+        result = self.mod.scan_tree(self.tmp)
+        self.assertEqual(result.found, 3)
+        self.assertEqual(result.read, 3)
+        self.assertEqual(result.failed, 0)
+        self.assertEqual(result.hits, 1)
+
+    def test_one_unreadable_file_fails_the_scan_with_counts(self):
+        """CTL-2 shape: read less than found is a failure, not a clean scan."""
+        (self.tmp / "a.txt").write_text("clean\n", encoding="utf-8")
+        (self.tmp / "b.txt").write_text("clean\n", encoding="utf-8")
+        real_read = self.mod._open_blocks
+
+        def fake_read(path, *args, **kwargs):
+            if Path(path).name == "b.txt":
+                raise OSError("access denied (fixture)")
+            return real_read(path, *args, **kwargs)
+
+        with mock.patch.object(self.mod, "_open_blocks", fake_read):
+            result = self.mod.scan_tree(self.tmp)
+        self.assertEqual(result.found, 2)
+        self.assertEqual(result.read, 1)
+        self.assertEqual(result.failed, 1)
+        self.assertIn("access denied", result.failures[0])
+
+    def test_a_missing_file_is_a_failure_not_a_clean_scan(self):
+        result = self.mod.scan_file(self.tmp / "absent.txt")
+        self.assertEqual(result.read, 0)
+        self.assertEqual(result.failed, 1)
+        self.assertTrue(result.failures)
+
+
+class EnvScanTest(unittest.TestCase):
+    """The env scanner names the variable and the rule, never the value."""
+
+    def setUp(self):
+        self.mod = load_engine()
+
+    def test_a_value_key_names_the_variable_not_the_value(self):
+        key = synthetic("openai")
+        hits = self.mod.scan_env({"PATH": "C:\\Windows", "PROVIDER_KEY": key})
+        self.assertEqual([h["name"] for h in hits], ["PROVIDER_KEY"])
+        self.assertIn("openai-style-key", hits[0]["rule"])
+        self.assertNotIn(key, json.dumps(hits))
+
+    def test_a_clean_env_has_no_hits(self):
+        self.assertEqual(self.mod.scan_env({"PATH": "C:\\Windows"}), [])
+
+
+class PolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_engine()
+
+    def valid(self, **over):
+        policy = {"scan": "secret-engine/v1", "fail_closed": True}
+        policy.update(over)
+        return policy
+
+    def test_a_valid_policy_is_accepted(self):
+        self.assertEqual(self.mod.validate_policy(self.valid())["scan"],
+                         "secret-engine/v1")
+
+    def test_an_unwired_scan_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self.valid(scan="allow"))
+        self.assertIn("unwired_scan", str(ctx.exception))
+
+    def test_a_missing_scan_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy({"fail_closed": True})
+        self.assertIn("scan_missing", str(ctx.exception))
+
+    def test_a_missing_fail_closed_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy({"scan": "secret-engine/v1"})
+        self.assertIn("fail_closed_missing", str(ctx.exception))
+
+    def test_fail_closed_must_be_a_boolean(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self.valid(fail_closed="yes"))
+        self.assertIn("fail_closed_not_boolean", str(ctx.exception))
+
+    def test_an_unknown_key_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self.valid(fail_open=True))
+        self.assertIn("unknown_key", str(ctx.exception))
+
+    def test_a_bad_allow_pattern_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self.valid(allow=["(unclosed"]))
+        self.assertIn("bad_allow", str(ctx.exception))
+
+    def test_a_policy_that_is_not_an_object_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused):
+            self.mod.validate_policy("fail_closed")
+
+
+class EngineScannerTest(unittest.TestCase):
+    """The scanner object `outbound_scan` hands the body to."""
+
+    def setUp(self):
+        self.mod = load_engine()
+
+    def test_clean_body_is_allowed(self):
+        engine = self.mod.Engine({"scan": "secret-engine/v1", "fail_closed": True})
+        verdict = engine.scan("write", "comment", body="all good")
+        self.assertIs(verdict.allowed, True)
+
+    def test_a_hit_under_fail_closed_is_refused_with_rule_names_only(self):
+        key = synthetic("openai")
+        engine = self.mod.Engine({"scan": "secret-engine/v1", "fail_closed": True})
+        verdict = engine.scan("write", "comment", body=f"token {key}")
+        self.assertIs(verdict.allowed, False)
+        self.assertIn("secret_hit", verdict.reason)
+        self.assertIn("openai-style-key", verdict.reason)
+        self.assertNotIn(key, verdict.reason)
+
+    def test_a_hit_under_a_permitting_policy_passes_and_is_recorded(self):
+        key = synthetic("openai")
+        engine = self.mod.Engine({"scan": "secret-engine/v1", "fail_closed": False})
+        verdict = engine.scan("write", "comment", body=f"token {key}")
+        self.assertIs(verdict.allowed, True)
+        self.assertIn("permits", verdict.reason)
+        self.assertIn("1 hit", verdict.reason)
+
+    def test_a_structured_body_is_scanned_as_json(self):
+        key = synthetic("openai")
+        engine = self.mod.Engine({"scan": "secret-engine/v1", "fail_closed": True})
+        verdict = engine.scan("write", "comment", body={"text": key})
+        self.assertIs(verdict.allowed, False)
+
+
+class LargeFileTest(unittest.TestCase):
+    """Round-3 blocker: a file over the old 8 MiB cap was read truncated and
+    reported clean. The whole file is scanned now, in line-aligned blocks."""
+
+    def setUp(self):
+        self.mod = load_engine()
+        self.tmp = Path(tempfile.mkdtemp(prefix="scan-large-"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, name, payload, filler_bytes=9 * 1024 * 1024):
+        path = self.tmp / name
+        filler = ("x" * 127 + "\n").encode() * (filler_bytes // 128)
+        with open(path, "wb") as handle:
+            handle.write(filler)
+            handle.write(payload.encode("utf-8"))
+        return path
+
+    def test_a_key_past_eight_mebibytes_is_found(self):
+        key = synthetic("openai")
+        path = self._write("big.log", "key " + key + "\n")
+        self.assertGreater(path.stat().st_size, 8 * 1024 * 1024)
+        result = self.mod.scan_file(path)
+        self.assertEqual(result.failed, 0)
+        self.assertEqual(result.hits, 1)
+        self.assertIn("openai-style-key", result.rules)
+        self.assertGreater(result.findings[0].line, 60_000)
+
+    def test_a_key_in_one_line_longer_than_a_block_is_found(self):
+        key = synthetic("github")
+        path = self.tmp / "long-line.log"
+        with open(path, "wb") as handle:
+            handle.write(b"a" * (5 * 1024 * 1024))
+            handle.write((" " + key + "\n").encode())
+        result = self.mod.scan_file(path)
+        self.assertEqual(result.hits, 1, result)
+        self.assertEqual(result.findings[0].line, 1)
+
+    def test_a_key_at_the_very_end_of_a_large_file_is_found(self):
+        key = synthetic("aws")
+        path = self._write("tail.log", key)
+        self.assertEqual(self.mod.scan_file(path).hits, 1)
+
+
+class PolicyBoundsTest(unittest.TestCase):
+    """A one-character or empty-matching allow pattern would drop everything."""
+
+    def setUp(self):
+        self.mod = load_engine()
+
+    def _policy(self, **over):
+        policy = {"scan": "secret-engine/v1", "fail_closed": True}
+        policy.update(over)
+        return policy
+
+    def test_an_empty_allow_pattern_is_refused(self):
+        for entry in ("", " "):
+            with self.subTest(entry=entry):
+                with self.assertRaises(self.mod.PolicyRefused) as ctx:
+                    self.mod.validate_policy(self._policy(allow=[entry]))
+                self.assertIn("bad_allow", str(ctx.exception))
+
+    def test_a_one_character_allow_pattern_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self._policy(allow=["s"]))
+        self.assertIn("bad_allow_too_short", str(ctx.exception))
+
+    def test_a_pattern_that_matches_the_empty_string_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self._policy(allow=["x*"]))
+        self.assertIn("bad_allow_matches_empty", str(ctx.exception))
+
+    def test_a_one_character_marker_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self._policy(allow_markers=["e"]))
+        self.assertIn("bad_allow_markers", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

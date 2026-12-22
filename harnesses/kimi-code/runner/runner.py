@@ -1157,11 +1157,17 @@ DEFAULT_SCRATCH_MAX_AGE_S = 14 * 24 * 3600
 
 
 def scratch_root():
-    """The structured scratch root shared with the delegate (#115)."""
+    """The structured scratch root shared with the delegate (#115).
+
+    STO-1: the root is resolved through `paths.resolve_scratch()`, which
+    refuses a root outside the dispatch scratch class — a governor or global
+    root, or a cloud-synced folder (plan 3.4: no bulk artifact in OneDrive).
+    The refusal is loud: a misconfigured root stops the dispatch before
+    anything is written, rather than filling a synced folder.
+    """
     explicit = os.environ.get(SCRATCH_ROOT_ENV)
-    if explicit:
-        return Path(explicit)
-    return Path(_paths().get("scratch"))
+    root = Path(explicit) if explicit else Path(_paths().get("scratch"))
+    return Path(_paths().resolve_scratch(root))
 
 
 def sweep_orphan_homes(max_age_s=DEFAULT_SCRATCH_MAX_AGE_S, keep=(),
@@ -1239,6 +1245,31 @@ def _sweep_scratch(sroot, state, dispatch_id):
     except Exception as e:  # noqa: BLE001 - housekeeping never blocks a dispatch
         return {"root": str(scratch_root()), "removed": [], "kept": [],
                 "errors": [f"sweep_failed: {type(e).__name__}: {e}"]}
+
+
+# STO-4 (08 must-fix 3): the verifier used to inherit `os.environ` minus two
+# names, so every credential-shaped variable the leader held reached the
+# verifier child. It is built from an allowlist now: what a verifier needs to
+# run (the interpreter's own paths, a shell, temp, the profile) and nothing
+# else. New variables are added here deliberately.
+VERIFIER_ENV_ALLOW = (
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PATH",
+    "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+    "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER",
+    "OS", "COMPUTERNAME", "USERNAME", "USERDOMAIN", "LANG", "LC_ALL",
+    "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONHASHSEED",
+)
+
+
+def verifier_environment(base=None):
+    """The verifier's environment: an allowlist, plus bytecode off (A05/STO-4)."""
+    base = os.environ if base is None else base
+    allowed = set(VERIFIER_ENV_ALLOW)
+    env = {key: value for key, value in base.items() if key.upper() in allowed}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
 
 
 # ── commands ────────────────────────────────────────────────────────────
@@ -1736,9 +1767,7 @@ def _cmd_verify_impl(args):
     # PYTHONSTARTUP would inject arbitrary code into a bare `python` start.
     # PYTHONDONTWRITEBYTECODE prevents stale .pyc reuse (the full fresh-
     # cache namespace is M2-proper; this closes the env door).
-    verifier_env = {k: v for k, v in os.environ.items()
-                    if k not in ("PYTHONOPTIMIZE", "PYTHONSTARTUP")}
-    verifier_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    verifier_env = verifier_environment()
     try:
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as tf:
             r = subprocess.run(argv, cwd=ws, stdout=tf, stderr=subprocess.STDOUT,

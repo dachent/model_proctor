@@ -69,7 +69,17 @@ RUNNER_FILES = [(KIMI, "runner", "runner.py"), (KIMI, "runner", "pilot.py"),
                 (ROOT, "core", "task_schema.py"),
                 (ROOT, "core", "timeout_stack.py"),
                 (ROOT, "core", "paths.py"),
-                (ROOT, "evals", "pricing.yaml")]
+                # S1b: the delegate seals its child env with these
+                # (scan_engine) and seeds the pinned skills with these
+                # (skill_pins). preflight.py and versions.lock.json are
+                # installed so the launch preflight (RUN-1) can run from the
+                # flat layout; S10's launcher is what calls it, and nothing
+                # calls it from this installer.
+                (ROOT, "core", "scan_engine.py"),
+                (ROOT, "core", "skill_pins.py"),
+                (ROOT, "core", "preflight.py"),
+                (ROOT, "evals", "pricing.yaml"),
+                (ROOT, "", "versions.lock.json")]
 # The advancement gate and the files its loopctl needs, installed flat into
 # <tool-dir>/loop/ (the layout the hook and loopctl resolve beside themselves).
 # Sources are scattered: hooks/, loop/, wirewatch/, core/, scripts/.
@@ -83,7 +93,9 @@ SKILLS = ("model-proctor",)
 # Everything the installed SKILL.md tells a leader to invoke or pass.
 REQUIRED_AFTER_INSTALL = ["runner.py", "delegate.py", "killauthority.py", "catalog.py",
                           "seat_override.py", "task_schema.py", "timeout_stack.py",
-                          "paths.py", "pricing.yaml", "heartbeat.py", "stall_guard.py"
+                          "paths.py", "scan_engine.py", "skill_pins.py",
+                          "preflight.py", "versions.lock.json", "pricing.yaml",
+                          "heartbeat.py", "stall_guard.py"
                           ] + [f"loop/{name}" for _b, _s, name in LOOP_FILES]
 MANIFEST_NAME = "install-manifest.json"
 # Distinct from 1 (incomplete install) so a caller can tell a refusal from a

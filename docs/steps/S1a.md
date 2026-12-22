@@ -48,28 +48,40 @@ Changed existing files (as the scope allows): `harnesses/kimi-code/runner/runner
 | scope: roots set up and probed | `test_paths.RootsTest.test_ensure_creates_each_root`, `DirectWriteProbeTest.test_every_root_recorded`; the lane run records the real probe |
 | scope: hard-coded roots replaced | `test_paths.test_runner_defaults_come_from_paths`, `test_install_defaults_come_from_paths`, `test_paths_gate.test_gate_resolves_loop_root_through_paths` |
 
-## STO-1 status at S1a: PARTIAL (routing)
+## STO-1 status: PARTIAL at S1a, updated by S1b (routing)
 
 `paths.resolve()` is the write-path decision function, and it is on the shipped
 paths of `install.py` (every destination), the advancement gate (its loop root
-and loopctl) and the release-lock guard. It is not on every worker write the
-runner performs:
+and loopctl) and the release-lock guard. **S1b added `paths.resolve_scratch()`**
+— the dispatch scratch class guard — and put it on the two callers that create
+per-dispatch state (`delegate.scratch_dir`, `runner.scratch_root`), so S1a's two
+"no" rows for the scratch class became "yes":
 
 | Write | Where it goes | Routed? |
 |---|---|---|
 | Installer destinations (tools, skills, manifest) | paths roots, owner role | yes |
 | Advancement-gate loop root and loopctl | paths roots (read) | yes |
 | Release-lock targets | `gov` root, validated | yes |
-| Runner dispatch scratch (`<scratch>/runs`, `<scratch>/homes`, taskfiles) | `paths.get("scratch")` for the root; individual writes not re-resolved | no |
-| Runner state, receipts, sealed payloads (`--state-dir`, else `<ws_parent>/.runner-state`) | outside the plan 3.4 declared roots; `--state-dir` is an arbitrary operator path | no |
-| Delegate-internal writes (home seeding, detach spec) | S1b owns `delegate.py` (STO-4) | no |
-| `loopctl` state files | S2 moves them onto `control.db` | no |
+| Runner dispatch scratch (`<scratch>/runs`, `<scratch>/homes`, taskfiles) | `paths.resolve_scratch()` on the root (S1b); children inherit the checked root | **yes (root)** |
+| Delegate run dirs and child homes (`<scratch>/runs`, `<scratch>/homes`, and a caller's `--child-home`) | `paths.resolve_scratch()` on the base, on the dispatch path, and on `--child-home` (S1b: an outside home is refused as `out_of_scratch`, tested by `test_delegate.TestChildHomeRouting`) | **yes** |
+| Delegate atomically written files inside them (`detach_spec.json`, `home-seed.json`, `skills.pins.json`) | inherit the checked run dir / home | **yes (inherited)** |
+| Runner state, receipts, sealed payloads (`--state-dir`, else `<ws_parent>/.runner-state`) | outside the plan 3.4 declared roots; `--state-dir` is an arbitrary operator path | **no — S2** |
+| `loopctl` state files | S2 moves them onto `control.db` | no — S2 |
+| `seat_override.py` scratch root, `pilot.py` out/sessions/tool paths | their own files; no owner assigned at S1a | no — S2 planning |
 
-STO-1 is therefore **PARTIAL**, not PASS: the resolver refuses out-of-root and
-governor-only writes and is exercised by the shipped callers above, but the
-runner's own state/receipt writes have no declared storage class in this step's
-scope to route them to. Declaring that class and routing it is S1b/S2 work; the
-report states the same.
+STO-1 remains **PARTIAL**, not PASS. What is routed: every class root a worker
+writes through the resolver or the scratch guard, and every file under them.
+What is not, and why: the runner's **state dir, receipts and sealed payloads**
+have no declared storage class yet — plan 3.5 moves runner-written receipts to
+the governor (LED-3) and their state onto `control.db` in S2, so routing them
+now would declare a class the storage contract does not have; `loopctl` state
+goes to `control.db` in S2; `seat_override.py` and `pilot.py` have no owner
+assigned (S1a report, item 4). None of them is claimed as routed.
+
+S1b also closed the two findings S1a carried: a caller-supplied `roots_table`
+can no longer move a governor-only or global root for the agent role
+(`paths.table_for`; the ephemeral classes stay movable), and a colon in a middle
+path component raises `PathRefused("ads_path")` instead of `IndexError`.
 
 ## Not in this step (stated, not worked around)
 

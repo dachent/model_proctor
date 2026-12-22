@@ -193,13 +193,16 @@ def root_of(target, table=None, environ=None):
 
 
 def _ads_suffix(path):
-    """The NTFS alternate-data-stream name, or None.
+    """The NTFS alternate-data-stream part of the path, or None.
 
     "C:\\x\\CLAUDE.md:evil" and "C:\\x\\CLAUDE.md::$DATA" write the file
     CLAUDE.md through a stream, so a name check on the raw component would miss
-    the agent-rule rule. Any ':' after the anchor is either a stream or an
-    invalid component; on a non-NTFS platform ':' is a legal filename, so this
-    is a Windows-only test.
+    the agent-rule rule. A colon in a *middle* component ("wt/a:b/c") is not a
+    stream but is not a legal Windows component either; both shapes are refused
+    by the caller, so any colon after the drive anchor is reported here. It used
+    to raise IndexError for the middle-component case (S1a carried finding).
+    On a non-NTFS platform ':' is a legal filename, so this is a Windows-only
+    test.
     """
     if os.name != "nt":
         return None
@@ -208,12 +211,29 @@ def _ads_suffix(path):
     rest = text[len(anchor):] if text.startswith(anchor) else text
     if ":" not in rest:
         return None
-    last = rest.rsplit(os.sep, 1)[-1] if os.sep in rest else rest
-    return last.split(":", 1)[1]
+    return rest.split(":", 1)[1]
 
 
 def _agent_rule_target(target):
     return target.name.upper() in AGENT_RULE_NAMES
+
+
+def table_for(role, roots_table=None, environ=None):
+    """The roots a resolve() call will use.
+
+    Role "agent" always resolves the fixed defaults and **ignores
+    `roots_table` entirely**: a table is a caller's own view, and a worker in
+    the same process must not be able to move any of its roots — not the
+    governor's, not a global root, and not an ephemeral class either (a table
+    that pointed `scratch` or `wt` at another folder made
+    `C:/Users/Public/evil.txt` a legal agent write). Governor and owner keep
+    the whole table, which is what tests and the governor use.
+    """
+    if role == ROLE_AGENT:
+        return default_roots()
+    if roots_table is None:
+        return roots(environ)
+    return {key: Path(value) for key, value in roots_table.items()}
 
 
 def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
@@ -224,8 +244,8 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
     calling environment: BVH_* / MODEL_PROCTOR_* are the owner's configuration
     and must not let a worker's process widen its own roots. A `roots_table`
     is an explicit, caller-supplied table used by tests and by harness code
-    that already resolved the owner's configuration; it is not read from the
-    environment here.
+    that already resolved the owner's configuration; for the agent role it may
+    move the ephemeral classes only (`table_for`).
 
     `explicit_roots` is the owner's named override for one run (install.py's
     `--tool-dir`/`--skills-dir`); it is ignored for every other role, so an
@@ -235,7 +255,10 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
         raise ValueError(f"unknown operation {op!r}; expected one of {OPS}")
     if role not in ROLES:
         raise ValueError(f"unknown role {role!r}; expected one of {ROLES}")
-    target = Path(target)
+    # Python 3.10's pathlib re-parses the parts of a PurePath argument, and a
+    # component holding ':' comes back as a drive ("wt/a:b/c" -> "a:b/c").
+    # Keeping the caller's object leaves the path it actually named.
+    target = target if isinstance(target, Path) else Path(target)
     if op == READ:
         return target
 
@@ -257,12 +280,7 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
             if _within(canon, _canonical(override)):
                 return target
 
-    if roots_table is not None:
-        table = {key: Path(value) for key, value in roots_table.items()}
-    elif role == ROLE_AGENT:
-        table = default_roots()
-    else:
-        table = roots(environ)
+    table = table_for(role, roots_table, environ)
     found = root_of(canon, table=table)
     if found is None:
         raise PathRefused(op, target, "out_of_root")
@@ -284,6 +302,53 @@ def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
             raise PathRefused(op, target, "governor_install", root=key)
         return target
 
+    return target
+
+
+_CLOUD_MARKERS = ("onedrive", "sharepoint", "dropbox", "icloud", "google drive")
+
+
+def _cloud_component(path):
+    """The first path component that names a cloud-synced folder, or None."""
+    for part in Path(path).parts:
+        lowered = part.lower()
+        for marker in _CLOUD_MARKERS:
+            if marker in lowered:
+                return part
+    return None
+
+
+def resolve_scratch(target, environ=None):
+    """A worker write inside the dispatch scratch class (STO-1 routing).
+
+    The scratch class has its own declared root (`MODEL_PROCTOR_SCRATCH`, else
+    the fixed default), because per-dispatch run dirs and child homes are the
+    class's content and `delegate.py`/`runner.py` place them there. That root is
+    deployment configuration, so it is read from the environment; what a worker
+    may not do is write outside it, into a governor or global root, or into a
+    cloud-synced folder (plan 3.4: no bulk artifact in OneDrive).
+    """
+    op = "write"
+    target = target if isinstance(target, Path) else Path(target)
+    if _ads_suffix(target) is not None:
+        raise PathRefused(op, target, "ads_path", root="ads")
+    canon = _canonical(target)
+    if _agent_rule_target(canon):
+        raise PathRefused(op, target, "agent_rule_file", root="agent_rules")
+    table = roots(environ)
+    root = _canonical(table["scratch"])
+    if not _within(canon, root):
+        raise PathRefused(op, target, "out_of_scratch", root="scratch")
+    cloud = _cloud_component(root)
+    if cloud:
+        raise PathRefused(op, target, "scratch_in_cloud", root="scratch")
+    for key in _GOV_ONLY + _GLOBAL:
+        place = _canonical(table[key])
+        if _within(root, place) or _within(place, root) or _within(canon, place):
+            # The scratch root inside a protected root, the target inside one,
+            # or the scratch root CONTAINING one (a scratch root at C:\Dev
+            # would hand the agent the governor's folders) are all refused.
+            raise PathRefused(op, target, "scratch_in_protected", root="scratch")
     return target
 
 
