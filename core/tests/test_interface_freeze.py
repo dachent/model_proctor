@@ -32,6 +32,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
 
+from typing import Sequence  # noqa: E402
+
 import interface_freeze as freeze  # noqa: E402
 import state_schema  # noqa: E402
 import state_service  # noqa: E402
@@ -118,6 +120,31 @@ class DefinitionTest(_Tree):
         self.assertEqual(caught.exception.code, "part_missing")
 
 
+class _FixtureRequest:
+    """A fixture record, here only for its name in an annotation."""
+
+
+class _FixtureAnswer:
+    """A fixture record."""
+
+
+class _FixtureProcess:
+    """A fixture record."""
+
+
+class _FixtureLease:
+    """A fixture record."""
+
+
+def _fixture_submit(self, request: _FixtureRequest) -> _FixtureAnswer:
+    """The renderer's fixture: not the protocol, so it never moves."""
+
+
+def _fixture_reclaim(self, lease_id: str,
+                     live: Sequence[_FixtureProcess]) -> _FixtureLease:
+    """The renderer's fixture."""
+
+
 class StableTextTest(unittest.TestCase):
     """E4: the same tree hashes the same on 3.10 and 3.14, with stored values."""
 
@@ -136,12 +163,13 @@ class StableTextTest(unittest.TestCase):
                 self.assertEqual(freeze._annotation_name(annotation), expected)
 
     def test_the_signature_renderer_matches_its_stored_text(self):
-        self.assertEqual(
-            freeze._signature_text(freeze.interfaces.StateService.submit),
-            "(self,request:StateRequest)->StateAnswer")
-        self.assertEqual(
-            freeze._signature_text(freeze.interfaces.LeaseStore.reclaim),
-            "(self,lease_id:str,live:Sequence[ProcessIdentity])->Lease")
+        """Fixtures, not the live protocol: a signature change is the freeze's
+        business (and needs a note), not this test's."""
+        self.assertEqual(freeze._signature_text(_fixture_submit),
+                         "(self,request:_FixtureRequest)->_FixtureAnswer")
+        self.assertEqual(freeze._signature_text(_fixture_reclaim),
+                         "(self,lease_id:str,"
+                         "live:Sequence[_FixtureProcess])->_FixtureLease")
 
     def test_no_rendering_carries_a_version_dependent_spelling(self):
         for name, value in freeze.definitions(ROOT).items():
@@ -501,14 +529,12 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
     """
 
     def setUp(self):
-        # One level only: this check avoids a tree that already carries a note
-        # (a copy of a copy would edit an edit), and the copy it spawns sets the
-        # marker. The shipped repository has no notes until a package adds one.
-        if os.environ.get("BVH_FREEZE_E2E") == "1":
-            self.skipTest("already inside the end-to-end copy")
-        directory = freeze.notes_dir(ROOT / freeze.FREEZE_RELATIVE)
-        if directory.is_dir() and any(directory.glob("*.json")):
-            self.skipTest("this tree already carries a change note")
+        # One level only: a copy of a copy would edit an edit. The depth is the
+        # only thing that skips these cases — a tree that already carries a
+        # change note runs them too, which is the case that matters now.
+        self.depth = int(os.environ.get("BVH_FREEZE_E2E_DEPTH", "0"))
+        if self.depth >= 1:
+            self.skipTest("already one level inside the end-to-end copy")
 
     def copy_tree(self):
         import subprocess
@@ -534,7 +560,7 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
             [sys.executable, "-B", "-m", "unittest",
              "core.tests.test_interface_freeze"],
             cwd=str(root), capture_output=True, text=True,
-            env={**os.environ, "BVH_FREEZE_E2E": "1"})
+            env={**os.environ, "BVH_FREEZE_E2E_DEPTH": str(self.depth + 1)})
         return result.returncode, result.stderr[-1500:]
 
     def edit(self, root, relative, before, after):
@@ -556,7 +582,9 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         code, out = self.run_cli(root, "--check")
         self.assertEqual(code, 0, out)
-        self.assertIn("change_note:1", out)
+        # one note when the tree starts frozen, one more when it already carries
+        # a note of its own: either way the edit is covered
+        self.assertRegex(out, r"change_note:[12]")
         code, out = self.run_suite(root)
         self.assertEqual(code, 0, f"the suite failed with a valid note:\n{out}")
 
@@ -577,16 +605,19 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         self.assertEqual(code, 0, f"the suite failed with a valid note:\n{out}")
 
     def test_a_comment_only_edit_needs_no_note(self):
+        """`frozen` in a tree with no note, `change_note:N` in one that has them:
+        both say the edit moved no definition, and that is the point."""
         root = self.copy_tree()
+        notes = root / "docs" / "baseline" / "interface-notes"
+        before = len(list(notes.glob("*.json"))) if notes.is_dir() else 0
         self.edit(root, "core/interfaces.py", "# The interfaces.",
                   "# The interfaces, spelled out.")
         code, out = self.run_cli(root, "--check")
         self.assertEqual(code, 0, out)
-        self.assertIn("frozen", out)
-        self.assertFalse((root / "docs" / "baseline" /
-                          "interface-notes").exists()
-                         and any((root / "docs" / "baseline" /
-                                  "interface-notes").glob("*.json")))
+        self.assertNotIn("changed_without_note", out)
+        self.assertTrue("frozen" in out or "change_note:" in out, out)
+        after = len(list(notes.glob("*.json"))) if notes.is_dir() else 0
+        self.assertEqual(after, before, "a comment-only edit wrote a note")
 
 
 class ShippedFreezeTest(unittest.TestCase):

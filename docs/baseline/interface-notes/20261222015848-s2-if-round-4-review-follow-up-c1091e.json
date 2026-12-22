@@ -1,0 +1,23 @@
+{
+  "at": "2026-12-22T01:58:48",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "05a832a8211297a6ba0557e0bbefc3a0472840adc6c2767661eff6fb829be2ac",
+    "table:ab_verdicts": "ef572fde03f863bb3c583f58d34b5f06d9d0edca37bfdf70513de02b0b469b29",
+    "table:anchors": "cec17dcfbbc75a1400cc52fe8b5fd090256cceb1005180fd6b0ebb3ae4c8097b",
+    "table:definitional_rulings": "3ebee5ceed8eae17d3c03608bc535f4ffa21faaa53e464dfb1cf9d4060320069",
+    "table:events": "08c37e3e06d19da071d44b638abae6bbae046ebe7f11d41875913403a86b18fe",
+    "table:grants": "5e2b7fa123cc2a4a7833c32c317298f7e8671f48dad8b990ef51fcb85777952b",
+    "table:incidents": "b3c01a66d1ad2eff302d14269dd8fb0f209fb4f3efc6f7f0069b0274a895dc9e",
+    "table:leases": "c5cf27c107465d2f706e142cf19c6b44c4fbdfc6d4e788e0669ce7fea533a812",
+    "table:receipts": "17595972a9c122e1d808f012175cc597b0df1f3a9cc368371a294bb6508afbe5",
+    "table:remote_write_intents": "109b8f1a12396d9a71ad119df48ed3188c8f8894641ab3fe5b3a675924abf247",
+    "table:remote_write_results": "d164b1dd67114175adff01726d91cb08640a7a83060f711cf34676a0d818ac03",
+    "table:ruling_candidates": "cb7da9fae0db82667621c01b3f084b79481eea8a9cbdd05ebfe3762f85b049e6",
+    "table:waivers": "9dd6e8c1a3d3bf49d7d6f51e33313085ceea600df54902627f90a0357aadd299"
+  },
+  "hash": "d7c4f642da934fec42e887306cf87c9d5b795cb71e456cdf47e946bafe9c8260",
+  "lead": "lead session, 2026-12-22",
+  "reason": "S2-IF round 4 review follow-up",
+  "removed": []
+}

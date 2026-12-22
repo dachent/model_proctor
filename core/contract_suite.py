@@ -847,50 +847,74 @@ SCENARIOS: Tuple[Scenario, ...] = (
              (ifc.ADJUDICATION_OPEN, ifc.MEASUREMENT_UNREGISTERED)),
 )
 
-def _lease_args(kind, scope, owner, then, ttl=60):
-    def prepare(impl):
-        return then(impl.acquire(kind, scope, owner, (), ttl, None))
-    return prepare
+# Each prepare is a named function, not a closure: its body — the literals it
+# uses included — is inside the freeze (item 3), so a changed argument to a
+# success case is a change like any other.
+def _call_lease_add_process(impl):
+    lease = impl.acquire("worktree", "wt-2", "run-1", (), 60, None)
+    return (lease.lease_id, ifc.ProcessIdentity(1, "1"))
 
 
-def _slot_args(lane, session_id):
-    def prepare(impl):
-        slot = impl.acquire_slot(lane, session_id, None, 60)
-        return (slot.slot_id, session_id)
-    return prepare
+def _call_lease_release(impl):
+    lease = impl.acquire("worktree", "wt-3", "run-1", (), 60, None)
+    return (lease.lease_id, "run-1", "done")
 
 
-def _grant_args(grant_id, scope, consume=False):
-    def prepare(impl):
-        impl.record_grant(_grant(grant_id=grant_id, scope=scope))
-        return ((grant_id, "action-1", "EV-1") if consume else (scope,))
-    return prepare
+def _call_lease_release_overdue(impl):
+    lease = impl.acquire("worktree", "wt-4", "run-1", (), 0, None)
+    return (lease.lease_id, "lead-1", "past its end", ())
 
 
-def _hold_args(scope, release=False):
-    def prepare(impl):
-        hold = impl.place_hold(scope, "why", "C-1",
-                               (ifc.HoldPredicate("ticket_status",
-                                                  ticket_key=SEED_TICKET,
-                                                  ticket_state="DONE"),))
-        if release:
-            return (hold.hold_id, "the reason", "C-1")
-        return (hold.hold_id, {"ticket_status": {SEED_TICKET: "DONE"}})
-    return prepare
+def _call_lease_reclaim(impl):
+    lease = impl.acquire("worktree", "wt-5", "run-1", (), 0, None)
+    return (lease.lease_id, ())
 
 
-def _receipt_args(receipt_id, tree, read=False):
-    def prepare(impl):
-        impl.issue(_receipt(receipt_id=receipt_id, tree_hash=tree,
-                            observed_tree_hash=tree, verified_tree=tree))
-        return (receipt_id,) if read else (receipt_id, tree)
-    return prepare
+def _call_release_slot(impl):
+    slot = impl.acquire_slot("s1/c", "sid-2", None, 60)
+    return (slot.slot_id, "sid-2")
 
 
-def _ledger_args(event_id):
-    def prepare(impl):
-        return (impl.connection(), _event(event_id=event_id), 0)
-    return prepare
+def _call_require_grant(impl):
+    impl.record_grant(_grant(grant_id="G-Q", scope="req-scope"))
+    return ("req-scope",)
+
+
+def _call_consume_grant(impl):
+    impl.record_grant(_grant(grant_id="G-U", scope="use-scope"))
+    return ("G-U", "action-1", "EV-1")
+
+
+def _call_evaluate_hold(impl):
+    hold = impl.place_hold(
+        "eval-scope", "why", "C-1",
+        (ifc.HoldPredicate("ticket_status", ticket_key=SEED_TICKET,
+                           ticket_state="DONE"),))
+    return (hold.hold_id, {"ticket_status": {SEED_TICKET: "DONE"}})
+
+
+def _call_release_hold(impl):
+    hold = impl.place_hold(
+        "release-scope", "why", "C-1",
+        (ifc.HoldPredicate("ticket_status", ticket_key=SEED_TICKET,
+                           ticket_state="DONE"),))
+    return (hold.hold_id, "the reason", "C-1")
+
+
+def _call_receipt_read(impl):
+    impl.issue(_receipt(receipt_id="R-R", tree_hash="tree-r",
+                        observed_tree_hash="tree-r", verified_tree="tree-r"))
+    return ("R-R",)
+
+
+def _call_receipt_validate(impl):
+    impl.issue(_receipt(receipt_id="R-V", tree_hash="tree-v",
+                        observed_tree_hash="tree-v", verified_tree="tree-v"))
+    return ("R-V", "tree-v")
+
+
+def _call_ledger_append(impl):
+    return (impl.connection(), _event(event_id="EV-C"), 0)
 
 
 def memory_connection():
@@ -941,8 +965,9 @@ def seed(target):
             "measurement_script_path, measurement_script_sha256, "
             "measurement_script_commit, condition_met_at, condition_evidence, "
             "created_at) VALUES(?, 'what does it mean', 'the owner said', "
-            "'when X lands', 'OPEN', 'scripts/measure.py', 'abc', ?, ?, ?, 't')",
-            (ruling_id, "0" * 40, "t" if met else None,
+            "'when X lands', 'OPEN', ?, ?, ?, ?, ?, 't')",
+            (ruling_id, "scripts/seed_measure.py", "seed-" + ruling_id,
+             "0" * 40, "t" if met else None,
              "seeded" if met else None))
         conn.execute("INSERT OR IGNORE INTO ruling_candidates(id, "
                      "definitional_id, candidate_key, label) VALUES(?, ?, 'a', "
@@ -950,8 +975,9 @@ def seed(target):
         conn.execute("INSERT OR IGNORE INTO measurements(id, definitional_id, "
                      "attempt_no, script_path, script_sha256, script_commit, "
                      "run_by, started_at, ended_at, discriminating) VALUES(?, "
-                     "?, 1, 'scripts/measure.py', 'abc', ?, 'governor', 't', "
-                     "'t', 1)", ("M-" + ruling_id, ruling_id, "0" * 40))
+                     "?, 1, 'scripts/seed_measure.py', ?, ?, 'governor', 't', "
+                     "'t', 1)", ("M-" + ruling_id, ruling_id,
+                                 "seed-" + ruling_id, "0" * 40))
     return conn
 
 
@@ -965,28 +991,24 @@ CALLS: Tuple[Call, ...] = (
     Call("LeaseStore", "held_slots", (), list),
     Call("LeaseStore", "acquire", ("worktree", "wt-1", "run-1", (), 60, None),
          ifc.Lease),
-    Call("LeaseStore", "add_process", None, ifc.Lease, prepare=_lease_args(
-        "worktree", "wt-2", "run-1",
-        lambda lease: (lease.lease_id, ifc.ProcessIdentity(1, "1")))),
-    Call("LeaseStore", "release", None, ifc.Lease, prepare=_lease_args(
-        "worktree", "wt-3", "run-1",
-        lambda lease: (lease.lease_id, "run-1", "done"))),
-    Call("LeaseStore", "release_overdue", None, ifc.Lease, prepare=_lease_args(
-        "worktree", "wt-4", "run-1",
-        lambda lease: (lease.lease_id, "lead-1", "past its end", ()), ttl=0)),
-    Call("LeaseStore", "reclaim", None, ifc.Lease, prepare=_lease_args(
-        "worktree", "wt-5", "run-1",
-        lambda lease: (lease.lease_id, ()), ttl=0)),
-    Call("LeaseStore", "release_slot", None, ifc.SlotLease, prepare=_slot_args(
-        "s1/c", "sid-2")),
+    Call("LeaseStore", "add_process", None, ifc.Lease,
+         prepare=_call_lease_add_process),
+    Call("LeaseStore", "release", None, ifc.Lease,
+         prepare=_call_lease_release),
+    Call("LeaseStore", "release_overdue", None, ifc.Lease,
+         prepare=_call_lease_release_overdue),
+    Call("LeaseStore", "reclaim", None, ifc.Lease,
+         prepare=_call_lease_reclaim),
+    Call("LeaseStore", "release_slot", None, ifc.SlotLease,
+         prepare=_call_release_slot),
     Call("LeaseStore", "acquire_slot", ("s1/a", "sid-1", None, 60), ifc.SlotLease),
     Call("LeaseStore", "acquire_remote_write", ("example/repo", "run-1", (), 60),
          ifc.Lease),
     Call("ReceiptStore", "issue", (_receipt(receipt_id="R-C"),), ifc.Receipt),
     Call("ReceiptStore", "read", None, ifc.Receipt,
-         prepare=_receipt_args("R-R", "tree-r", read=True)),
+         prepare=_call_receipt_read),
     Call("ReceiptStore", "validate", None, ifc.Receipt,
-         prepare=_receipt_args("R-V", "tree-v")),
+         prepare=_call_receipt_validate),
     Call("AuthorityRegister", "revision", (), int),
     Call("AuthorityRegister", "grants", ("a-scope",), list),
     Call("AuthorityRegister", "holds", (), list),
@@ -995,17 +1017,17 @@ CALLS: Tuple[Call, ...] = (
     Call("AuthorityRegister", "record_grant", (_grant(grant_id="G-C"),),
          ifc.Grant),
     Call("AuthorityRegister", "require_grant", None, ifc.Grant,
-         prepare=_grant_args("G-Q", "req-scope")),
+         prepare=_call_require_grant),
     Call("AuthorityRegister", "consume_grant", None, ifc.Grant,
-         prepare=_grant_args("G-U", "use-scope", consume=True)),
+         prepare=_call_consume_grant),
     Call("AuthorityRegister", "place_hold",
          ("hold-scope", "why", "C-1",
           (ifc.HoldPredicate("ticket_status", ticket_key=SEED_TICKET,
                              ticket_state="DONE"),)), ifc.Hold),
     Call("AuthorityRegister", "evaluate_hold", None, ifc.Hold,
-         prepare=_hold_args("eval-scope")),
+         prepare=_call_evaluate_hold),
     Call("AuthorityRegister", "release_hold", None, ifc.Hold,
-         prepare=_hold_args("release-scope", release=True)),
+         prepare=_call_release_hold),
     Call("AuthorityRegister", "record_definitional",
          (ifc.DefinitionalRuling("D-9", "does it", "the owner said",
                                  candidates=("a", "b"),
@@ -1023,7 +1045,7 @@ CALLS: Tuple[Call, ...] = (
     Call("AuthorityRegister", "record_measurement",
          (_measurement(measurement_id="M-C"),), ifc.Measurement),
     Call("Ledger", "connection", (), sqlite3.Connection),
-    Call("Ledger", "append", None, ifc.Event, prepare=_ledger_args("EV-C")),
+    Call("Ledger", "append", None, ifc.Event, prepare=_call_ledger_append),
     Call("Ledger", "events", ("ticket", "PROJ-1"), list),
     Call("TrackerAdapter", "read_ticket", ("PROJ-1",), ifc.TicketView),
     Call("TrackerAdapter", "list_ready", ({"keys": ["PROJ-1"]},), list),

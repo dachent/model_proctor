@@ -130,6 +130,37 @@ incident import's fidelity rules (F6), `loop_state.version` as an INTEGER with
 Job 0's `wires`/`stops` columns (F7), grant revival rules (F8), the journal
 CHECK order and the A/B repeat rule (F9), and the SQLite test doubles (F10).
 
+## Follow-up round (step/S2-IF-2): the five review items, with notes
+
+The step merged at `58b5506` and five lanes build on the frozen files, so this
+round keeps every signature and every column and moves only what the reviewers
+named. Nothing has changed the *shape* of the schema, but the guard set, one
+CHECK and the contract suite's definitions moved, so every change is in by
+change note (`docs/baseline/interface-notes/`, reason "S2-IF round 4 review
+follow-up"). Migration 1 is still edited in place — `58b5506` is an integration
+branch and no real store exists; from the first real store on, only a new
+migration is allowed (see S2.md).
+
+- `contract_suite.seed` gives the seeded measurement its own script and hash, so
+  the `record_measurement` case is a second row; the SQLite doubles now cover
+  `ReceiptStore` and `AuthorityRegister` too, and the suite runs them on the
+  real schema.
+- the freeze test's renderer fixtures are `_fixture_*` functions in the test
+  module, never the live protocol; the end-to-end cases key off a depth marker
+  instead of the presence of a note, so they run in a tree that has one.
+- the freeze's `suite:contract` covers each prepare function's body,
+  `check_return_types` and `memory_connection`; the prepares are named functions
+  (their literals are in the hash) rather than closures.
+- S2.md says the factory calls `seed`, says P03/P04/P07/P12 take their
+  connection from the ledger, says `incident` has no transition table (a typed
+  refusal, not a `KeyError`), and gives the migration rule and the recipe for
+  rebuilding a guarded table.
+- `UPDATE OR REPLACE` is refused on every unique key of a guarded table on a
+  bare connection; a revoked grant cannot return to `pending`; a second grant
+  from a consumed scope/source is refused; closed incidents, verdicts and a
+  closed ruling's candidates are final; `expires_at` has one UTC spelling.
+- the expected-schema cache keys on the statements' content.
+
 ## Method
 
 Tests first: every file above is written and run against the unmodified tree

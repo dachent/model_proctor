@@ -39,12 +39,39 @@ class DoublesPassTheSuite(unittest.TestCase):
                                        sqlite_doubles.SqliteLeaseStore(),
                                        expect="implemented")
 
+    def test_the_sqlite_receipt_store_passes_the_contract(self):
+        contract_suite.check_interface(_Inner(), "ReceiptStore",
+                                       sqlite_doubles.SqliteReceiptStore(),
+                                       expect="implemented")
+
+    def test_the_sqlite_authority_register_passes_the_contract(self):
+        contract_suite.check_interface(_Inner(), "AuthorityRegister",
+                                       sqlite_doubles.SqliteAuthorityRegister(),
+                                       expect="implemented")
+
+    def test_the_seed_and_the_measurement_call_do_not_collide(self):
+        """Item 1: `seed` and `record_measurement` on D-1 are two rows, not one."""
+        store = sqlite_doubles.SqliteAuthorityRegister()
+        contract_suite.seed(store)
+        measurement = contract_suite._measurement()
+        stored = store.record_measurement(measurement)
+        self.assertEqual(stored.measurement_id, measurement.measurement_id)
+        rows = store.connection().execute(
+            "SELECT COUNT(*) FROM measurements WHERE definitional_id='D-1'"
+        ).fetchone()[0]
+        self.assertEqual(rows, 2)
+
     def test_the_suite_runs_twice_in_one_process(self):
         for _round in range(2):
             contract_suite.check_interface(_Inner(), "Ledger",
                                            sqlite_doubles.SqliteLedger())
             contract_suite.check_interface(_Inner(), "LeaseStore",
                                            sqlite_doubles.SqliteLeaseStore())
+            contract_suite.check_interface(_Inner(), "ReceiptStore",
+                                           sqlite_doubles.SqliteReceiptStore())
+            contract_suite.check_interface(
+                _Inner(), "AuthorityRegister",
+                sqlite_doubles.SqliteAuthorityRegister())
 
     def test_each_instance_stores_its_own_rows(self):
         one = sqlite_doubles.SqliteLeaseStore()
