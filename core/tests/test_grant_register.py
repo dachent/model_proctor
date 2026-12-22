@@ -1480,19 +1480,46 @@ class Store(Base):
 # ---------------------------------------------------------------------------
 
 class Definitional(Base):
-    def ruling(self, ruling_id="DD"):
-        return ifc.DefinitionalRuling(ruling_id, "q", "v", ("a", "b"), None,
-                                      "OPEN", None, "p", "h", "c")
+    """The four calls through P08's module: a runner's result decides, a caller's no."""
+
+    def ruling(self, ruling_id="DD", condition="when X lands", commit="c"):
+        return ifc.DefinitionalRuling(ruling_id, "q", "v", ("a", "b"), condition,
+                                      "OPEN", None, "p", "h", commit)
 
     def measurement(self, measurement_id, attempt, results, ruling="DD"):
         return ifc.Measurement(measurement_id, ruling, attempt, "p", "h", "c",
                                "me", "2026-12-21T00:00:00",
                                "2026-12-21T00:00:01", results)
 
+    def runner(self, register, ruling_id, attempt, results, commit="c",
+               script="p", sha="h"):
+        """Write exactly what the runner writes: the row and its runner event."""
+        conn = register.connection()
+        measurement_id = "M-%s-%d" % (ruling_id, attempt)
+        conn.execute(
+            "INSERT INTO measurements(id, definitional_id, attempt_no, "
+            "script_path, script_sha256, script_commit, run_by, started_at, "
+            "ended_at, results, discriminating) VALUES(?, ?, ?, ?, ?, ?, "
+            "'runner', ?, ?, ?, 1)",
+            (measurement_id, ruling_id, attempt, script, sha, commit,
+             "2026-12-21T00:00:00", "2026-12-21T00:00:01",
+             json.dumps(results, sort_keys=True)))
+        register.ledger.append(conn, ifc.Event(
+            event_id="measurement:%s:create:1" % measurement_id,
+            kind="measurement", entity_type="measurement",
+            entity_id=measurement_id, at="2026-12-21T00:00:01",
+            payload={"origin": "runner", "definitional_id": ruling_id,
+                     "attempt_no": attempt, "script_path": script,
+                     "script_sha256": sha, "script_commit": commit,
+                     "inputs_sha256": None,
+                     "results": {key: register_module.definitional_canonical(value)
+                                 for key, value in results.items()}}), 0)
+        return measurement_id
+
     def ready(self):
         register = self.register()
         register.record_definitional(self.ruling())
-        register.record_measurement(self.measurement("m1", 1, {"a": 1, "b": 2}))
+        self.runner(register, "DD", 1, {"a": 1, "b": 2})
         register.record_condition_met("DD", "2026-12-21T00:00:02", "X landed")
         return register
 
@@ -1512,8 +1539,8 @@ class Definitional(Base):
 
     def test_a_conditional_ruling_stays_open_until_its_condition(self):
         register = self.register()
-        register.record_definitional(self.ruling())
-        register.record_measurement(self.measurement("m1", 1, {"a": 1, "b": 2}))
+        register.record_definitional(self.ruling(condition="when X lands"))
+        self.runner(register, "DD", 1, {"a": 1, "b": 2})
         self.assertRefused(ifc.ADJUDICATION_OPEN, register.decide_definitional,
                            "DD", "a", "C-1")
         met = register.record_condition_met("DD", "2026-12-21T00:00:02",
@@ -1522,20 +1549,44 @@ class Definitional(Base):
         self.assertEqual(
             register.decide_definitional("DD", "a", "C-1").chosen_candidate, "a")
 
-    def test_decide_uses_this_rulings_own_measurement(self):
-        """Round 3: another ruling's discriminating run does not decide this one."""
+    def test_a_ruling_without_a_condition_is_decidable_at_once(self):
+        """AUT-7: only a ruling WITH a condition waits for one."""
         register = self.register()
-        register.record_definitional(self.ruling("DA"))
-        register.record_definitional(self.ruling("DB"))
-        register.record_measurement(self.measurement("m-b", 1, {"a": 1, "b": 2},
-                                                     ruling="DB"))
-        register.record_condition_met("DA", "2026-12-21T00:00:02", "X landed")
+        register.record_definitional(self.ruling(condition=None))
+        self.runner(register, "DD", 1, {"a": 1, "b": 2})
+        decided = register.decide_definitional("DD", "b", "C-1")
+        self.assertEqual((decided.condition_state, decided.chosen_candidate),
+                         ("CLOSED", "b"))
+
+    def test_a_caller_supplied_measurement_does_not_decide(self):
+        """AUT-7: numbers an agent passes in are stored and never counted."""
+        register = self.register()
+        register.record_definitional(self.ruling(condition=None))
+        register.record_measurement(self.measurement("m1", 1, {"a": 1, "b": 2}))
+        refused = self.assertRefused(ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                                     register.decide_definitional, "DD", "a", "C-1")
+        self.assertIn("caller supplied", str(refused))
+        self.runner(register, "DD", 2, {"a": 1, "b": 2})
+        self.assertEqual(
+            register.decide_definitional("DD", "a", "C-1").chosen_candidate, "a")
+
+    def test_decide_uses_this_rulings_own_measurement(self):
+        register = self.register()
+        register.record_definitional(self.ruling("DA", condition=None))
+        register.record_definitional(self.ruling("DB", condition=None))
+        self.runner(register, "DB", 1, {"a": 1, "b": 2})
         self.assertRefused(ifc.MEASUREMENT_NOT_DISCRIMINATING,
                            register.decide_definitional, "DA", "a", "C-1")
-        register.record_measurement(self.measurement("m-a", 1, {"a": 1, "b": 2},
-                                                     ruling="DA"))
+        self.runner(register, "DA", 1, {"a": 1, "b": 2})
         self.assertEqual(
             register.decide_definitional("DA", "a", "C-1").chosen_candidate, "a")
+
+    def test_a_measurement_of_an_older_script_does_not_decide(self):
+        register = self.register()
+        register.record_definitional(self.ruling(condition=None, commit="new"))
+        self.runner(register, "DD", 1, {"a": 1, "b": 2}, commit="old")
+        self.assertRefused(ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                           register.decide_definitional, "DD", "a", "C-1")
 
     def test_one_result_for_every_candidate_is_refused(self):
         register = self.register()

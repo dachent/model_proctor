@@ -81,7 +81,8 @@ Every refusal is from `CODES`. A busy store is `LOCK_HELD`, a store that cannot 
 read or written (or a row that disagrees with its ledger event) is
 `SCHEMA_REFUSED`, and `GRANT_CONSUMED` means the approval or the pair is spent.
 The exact frozen-file wish (the interface's documented lists do not carry them) is
-in `docs/steps/S2-P07.md`.
+in `docs/steps/S2-P07.md`. The definitional calls are P08's (`core/definitional.py`),
+reached through `definitional=`.
 
 Stdlib only, Python 3.10.
 """
@@ -566,7 +567,10 @@ class AuthorityRegister:
             raise TypeError("the register needs a ledger to share its connection")
         self.ledger = authority
         self._clock = clock or utc_now
-        self._definitional = definitional or _DefinitionalStore(self)
+        if definitional is None:
+            import definitional as definitional_module   # P08, lazily: no cycle
+            definitional = definitional_module.Definitional(self)
+        self._definitional = definitional
 
     # -- the store and the clock -------------------------------------------
     def connection(self):
@@ -1619,12 +1623,10 @@ class AuthorityRegister:
                         f"{hold_id} was released by another writer")
             return self._hold(conn, hold_id, call)
 
-    # -- definitional (AUT-7): the storage the frozen suite provokes --------
-    # P08 owns the rules (the registered script run, the refusal of an
-    # agent-supplied result, the candidate-name answer, the verbatim rule as the
-    # acceptance text) and `core/definitional.py`; these four calls keep only
-    # what the frozen interface's own cases and scenarios require, so that the
-    # register is `implemented` and P08 replaces them through `definitional=`.
+    # -- definitional (AUT-7): P08's module, reached through `definitional=` --
+    # `core/definitional.py` owns the registered-script run, the refusal of a
+    # caller-supplied result, the name check, the condition state and the
+    # verbatim rule reader; the register only hands the four frozen calls over.
     def record_definitional(self, ruling):
         return self._definitional.record_definitional(ruling)
 
@@ -1637,214 +1639,6 @@ class AuthorityRegister:
     def decide_definitional(self, ruling_id, candidate, source_id):
         return self._definitional.decide_definitional(ruling_id, candidate,
                                                       source_id)
-
-
-class _DefinitionalStore:
-    """Candidates, the measurement rows and the condition state — P08's seam."""
-
-    def __init__(self, register):
-        self.register = register
-
-    @property
-    def ledger(self):
-        return self.register.ledger
-
-    def now(self):
-        return self.register.now()
-
-    def connection(self):
-        return self.register.connection()
-
-    def _ruling(self, conn, ruling_id):
-        row = conn.execute("SELECT * FROM definitional_rulings WHERE id=?",
-                           (ruling_id,)).fetchone()
-        if row is None:
-            return None
-        candidates = tuple(one["candidate_key"] for one in conn.execute(
-            "SELECT candidate_key FROM ruling_candidates WHERE definitional_id=?"
-            " ORDER BY candidate_key", (ruling_id,)).fetchall())
-        return ifc.DefinitionalRuling(
-            row["id"], row["question"], row["owner_verbatim"], candidates,
-            row["condition_text"], row["condition_state"],
-            row["chosen_candidate"], row["measurement_script_path"],
-            row["measurement_script_sha256"], row["measurement_script_commit"],
-            row["condition_met_at"], row["condition_evidence"])
-
-    def record_definitional(self, ruling):
-        call = "record_definitional"
-        if not isinstance(ruling, ifc.DefinitionalRuling):
-            _refuse(call, ifc.ARGUMENT_MISSING, "a DefinitionalRuling is required")
-        _text(call, "ruling_id", ruling.ruling_id, required=True)
-        _text(call, "question", ruling.question, required=True)
-        _text(call, "owner_verbatim", ruling.owner_verbatim, required=True)
-        candidates = tuple(ruling.candidates or ())
-        registered = (ruling.measurement_script
-                      and ruling.measurement_script_sha256
-                      and ruling.measurement_script_commit)
-        if not candidates or not registered:
-            _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    "a definitional ruling has candidates and a registered "
-                    "measurement script (path, hash and commit)")
-        when = self.now()
-        conn = self.connection()
-        with _Unit(conn, call):
-            conn.execute(
-                "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
-                "condition_text, condition_state, measurement_script_path, "
-                "measurement_script_sha256, measurement_script_commit, "
-                "condition_met_at, condition_evidence, created_at) "
-                "VALUES(?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)",
-                (ruling.ruling_id, ruling.question, ruling.owner_verbatim,
-                 ruling.condition_text, ruling.measurement_script,
-                 ruling.measurement_script_sha256,
-                 ruling.measurement_script_commit, ruling.condition_met_at,
-                 ruling.condition_evidence, when))
-            for index, candidate in enumerate(candidates, 1):
-                conn.execute(
-                    "INSERT INTO ruling_candidates(id, definitional_id, "
-                    "candidate_key, label) VALUES(?, ?, ?, ?)",
-                    ("%s-C%d" % (ruling.ruling_id, index), ruling.ruling_id,
-                     candidate, candidate.upper()))
-            self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:create:1" % ruling.ruling_id,
-                kind="ruling", entity_type="definitional",
-                entity_id=ruling.ruling_id, at=when,
-                payload={"candidates": list(candidates),
-                         "script_sha256": ruling.measurement_script_sha256}), 0)
-            return self._ruling(conn, ruling.ruling_id)
-
-    def record_measurement(self, measurement):
-        call = "record_measurement"
-        if not isinstance(measurement, ifc.Measurement):
-            _refuse(call, ifc.ARGUMENT_MISSING, "a Measurement is required")
-        _text(call, "measurement_id", measurement.measurement_id, required=True)
-        _text(call, "definitional_id", measurement.definitional_id, required=True)
-        if measurement.refused_reason:
-            _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"the run was refused ({measurement.refused_reason}); it may "
-                    f"be run again, which is why nothing was stored")
-        if not measurement.ended_at:
-            _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    "a run that never ended is not a result")
-        _utc(call, "started_at", measurement.started_at)
-        _utc(call, "ended_at", measurement.ended_at)
-        results = measurement.results or {}
-        if not isinstance(results, dict):
-            _refuse(call, ifc.ARGUMENT_MISSING, "results is a mapping")
-        if len(set(map(str, results.values()))) < 2 \
-                or measurement.discriminating is False:
-            _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                    "one result for every candidate does not discriminate")
-        conn = self.connection()
-        with _Unit(conn, call):
-            ruling = conn.execute("SELECT 1 FROM definitional_rulings WHERE id=?",
-                                  (measurement.definitional_id,)).fetchone()
-            if ruling is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"no definitional ruling {measurement.definitional_id!r}")
-            conn.execute(
-                "INSERT INTO measurements(id, definitional_id, attempt_no, "
-                "script_path, script_sha256, script_commit, run_by, started_at, "
-                "ended_at, results, discriminating) VALUES(?, ?, ?, ?, ?, ?, ?, "
-                "?, ?, ?, 1)",
-                (measurement.measurement_id, measurement.definitional_id,
-                 measurement.attempt_no, measurement.script_path,
-                 measurement.script_sha256, measurement.script_commit,
-                 measurement.run_by, measurement.started_at,
-                 measurement.ended_at, json.dumps(results, sort_keys=True)))
-            self.ledger.append(conn, ifc.Event(
-                event_id="measurement:%s:create:1" % measurement.measurement_id,
-                kind="measurement", entity_type="measurement",
-                entity_id=measurement.measurement_id, at=measurement.ended_at,
-                payload={"definitional_id": measurement.definitional_id,
-                         "attempt_no": measurement.attempt_no}), 0)
-        return ifc.Measurement(measurement.measurement_id,
-                               measurement.definitional_id,
-                               measurement.attempt_no, measurement.script_path,
-                               measurement.script_sha256,
-                               measurement.script_commit, measurement.run_by,
-                               measurement.started_at, measurement.ended_at,
-                               results, True, None)
-
-    def record_condition_met(self, ruling_id, at, evidence):
-        call = "record_condition_met"
-        _text(call, "ruling_id", ruling_id, required=True)
-        _text(call, "at", at, required=True)
-        _text(call, "evidence", evidence, required=True)
-        conn = self.connection()
-        with _Unit(conn, call):
-            ruling = conn.execute("SELECT * FROM definitional_rulings WHERE "
-                                  "id=?", (ruling_id,)).fetchone()
-            if ruling is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"no definitional ruling {ruling_id!r}")
-            if ruling["condition_state"] == "CLOSED":
-                _refuse(call, ifc.ADJUDICATION_OPEN,
-                        f"ruling {ruling_id} is closed and final")
-            conn.execute("UPDATE definitional_rulings SET condition_met_at=?, "
-                         "condition_evidence=? WHERE id=?", (at, evidence,
-                                                             ruling_id))
-            revision = self.ledger.current_revision(conn, "definitional",
-                                                    ruling_id)
-            self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:condition:%d" % (ruling_id,
-                                                           revision + 1),
-                kind="ruling", entity_type="definitional", entity_id=ruling_id,
-                at=self.now(), payload={"condition_met_at": at,
-                                        "evidence": evidence}), revision)
-            return self._ruling(conn, ruling_id)
-
-    def decide_definitional(self, ruling_id, candidate, source_id):
-        call = "decide_definitional"
-        _text(call, "candidate", candidate, required=True)
-        _text(call, "source_id", source_id, required=True)
-        _text(call, "ruling_id", ruling_id, required=True)
-        conn = self.connection()
-        with _Unit(conn, call):
-            ruling = conn.execute("SELECT * FROM definitional_rulings WHERE "
-                                  "id=?", (ruling_id,)).fetchone()
-            if ruling is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"no definitional ruling {ruling_id!r}")
-            if ruling["condition_state"] == "CLOSED":
-                # a closed ruling is final: refused, and nothing is written
-                _refuse(call, ifc.ADJUDICATION_OPEN,
-                        f"ruling {ruling_id} is closed; its candidate was "
-                        f"{ruling['chosen_candidate']!r}")
-            if not ruling["condition_met_at"]:
-                _refuse(call, ifc.ADJUDICATION_OPEN,
-                        f"ruling {ruling_id} waits on its condition; a "
-                        f"conditional adjudication stays OPEN")
-            known = conn.execute(
-                "SELECT 1 FROM ruling_candidates WHERE definitional_id=? AND "
-                "candidate_key=?", (ruling_id, candidate)).fetchone()
-            if known is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"{candidate!r} is not one of the ruling's candidates")
-            measurement = conn.execute(
-                "SELECT * FROM measurements WHERE definitional_id=? AND "
-                "discriminating=1 ORDER BY attempt_no DESC LIMIT 1",
-                (ruling_id,)).fetchone()
-            if measurement is None:
-                _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                        "no discriminating measurement of this ruling is recorded")
-            when = self.now()
-            cursor = conn.execute(
-                "UPDATE definitional_rulings SET condition_state='CLOSED', "
-                "chosen_candidate=?, measurement_id=?, closed_at=? WHERE id=? "
-                "AND condition_state='OPEN'",
-                (candidate, measurement["id"], when, ruling_id))
-            if cursor.rowcount != 1:
-                _refuse(call, ifc.ILLEGAL_TRANSITION,
-                        f"ruling {ruling_id} was closed by another writer")
-            revision = self.ledger.current_revision(conn, "definitional",
-                                                    ruling_id)
-            self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:closed:%d" % (ruling_id, revision + 1),
-                kind="ruling", entity_type="definitional", entity_id=ruling_id,
-                at=when, payload={"candidate": candidate, "source_id": source_id,
-                                  "measurement_id": measurement["id"]}), revision)
-            return self._ruling(conn, ruling_id)
 
 
 # ---------------------------------------------------------------------------
@@ -2142,6 +1936,12 @@ def _predicate_facts(predicate):
             "at_id": predicate.at_id,
             "ruling_id": predicate.ruling_id,
             "due_at": predicate.due_at}
+
+
+def definitional_canonical(value):
+    """P08's canonical JSON, so a test can write what the runner writes."""
+    import definitional as definitional_module
+    return definitional_module.canonical(value)
 
 
 def _payload(row):
