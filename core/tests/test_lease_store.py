@@ -480,6 +480,9 @@ class Reclaim(LeaseCase):
                             lease.lease_id, ())
         self.assertIn(str(grandchild), error.detail)
         self.kill_pid(grandchild)
+        deadline = time.time() + 20
+        while time.time() < deadline and lease_store._running(grandchild) is True:
+            time.sleep(0.05)
         self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
                          "reclaimed")
 

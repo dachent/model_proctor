@@ -344,9 +344,13 @@ def _descendants(pids, created, depth_cap=32):
     unrelated, *older* process look like a child, so a candidate whose creation
     time is not later than its parent's is not a descendant (should-fix 8).
 
-    Returns (found, unreadable): a descendant whose creation time cannot be read
-    is listed in `unreadable`, and a snapshot that cannot be taken returns
-    None, which the caller treats as "unreadable" (should-fix 7).
+    A candidate that is **not running** is dead, not unreadable: a killed
+    descendant whose handle is still open must not hold a lease for ever. One
+    whose running state or creation time cannot be read is listed in
+    `unreadable`, and a snapshot that cannot be taken returns None, which the
+    caller treats as "unreadable" (should-fix 7).
+
+    Returns (found, unreadable).
     """
     table = _process_table()
     if table is None:
@@ -366,10 +370,14 @@ def _descendants(pids, created, depth_cap=32):
                 if child in seen:
                     continue
                 seen.add(child)
+                running = _running(child)
                 child_created = ifc.process_creation_time(child)
-                if child_created is None:
+                if running is False:
+                    continue                  # exited: a dead tree, not a hold
+                if running is None or child_created is None:
                     unreadable.append(child)
-                elif parent_created and _creation_shape(parent_created)                         and child_created <= parent_created:
+                elif parent_created and _creation_shape(parent_created) \
+                        and child_created <= parent_created:
                     continue                  # older than its "parent": a reuse
                 else:
                     found.append(child)
