@@ -588,7 +588,7 @@ def _stamp(text):
             return None
 
 
-def next_note_time(freeze_path, at=None):
+def next_note_time(freeze_path, at=None, now=None):
     """The new note's time: later than every existing note's, at least 1 s.
 
     A note's *name* starts with its time, so the check's "newest" is the last by
@@ -597,6 +597,10 @@ def next_note_time(freeze_path, at=None):
     another lane's check red at random. The new note is stamped in **UTC** (lanes
     write local time and the runner writes UTC) and never at or before the newest
     note already there, so name order is write order.
+
+    A stamp is **whole seconds**: the comparison cuts the microseconds first,
+    because `now` carries them and `strftime` drops them — `15:14:50.7` is
+    "later" than `15:14:50` and would be written as `15:14:50` again.
     """
     from datetime import datetime, timedelta, timezone
     newest = None
@@ -606,14 +610,16 @@ def next_note_time(freeze_path, at=None):
             newest = stamp
     requested = _stamp(at) if at is not None else None
     if requested is None:
-        requested = datetime.now(timezone.utc).replace(tzinfo=None)
+        requested = (now or (lambda: datetime.now(timezone.utc)))().replace(
+            tzinfo=None)
+    requested = requested.replace(microsecond=0)
     if newest is not None and requested <= newest:
         requested = newest + timedelta(seconds=1)
     return requested.strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def add_note(root, freeze_path, reason, lead, names=None, at=None,
-             consumer_tests=()):
+             consumer_tests=(), now=None):
     """Append one note file naming the definitions it covers and removes."""
     if not str(reason or "").strip():
         raise FreezeRefused("note_reason_missing", "a change note needs a reason")
@@ -648,7 +654,7 @@ def add_note(root, freeze_path, reason, lead, names=None, at=None,
         "removed": removed,
         "reason": str(reason).strip(),
         "lead": str(lead).strip(),
-        "at": next_note_time(freeze_path, at),
+        "at": next_note_time(freeze_path, at, now),
         "consumer_tests": list(consumer_tests or ()),
     }
     directory = notes_dir(freeze_path)
