@@ -103,6 +103,11 @@ CHECK_REFUSED = "check_refused"
 VERSION_CONFLICT = "version_conflict"
 LEASE_NOT_EXPIRED = "lease_not_expired"
 TRANSCRIPT_NOT_APPROVAL = "transcript_is_not_an_approval"
+# One code for "the worktree holds work that is not on a remote": unsaved files
+# or a commit on no remote-tracking branch. Reserved here for the worktree close
+# that S2-P05 ships in its own PR (step/S2-P05-B): this step adds the code and
+# the rule, not the call, so no frozen signature moved for it.
+LEASE_UNSAVED = "lease_unsaved"
 SCHEMA_REFUSED = "schema_refused"
 INCIDENTS_UNMIGRATED = "incidents_unmigrated"
 
@@ -116,7 +121,7 @@ CODES = (
     MEASUREMENT_NOT_DISCRIMINATING, MEASUREMENT_REFUSED, ADJUDICATION_OPEN, USAGE_UNKNOWN, POLICY_REFUSED,
     ADAPTER_REFUSED, ADAPTER_UNKNOWN, INTENT_KEY_REQUIRED, KEY_LOOKUP_MISSING, BASE_MOVED,
     HEAD_MOVED, BRANCH_EXISTS, BRANCH_MISSING, CHECK_REFUSED, VERSION_CONFLICT,
-    LEASE_NOT_EXPIRED, TRANSCRIPT_NOT_APPROVAL,
+    LEASE_NOT_EXPIRED, TRANSCRIPT_NOT_APPROVAL, LEASE_UNSAVED,
     SCHEMA_REFUSED, INCIDENTS_UNMIGRATED,
 )
 
@@ -187,6 +192,18 @@ def process_creation_time(pid):
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # typed, so a 64-bit handle and a DWORD pid are not truncated to int by the
+    # default ctypes conversion (item 5)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME)]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
     handle = kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED
     if not handle:
         return None
@@ -561,32 +578,58 @@ class StateService(Protocol):
 
 @runtime_checkable
 class LeaseStore(Protocol):
+    """Every write here (and every `Ledger.append`) can refuse LOCK_HELD: the
+    store is busy, the call changed nothing, and the same call may be retried.
+    It is the one retryable refusal — every other code means the call will fail
+    the same way again.
+    """
+
     def acquire(self, kind: str, scope: str, owner_id: str,
                 processes: Sequence[ProcessIdentity], ttl_seconds: int,
                 tmp_dir: Optional[str] = None) -> Lease:
         """Take a lease; LEASE_HELD when a live or expired holder exists,
-        LEASE_INVALID for a kind outside the closed list or an empty scope."""
+        LEASE_INVALID for a kind outside the closed list or an empty scope,
+        LOCK_HELD when the store is busy (retryable)."""
 
     def add_process(self, lease_id: str, process: ProcessIdentity,
                     role: Optional[str] = None) -> Lease:
-        """Record one more process under a held lease (a delegate, a child)."""
+        """Record one more process under a held lease (a delegate, a child).
+
+        LEASE_NOT_HELD when the lease is not held, LEASE_INVALID when the
+        process identity or the lease cannot describe a process (a folder, a
+        kind outside the closed list), LOCK_HELD when the store is busy.
+        """
 
     def release(self, lease_id: str, owner_id: str,
                 reason: Optional[str] = None) -> Lease:
-        """Release by owner id; LEASE_NOT_HELD when the caller is not it."""
+        """Release by owner id; LEASE_NOT_HELD when the caller is not it,
+        LOCK_HELD when the store is busy (retryable)."""
 
     def release_overdue(self, lease_id: str, lead_id: str, reason: str,
                         process_list: Sequence[ProcessIdentity]) -> Lease:
         """The lead's release of a lease past its end time, with the process
-        list on record (STO-2). LEASE_NOT_EXPIRED while it is inside its time."""
+        list on record (STO-2). LEASE_NOT_EXPIRED while it is inside its time,
+        LOCK_HELD when the store is busy (retryable)."""
+
+    def overdue(self, now: Optional[str] = None,
+                grace_seconds: int = 60) -> List[dict]:
+        """Held leases past their end beyond the grace, as page rows (STO-2).
+
+        One row per held lease: `page="lease_overdue"` with `overdue_seconds`,
+        or `page="lease_unreadable"` when that row's end time cannot be read —
+        one bad row is reported as such and never hides the others. `[]` is a
+        legitimate answer and is never `None`; LEASE_INVALID for a `now` that is
+        not the one UTC shape, LOCK_HELD when the store is busy (retryable).
+        """
 
     def held(self, scope: Optional[str] = None) -> List[Lease]:
         """Held leases, never None; [] is a legitimate answer."""
 
     def reclaim(self, lease_id: str, live: Sequence[ProcessIdentity]) -> Lease:
         """Reclaim an expired lease; LEASE_NOT_EXPIRED before its end time,
-        LEASE_CHILD_ALIVE for a live process and LEASE_CHILD_UNREADABLE for
-        `ProcessIdentity(pid, created_at=None)`."""
+        LEASE_CHILD_ALIVE for a live process, LEASE_CHILD_UNREADABLE for
+        `ProcessIdentity(pid, created_at=None)`, LOCK_HELD when the store is
+        busy (retryable)."""
 
     def acquire_remote_write(self, repo: str, owner_id: str,
                              processes: Sequence[ProcessIdentity],
@@ -854,18 +897,25 @@ DOCUMENTED_REFUSALS = {
         "snapshot": (NOT_IMPLEMENTED,),
     },
     "LeaseStore": {
-        "acquire": (LEASE_HELD, LEASE_INVALID, ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "add_process": (LEASE_NOT_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "release": (LEASE_NOT_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "acquire": (LEASE_HELD, LEASE_INVALID, ARGUMENT_MISSING, LOCK_HELD,
+                    NOT_IMPLEMENTED),
+        "add_process": (LEASE_NOT_HELD, LEASE_INVALID, ARGUMENT_MISSING,
+                        LOCK_HELD, NOT_IMPLEMENTED),
+        "release": (LEASE_NOT_HELD, ARGUMENT_MISSING, LOCK_HELD,
+                    NOT_IMPLEMENTED),
         "release_overdue": (LEASE_NOT_HELD, LEASE_NOT_EXPIRED, ARGUMENT_MISSING,
-                            NOT_IMPLEMENTED),
+                            LOCK_HELD, NOT_IMPLEMENTED),
+        "overdue": (LEASE_INVALID, LOCK_HELD, NOT_IMPLEMENTED),
         "held": (NOT_IMPLEMENTED,),
         "reclaim": (LEASE_NOT_HELD, LEASE_NOT_EXPIRED, LEASE_CHILD_ALIVE,
-                    LEASE_CHILD_UNREADABLE, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+                    LEASE_CHILD_UNREADABLE, ARGUMENT_MISSING, LOCK_HELD,
+                    NOT_IMPLEMENTED),
         "acquire_remote_write": (LEASE_HELD, LEASE_INVALID, ARGUMENT_MISSING,
-                                 NOT_IMPLEMENTED),
-        "acquire_slot": (LEASE_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "release_slot": (LEASE_NOT_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+                                 LOCK_HELD, NOT_IMPLEMENTED),
+        "acquire_slot": (LEASE_HELD, ARGUMENT_MISSING, LOCK_HELD,
+                         NOT_IMPLEMENTED),
+        "release_slot": (LEASE_NOT_HELD, ARGUMENT_MISSING, LOCK_HELD,
+                         NOT_IMPLEMENTED),
         "held_slots": (NOT_IMPLEMENTED,),
     },
     "ReceiptStore": {
@@ -904,7 +954,7 @@ DOCUMENTED_REFUSALS = {
     "Ledger": {
         "connection": (NOT_IMPLEMENTED,),
         "append": (STALE_REVISION, DUPLICATE_EVENT, ILLEGAL_TRANSITION,
-                   ARGUMENT_MISSING, NOT_IMPLEMENTED),
+                   ARGUMENT_MISSING, LOCK_HELD, NOT_IMPLEMENTED),
         "events": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
     },
     "TrackerAdapter": {
@@ -969,6 +1019,10 @@ INTERFACE_METHODS = {name: tuple(methods) for name, methods in
 IMPLICIT_REFUSALS = {
     "TrackerAdapter": (ADAPTER_UNKNOWN, ADAPTER_REFUSED),
     "CodeHost": (ADAPTER_UNKNOWN, ADAPTER_REFUSED),
+    # a busy store is a retryable refusal from any write, and a consumer
+    # retries rather than switching on it, so no per-call case is owed
+    "LeaseStore": (LOCK_HELD,),
+    "Ledger": (LOCK_HELD,),
 }
 
 # The vocabulary an adapter's transition() speaks: the same closed ticket list,
@@ -1015,6 +1069,9 @@ class UnimplementedLeaseStore(_Unimplemented):
 
     def release_overdue(self, *args, **kwargs):
         self._refuse("release_overdue")
+
+    def overdue(self, *args, **kwargs):
+        self._refuse("overdue")
 
     def held(self, *args, **kwargs):
         self._refuse("held")
