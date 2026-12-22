@@ -320,6 +320,7 @@ class StateCommands:
         return []
 
     def _next(self, request):
+        import incidents
         import resume
         holds = []
         if self._register is not None:
@@ -328,10 +329,33 @@ class StateCommands:
             except Exception:
                 holds = []
         leases = list(self._leases.held()) if self._leases is not None else []
-        action = resume.plan_next(
-            self._conn, holds=holds, leases=leases,
-            items=(request.payload or {}).get("items") or (),
-            at=_now(self._clock()))
+        items, blocked = [], []
+        for item in (request.payload or {}).get("items") or ():
+            lane = item.get("lane") if isinstance(item, dict) else None
+            if lane and self._incidents_dir is not None:
+                try:
+                    incidents.require_lane(self._incidents_dir, lane)
+                except incidents.LaneBlocked as exc:
+                    blocked.append({"lane": lane, "incidents": list(exc.incident_ids),
+                                    "why": exc.reason})
+                    continue
+            items.append(item)
+        action = resume.plan_next(self._conn, holds=holds, leases=leases,
+                                  items=items, at=_now(self._clock()))
+        chosen = action.get("action") or {}
+        if chosen.get("custody") and self._incidents_dir is not None:
+            try:
+                incidents.require_custody(self._incidents_dir,
+                                          lane=chosen.get("lane"),
+                                          target=chosen.get("custody"))
+            except Exception as exc:
+                blocked.append({"lane": chosen.get("lane"),
+                                "custody": chosen.get("custody"),
+                                "why": str(exc)})
+                action = {"action": None, "hold": action.get("hold"),
+                          "gated": action.get("gated"),
+                          "reason": "custody_refused"}
+        action["blocked"] = blocked
         return action
 
     # -- the snapshot ------------------------------------------------------

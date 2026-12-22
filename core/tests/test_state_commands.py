@@ -173,6 +173,34 @@ class Restart(_Base):
         self.assertTrue(reconciled.ok, reconciled.code)
 
 
+class Dispatch(_Base):
+    """A blocked lane stays blocked; the others go on (the S1b carry)."""
+
+    def seed_incident(self, lane="s1/a"):
+        import json as _json
+        import incidents_migrate
+        source = self.db.parent / "incidents.json"
+        source.write_text(_json.dumps({
+            "schema": "bvh.incidents/v1",
+            "incidents": [{"id": "INC-1", "lane": lane, "target": "w.jsonl",
+                           "rules": ["aws-access-key-id"], "status": "open",
+                           "opened_at": "2026-12-22T10:00:00",
+                           "opened_by": "lead", "channel": "seed"}]}),
+            encoding="utf-8")
+        incidents_migrate.import_json(self.ledger.connection())
+
+    def test_a_blocked_lane_is_named_and_another_lane_goes_on(self):
+        self.seed_incident("s1/a")
+        commands = self.commands_on(incidents_dir=self.db.parent)
+        answer = commands.apply(self.request("next", payload={"items": [
+            {"id": "a-work", "lane": "s1/a", "gated": True},
+            {"id": "b-work", "lane": "s1/b", "gated": True}]}))
+        self.assertTrue(answer.ok, answer.code)
+        self.assertEqual(answer.payload["action"]["id"], "b-work")
+        self.assertEqual(answer.payload["blocked"][0]["lane"], "s1/a")
+        self.assertIn("INC-1", answer.payload["blocked"][0]["incidents"])
+
+
 class SameId(_Base):
     def test_another_body_under_one_id_is_refused(self):
         first = self.request("next", rid="R-fixed", payload={"items": []})
