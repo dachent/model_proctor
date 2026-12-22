@@ -18,12 +18,12 @@ Rule numbers are MRG-3's R15 (plan 2, row MRG-3).
 | Rule | What this module does |
 |---|---|
 | 1 Entry | A PR is composed only when the host's run result for its **own head** is `success` and is for that exact head SHA. That run id is the entry ticket; it is read, never re-run. |
-| 2 Order | Dependency order from each PR's declared `depends_on`, then ready time, then PR number. A dependency counts as met when it is an ancestor of the integration head (already merged) or earlier in the same batch; otherwise the PR is not composed and the record says which dependency is missing. |
-| 3 Compose | The train merges the queued heads onto the current integration head in its own scratch clone, one merge commit per PR. A PR that conflicts is left out at once and spends no CI run; its dependents are left out with it. No lane rebases or re-pushes. |
-| 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration or a declared file is left out at once. On the composed tree the train runs each declared command, commits the result as the batch's one regeneration commit, and runs the command again: the tree must be clean, or the composition is red. A rule with `"regenerate": false` must already match; a difference is red. |
-| 5 Test | The composed head is pushed to one batch branch, one run is started for **exactly that SHA** with the base ref pointing at that SHA (the state the base ref will be in after the merge), the run result is re-read from the host, and only `success` for that SHA lands. |
-| 6 Red | A red composition merges nothing as composed. The train bisects over the order (prefix compositions, at most `ceil(log2 n)` probes) to find the first PR at which the composition turns red, ejects it with its log, ejects every PR that declared a dependency on it (directly or through others), and re-composes and re-tests the rest. The batch record names an ejected PR's changed test files, so an assertion lost with its PR is visible to the sprint verdict. |
-| 7 No stale head | The merge call carries the composed head and the base head the batch was composed on. A host that refuses a moved base voids the batch and the train composes again; a host that cannot refuse is caught by the read-back (integration head tree must equal the tested tree) and pages. |
+| 2 Order | Dependency order from each PR's declared `depends_on`, then ready time, then PR number. A dependency counts as met when it is placed earlier in the batch or its head is an ancestor of the integration head (merged in this process or an earlier one). A dependency that is neither holds the PR; a PR removed for any other reason holds everything that depends on it, transitively; a cycle holds only the PRs in it. |
+| 3 Compose | The train merges the queued heads onto the current integration head in its own scratch clone, one merge commit per PR. A PR that conflicts is left out at once and spends no CI run; its dependents are left out with it. No lane rebases or re-pushes. Merge behaviour comes from the base: a PR whose own diff edits `.gitattributes` is left out and named. |
+| 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration, a declared file or any declared output is left out. Each declared command runs in a disposable export of the composed tree (no `.git`, no remote, an allowlisted environment), and only its declared outputs are copied back, as regular files; then the command runs again on the committed tree: a difference is red. A PR that edits a script the command runs is legitimate and is named in the record. |
+| 5 Test | The composed head is pushed to one batch branch, one run is started for **exactly that SHA** with the base ref pointing at that SHA, the run result is re-read from the host, and only `success` for that SHA lands. A dry run starts no run at all. |
+| 6 Red | A red composition merges nothing as composed. The base is probed once when the first prefix is red (a red base ejects nobody); the train bisects over the order, ejects the first PR at which the composition turns red with its log, ejects every PR that declared a dependency on it, and re-composes and re-tests the rest. A red-then-green tree is a flake: recorded, nobody ejected, the batch stops. A clean merge that takes out another PR's change is named. |
+| 7 No stale head | The merge is a compare-and-swap (`update-ref <ref> <new> <old>`), the PR heads and the run are re-read immediately before it, and after it the integration head tree must equal the tested tree or the train pages. |
 
 Not success, ever: `pending`, `cancelled`, `unknown`, `error`, a missing run,
 and a run for another SHA. An entry run in one of those states does not enter
@@ -33,9 +33,34 @@ refuses to land. None of them is read as green, red or empty.
 
 A hand resolution (the only way a conflicted composition continues) carries
 the paths it keeps whole (`"batch"` or `"pr"`) and a reason per dropped change.
-The train compares the resolved merge with both parents: every path where a
-parent's version did not survive verbatim is a dropped change, and one without
-a reason stops the batch. Nothing else in the train resolves a conflict.
+The train compares the resolved merge with both parents by mode and blob; every
+path where a parent's version did not survive is a dropped change, and one
+without a reason stops the batch. Nothing else in the train resolves a
+conflict.
+
+**A dry run makes no remote write and starts no run, on every path** (bisect
+probes included): the push, open-PR, merge and run calls go through one gate
+that refuses unless the train is landing and holds the remote-write lease. A
+dry run that meets a red composition reports it and does not probe.
+
+**A landed batch is recorded.** The intent (with its `bvh:` key) is written to
+`<work>/records` before the merge and completed after it; a later run finds an
+unfinished record and completes it as landed or not landed against the remote,
+and an error after the merge never drops the record.
+
+**The derived command is code from the composed tree and is treated as
+untrusted**: a disposable export with no `.git` and no remote, an allowlisted
+environment (no credential, no SSH agent, no inherited git config), a timeout
+whose process tree is killed, and only declared outputs copied back. The
+train's own git calls ignore repository hooks. **What this does not stop:** the
+process still runs as the same Windows user and can read what that user can
+read; the real isolation is the runner's or S7a's.
+
+**Run budget.** A deterministic ejection costs at most `2 + ceil(log2 n)` runs
+(initial, the probes, the re-composed run). Two cases cost one more and are
+stated rather than hidden: the base probe runs only when the first prefix is
+red, and the flake re-run happens only when every prefix was green and the full
+set was red.
 
 ## Injected interfaces (to be reconciled with S2-IF's `CodeHost`)
 
@@ -63,19 +88,19 @@ holder):
 | `push_ref`, `open_pr`, `merge` | not in TRK-2's four clauses | the train holds the merge right (plan 3.2 R14 table, bootstrap: the agent bot through the train) |
 | `Runner.run` | not in `CodeHost` | a separate injected callable so a local stub can be given to the module without a code host; the governor (S5) passes its own |
 
-The lead reconciles the two. Three defaults this module fixes, stated so they
-are not invented twice: the derived declaration path (`derived.json`, a
-root-level file, itself a T3 path), the run status vocabulary (`success` is the
-only green value; every other value is not green), and the remote-write key
-(4.3a default 7: `bvh:merge-<base>-<batch>-<composed sha>` in the batch PR body
-and the merge message).
+Three defaults this module fixes, stated so they are not invented twice: the
+derived declaration path (`derived.json`, a root-level file, itself a T3 path),
+the run status vocabulary (`success` is the only green value, `failure` the
+only red one, everything else refuses), and the remote-write key (4.3a default
+7: `bvh:merge-<base>-<batch>-<composed sha>` in the batch PR body and
+`bvh:merge-pr-<n>` in each merge commit).
 
 ## New file paths
 
 | Path | What |
 |---|---|
-| `core/merge_train.py` | `QueueEntry`, `Resolution`, `DerivedRule`, `RunState`, `PrState`; `CodeHost` and `Runner` protocols; `read_derived` (fail closed); `MergeTrain` (entry, order, compose, derived, test, bisect/eject, stale head, read-back); `BatchRecord`; `LocalGitHost`/`LocalRunHost` (a bare repository on this machine — the test path, and the CLI's only host until S5); the CLI (`--land` required to push, open or merge) |
-| `core/tests/test_merge_train.py` | every acceptance item below; each test builds its own bare remote and stub CI command in the framework's temp dirs |
+| `core/merge_train.py` | `QueueEntry`, `Resolution`, `DerivedRule`, `RunState`, `PrState`; the host/runner calls; `read_derived` (fail closed, paths normalised once); `MergeTrain` (entry, order, compose, untrusted derived, run, bisect with the base probe and the flake check, eject, lost-change report, stale head, records); `LandingGate`, `RemoteWriteLease`, `FileLease`, `RecordStore`; `LocalGitHost`/`LocalRunHost` (a bare repository on this machine — the test path, and the CLI's only host until S5); the CLI (`--land` required to push, open or merge) |
+| `core/tests/test_merge_train.py` | every acceptance item; each test on a bare remote and a stub CI command in the framework's temp dirs; the seed repositories are built once per class and copied |
 
 Changed: `docs/baseline/baseline.json` and `docs/baseline/TEST_BASELINE.md`
 (tests added; counts rise). Nothing else. `.github/workflows/*` is not touched;
@@ -83,56 +108,75 @@ Changed: `docs/baseline/baseline.json` and `docs/baseline/TEST_BASELINE.md`
 
 ## Acceptance item -> test
 
-Plan 2 row MRG-3 (R15) and the 5.1 rows that name MRG-3; the S2 cell of 4.3
-carries the same list for this step.
+Plan 2 row MRG-3 (R15), the S2 cell of 4.3, the 5.1 rows that name MRG-3, and
+the round-2 review items (B1-B7, S1-S11, N1-N2).
 
 | Acceptance item | Test |
 |---|---|
-| Treadmill replay: four green PRs on one integration head, each changing inputs of a declared derived file, land in one batch on one composed run, no lane re-push, no own-head run repeated, derived file equals its regeneration | `test_treadmill_replay`, `test_derived_file_equals_its_regeneration` |
-| Control arm: the same four under the source project's rule leave three PRs stale after the first merge, and the run to the end is counted | `test_control_arm_leaves_three_stale_and_costs_runs` |
-| R17: forced into two batches — one green queued PR held across the first landing, one arrives while the first batch composes; both arms run to the end; per PR own-head run ids, lane pushes and landed tree asserted; train arm: no re-push, no repeated own-head run for the held PR, two composed runs | `test_two_batches_held_pr_and_arrival`, `test_control_arm_two_batches_counted` |
-| Union without CI: a union of two green PRs whose composed tree has had no run is not merged | `test_union_without_a_run_is_not_merged` |
-| Union's red twin: each green alone, red together, merges nothing as composed | `test_union_red_twin_merges_nothing` |
-| Eject: of four PRs the third fails only in composition — ejected with the log, the other three merge after one re-composed green run, at most 1+2+1 runs | `test_third_pr_ejected_and_the_rest_land` |
-| A PR that conflicts is left out at once and spends no run | `test_a_conflicting_pr_is_left_out_without_a_run` |
-| A PR that declared a dependency on the ejected one is ejected with it | `test_dependent_of_the_ejected_pr_is_ejected` |
-| R17: PR A adds an assertion, PR B later breaks it — B is ejected, A lands; order reversed — A is ejected and the record names its test change | `test_assertion_pr_lands_when_the_breaker_is_ejected`, `test_assertion_pr_ejected_names_its_test_change` |
-| Derived: a step PR that edits a declared derived file is red | `test_a_pr_editing_a_declared_derived_file_is_left_out` |
-| Derived: a composed head whose derived file differs from its regeneration is red | `test_a_stale_derived_file_is_red` |
-| Derived: the declaration is read from the base and is a T3 path (a PR editing `derived.json` is left out) | `test_a_pr_editing_the_declaration_is_left_out` |
-| Derived: an absent declaration is the only empty case | `test_the_absent_declaration_is_no_rule` |
-| Derived rule unreadable: corrupt, wrong shape or an invalid command refuses to land | `test_a_corrupt_derived_rule_refuses` (8 subTests) |
-| Stale head: a batch whose integration head moved after composition is void and not merged (move injected at the merge call) | `test_moved_head_is_void_and_recomposed` |
-| Stale head where the host cannot refuse: the read-back pages and nothing is reported landed | `test_readback_pages_when_the_host_cannot_refuse` |
-| R23 5.1: a change lost from either parent in a hand-resolved conflict is named; an unlisted one stops the batch; a listed one lands and is recorded | `test_dropped_change_is_named_and_stops_the_batch`, `test_a_declared_drop_lands_and_is_recorded` |
-| R24 5.1: a test that reads the base ref through a helper is green in its own PR and fails in the run whose base is the frozen head | `test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base` |
-| A train that cannot read a head refuses to land | `test_an_unreadable_head_refuses` |
-| Missing, pending, cancelled, unknown and error are never success | `test_no_other_run_state_is_green` (subTests), `test_an_unreadable_run_refuses` |
-| The run must be for the exact composed SHA | `test_a_run_for_another_sha_is_refused` |
-| The batch record names every PR, its head SHA, the composed tree and the run that tested it | `test_the_batch_record_names_prs_tree_and_run` |
-| Order: dependency order, then ready time; an unmet dependency is not composed | `test_order_follows_dependencies_then_ready_time`, `test_an_unmet_dependency_is_not_composed` |
-| Composition is the train's, not the lane's: a lane-pushed head whose entry run is for another SHA is not composed | `test_a_lane_repush_invalidates_its_entry_run` |
-| Dry run is the default and makes no remote write; landing needs the flag and the remote-write holder | `test_dry_run_writes_nothing_remote`, `test_landing_needs_the_flag`, `test_a_second_holder_is_refused` |
-| The script itself runs: a dry run by default, a local landing with `--land` | `test_the_cli_dry_run_is_the_default`, `test_the_cli_lands_on_a_local_remote` |
+| Treadmill replay: four green PRs on one integration head, each changing inputs of a declared derived file, land in one batch on one composed run, no lane re-push, no own-head run repeated, derived file equals its regeneration | `TreadmillTest.test_treadmill_replay`, `test_derived_file_equals_its_regeneration` |
+| Control arm: the same four under the source project's rule leave three PRs stale after the first merge, and the run to the end is counted | `TreadmillTest.test_control_arm_two_batches_counts_pushes_and_runs` |
+| R17: forced into two batches — one green queued PR held across the first landing, one arrives while the first batch composes; per PR own-head run ids, lane pushes and landed tree asserted; two composed runs | `TwoBatchTest.test_two_batches_held_pr_and_arrival` |
+| Union without CI is not merged; its red twin merges nothing as composed | `UnionTest.test_union_without_a_run_is_not_merged`, `test_union_red_twin_merges_nothing` |
+| Eject: the third of four fails only in composition — ejected with the log, the rest land after one re-composed green run, at most 1+2+1 runs | `EjectTest.test_third_pr_ejected_and_the_rest_land` |
+| A conflicting PR is left out with no run spent | `EjectTest.test_a_conflicting_pr_is_left_out_without_a_run` |
+| A dependency of an ejected PR is ejected with it | `EjectTest.test_dependent_of_the_ejected_pr_is_ejected` |
+| R17: an assertion PR lands when the breaker is ejected; with the order reversed the assertion PR is ejected and named | `EjectTest.test_assertion_pr_lands_when_the_breaker_is_ejected`, `test_assertion_pr_ejected_names_its_test_change` |
+| Derived: a PR editing a declared file, **any declared output**, or the declaration is left out | `DerivedTest.test_a_pr_editing_a_declared_derived_file_is_left_out`, `test_a_pr_editing_any_declared_output_is_left_out`, `test_a_pr_editing_the_declaration_is_left_out` |
+| Derived: a composed head whose derived file differs from its regeneration is red | `DerivedTest.test_a_stale_derived_file_is_red`, `test_a_command_that_differs_on_the_second_run_is_red` |
+| Derived rule unreadable: corrupt, wrong shape or an invalid command refuses; an absent declaration is the only empty case | `DerivedTest.test_a_corrupt_derived_rule_refuses`, `test_the_absent_declaration_is_no_rule` |
+| B2: the derived command reaches neither the clone, nor the remote, nor a hook | `UntrustedDerivedTest.test_a_derived_command_cannot_touch_the_clone_remote_or_hooks` |
+| B2: a PR editing a script the derived command runs is legitimate and named | `UntrustedDerivedTest.test_a_pr_editing_a_script_the_derived_command_runs_is_named` |
+| B3: every declared output is protected, not only `rule.path` | `DerivedTest.test_a_pr_editing_any_declared_output_is_left_out` |
+| B1: a dry run makes no remote write and starts no run on any path (red and conflict included) | `DryRunTest.test_a_dry_run_is_byte_identical_even_with_a_red_and_a_conflict`, `test_dry_run_writes_nothing_remote` |
+| B1/S5: landing needs the flag and the holder; a busy holder refuses before any push | `DryRunTest.test_landing_needs_the_flag`, `test_a_second_holder_is_refused` |
+| B4: the lost-change comparison uses `-z`, modes and bytes; non-ASCII, deletes, renames, binary; an unreadable side refuses | `DropTest.test_dropped_change_with_a_non_ascii_path_is_named`, `test_dropped_mode_change_is_named`, `test_two_unreadable_sides_are_never_equal`, `test_dropped_change_is_named_and_stops_the_batch`, `test_a_declared_drop_lands_and_is_recorded` |
+| B5: removing a PR removes its dependents at every stage; an unknown dependency holds; a cycle holds only its PRs | `TreadmillTest.test_a_chain_of_unmet_dependencies_is_not_composed`, `test_a_cycle_holds_only_its_prs`, `EjectTest.test_a_dependent_of_a_left_out_pr_is_left_out`, `test_dependent_of_the_ejected_pr_is_ejected` |
+| B6: the merge is a compare-and-swap; the lease works between processes | `StaleHeadTest.test_the_merge_is_a_compare_and_swap`, `LeaseTest.test_two_processes_started_at_once_hold_it_once`, `test_a_busy_file_lease_refuses_the_second_train` |
+| B7: the record is written before the merge and completed after; a kill is reconciled; an error keeps it | `RecordTest.test_the_record_is_written_before_the_merge_and_completed_after`, `test_a_kill_before_the_merge_is_completed_as_not_landed`, `test_a_kill_after_the_merge_is_completed_as_landed`, `test_an_error_after_the_merge_keeps_the_record` |
+| S1: a clean merge that loses another PR's change is named (reported, not refused) | `DropTest.test_a_clean_merge_that_reverts_another_prs_change_is_named` |
+| S2: merge behaviour comes from the base; a PR editing `.gitattributes` is named | `DerivedTest.test_a_pr_editing_gitattributes_is_left_out_and_named` |
+| S3: a red base ejects nobody; a red-then-green tree is a flake; the full set staying red still ejects | `BaseRedAndFlakeTest.test_a_red_base_ejects_nobody`, `test_a_flaky_composed_tree_stops_without_ejecting`, `test_the_last_pr_is_still_ejected_when_the_full_set_stays_red` |
+| S4: a dependency merged in an earlier process counts as met | `TreadmillTest.test_a_dependency_merged_in_an_earlier_process_counts` |
+| S6: `take` and `patch` work from the CLI or are refused by name | `CliTest.test_the_cli_applies_a_take_resolution`, `test_the_cli_refuses_an_unknown_resolution_key` |
+| S7: run ids are unique across processes | `LeaseTest.test_two_processes_started_at_once_hold_it_once` (the files), `ReadFailTest.test_two_processes_write_distinct_run_files` |
+| S8: a missing executable is a refusal with the name; a timeout kills the tree | `DerivedTest.test_a_missing_executable_is_a_refusal_with_the_name`, `test_a_command_that_times_out_is_killed` |
+| S9: a PR head or a run that moves before the merge voids the batch | `StaleHeadTest.test_a_pr_that_moves_before_the_merge_voids_the_batch`, `test_a_run_that_is_no_longer_green_voids_the_batch` |
+| S10: derived paths are normalised once and refuse devices, `.git`, dots and trailing spaces; a non-ASCII path works | `DerivedTest.test_derived_paths_are_normalised_or_refused`, `test_a_non_ascii_derived_path_works` |
+| S11: the surviving mutants are killed (host SHA ignored, host/runner status ignored, dependents kept, second regeneration check, outside-outputs check) | `ReadFailTest.test_a_host_run_for_another_sha_refuses`, `test_a_host_disagreeing_on_the_status_refuses`, `EjectTest.test_dependent_of_the_ejected_pr_is_ejected`, `DerivedTest.test_a_command_that_differs_on_the_second_run_is_red`, `test_a_command_that_writes_outside_its_outputs_is_red` |
+| Stale head: a moved base voids the batch and it is composed again; a host that cannot refuse is caught by the read-back | `StaleHeadTest.test_moved_head_is_void_and_recomposed`, `test_readback_pages_when_the_host_cannot_refuse` |
+| R23 5.1: a change lost from either parent in a hand-resolved conflict is named; an unlisted one stops the batch | `DropTest.test_dropped_change_is_named_and_stops_the_batch` (both sides) |
+| R24 5.1: a base-ref test green in its PR fails in the run whose base is the frozen head | `BaseRefTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base` |
+| A train that cannot read a head or a run refuses; no other run state is green; the run is for the exact SHA | `ReadFailTest.test_an_unreadable_head_refuses`, `test_an_unreadable_run_refuses`, `test_no_other_run_state_is_green`, `test_a_run_for_another_sha_is_refused` |
+| The batch record names every PR, its head SHA, the composed tree and the run that tested it | `TreadmillTest.test_the_batch_record_names_prs_tree_and_run` |
+| Order follows dependencies then ready time, and an unmet dependency is not composed | `TreadmillTest.test_order_follows_dependencies_then_ready_time`, `test_an_unmet_dependency_is_not_composed` |
+| Composition is the train's, not the lane's: a lane re-push invalidates its entry run | `TreadmillTest.test_a_lane_repush_invalidates_its_entry_run` |
+| The store that exists but cannot be read refuses | `OrderingFailClosedTest.test_a_corrupt_record_refuses` |
+| Dry run by default; a local landing with `--land` | `CliTest.test_the_cli_dry_run_is_the_default`, `test_the_cli_lands_on_a_local_remote` |
+| N1: a dependency cycle holds only the PRs in it | `TreadmillTest.test_a_cycle_holds_only_its_prs` |
 
 ## Method
 
-Tests first: each row is written and run red against the unmodified tree before
-the module lands. Every test uses a bare repository and a stub CI command under
-`tempfile.mkdtemp()`; `git init` happens only inside those temp dirs. The train
-never contacts GitHub, never pushes to `integration/*` and never merges in this
-step. No test, gate, baseline or CI check is weakened; baseline counts rise.
+Tests first: each row is written and run red against the previous head before
+the fix. Every test uses a bare repository and a stub CI command under
+`tempfile.mkdtemp()`; `git init` happens only inside those temp dirs. The
+train never contacts GitHub, never pushes to `integration/*` and never merges
+in this step. The seed repositories are built once per test class and copied,
+so the suite fits CI's twenty minutes without dropping a case; the before and
+after timings are in the lane report. No test, gate, baseline or CI check is
+weakened; baseline counts rise.
 
 ## PARTIAL, stated rather than claimed as wired
 
 - No production path calls `MergeTrain` in this step: the GitHub implementation
   of `CodeHost` and the governor's call are S5, and the plan (3.2 R15) says the
   train is the lead's script, run by hand, in sprints 1 and 2.
-- The derived-file check inside required CI (rule 4's second half: "CI runs the
-  same command again and fails unless the tree stays clean") is the train's
-  re-run here; a CI job that enforces it on any PR is not part of this step.
-- The train takes the remote-write holder through an injected lease
-  (`acquire`/`release`) and refuses to land without one; the lease itself is
-  STO-2's wave-2 module.
-- The read-back page is a recorded page, not a tracker comment: the page
-  channel (4.3a default 2) is S7a's.
+- The derived-file check inside required CI (rule 4's second half) is the
+  train's own second run here; a CI job that enforces it on any PR is not part
+  of this step.
+- The remote-write holder has a cross-process implementation here (`FileLease`);
+  the shipped, quota-aware lease is STO-2's.
+- The read-back page is a recorded page in the batch record and the report: the
+  page channel (4.3a default 2) is S7a's.
+- The untrusted export is a process boundary, not an identity boundary: the
+  command runs as the same Windows user. On a runner or under S7a's governor
+  that is the real isolation.

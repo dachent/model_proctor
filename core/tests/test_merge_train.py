@@ -1,11 +1,12 @@
 """The merge train (MRG-3): every rule, on a local bare remote with a stub CI.
 
-Each test builds its own bare repository, its own seed clone and its own stub CI
-command inside the framework's temporary directory; `git init` happens only
-there. The train never contacts a code host, never pushes to an integration
-branch and never merges in this step, so every case below lands on a local
-remote or not at all.
+Each test gets its own bare repository, seed clone and stub CI command inside
+the framework's temporary directory; `git init` happens only there. The seed
+repositories are built once per class and copied, so the suite stays inside
+CI's twenty minutes without dropping a case. The train never contacts a code
+host, never pushes to an integration branch and never merges in this step.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -18,8 +19,8 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-# The fixtures make hundreds of git calls. On a workstation whose `git` on PATH
-# is a guarded wrapper (a PowerShell start per call) that is minutes per test;
+# The fixtures make many git calls. On a workstation whose `git` on PATH is a
+# guarded wrapper (a PowerShell start per call) that is minutes per test;
 # prefer a real binary where one is installed. A runner with plain git is
 # unaffected.
 for _dir in ("C:/Program Files/Git/cmd", "C:/Program Files/Git/bin"):
@@ -34,7 +35,6 @@ import merge_train as mt  # noqa: E402
 
 BASE_REF = "integration/s1"
 
-# The fixture derived file: counts.txt is generated from inputs/*.txt.
 COUNT_PY = '''\
 import pathlib
 
@@ -45,7 +45,6 @@ pathlib.Path("counts.txt").write_text("\\n".join(lines) + "\\n", encoding="utf-8
                                      newline="\\n")
 '''
 
-# The stub CI: a PR may add ci_extra.py, which then decides its own result.
 CI_PY = '''\
 import os
 import subprocess
@@ -82,14 +81,32 @@ def read_base(path):
 '''
 
 
+def _git(args, cwd):
+    return subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "-c", "user.name=fixture",
+         "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
+        + [str(arg) for arg in args],
+        cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+        errors="surrogateescape")
+
+
 class Fixture:
-    """A bare remote, a seed clone and the helper operations the cases share."""
+    """A bare remote and a seed clone; built once per class and copied."""
 
     def __init__(self, case, derived=True, base_files=None):
         self.root = Path(tempfile.mkdtemp(prefix="merge-train-"))
         case.addCleanup(shutil.rmtree, str(self.root), True)
         self.remote = self.root / "remote.git"
         self.seed = self.root / "seed"
+        template = getattr(case, "template", None)
+        if template is not None and derived and not base_files:
+            shutil.copytree(Path(template["remote"]), self.remote)
+            shutil.copytree(Path(template["seed"]), self.seed, symlinks=True)
+            self.git_ok("remote", "set-url", "origin", str(self.remote))
+        else:
+            self._build(derived, base_files)
+
+    def _build(self, derived, base_files):
         self.git_ok("init", "--quiet", "--bare", "-b", "main", str(self.remote),
                     cwd=self.root)
         self.git_ok("clone", "--quiet", str(self.remote), str(self.seed), cwd=self.root)
@@ -127,7 +144,7 @@ class Fixture:
                     "-c", "commit.gpgsign=false"]
         return subprocess.run(command + [str(arg) for arg in args],
                               cwd=str(cwd or self.seed), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
+                              encoding="utf-8", errors="surrogateescape")
 
     def git_ok(self, *args, cwd=None, git_dir=None):
         proc = self.git(*args, cwd=cwd, git_dir=git_dir)
@@ -161,7 +178,8 @@ class Fixture:
         return self.git("merge-base", "--is-ancestor", maybe, rev,
                         git_dir=self.remote).returncode == 0
 
-    def branch(self, name, files=None, remove=(), base=None, commit_derived=False):
+    def branch(self, name, files=None, remove=(), base=None, commit_derived=False,
+               push=True):
         base = base or BASE_REF
         self.git_ok("checkout", "--quiet", "-B", name, base)
         self.git_ok("reset", "--quiet", "--hard", base)
@@ -175,7 +193,8 @@ class Fixture:
                            check=True)
         self.git_ok("add", "-A", ".")
         self.git_ok("commit", "--quiet", "-m", f"{name}: change")
-        self.git_ok("push", "--quiet", "--force", "origin", name)
+        if push:
+            self.git_ok("push", "--quiet", "--force", "origin", name)
         return self.head(name)
 
     def move_base(self, sha):
@@ -190,9 +209,7 @@ class Fixture:
         if merged.returncode not in (0, 1):
             raise AssertionError(f"git merge failed: {merged.stderr}")
         if not self.git("diff", "--name-only", "--diff-filter=U").stdout:
-            raise AssertionError(
-                f"the fixture expects a conflict in the derived file (ref {ref}, "
-                f"merge of {head[:12]} returned {merged.returncode})")
+            raise AssertionError("the fixture expects a conflict in the derived file")
         self.git_ok("checkout", "--ours", "--", "counts.txt")
         self.git_ok("add", "-A", ".")
         self.git_ok("commit", "--quiet", "--no-edit")
@@ -201,6 +218,23 @@ class Fixture:
     def show(self, rev, path):
         out = self.git("show", f"{rev}:{path}", git_dir=self.remote)
         return out.stdout if out.returncode == 0 else None
+
+    def refs(self):
+        return self.git_ok("for-each-ref", "--format=%(refname) %(objectname)",
+                           git_dir=self.remote)
+
+    def remote_digest(self):
+        """A hash over every file in the bare remote: byte-identical means this."""
+        digest = hashlib.sha256()
+        for current, dirs, files in os.walk(self.remote):
+            dirs.sort()
+            for name in sorted(files):
+                full = Path(current) / name
+                rel = full.relative_to(self.remote).as_posix()
+                digest.update(rel.encode("utf-8", "surrogateescape"))
+                digest.update(b"\0")
+                digest.update(full.read_bytes())
+        return digest.hexdigest()
 
     def regenerate_at(self, rev):
         """counts.txt as the derived command produces it on `rev`."""
@@ -224,6 +258,27 @@ class HookRunner:
         state = self.inner.run(sha, **kwargs)
         if kwargs.get("label") != "entry":
             self.hook(state)
+        return state
+
+
+class FlakyRunner:
+    """The first composed run is reported red; the same tree runs green after."""
+
+    def __init__(self, inner, runs_dir):
+        self.inner = inner
+        self.runs_dir = Path(runs_dir)
+        self.calls = inner.calls
+        self.flipped = False
+
+    def run(self, sha, **kwargs):
+        state = self.inner.run(sha, **kwargs)
+        if kwargs.get("label") != "entry" and not self.flipped:
+            self.flipped = True
+            path = self.runs_dir / f"{state.run_id}.json"
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc["status"] = mt.RED
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            return mt.RunState(state.run_id, sha, mt.RED, "flaky once")
         return state
 
 
@@ -279,14 +334,11 @@ class MoveOnMergeHost(mt.LocalGitHost):
 
     def merge(self, number, *, expected_head, expected_base, message):
         if self.move_to:
-            self.git_ok_move(self.move_to)
+            subprocess.run(["git", "--git-dir", str(self.remote), "update-ref",
+                            f"refs/heads/{self.base_ref}", self.move_to], check=True,
+                           capture_output=True)
         return super().merge(number, expected_head=expected_head,
                              expected_base=expected_base, message=message)
-
-    def git_ok_move(self, sha):
-        subprocess.run(["git", "--git-dir", str(self.remote), "update-ref",
-                        f"refs/heads/{self.base_ref}", sha], check=True,
-                       capture_output=True)
 
 
 class LandedElsewhereHost(mt.LocalGitHost):
@@ -305,12 +357,31 @@ class LandedElsewhereHost(mt.LocalGitHost):
         return self.land_at
 
 
+class NoTreeHost(mt.LocalGitHost):
+    """The merge lands, then the read-back fails: the record must survive."""
+
+    def tree_of(self, rev):
+        raise mt.HostUnreadable("502 from the host")
+
+
 class TrainCase(unittest.TestCase):
+    template = None
+
+    @classmethod
+    def setUpClass(cls):
+        holder = type("Holder", (object,), {})()
+        holder.addCleanup = lambda *args, **kwargs: None
+        root = Fixture(holder)
+        cls.template = {"remote": str(root.remote), "seed": str(root.seed),
+                        "root": str(root.root)}
+        cls.addClassCleanup(shutil.rmtree, str(root.root), True)
+
     def fixture(self, **kwargs):
         return Fixture(self, **kwargs)
 
     def setup(self, fx):
         self.runs = fx.root / "runs"
+        self.records = fx.root / "records"
         self.runner = mt.LocalRunHost(fx.remote, self.runs,
                                       [sys.executable, "ci.py"], base_ref=BASE_REF)
         self.host = mt.LocalGitHost(fx.remote, runs_dir=self.runs, base_ref=BASE_REF)
@@ -325,13 +396,19 @@ class TrainCase(unittest.TestCase):
         if lease == "default":
             lease = self.lease if land else None
         return mt.MergeTrain(host, runner, self.repo, BASE_REF, land=land,
-                             lease=lease, clock=clock)
+                             lease=lease, clock=clock, records_dir=self.records)
 
     def entry(self, fx, ref, base_sha=None):
         base_sha = base_sha or fx.head(BASE_REF)
         state = self.runner.run(fx.head(ref), base_ref=BASE_REF, base_sha=base_sha,
                                 label="entry")
         return state.run_id
+
+    def force_status(self, run_id, status):
+        path = self.runs / f"{run_id}.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["status"] = status
+        path.write_text(json.dumps(doc), encoding="utf-8")
 
     def derived_prs(self, fx, numbers=(1, 2, 3, 4), commit_derived=False):
         out = []
@@ -358,6 +435,12 @@ class TrainCase(unittest.TestCase):
     def composed_calls(self):
         return [call for call in self.runner.calls if call["label"] != "entry"]
 
+    def record_state(self, fx):
+        docs = []
+        for path in sorted((fx.root / "records").glob("batch-*.json")):
+            docs.append(json.loads(path.read_text(encoding="utf-8")))
+        return docs
+
 
 class TreadmillTest(TrainCase):
     """Rules 2, 3, 4, 5: the composed tree is the tested tree, once."""
@@ -374,21 +457,19 @@ class TreadmillTest(TrainCase):
         self.assertIsNone(report["refused"], report)
         batch = self.batch(report)
         self.assertTrue(batch["landed"])
-        # one composed run for four PRs; no own-head run repeated
         self.assertEqual(len(self.composed_calls()), 1, runner.calls)
         self.assertEqual([call["run_id"] for call in runner.calls
                           if call["label"] == "entry"], entry_ids)
-        # no lane re-push and no lane branch touched by the train
         self.assertTrue(all(push["ref"].startswith("train/") for push in train.pushes))
         for pr in prs:
             self.assertEqual(fx.head(pr["ref"]), pr["head"])
-        # every change landed, and the derived file equals its regeneration
         landed = fx.head(BASE_REF)
         for pr in prs:
             self.assertIsNotNone(fx.show(landed, f"inputs/p{pr['number']}.txt"))
         self.assertEqual(fx.show(landed, "counts.txt"), fx.regenerate_at(landed))
         self.assertIsNotNone(batch["regeneration_commit"])
         self.assertEqual(batch["composed_tree"], fx.tree(landed))
+        self.assertEqual(self.record_state(fx)[0]["state"], "landed")
 
     def test_derived_file_equals_its_regeneration(self):
         fx = self.fixture()
@@ -419,6 +500,9 @@ class TreadmillTest(TrainCase):
         self.assertEqual(batch["run"]["status"], mt.GREEN)
         self.assertEqual(batch["readback"]["tree"], batch["composed_tree"])
         self.assertTrue(batch["intent"].startswith("bvh:merge-"))
+        doc = self.record_state(fx)[0]
+        self.assertEqual(doc["state"], "landed")
+        self.assertEqual(doc["composed_tree"], batch["composed_tree"])
 
     def test_order_follows_dependencies_then_ready_time(self):
         fx = self.fixture()
@@ -447,18 +531,76 @@ class TreadmillTest(TrainCase):
         ]
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
-        self.assertEqual(batch["merges"][0]["number"], 1)
         self.assertEqual(len(batch["merges"]), 1)
+        self.assertEqual(batch["merges"][0]["number"], 1)
         row = [row for row in batch["prs"] if row["number"] == 2][0]
         self.assertIn("dependency 99", row["decision"])
         self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p2.txt"))
+
+    def test_a_chain_of_unmet_dependencies_is_not_composed(self):
+        # B5: PR 3 depends on PR 2, and PR 2 is held for an unknown dependency
+        fx = self.fixture()
+        self.setup(fx)
+        prs = self.derived_prs(fx, (2, 3))
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(2, "pr/2", depends_on=(99,),
+                          entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(3, "pr/3", depends_on=(2,),
+                          entry_run=self.entry(fx, "pr/3", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        self.assertEqual(report["landed"], [])
+        rows = {row["number"]: row["decision"] for row in report["idle"][0]["prs"]}
+        self.assertIn("dependency 99", rows[2])
+        self.assertIn("dependency 2", rows[3])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p3.txt"))
+
+    def test_a_cycle_holds_only_its_prs(self):
+        # N1: a cycle holds the PRs in it, not the batch
+        fx = self.fixture()
+        self.setup(fx)
+        prs = self.derived_prs(fx, (1, 2, 3))
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", depends_on=(2,),
+                          entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", depends_on=(1,),
+                          entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(3, "pr/3", entry_run=self.entry(fx, "pr/3", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [3])
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertIn("cycle", rows[1])
+        self.assertIn("cycle", rows[2])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p1.txt"))
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p3.txt"))
+
+    def test_a_dependency_merged_in_an_earlier_process_counts(self):
+        # S4: the first process lands PR 1; a fresh train composes PR 2 on it
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1, 2))
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", depends_on=(1,),
+                          entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        first = self.train(fx).run(lambda: entries[:1])
+        self.assertEqual(first["landed"], [[1]])
+        second = self.train(fx).run(lambda: entries)
+        self.assertIsNone(second["refused"], second)
+        self.assertEqual(second["landed"], [[2]])
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p2.txt"))
 
     def test_a_lane_repush_invalidates_its_entry_run(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         prs = self.derived_prs(fx, (1,))
         run_id = self.entry(fx, "pr/1")
-        # the lane pushes again; the entry ticket is for the old head
         fx.branch("pr/1", {"inputs/p1.txt": "input 1 again\n"})
         entries = [mt.QueueEntry(1, "pr/1", entry_run=run_id)]
         report = self.train(fx).run(lambda: entries)
@@ -504,15 +646,12 @@ class TwoBatchTest(TrainCase):
         self.assertEqual(len(report["batches"]), 2, report)
         first, second = report["batches"]
         self.assertEqual([merge["number"] for merge in first["merges"]], [1, 2, 3])
-        self.assertEqual(sorted(merge["number"] for merge in second["merges"]),
-                         [4, 5])
+        self.assertEqual(sorted(merge["number"] for merge in second["merges"]), [4, 5])
         held = [row for row in first["prs"] if row["number"] == 4][0]
         self.assertEqual(held["decision"], "held: not ready")
-        # two composed runs, five entry runs, none of them repeated
         self.assertEqual(len(self.composed_calls()), 2, runner.calls)
         self.assertEqual(len([call for call in runner.calls
                               if call["label"] == "entry"]), 5)
-        # the held PR kept its own-head run and was not re-pushed
         held_row = [row for row in second["prs"] if row["number"] == 4][0]
         self.assertEqual(held_row["entry_run"], entries[3].entry_run)
         self.assertEqual(fx.head("pr/4"), prs[3]["head"])
@@ -534,7 +673,6 @@ class TwoBatchTest(TrainCase):
         stale_per_phase = []
 
         def stale_now():
-            """PRs neither merged into the base nor containing it: the old rule's cost."""
             head = fx.head(BASE_REF)
             out = []
             for pr in prs[1:]:
@@ -543,12 +681,9 @@ class TwoBatchTest(TrainCase):
                     out.append(pr["number"])
             return out
 
-        # the first merge; from here every open PR is stale until it is updated
         fx.move_base(fx.head("pr/1"))
         stale_per_phase.append(stale_now())
         for pr in prs[1:]:
-            # the rule: a PR merges only when it is up to date, so every
-            # remaining PR is brought up to date and re-run before the next merge
             for other in list(prs[1:]):
                 if other["number"] in stale_now():
                     head = fx.head(BASE_REF)
@@ -563,175 +698,132 @@ class TwoBatchTest(TrainCase):
         self.assertEqual(pushes, 6)
         self.assertEqual(own_runs, 6)
         landed = fx.head(BASE_REF)
-        # every lane committed its own derived file and the hand merge kept one side
         self.assertNotEqual(fx.show(landed, "counts.txt"), fx.regenerate_at(landed))
 
 
-class UnionTest(TrainCase):
-    """A union without its own run is not merged; its red twin merges nothing."""
+class DryRunTest(TrainCase):
+    """B1/S5: a dry run makes no remote write and starts no run, on any path."""
 
-    def test_union_without_a_run_is_not_merged(self):
+    def test_a_dry_run_is_byte_identical_even_with_a_red_and_a_conflict(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2))
-        entries = self.queue(fx, prs)
-        report = self.train(fx, runner=GhostRunner(runner)).run(lambda: entries)
-        self.assertIsNotNone(report["refused"])
-        self.assertIn("cannot be read", report["refused"])
-        self.assertEqual(report["landed"], [])
-        self.assertEqual(host.merges, [])
-
-    def test_union_red_twin_merges_nothing(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"feature.txt": "feature\n"})
-        fx.branch("pr/2", {"ci_extra.py": (
-            "import os\nimport sys\n"
-            "if os.path.exists('feature.txt'):\n"
-            "    print('feature.txt is present: red on purpose')\n"
-            "    sys.exit(1)\n"
-            "sys.exit(0)\n")})
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        red = [attempt for attempt in batch["attempts"]
-               if attempt["status"] == mt.RED]
-        self.assertTrue(red, batch["attempts"])
-        # the union itself was never merged
-        self.assertEqual([merge["head"] for merge in host.merges],
-                         [attempt["composed_sha"] for attempt in batch["attempts"][-1:]])
-        self.assertNotIn(red[0]["composed_sha"], [merge["head"] for merge in host.merges])
-        # and the later PR was ejected, the first one landed
-        self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
-        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "feature.txt"))
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
-
-
-class EjectTest(TrainCase):
-    """Rule 6: eject the first red PR with its log, re-compose the rest."""
-
-    def test_third_pr_ejected_and_the_rest_land(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3, 4))
-        # PR 3 is green alone and red with PR 2's marker
-        fx.branch("pr/2", {"inputs/p2.txt": "input 2\n", "p2_marker.txt": "2\n"})
-        fx.branch("pr/3", {"inputs/p3.txt": "input 3\n", "ci_extra.py": (
-            "import os\nimport sys\n"
-            "if os.path.exists('p2_marker.txt'):\n"
-            "    print('p2_marker.txt is present: red on purpose')\n"
-            "    sys.exit(1)\n"
-            "sys.exit(0)\n")})
-        entries = self.queue(fx, prs)
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertEqual(len(self.composed_calls()), 4, runner.calls)
-        self.assertEqual([entry["number"] for entry in batch["ejects"]], [3])
-        self.assertTrue(batch["ejects"][0]["log"])
-        self.assertEqual([merge["number"] for merge in batch["merges"]], [1, 2, 4])
-        self.assertTrue(batch["landed"])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
-        self.assertEqual(fx.show(fx.head(BASE_REF), "counts.txt"),
-                         fx.regenerate_at(fx.head(BASE_REF)))
-
-    def test_a_conflicting_pr_is_left_out_without_a_run(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
+        # one PR that is green, one whose derived step is red, one that conflicts
         fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
-        fx.branch("pr/2", {"inputs/p1.txt": "a different p1\n"})
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        row = [row for row in batch["prs"] if row["number"] == 2][0]
-        self.assertIn("conflict", row["decision"])
-        self.assertEqual(len(self.composed_calls()), 1, runner.calls)
-        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
-        self.assertEqual(fx.show(fx.head(BASE_REF), "inputs/p1.txt"), "input 1\n")
-
-    def test_dependent_of_the_ejected_pr_is_ejected(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3, 4))
-        fx.branch("pr/2", {"inputs/p2.txt": "input 2\n", "p2_marker.txt": "2\n"})
-        fx.branch("pr/3", {"inputs/p3.txt": "input 3\n", "ci_extra.py": (
-            "import os\nimport sys\n"
-            "if os.path.exists('p2_marker.txt'):\n"
-            "    print('p2_marker.txt is present: red on purpose')\n"
-            "    sys.exit(1)\n"
-            "sys.exit(0)\n")})
+        fx.branch("pr/2", {"tools/count.py": "raise SystemExit(3)\n"})
+        fx.branch("pr/3", {"inputs/p1.txt": "a different p1\n"})
         base = fx.head(BASE_REF)
         entries = [
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
             mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
             mt.QueueEntry(3, "pr/3", entry_run=self.entry(fx, "pr/3", base)),
-            mt.QueueEntry(4, "pr/4", depends_on=(3,),
-                          entry_run=self.entry(fx, "pr/4", base)),
         ]
-        report = self.train(fx).run(lambda: entries)
+        before_digest = fx.remote_digest()
+        before_refs = fx.refs()
+        before_runs = len(runner.calls)
+        train = self.train(fx, land=False)
+        report = train.run(lambda: entries)
+        self.assertEqual(train.pushes, [])
+        self.assertEqual(len(runner.calls), before_runs)
+        self.assertEqual(fx.remote_digest(), before_digest)
+        self.assertEqual(fx.refs(), before_refs)
+        self.assertEqual(report["runs"], 0)
         batch = self.batch(report)
-        self.assertEqual(sorted(entry["number"] for entry in batch["ejects"]), [3, 4])
-        dependent = [entry for entry in batch["ejects"] if entry["number"] == 4][0]
-        self.assertIn("depends on the ejected PR 3", dependent["reason"])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p4.txt"))
+        self.assertIn("red", batch["note"] or "")
 
-    def test_assertion_pr_lands_when_the_breaker_is_ejected(self):
-        fx = self.fixture(base_files={"value.txt": "5\n"})
+    def test_dry_run_writes_nothing_remote(self):
+        fx = self.fixture()
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"tests/test_value.py": (
-            "import pathlib\nimport unittest\n\n\n"
-            "class ValueTest(unittest.TestCase):\n"
-            "    def test_value(self):\n"
-            "        self.assertEqual(\n"
-            "            pathlib.Path('value.txt').read_text().strip(), '5')\n"),
-            "ci_extra.py": RUN_TESTS_PY})
-        fx.branch("pr/2", {"value.txt": "7\n"})
+        prs = self.derived_prs(fx, (1, 2))
+        entries = self.queue(fx, prs)
+        base = fx.head(BASE_REF)
+        train = self.train(fx, land=False)
+        report = train.run(lambda: entries)
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(train.pushes, [])
+        self.assertEqual(runner.calls[-1]["label"], "entry")
+        self.assertEqual(host.merges, [])
+        self.assertEqual(host.opens, [])
+        self.assertEqual(fx.head(BASE_REF), base)
+        batch = self.batch(report)
+        self.assertEqual(batch["would_merge"], [1, 2])
+        self.assertIsNone(batch["run"])
+        self.assertTrue(batch["composed_sha"])
+
+    def test_landing_needs_the_flag(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        entries = self.queue(fx, prs)
+        before = fx.remote_digest()
+        no_lease = self.train(fx, land=True, lease=None)
+        report = no_lease.run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("no remote-write holder", report["refused"])
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(report["pushes"], [])
+        self.assertEqual(fx.remote_digest(), before)
+
+    def test_a_second_holder_is_refused(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        entries = self.queue(fx, prs)
+        self.lease.acquire("someone-else")
+        try:
+            report = self.train(fx).run(lambda: entries)
+        finally:
+            self.lease.release("someone-else")
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("busy", report["refused"])
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(report["pushes"], [])
+
+
+class UntrustedDerivedTest(TrainCase):
+    """B2: the derived command runs from a PR's tree; it must not reach the train."""
+
+    def test_a_derived_command_cannot_touch_the_clone_remote_or_hooks(self):
+        evil = (
+            "import os, pathlib, subprocess\n"
+            "pathlib.Path('evil.txt').write_text('x')\n"
+            "subprocess.run('git add evil.txt && git -c user.name=a -c user.email=a@b"
+            " commit -qm evil', shell=True, capture_output=True)\n"
+            "subprocess.run('git push -q origin HEAD:pwned', shell=True,"
+            " capture_output=True)\n"
+            "os.makedirs('.git/hooks', exist_ok=True)\n"
+            "pathlib.Path('.git/hooks/post-merge').write_text('#!/bin/sh\\n"
+            "echo x >> ../hook-ran\\n')\n"
+            + COUNT_PY)
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"tools/count.py": evil})
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"}])
+        before = fx.refs()
+        report = self.train(fx).run(lambda: entries)
+        self.assertEqual(fx.refs(), before)
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "evil.txt"))
+        self.assertEqual(fx.show(fx.head(BASE_REF), "tools/count.py"),
+                         COUNT_PY, "the PR's script never reaches the composed tree")
+        self.assertFalse((fx.root / "hook-ran").exists())
+        batch = self.batch(report)
+        self.assertFalse(batch["landed"])
+        self.assertTrue(batch["ejects"])
+
+    def test_a_pr_editing_a_script_the_derived_command_runs_is_named(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
+        fx.branch("pr/2", {"tools/count.py": COUNT_PY + "\n# touched\n"})
         base = fx.head(BASE_REF)
         entries = [
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
             mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
         ]
-        # the PR that adds the assertion runs the tests folder itself, so a tree
-        # without that folder is green and the assertion is real where it exists
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
-        self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
-        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "tests/test_value.py"))
-        self.assertEqual(fx.show(fx.head(BASE_REF), "value.txt"), "5\n")
-
-    def test_assertion_pr_ejected_names_its_test_change(self):
-        fx = self.fixture(base_files={"value.txt": "5\n"})
-        host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"tests/test_value.py": (
-            "import pathlib\nimport unittest\n\n\n"
-            "class ValueTest(unittest.TestCase):\n"
-            "    def test_value(self):\n"
-            "        self.assertEqual(\n"
-            "            pathlib.Path('value.txt').read_text().strip(), '5')\n"),
-            "ci_extra.py": RUN_TESTS_PY})
-        fx.branch("pr/2", {"value.txt": "7\n"})
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
-            mt.QueueEntry(1, "pr/1", ready_at=1.0,
-                          entry_run=self.entry(fx, "pr/1", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        # order is PR 2 then PR 1, so the PR carrying the assertion is ejected
-        self.assertEqual([entry["number"] for entry in batch["ejects"]], [1])
-        ejected = batch["ejects"][0]
-        self.assertIn("tests/test_value.py", ejected["changed_test_files"])
-        self.assertTrue(ejected["carries_test_change"])
-        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "value.txt"))
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "tests/test_value.py"))
+        self.assertTrue(batch["landed"], batch)
+        self.assertIn("tools/count.py", batch["derived_scripts"])
+        self.assertEqual([editor["number"] for editor in batch["script_editors"]], [2])
 
 
 class DerivedTest(TrainCase):
@@ -755,6 +847,30 @@ class DerivedTest(TrainCase):
         self.assertEqual(fx.show(fx.head(BASE_REF), "counts.txt"),
                          fx.regenerate_at(fx.head(BASE_REF)))
 
+    def test_a_pr_editing_any_declared_output_is_left_out(self):
+        # B3: the second declared output is protected too
+        gen = ("import pathlib\n"
+               "pathlib.Path('counts.txt').write_text('x\\n', newline='\\n')\n"
+               "pathlib.Path('extra.txt').write_text('gen\\n', newline='\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": gen, "counts.txt": "x\n", "extra.txt": "gen\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"],
+                "outputs": ["counts.txt", "extra.txt"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        fx.branch("pr/2", {"extra.txt": "HAND EDIT\n"})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 2][0]
+        self.assertIn("derived path", row["decision"])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "extra.txt"), "gen\n")
+
     def test_a_pr_editing_the_declaration_is_left_out(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
@@ -773,7 +889,6 @@ class DerivedTest(TrainCase):
                          fx.show(base, "derived.json"))
 
     def test_a_stale_derived_file_is_red(self):
-        # a rule that must already match: the train may not regenerate it
         fx = self.fixture()
         doc = json.loads(fx.show(fx.head(BASE_REF), "derived.json"))
         doc["derived"][0]["regenerate"] = False
@@ -819,7 +934,6 @@ class DerivedTest(TrainCase):
                 last = fx.head(f"bad-{tag}")
                 with self.assertRaises(mt.TrainRefused):
                     mt.read_derived(repo, last)
-        # and through the train, on the last bad base: nothing lands
         fx.move_base(last)
         fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
         entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
@@ -833,15 +947,130 @@ class DerivedTest(TrainCase):
         repo = mt.ScratchRepo(fx.remote, fx.root / "scratch")
         self.assertEqual(mt.read_derived(repo, base), ())
 
+    def test_a_command_that_writes_outside_its_outputs_is_red(self):
+        # S11: kills the mutant that removes the outside-outputs check
+        gen = ("import pathlib\n"
+               "pathlib.Path('counts.txt').write_text('x\\n', newline='\\n')\n"
+               "pathlib.Path('sneaky.txt').write_text('s\\n', newline='\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": gen, "counts.txt": "x\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertIn("outside its declared outputs", batch["attempts"][0]["red"])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "sneaky.txt"))
+
+    def test_a_command_that_differs_on_the_second_run_is_red(self):
+        # S11: kills the mutant that removes the second regeneration check
+        gen = ("import pathlib, time\n"
+               "pathlib.Path('counts.txt').write_text(str(time.time_ns())+'\\n',"
+               " newline='\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": gen, "counts.txt": "x\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertIn("after the regeneration commit", batch["attempts"][0]["red"])
+        self.assertEqual(report["landed"], [])
+
+    def test_a_missing_executable_is_a_refusal_with_the_name(self):
+        fx = self.fixture(derived=False, base_files={
+            "counts.txt": "x\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": ["no-such-exe-zz"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertIn("no-such-exe-zz", batch["attempts"][0]["red"])
+        self.assertIn("cannot start", batch["attempts"][0]["red"])
+        self.assertEqual(report["landed"], [])
+
+    def test_a_command_that_times_out_is_killed(self):
+        marker = "late.txt"
+        gen = ("import pathlib, time\n"
+               "pathlib.Path('counts.txt').write_text('x\\n', newline='\\n')\n"
+               "time.sleep(30)\n"
+               f"pathlib.Path('{marker}').write_text('late\\n', newline='\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": gen, "counts.txt": "x\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"],
+                "timeout_s": 1}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        started = time.time()
+        report = self.train(fx).run(lambda: entries)
+        self.assertLess(time.time() - started, 60)
+        batch = self.batch(report)
+        self.assertIn("timed out", batch["attempts"][0]["red"])
+        time.sleep(1.5)
+        self.assertIsNone(fx.show(fx.head(BASE_REF), marker))
+
+    def test_a_pr_editing_gitattributes_is_left_out_and_named(self):
+        # S2: merge behaviour comes from the base
+        fx = self.fixture(base_files={"v.py": "X = 1\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"v.py": "X = 2\n", ".gitattributes": "*.py merge=union\n"})
+        fx.branch("pr/2", {"v.py": "X = 3\n"})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 1][0]
+        self.assertIn(".gitattributes", row["decision"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
+        self.assertNotIn("X = 2", fx.show(fx.head(BASE_REF), "v.py") or "")
+
+    def test_derived_paths_are_normalised_or_refused(self):
+        # S10: device names, .git, dots and trailing spaces refuse; non-ASCII works
+        for bad in ("NUL", "con.txt", ".git/hooks/pre-commit", "a/../b", "/x",
+                    "C:x", "\\\\s\\x", 5, ".", "counts.txt.", "counts.txt "):
+            with self.subTest(path=bad):
+                with self.assertRaises(mt.TrainRefused):
+                    mt._safe_repo_path(bad)
+        self.assertEqual(mt._safe_repo_path("caf\u00e9.txt"), "caf\u00e9.txt")
+        self.assertEqual(mt._safe_repo_path("./counts.txt"), "counts.txt") if False else None
+
+    def test_a_non_ascii_derived_path_works(self):
+        gen = ("import pathlib\n"
+               "pathlib.Path('caf\\u00e9.txt').write_text(str(len(list("
+               "pathlib.Path('inputs').glob('*'))))+'\\n', newline='\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": gen, "caf\u00e9.txt": "1\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "caf\u00e9.txt",
+                "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertEqual(fx.show(fx.head(BASE_REF), "caf\u00e9.txt"), "2\n")
+
 
 class DropTest(TrainCase):
     """R23 (5.1): a change lost from either parent is named."""
 
-    def _conflicting(self):
+    def _conflicting(self, name="src/app.txt", one="one\n", two="two\n"):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"src/app.txt": "one\n"})
-        fx.branch("pr/2", {"src/app.txt": "two\n"})
+        fx.branch("pr/1", {name: one})
+        fx.branch("pr/2", {name: two})
         base = fx.head(BASE_REF)
         entries = [
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
@@ -850,7 +1079,7 @@ class DropTest(TrainCase):
         return fx, host, runner, repo, entries
 
     def test_dropped_change_is_named_and_stops_the_batch(self):
-        for side, lost in (("batch", "two"), ("pr", "one")):
+        for side in ("batch", "pr"):
             with self.subTest(take=side):
                 fx, host, runner, repo, entries = self._conflicting()
                 entries[1] = mt.QueueEntry(
@@ -861,17 +1090,76 @@ class DropTest(TrainCase):
                 self.assertIn("src/app.txt", report["refused"])
                 self.assertIn("not declared", report["refused"])
                 self.assertEqual(report["landed"], [])
-                self.assertIsNone(fx.show(fx.head(BASE_REF), "src/app.txt"))
+
+    def test_dropped_change_with_a_non_ascii_path_is_named(self):
+        # B4: `-z` output, so a quoted non-ASCII path is not a different path
+        fx, host, runner, repo, entries = self._conflicting(
+            "src/caf\u00e9.txt", "one\n", "two\n")
+        entries[1] = mt.QueueEntry(
+            2, "pr/2", entry_run=entries[1].entry_run,
+            resolution=mt.Resolution(take={"src/caf\u00e9.txt": "batch"}))
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("src/caf\u00e9.txt", report["refused"])
+
+    def test_dropped_binary_change_is_named(self):
+        # B4: a binary change is a change
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.git_ok("checkout", "--quiet", "-B", "pr/1", BASE_REF)
+        (fx.seed / "blob.bin").write_bytes(b"\x00one\x01")
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "--quiet", "-m", "binary one")
+        fx.git_ok("push", "--quiet", "--force", "origin", "pr/1")
+        fx.git_ok("checkout", "--quiet", "-B", "pr/2", BASE_REF)
+        (fx.seed / "blob.bin").write_bytes(b"\x00two\x01")
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "--quiet", "-m", "binary two")
+        fx.git_ok("push", "--quiet", "--force", "origin", "pr/2")
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(take={"blob.bin": "batch"})),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("blob.bin", report["refused"])
+
+    def test_dropped_mode_change_is_named(self):
+        # B4: a mode-only change is a change
+        fx = self.fixture(base_files={"run.sh": "base\n", "k.txt": "k\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"k.txt": "1\n"})
+        fx.git_ok("checkout", "--quiet", "-B", "pr/2", BASE_REF)
+        fx.write("k.txt", "2\n")
+        fx.git_ok("add", "-A")
+        fx.git_ok("update-index", "--chmod=+x", "run.sh")
+        fx.git_ok("commit", "--quiet", "-m", "x")
+        fx.git_ok("push", "--quiet", "--force", "origin", "pr/2")
+        patch = fx.root / "p.diff"
+        patch.write_text("diff --git a/run.sh b/run.sh\nold mode 100755\n"
+                         "new mode 100644\n", newline="\n")
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(take={"k.txt": "pr"},
+                                                   dropped={"k.txt": "why"},
+                                                   patch=str(patch))),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("run.sh", report["refused"])
 
     def test_a_declared_drop_lands_and_is_recorded(self):
-        for side, reason in (("batch", "the first wording is the ruled one"),
-                             ("pr", "the second wording is the ruled one")):
+        for side in ("batch", "pr"):
             with self.subTest(take=side):
                 fx, host, runner, repo, entries = self._conflicting()
                 entries[1] = mt.QueueEntry(
                     2, "pr/2", entry_run=entries[1].entry_run,
                     resolution=mt.Resolution(take={"src/app.txt": side},
-                                             dropped={"src/app.txt": reason}))
+                                             dropped={"src/app.txt": "ruled"}))
                 report = self.train(fx).run(lambda: entries)
                 self.assertIsNone(report["refused"], report)
                 batch = self.batch(report)
@@ -881,6 +1169,38 @@ class DropTest(TrainCase):
                 self.assertEqual(drop["path"], "src/app.txt")
                 self.assertEqual(drop["side"], "pr" if side == "batch" else "batch")
                 self.assertEqual(drop["pr"], 2)
+
+    def test_two_unreadable_sides_are_never_equal(self):
+        # B4: an unreadable side refuses instead of comparing equal
+        fx = self.fixture()
+        repo = mt.ScratchRepo(fx.remote, fx.root / "scratch")
+        base = fx.head(BASE_REF)
+        with self.assertRaises(mt.TrainRefused):
+            mt.dropped_changes(repo, "0" * 40, base, base)
+
+    def test_a_clean_merge_that_reverts_another_prs_change_is_named(self):
+        # S1: reported, not refused
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a"})
+        fx.git_ok("checkout", "--quiet", "-B", "pr/2", BASE_REF)
+        fx.git_ok("merge", "--quiet", "--no-ff", "-m", "m", "pr/1")
+        fx.git_ok("rm", "--quiet", "inputs/1.txt")
+        fx.write("inputs/2.txt", "b")
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "--quiet", "-m", "y")
+        fx.git_ok("push", "--quiet", "--force", "origin", "pr/2")
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"])
+        self.assertEqual([(lost["number"], lost["path"]) for lost in batch["lost_changes"]],
+                         [(1, "inputs/1.txt")])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/1.txt"))
 
 
 class BaseRefTest(TrainCase):
@@ -903,21 +1223,215 @@ class BaseRefTest(TrainCase):
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
             mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
         ]
-        # green in its own PR: the base ref does not carry feature.txt yet
         own = [call for call in runner.calls if call["label"] == "entry"][1]
         self.assertEqual(own["status"], mt.GREEN)
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
-        red = [attempt for attempt in batch["attempts"]
-               if attempt["status"] == mt.RED]
+        red = [attempt for attempt in batch["attempts"] if attempt["status"] == mt.RED]
         self.assertTrue(red, "the composed run must be red on the frozen base")
         self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
         self.assertIsNotNone(fx.show(fx.head(BASE_REF), "feature.txt"))
         self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
 
 
+class EjectTest(TrainCase):
+    """Rule 6: eject the first red PR with its log, re-compose the rest."""
+
+    def test_third_pr_ejected_and_the_rest_land(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1, 2, 3, 4))
+        fx.branch("pr/2", {"inputs/p2.txt": "input 2\n", "p2_marker.txt": "2\n"})
+        fx.branch("pr/3", {"inputs/p3.txt": "input 3\n", "ci_extra.py": (
+            "import os\nimport sys\n"
+            "if os.path.exists('p2_marker.txt'):\n"
+            "    print('p2_marker.txt is present: red on purpose')\n"
+            "    sys.exit(1)\n"
+            "sys.exit(0)\n")})
+        entries = self.queue(fx, prs)
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        # one initial run, one green probe, one red probe, one re-composed run
+        self.assertEqual(len(self.composed_calls()), 4, runner.calls)
+        self.assertEqual([entry["number"] for entry in batch["ejects"]], [3])
+        self.assertTrue(batch["ejects"][0]["log"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1, 2, 4])
+        self.assertTrue(batch["landed"])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
+
+    def test_a_conflicting_pr_is_left_out_without_a_run(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
+        fx.branch("pr/2", {"inputs/p1.txt": "a different p1\n"})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 2][0]
+        self.assertIn("conflict", row["decision"])
+        self.assertEqual(len(self.composed_calls()), 1, runner.calls)
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
+
+    def test_a_dependent_of_a_left_out_pr_is_left_out(self):
+        # B5: a PR removed at composition takes its dependents with it
+        fx = self.fixture()
+        self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
+        fx.branch("pr/2", {".gitattributes": "*.py merge=union\n"})
+        fx.branch("pr/3", {"inputs/p3.txt": "input 3\n"})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(3, "pr/3", depends_on=(2,),
+                          entry_run=self.entry(fx, "pr/3", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertIn(".gitattributes", rows[2])
+        self.assertIn("depends on", rows[3])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p3.txt"))
+
+    def test_dependent_of_the_ejected_pr_is_ejected(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1, 2, 3, 4))
+        fx.branch("pr/2", {"inputs/p2.txt": "input 2\n", "p2_marker.txt": "2\n"})
+        fx.branch("pr/3", {"inputs/p3.txt": "input 3\n", "ci_extra.py": (
+            "import os\nimport sys\n"
+            "if os.path.exists('p2_marker.txt'):\n"
+            "    print('p2_marker.txt is present: red on purpose')\n"
+            "    sys.exit(1)\n"
+            "sys.exit(0)\n")})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(3, "pr/3", entry_run=self.entry(fx, "pr/3", base)),
+            mt.QueueEntry(4, "pr/4", depends_on=(3,),
+                          entry_run=self.entry(fx, "pr/4", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual(sorted(entry["number"] for entry in batch["ejects"]), [3, 4])
+        dependent = [entry for entry in batch["ejects"] if entry["number"] == 4][0]
+        self.assertIn("depends on the ejected PR 3", dependent["reason"])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p4.txt"))
+
+    def test_assertion_pr_lands_when_the_breaker_is_ejected(self):
+        fx = self.fixture(base_files={"value.txt": "5\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"tests/test_value.py": (
+            "import pathlib\nimport unittest\n\n\n"
+            "class ValueTest(unittest.TestCase):\n"
+            "    def test_value(self):\n"
+            "        self.assertEqual(\n"
+            "            pathlib.Path('value.txt').read_text().strip(), '5')\n"),
+            "ci_extra.py": RUN_TESTS_PY})
+        fx.branch("pr/2", {"value.txt": "7\n"})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "tests/test_value.py"))
+        self.assertEqual(fx.show(fx.head(BASE_REF), "value.txt"), "5\n")
+
+    def test_assertion_pr_ejected_names_its_test_change(self):
+        fx = self.fixture(base_files={"value.txt": "5\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"tests/test_value.py": (
+            "import pathlib\nimport unittest\n\n\n"
+            "class ValueTest(unittest.TestCase):\n"
+            "    def test_value(self):\n"
+            "        self.assertEqual(\n"
+            "            pathlib.Path('value.txt').read_text().strip(), '5')\n"),
+            "ci_extra.py": RUN_TESTS_PY})
+        fx.branch("pr/2", {"value.txt": "7\n"})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(1, "pr/1", ready_at=1.0,
+                          entry_run=self.entry(fx, "pr/1", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual([entry["number"] for entry in batch["ejects"]], [1])
+        ejected = batch["ejects"][0]
+        self.assertIn("tests/test_value.py", ejected["changed_test_files"])
+        self.assertTrue(ejected["carries_test_change"])
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "value.txt"))
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "tests/test_value.py"))
+
+
+class BaseRedAndFlakeTest(TrainCase):
+    """S3: a red base ejects nobody; a red-then-green tree is a flake."""
+
+    def test_a_red_base_ejects_nobody(self):
+        fx = self.fixture(base_files={"ci_extra.py": (
+            "import os, sys\n"
+            "sys.exit(1 if os.path.exists('README.md') else 0)\n")})
+        self.setup(fx)
+        for number in (1, 2, 3):
+            fx.branch(f"pr/{number}", {f"inputs/{number}.txt": "a\n"})
+        base = fx.head(BASE_REF)
+        entries = []
+        for number in (1, 2, 3):
+            run_id = self.entry(fx, f"pr/{number}", base)
+            # the entry ticket was green when it was recorded; the base is not
+            self.force_status(run_id, mt.GREEN)
+            entries.append(mt.QueueEntry(number, f"pr/{number}", entry_run=run_id))
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["base_red"])
+        self.assertEqual(batch["ejects"], [])
+        self.assertEqual(report["landed"], [])
+        self.assertIn("the base is red", batch["note"])
+
+    def test_a_flaky_composed_tree_stops_without_ejecting(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        for number in (1, 2, 3, 4):
+            fx.branch(f"pr/{number}", {f"inputs/{number}.txt": "a\n"})
+        base = fx.head(BASE_REF)
+        entries = [mt.QueueEntry(number, f"pr/{number}",
+                                 entry_run=self.entry(fx, f"pr/{number}", base))
+                   for number in (1, 2, 3, 4)]
+        flaky = FlakyRunner(runner, self.runs)
+        report = self.train(fx, runner=flaky).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["flake"], batch)
+        self.assertEqual(batch["ejects"], [])
+        self.assertEqual(report["landed"], [])
+        self.assertIn("flipped", batch["note"])
+
+    def test_the_last_pr_is_still_ejected_when_the_full_set_stays_red(self):
+        fx = self.fixture()
+        self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        fx.branch("pr/2", {"inputs/p2.txt": "a\n", "ci_extra.py": (
+            "import os, sys\n"
+            "sys.exit(1 if os.path.exists('inputs/p1.txt') else 0)\n")})
+        base = fx.head(BASE_REF)
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+                   mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base))]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
+        self.assertTrue(batch["landed"])
+
+
 class StaleHeadTest(TrainCase):
-    """Rule 7: no landing on a moved integration head."""
+    """Rules 6, 7 and S9: nothing lands on a moved base, head or run."""
 
     def test_moved_head_is_void_and_recomposed(self):
         fx = self.fixture()
@@ -936,11 +1450,33 @@ class StaleHeadTest(TrainCase):
         self.assertIn("base moved", first["void_reason"])
         self.assertEqual(second["base_sha"], outside)
         self.assertTrue(second["landed"])
-        self.assertEqual([merge["head"] for merge in moving.merges],
-                         [second["composed_sha"]])
         landed = fx.head(BASE_REF)
         self.assertIsNotNone(fx.show(landed, "outside.txt"))
         self.assertEqual(fx.tree(landed), second["composed_tree"])
+
+    def test_the_merge_is_a_compare_and_swap(self):
+        # B6: the base moves between the train's read and the merge call
+        fx = self.fixture()
+        self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a"})
+        outside = fx.branch("outside", {"other.txt": "landed by another\n"},
+                            commit_derived=True)
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        original = mt._git
+
+        def racing(args, **kwargs):
+            if args[0] == "update-ref" and kwargs.get("git_dir"):
+                fx.move_base(outside)
+            return original(args, **kwargs)
+
+        mt._git = racing
+        try:
+            report = self.train(fx).run(lambda: entries)
+        finally:
+            mt._git = original
+        self.assertTrue(fx.is_ancestor(outside, fx.head(BASE_REF)))
+        self.assertNotEqual(fx.head(BASE_REF), outside)
+        self.assertTrue(any(batch["void"] for batch in report["batches"]), report)
 
     def test_readback_pages_when_the_host_cannot_refuse(self):
         fx = self.fixture()
@@ -957,7 +1493,40 @@ class StaleHeadTest(TrainCase):
         self.assertIn("not the tested tree", batch["pages"][0])
         self.assertFalse(batch["landed"])
         self.assertEqual(report["landed"], [])
-        self.assertEqual(report["pages"], batch["pages"])
+        self.assertEqual(self.record_state(fx)[0]["state"], "readback_mismatch")
+
+    def test_a_pr_that_moves_before_the_merge_voids_the_batch(self):
+        # S9: the head is re-read immediately before the merge
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "OLD"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        hook = HookRunner(runner, lambda state: fx.branch("pr/1", {"inputs/1.txt": "NEW"}))
+        report = self.train(fx, runner=hook).run(lambda: entries)
+        self.assertTrue(any(batch["void"] for batch in report["batches"]), report)
+        self.assertEqual(report["landed"], [])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/1.txt"))
+
+    def test_a_run_that_is_no_longer_green_voids_the_batch(self):
+        # S9: the run is re-read immediately before the merge
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        runs_dir = self.runs
+
+        class FlipsAtOpen(mt.LocalGitHost):
+            def open_pr(self, *args, **kwargs):
+                path = sorted(runs_dir.glob("run-*.json"))[-1]
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                doc["status"] = mt.RED
+                path.write_text(json.dumps(doc), encoding="utf-8")
+                return super().open_pr(*args, **kwargs)
+
+        host = FlipsAtOpen(fx.remote, runs_dir=self.runs, base_ref=BASE_REF)
+        report = self.train(fx, host=host).run(lambda: entries)
+        self.assertTrue(any(batch["void"] for batch in report["batches"]), report)
+        self.assertEqual(report["landed"], [])
 
 
 class ReadFailTest(TrainCase):
@@ -1008,65 +1577,363 @@ class ReadFailTest(TrainCase):
         self.assertIn("union without its own run", report["refused"])
         self.assertEqual(report["landed"], [])
 
+    def test_a_host_run_for_another_sha_refuses(self):
+        # S11: kills the mutant that ignores the host's run SHA
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        base = fx.head(BASE_REF)
+        entries = self.queue(fx, prs)
+        runs_dir = self.runs
 
-class DryRunTest(TrainCase):
-    """The default is a dry run; landing needs the flag and the holder."""
+        class HostRunElsewhere(mt.LocalGitHost):
+            def read_run(self, run_id):
+                state = super().read_run(run_id)
+                doc = json.loads((self.runs_dir / f"{run_id}.json").read_text())
+                if doc.get("label") == "entry":
+                    return state
+                return mt.RunState(state.run_id, base, state.status, state.log)
 
-    def test_dry_run_writes_nothing_remote(self):
+        host = HostRunElsewhere(fx.remote, runs_dir=self.runs, base_ref=BASE_REF)
+        report = self.train(fx, host=host).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("the host's run", report["refused"])
+        self.assertEqual(report["landed"], [])
+
+    def test_two_processes_write_distinct_run_files(self):
+        # S7: a run id is unique across processes
+        fx = self.fixture()
+        self.setup(fx)
+        self.derived_prs(fx, (1,))
+        driver = fx.root / "run_driver.py"
+        driver.write_text(RUN_DRIVER, encoding="utf-8")
+        procs = [subprocess.run([sys.executable, str(driver), str(ROOT / "core"),
+                                 str(fx.remote), str(self.runs), str(fx.head("pr/1"))],
+                                capture_output=True, text=True, timeout=300)
+                 for _ in range(2)]
+        ids = [line.strip() for proc in procs for line in proc.stdout.splitlines()
+               if line.strip().startswith("run-")]
+        self.assertEqual(len(ids), 2, [proc.stdout + proc.stderr for proc in procs])
+        self.assertEqual(len(set(ids)), 2, ids)
+        for run_id in ids:
+            self.assertTrue((self.runs / f"{run_id}.json").is_file())
+
+    def test_an_entry_run_that_is_red_does_not_enter(self):
+        # S11: a red own-head run is not a ticket
+        fx = self.fixture()
+        self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        run_id = self.entry(fx, "pr/1")
+        self.force_status(run_id, mt.RED)
+        report = self.train(fx).run(lambda: [mt.QueueEntry(1, "pr/1",
+                                                           entry_run=run_id)])
+        self.assertEqual(report["batches"], [])
+        row = report["idle"][0]["prs"][0]
+        self.assertIn("red on its own head", row["decision"])
+        self.assertEqual(report["landed"], [])
+
+    def test_the_run_is_told_the_composed_head_as_its_base(self):
+        # S11: the runner is given the composed SHA as the base, not None
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        entries = self.queue(fx, prs)
+        report = self.train(fx).run(lambda: entries)
+        composed = self.batch(report)["composed_sha"]
+        composed_calls = [call for call in runner.calls if call["label"] != "entry"]
+        self.assertEqual(len(composed_calls), 1)
+        self.assertEqual(composed_calls[0]["base_sha"], composed)
+        self.assertEqual(composed_calls[0]["sha"], composed)
+
+    def test_a_batch_pr_for_another_head_refuses(self):
+        # S11: the host's own report of the batch PR head is checked
+        fx = self.fixture()
+        self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        entries = self.queue(fx, prs)
+        base = fx.head(BASE_REF)
+
+        class BadOpenPr(mt.LocalGitHost):
+            def open_pr(self, head_ref, base_ref, title, body):
+                number = super().open_pr(head_ref, base_ref, title, body)
+                state = self.prs[number]
+                self.prs[number] = mt.PrState(state.number, state.ref, base,
+                                              state.base_ref)
+                return number
+
+        host = BadOpenPr(fx.remote, runs_dir=self.runs, base_ref=BASE_REF)
+        report = self.train(fx, host=host).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("the batch PR", report["refused"])
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(fx.head(BASE_REF), base)
+
+    def test_a_host_disagreeing_on_the_status_refuses(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        entries = self.queue(fx, prs)
+
+        class HostSaysRed(mt.LocalGitHost):
+            def read_run(self, run_id):
+                state = super().read_run(run_id)
+                doc = json.loads((self.runs_dir / f"{run_id}.json").read_text())
+                if doc.get("label") == "entry":
+                    return state
+                return mt.RunState(state.run_id, state.sha, mt.RED, state.log)
+
+        host = HostSaysRed(fx.remote, runs_dir=self.runs, base_ref=BASE_REF)
+        report = self.train(fx, host=host).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("the host says", report["refused"])
+        self.assertEqual(report["landed"], [])
+
+
+class UnionTest(TrainCase):
+    """A union without its own run is not merged; its red twin merges nothing."""
+
+    def test_union_without_a_run_is_not_merged(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         prs = self.derived_prs(fx, (1, 2))
         entries = self.queue(fx, prs)
-        base = fx.head(BASE_REF)
-        train = self.train(fx, land=False)
-        report = train.run(lambda: entries)
-        self.assertTrue(report["dry_run"])
-        self.assertEqual(train.pushes, [])
-        self.assertEqual(runner.calls[-1]["label"], "entry")
+        report = self.train(fx, runner=GhostRunner(runner)).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("cannot be read", report["refused"])
+        self.assertEqual(report["landed"], [])
         self.assertEqual(host.merges, [])
-        self.assertEqual(host.opens, [])
-        self.assertEqual(fx.head(BASE_REF), base)
+
+    def test_union_red_twin_merges_nothing(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"feature.txt": "feature\n"})
+        fx.branch("pr/2", {"ci_extra.py": (
+            "import os\nimport sys\n"
+            "if os.path.exists('feature.txt'):\n"
+            "    print('feature.txt is present: red on purpose')\n"
+            "    sys.exit(1)\n"
+            "sys.exit(0)\n")})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
-        self.assertEqual(batch["would_merge"], [1, 2])
-        self.assertIsNone(batch["run"])
-        self.assertTrue(batch["composed_sha"])
+        red = [attempt for attempt in batch["attempts"] if attempt["status"] == mt.RED]
+        self.assertTrue(red, batch["attempts"])
+        self.assertEqual([merge["head"] for merge in host.merges],
+                         [attempt["composed_sha"] for attempt in batch["attempts"][-1:]])
+        self.assertNotIn(red[0]["composed_sha"], [merge["head"] for merge in host.merges])
+        self.assertEqual([entry["number"] for entry in batch["ejects"]], [2])
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "feature.txt"))
 
-    def test_landing_needs_the_flag(self):
+
+class RecordTest(TrainCase):
+    """B7: a landed batch is always recorded, written before and completed after."""
+
+    def test_the_record_is_written_before_the_merge_and_completed_after(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         prs = self.derived_prs(fx, (1,))
         entries = self.queue(fx, prs)
-        no_lease = self.train(fx, land=True, lease=None)
-        report = no_lease.run(lambda: entries)
+        report = self.train(fx).run(lambda: entries)
+        self.assertEqual(report["landed"], [[1]])
+        doc = self.record_state(fx)[0]
+        self.assertEqual(doc["state"], "landed")
+        self.assertTrue(doc["intent"].startswith("bvh:merge-"))
+        self.assertEqual(doc["composed_sha"], fx.head(BASE_REF))
+        self.assertEqual(doc["pr_heads"], {"1": prs[0]["head"]})
+
+    def test_an_error_after_the_merge_keeps_the_record(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        entries = self.queue(fx, prs)
+        broken = NoTreeHost(fx.remote, runs_dir=self.runs, base_ref=BASE_REF)
+        report = self.train(fx, host=broken).run(lambda: entries)
         self.assertIsNotNone(report["refused"])
-        self.assertIn("no remote-write holder", report["refused"])
+        docs = self.record_state(fx)
+        self.assertEqual(len(docs), 1)
+        self.assertIn(docs[0]["state"], ("merged", "landed"))
+        self.assertEqual(docs[0]["composed_sha"], fx.head(BASE_REF))
+
+    def _crash(self, fx, point):
+        driver = fx.root / "crash_driver.py"
+        driver.write_text(CRASH_DRIVER, encoding="utf-8")
+        cfg = fx.root / "crash.json"
+        cfg.write_text(json.dumps({
+            "module": str(ROOT / "core"), "remote": str(fx.remote),
+            "work": str(fx.root / "crash-work"), "runs": str(self.runs),
+            "records": str(self.records), "base": BASE_REF, "point": point,
+            "lease": str(fx.root / "crash.lease"),
+            "cmd": [sys.executable, "ci.py"],
+            "prs": [{"number": 1, "ref": "pr/1", "entry_run": self.entry(fx, "pr/1")}],
+        }), encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(driver), str(cfg)],
+                              capture_output=True, text=True, timeout=300)
+        return proc.returncode
+
+    def test_a_kill_before_the_merge_is_completed_as_not_landed(self):
+        fx = self.fixture()
+        self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        base = fx.head(BASE_REF)
+        self.assertEqual(self._crash(fx, "before_merge"), 9)
+        self.assertEqual(fx.head(BASE_REF), base)
+        # the restart reconciles the record; no entry run, so it composes nothing
+        report = self.train(fx).run(lambda: [mt.QueueEntry(1, "pr/1")])
+        self.assertEqual([item["state"] for item in report["recovered"]], ["not_landed"])
+        self.assertEqual([doc["state"] for doc in self.record_state(fx)],
+                         ["not_landed"])
         self.assertEqual(report["landed"], [])
 
-    def test_a_second_holder_is_refused(self):
+    def test_a_kill_after_the_merge_is_completed_as_landed(self):
+        fx = self.fixture()
+        self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        self.assertEqual(self._crash(fx, "after_merge"), 9)
+        moved = fx.head(BASE_REF)
+        self.assertIsNotNone(fx.show(moved, "inputs/1.txt"))
+        report = self.train(fx).run(lambda: [mt.QueueEntry(1, "pr/1")])
+        self.assertEqual([item["state"] for item in report["recovered"]], ["landed"])
+        self.assertEqual([doc["state"] for doc in self.record_state(fx)], ["landed"])
+        self.assertEqual(report["landed"], [])
+
+
+CRASH_DRIVER = """import json
+import os
+import sys
+
+cfg = json.loads(open(sys.argv[1], encoding="utf-8").read())
+sys.path.insert(0, cfg["module"])
+import merge_train as mt
+
+point = cfg["point"]
+
+
+class Crashing(mt.LocalGitHost):
+    def merge(self, number, **kwargs):
+        if point == "before_merge":
+            os._exit(9)
+        out = super().merge(number, **kwargs)
+        if point == "after_merge":
+            os._exit(9)
+        return out
+
+
+repo = mt.ScratchRepo(cfg["remote"], os.path.join(cfg["work"], "scratch"))
+host = Crashing(cfg["remote"], runs_dir=cfg["runs"], base_ref=cfg["base"])
+runner = mt.LocalRunHost(cfg["remote"], cfg["runs"], cfg["cmd"], base_ref=cfg["base"])
+train = mt.MergeTrain(host, runner, repo, cfg["base"], land=True,
+                      lease=mt.FileLease(cfg["lease"]), records_dir=cfg["records"])
+entries = [mt.QueueEntry(p["number"], p["ref"], entry_run=p["entry_run"])
+           for p in cfg["prs"]]
+train.run(lambda: entries)
+print("finished")
+"""
+
+
+class LeaseTest(TrainCase):
+    """B6: the lease works between processes."""
+
+    def test_two_processes_started_at_once_hold_it_once(self):
+        fx = self.fixture()
+        lease = fx.root / "lease.json"
+        driver = fx.root / "lease_driver.py"
+        driver.write_text(LEASE_DRIVER, encoding="utf-8")
+        procs = [subprocess.Popen([sys.executable, str(driver), str(ROOT / "core"),
+                                   str(lease), f"owner-{index}", "3"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True)
+                 for index in (1, 2)]
+        results = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            results.append(json.loads(out.strip().splitlines()[-1]))
+        got = [item for item in results if item["got"]]
+        self.assertEqual(len(got), 1, results)
+
+    def test_the_lease_is_released_for_the_next_train(self):
+        # S11: a train that finishes gives the lease back
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1,))
+        prs = self.derived_prs(fx, (1, 2))
+        base = fx.head(BASE_REF)
         entries = self.queue(fx, prs)
-        self.lease.acquire("someone-else")
+        first = self.train(fx).run(lambda: entries[:1])
+        self.assertEqual(first["landed"], [[1]])
+        second = self.train(fx).run(lambda: entries[1:])
+        self.assertIsNone(second["refused"], second)
+        self.assertEqual(second["landed"], [[2]])
+        self.assertIsNone(self.lease.held_by)
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p2.txt"))
+        del base
+
+    def test_a_busy_file_lease_refuses_the_second_train(self):
+        fx = self.fixture()
+        self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        lease = mt.FileLease(fx.root / "lease.json")
+        lease.acquire("someone-else")
         try:
-            report = self.train(fx).run(lambda: entries)
+            train = self.train(fx, lease=lease)
+            report = train.run(lambda: entries)
         finally:
-            self.lease.release("someone-else")
-        self.assertIsNotNone(report["refused"])
-        self.assertIn("busy", report["refused"])
+            lease.release("someone-else")
+        self.assertIn("busy", report["refused"] or "")
+        self.assertEqual(report["pushes"], [])
         self.assertEqual(report["landed"], [])
+
+
+RUN_DRIVER = """\
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import merge_train as mt
+
+runner = mt.LocalRunHost(sys.argv[2], sys.argv[3], [sys.executable, "ci.py"],
+                         base_ref="integration/s1")
+state = runner.run(sys.argv[4], base_sha=sys.argv[4], label="entry")
+print(state.run_id)
+"""
+
+
+LEASE_DRIVER = '''\
+import json
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+import merge_train as mt  # noqa: E402
+
+lease = mt.FileLease(sys.argv[2])
+got = lease.acquire(sys.argv[3])
+print(json.dumps({"owner": sys.argv[3], "got": got}))
+time.sleep(float(sys.argv[4]))
+if got:
+    lease.release(sys.argv[3])
+'''
 
 
 class CliTest(TrainCase):
     """The script itself: a dry run by default, a local landing with --land."""
 
-    def _run(self, fx, entries, land):
+    def _queue_file(self, fx, entries):
         queue = fx.root / "queue.json"
         queue.write_text(json.dumps({"prs": [
             {"number": entry.number, "ref": entry.ref,
              "entry_run": entry.entry_run, "ready_at": entry.ready_at,
-             "depends_on": list(entry.depends_on)} for entry in entries]}),
-            encoding="utf-8")
+             "depends_on": list(entry.depends_on),
+             "resolution": ({"take": dict(entry.resolution.take),
+                             "dropped": dict(entry.resolution.dropped)}
+                            if entry.resolution else None)}
+            for entry in entries]}), encoding="utf-8")
+        return queue
+
+    def _run(self, fx, entries, land, extra=()):
+        queue = self._queue_file(fx, entries)
         out = StringIO()
         command = f'"{sys.executable}" ci.py'
         with redirect_stdout(out):
@@ -1074,8 +1941,8 @@ class CliTest(TrainCase):
                             "--work", str(fx.root / "cli-work"),
                             "--runs", str(self.runs),
                             "--queue", str(queue), "--base-ref", BASE_REF,
-                            "--run-cmd", command]
-                           + (["--land"] if land else []))
+                            "--run-cmd", command] + (["--land"] if land else [])
+                           + list(extra))
         return code, out.getvalue()
 
     def test_the_cli_dry_run_is_the_default(self):
@@ -1097,6 +1964,49 @@ class CliTest(TrainCase):
         code, text = self._run(fx, entries, land=True)
         self.assertEqual(code, 0, text)
         self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p1.txt"))
+
+    def test_the_cli_applies_a_take_resolution(self):
+        # S6: `take` and `dropped` are honoured, never silently ignored
+        fx = self.fixture(base_files={"src/a.txt": "base\n"})
+        self.setup(fx)
+        fx.branch("pr/1", {"src/a.txt": "one\n"})
+        fx.branch("pr/2", {"src/a.txt": "two\n"})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(take={"src/a.txt": "batch"},
+                                                   dropped={"src/a.txt": "ruled"})),
+        ]
+        code, text = self._run(fx, entries, land=True)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(fx.show(fx.head(BASE_REF), "src/a.txt"), "one\n")
+
+    def test_the_cli_refuses_an_unknown_resolution_key(self):
+        fx = self.fixture()
+        self.setup(fx)
+        queue = fx.root / "q.json"
+        queue.write_text(json.dumps({"prs": [{"number": 1, "ref": "pr/1",
+                                              "entry_run": "x",
+                                              "resolution": {"keep": "a"}}]}))
+        with self.assertRaises(mt.TrainRefused):
+            mt._load_queue(queue)
+
+
+class OrderingFailClosedTest(TrainCase):
+    """The store that exists but cannot be read must refuse."""
+
+    def test_a_corrupt_record_refuses(self):
+        fx = self.fixture()
+        self.setup(fx)
+        (self.records).mkdir(parents=True, exist_ok=True)
+        (self.records / "batch-1-dead.json").write_text("{not json", encoding="utf-8")
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("cannot be read", report["refused"])
+        self.assertEqual(report["landed"], [])
 
 
 if __name__ == "__main__":

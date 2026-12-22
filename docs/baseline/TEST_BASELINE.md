@@ -2,12 +2,12 @@
 
 Per-suite counts that CI must not fall below (`baseline.json`, compared by `scripts/check_baseline.py`). The table here is informational.
 
-First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on `main` at `22f118e`: 810 tests, 4 skipped, 0 failed. Raised for tests added by Plan 1 T3/T4; reduced when the codex and zcode harnesses (124 tests) were removed in the Kimi-only scrub (Plan 1 T6a); raised again at S1a for that step's tests (path resolver, outbound-scan stub, agent-file allowlist, release lock); raised again by S-FX-2's second source family, and at S1b for the scan engine and its policy pair, the incident store, the sweeper (caps, TTL, `\?\`), the quota/floor decisions, the dry-run sandbox, the launch preflight and the pinned skills, plus the two carried S1a fixes, the credential-free home seed, the scanned detach spec and the verifier environment allowlist. S2-MT raises it for the merge train (MRG-3): entry, order, composition, derived files, eject and re-compose, the stale head and the batch record, each on a local bare remote with a stub CI command.
+First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on `main` at `22f118e`: 810 tests, 4 skipped, 0 failed. Raised for tests added by Plan 1 T3/T4; reduced when the codex and zcode harnesses (124 tests) were removed in the Kimi-only scrub (Plan 1 T6a); raised again at S1a for that step's tests (path resolver, outbound-scan stub, agent-file allowlist, release lock); raised again by S-FX-2's second source family, and at S1b for the scan engine and its policy pair, the incident store, the sweeper (caps, TTL, `\?\`), the quota/floor decisions, the dry-run sandbox, the launch preflight and the pinned skills, plus the two carried S1a fixes, the credential-free home seed, the scanned detach spec and the verifier environment allowlist. S2-MT raises it for the merge train (MRG-3): entry, order, composition, derived files (run in a disposable export), eject and re-compose with a base probe and a flake stop, the stale head, the batch record and its reconciliation, the cross-process lease, and the dry-run gate - each on a local bare remote with a stub CI command. The round-2 review added the untrusted-command, path, comparison, dependency and kill cases.
 
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
 | packages/arguspilot/tests | 34 | 0 | 0 |
-| core/tests | 305 | 0 | 0 |
+| core/tests | 347 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
 | harnesses/kimi-code/delegate/tests | 252 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
@@ -15,7 +15,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-| **Total** | 1122 | **4** | **0** |
+| **Total** | 1164 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
