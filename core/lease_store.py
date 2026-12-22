@@ -89,7 +89,9 @@ TIME_EXAMPLE = "2030-01-01T00:00:00Z"
 # bool, the call refuses rather than overflowing a date.
 MAX_TTL_SECONDS = 10 * 365 * 86400
 
-# A lease past its end pages after this long (GOV-1's 15 min dead-man interval).
+# A lease past its end pages after this long: the frozen signature's default
+# (60 s) and the STO-2/GOV-1 threshold the governor asks for (15 min).
+DEFAULT_GRACE_SECONDS = 60
 OVERDUE_GRACE_SECONDS = 900
 
 # What the store needs from the file (the schema names it per requirement).
@@ -507,13 +509,20 @@ class LeaseStore:
         return int(number)
 
     def _pid(self, value, call):
+        """A pid the store can describe; anything else is `lease_invalid`.
+
+        `lease_invalid` rather than `argument_missing`: the argument is there,
+        it just cannot name a process (the frozen `add_process` docstring says
+        so, and the contract suite's pid -1 case accepts only `lease_invalid`
+        or `lease_not_held`).
+        """
         if isinstance(value, bool) or not isinstance(value, int):
             raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.ARGUMENT_MISSING,
+                INTERFACE, call, ifc.LEASE_INVALID,
                 f"a process id is a whole number, not {type(value).__name__}")
         if not 1 <= value <= _MAX_PID:
             raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.ARGUMENT_MISSING,
+                INTERFACE, call, ifc.LEASE_INVALID,
                 f"a process id is 1..{_MAX_PID}, not {value}")
         return value
 
@@ -1262,7 +1271,7 @@ class LeaseStore:
         return [slot for slot in slots if lane is None or slot.lane == lane]
 
     # -- the page source --------------------------------------------------
-    def overdue(self, now=None, grace_seconds=OVERDUE_GRACE_SECONDS):
+    def overdue(self, now=None, grace_seconds=DEFAULT_GRACE_SECONDS):
         """Leases held past their end beyond the grace, as page rows (STO-2).
 
         One row per held lease: `page="lease_overdue"` with

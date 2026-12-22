@@ -661,15 +661,20 @@ class Page(LeaseCase):
         clock = Clock()
         store = self.open_store(clock=clock)
         lease = store.acquire("worktree", "lane-old", "run-1", (), 300, None)
+
+        def scan(**kwargs):
+            return store.overdue(grace_seconds=lease_store.OVERDUE_GRACE_SECONDS,
+                                 **kwargs)
+
         clock.advance(minutes=9)
-        self.assertEqual(store.overdue(), [])
+        self.assertEqual(scan(), [])
         clock.advance(minutes=6)
-        self.assertEqual(store.overdue(), [])
+        self.assertEqual(scan(), [])
         clock.advance(minutes=5)
-        self.assertEqual(store.overdue(), [],
+        self.assertEqual(scan(), [],
                          "a lease exactly 15 min past its end is not paged")
         clock.advance(minutes=4)
-        rows = store.overdue()
+        rows = scan()
         self.assertEqual(len(rows), 1, f"one overdue lease pages once: {rows}")
         page = rows[0]
         self.assertEqual(page["lease_id"], lease.lease_id)
@@ -677,7 +682,15 @@ class Page(LeaseCase):
         self.assertEqual(page["page"], "lease_overdue")
         self.assertGreaterEqual(page["overdue_seconds"], 19 * 60)
         store.release(lease.lease_id, "run-1")
-        self.assertEqual(store.overdue(), [])
+        self.assertEqual(scan(), [])
+
+    def test_the_default_grace_is_the_frozen_sixty_seconds(self):
+        clock = Clock()
+        store = self.open_store(clock=clock)
+        store.acquire("ci", "grace", "run-1", (), 300, None)
+        clock.advance(minutes=7)       # 2 min past its end
+        rows = store.overdue()
+        self.assertEqual([row["page"] for row in rows], ["lease_overdue"])
 
     def test_a_released_lease_never_pages(self):
         clock = Clock()
@@ -1041,7 +1054,7 @@ class Nits(LeaseCase):
                 with self.assertRaises(ifc.InterfaceRefused) as caught:
                     self.store.add_process(lease.lease_id,
                                            ifc.ProcessIdentity(pid, "1"))
-                self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+                self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
 
     def test_a_path_object_is_a_refusal_or_a_path(self):
         tree = self.tree("path-object")

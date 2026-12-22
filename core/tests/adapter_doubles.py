@@ -31,6 +31,7 @@ def sha_of(text):
 
 
 BASE_SHA = sha_of("the base commit")
+HEAD_SHA = sha_of("a second commit on the suite's branch")
 RUN_ID = "run-1"
 
 
@@ -39,7 +40,7 @@ class StrictCodeHost:
 
     def __init__(self):
         self.refs = {BASE_REF: BASE_SHA}
-        self.shas = {BASE_SHA}
+        self.shas = {BASE_SHA, HEAD_SHA}
         self.blobs = {(BASE_SHA, "AGENTS.md"): b"the base blob"}
         self.trees = {sha: "tree-" + sha[:12] for sha in self.shas}
         self.prs = {}
@@ -51,8 +52,8 @@ class StrictCodeHost:
 
     def contract_seed(self):
         return {"base_ref": BASE_REF, "base_sha": BASE_SHA,
-                "blob_path": "AGENTS.md", "run_id": RUN_ID,
-                "repo": "example/repo"}
+                "head_sha": HEAD_SHA, "blob_path": "AGENTS.md",
+                "run_id": RUN_ID, "repo": "example/repo"}
 
     # -- refs -------------------------------------------------------------
     def _known(self, rev):
@@ -337,13 +338,13 @@ class StrictTracker:
         if not key or not source_id:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.ARGUMENT_MISSING)
-        if state not in _TICKET_STATES:
-            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
-                                       ifc.ILLEGAL_TRANSITION, state)
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.INTENT_KEY_REQUIRED)
         ticket = self._ticket(key)
+        if not _transition_allowed(ticket.state, state):
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ILLEGAL_TRANSITION, state)
         self.tickets[key] = ifc.TicketView(
             ticket.key, state, ticket.revision + 1, title=ticket.title,
             body=ticket.body, dependencies=ticket.dependencies)
@@ -409,3 +410,21 @@ class StrictTracker:
 
 _TICKET_STATES = ("PLAN_DRAFT", "PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING",
                   "VERIFY", "REVIEW", "INTEGRATE", "DONE")
+
+# The ticket table the repository's ledger speaks (state_schema.TICKET_TRANSITIONS).
+_TICKET_TRANSITIONS = {
+    "PLAN_DRAFT": ("PLAN_PUBLISHED",),
+    "PLAN_PUBLISHED": ("PLAN_VERIFIED", "PLAN_DRAFT"),
+    "PLAN_VERIFIED": ("CODING", "PLAN_DRAFT"),
+    "CODING": ("VERIFY", "PLAN_VERIFIED"),
+    "VERIFY": ("REVIEW", "CODING"),
+    "REVIEW": ("INTEGRATE", "CODING"),
+    "INTEGRATE": ("DONE", "CODING"),
+    "DONE": (),
+}
+
+
+def _transition_allowed(from_state, to_state):
+    return (to_state in _TICKET_STATES
+            and (to_state == from_state
+                 or to_state in _TICKET_TRANSITIONS.get(from_state, ())))

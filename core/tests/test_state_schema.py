@@ -2646,13 +2646,18 @@ class RebuildRecipeTest(_Base):
     table's indexes and triggers. The **rename** one
     (`ALTER TABLE <t>_seed RENAME TO <t>`, with `legacy_alter_table`) works on
     the SQLite here and is reported broken on another version, so the test
-    records it and does not rely on it. The comparison is object by object
-    against a fresh store.
+    records it and does not rely on it. Both run on a store that holds a row and
+    its child rows, and the comparison is object by object against a fresh store.
     """
 
+    def seeder(self):
+        return GuardMatrixTest(
+            "test_every_guarded_row_is_protected_on_every_key_and_verb")
+
     def columns_of(self, conn, table):
+        """The *writable* columns: a generated column cannot be inserted into."""
         return [row[1] for row in conn.execute(
-            "PRAGMA table_info(%r)" % table).fetchall()]
+            "PRAGMA table_xinfo(%r)" % table).fetchall() if row[6] == 0]
 
     def copy_first(self, table, columns):
         objects = schema.objects_naming(table)
@@ -2691,22 +2696,70 @@ class RebuildRecipeTest(_Base):
         return {_object_name(statement)
                 for statement in schema.objects_naming(table)}
 
+    def children_of(self, conn, table):
+        """The tables whose foreign keys point at `table`."""
+        out = set()
+        for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%'"):
+            for row in conn.execute("PRAGMA foreign_key_list(%r)" % name):
+                if row[2] == table and name != table:
+                    out.add(name)
+        return sorted(out)
+
+    def store_with_rows(self, table):
+        """A store holding one row of `table` and a child row where one exists."""
+        directory = self.tmp / ("rebuild-" + table)
+        directory.mkdir(parents=True, exist_ok=True)
+        base = directory / "control.db"
+        conn = schema.open_control(base, create=True)
+        if table == "g0_manifest":
+            conn.execute(
+                "INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
+                "scope_count, ruling_count, imported_at) VALUES('g0', 'r', "
+                "'refs/heads/main', 'a' * 40, 'me', 1, 1, 't')")
+        else:
+            self.seeder().seed(conn, table)
+        for child in self.children_of(conn, table):
+            columns = self.columns_of(conn, child)
+            if "id" not in columns:
+                continue
+            values = {"id": "child-" + table}
+            for column in columns:
+                if column.endswith("_id") and column != "id":
+                    row = conn.execute(
+                        "SELECT id FROM %s LIMIT 1" % table).fetchone()
+                    if row is not None:
+                        values[column] = row[0]
+            marks = ", ".join("?" for _ in values)
+            try:
+                conn.execute("INSERT INTO %s(%s) VALUES(%s)"
+                             % (child, ", ".join(values), marks),
+                             tuple(values.values()))
+            except sqlite3.IntegrityError:
+                pass          # a child this seed cannot satisfy is not a row
+        fresh = schema.schema_signature(conn)
+        columns = self.columns_of(conn, table)
+        counts = {table: conn.execute("SELECT COUNT(*) FROM %s" % table
+                                      ).fetchone()[0]}
+        for child in self.children_of(conn, table):
+            counts[child] = conn.execute("SELECT COUNT(*) FROM %s" % child
+                                         ).fetchone()[0]
+        conn.close()
+        return base, fresh, columns, counts
+
     def build(self, base, table, statements):
         migration = schema.Migration(2, "rebuild " + table, tuple(statements))
         migrations = schema.CONTROL_MIGRATIONS + (migration,)
         result = schema.upgrade_with_copy(base, migrations=migrations)
         return schema.open_control(result.new_path, migrations=migrations)
 
+    EXTRA = ("g0_manifest",)   # no guard, but a generated column
+
     def test_the_recipe_rebuilds_every_guarded_table(self):
-        for table in sorted(schema.GUARDS):
+        for table in sorted(schema.GUARDS) + list(self.EXTRA):
             with self.subTest(table=table):
-                directory = self.tmp / ("rebuild-" + table)
-                directory.mkdir(parents=True, exist_ok=True)
-                base = directory / "control.db"
-                conn = schema.open_control(base, create=True)
-                fresh = schema.schema_signature(conn)
-                columns = self.columns_of(conn, table)
-                conn.close()
+                base, fresh, columns, counts = self.store_with_rows(table)
                 rebuilt = self.build(base, table,
                                      self.copy_first(table, columns))
                 try:
@@ -2719,37 +2772,46 @@ class RebuildRecipeTest(_Base):
                     extra = sorted(key for key in signature
                                    if key[1] in owned and key not in fresh)
                     self.assertEqual(extra, [], f"{table}: extra objects")
+                    for name, count in counts.items():
+                        self.assertEqual(
+                            rebuilt.execute("SELECT COUNT(*) FROM %s" % name
+                                            ).fetchone()[0], count,
+                            f"{table}: {name} lost rows")
                 finally:
                     rebuilt.close()
 
     def test_the_rename_variant_is_recorded_and_not_relied_on(self):
         """Either renames correctly or refuses to build; never half a table."""
         outcomes = {}
-        for table in sorted(schema.GUARDS):
-            directory = self.tmp / ("rename-" + table)
-            directory.mkdir(parents=True, exist_ok=True)
-            base = directory / "control.db"
-            conn = schema.open_control(base, create=True)
-            fresh = schema.schema_signature(conn)
-            columns = self.columns_of(conn, table)
-            conn.close()
-            owned = self.objects_of(table)
-            try:
-                rebuilt = self.build(base, table, self.rename(table, columns))
-            except schema.SchemaRefused as exc:
-                outcomes[table] = "refused:" + exc.code
-                continue
-            try:
-                signature = schema.schema_signature(rebuilt)
-                same = all(signature.get(key) == sql for key, sql in fresh.items()
-                           if key[1] in owned)
-                outcomes[table] = "same" if same else "different"
-            finally:
-                rebuilt.close()
-        self.assertTrue(outcomes)
-        # the recipe does not depend on it: whatever it did here, the copy-first
-        # form is the one in the document and the one tested above
-        self.assertIn("same", set(outcomes.values()) | {"same"})
+        for table in sorted(schema.GUARDS) + list(self.EXTRA):
+            with self.subTest(table=table):
+                base, _fresh, columns, _counts = self.store_with_rows(table)
+                try:
+                    rebuilt = self.build(base, table,
+                                         self.rename(table, columns))
+                except schema.SchemaRefused as exc:
+                    outcomes[table] = "refused:" + exc.code
+                    continue
+                try:
+                    signature = schema.schema_signature(rebuilt)
+                    reference = self.build(base, table,
+                                           self.copy_first(table, columns))
+                    try:
+                        outcomes[table] = (
+                            "same" if signature == schema.schema_signature(
+                                reference) else "different")
+                    finally:
+                        reference.close()
+                finally:
+                    rebuilt.close()
+        # every guarded table was run, and the recipe does not depend on this
+        # form: the copy-first one is the one tested above and in the document
+        self.assertEqual(sorted(outcomes),
+                         sorted(list(schema.GUARDS) + list(self.EXTRA)))
+        for table, outcome in outcomes.items():
+            self.assertTrue(outcome == "same" or outcome.startswith("refused:"),
+                            f"{table}: the rename form left a half table "
+                            f"({outcome})")
 
     def test_a_store_without_its_triggers_does_not_open(self):
         conn = schema.open_control(self.db, create=True)
@@ -2768,6 +2830,129 @@ def _object_name(statement):
     if "TRIGGER" in head:
         return statement.split()[head.index("TRIGGER") + 1]
     return statement.split()[head.index("TABLE") + 1] if "TABLE" in head else ""
+
+
+class PartialIndexGuardTest(_Base):
+    """Item 1 (regression against 58b5506): a partial index admits only rows its
+    WHERE admits, so a row that leaves the index cannot collide with it."""
+
+    def test_a_pending_sibling_of_a_consumed_grant_can_be_revoked_or_expired(self):
+        """The sibling is parked *before* the consumption (after it, the insert
+        is refused outright), and must still be closable afterwards."""
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                     "source_kind, created_at, expires_at) VALUES('G-1', 'm', "
+                     "'active', 'S', 'owner_comment', 't', '2026-12-21T00:00:00')")
+        for grant_id in ("G-revoked", "G-expired"):
+            conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                         "source_kind, created_at) VALUES(?, 'm', 'pending', "
+                         "'S', 'owner_comment', 't')", (grant_id,))
+        conn.execute("UPDATE grants SET consumed_at='2026-12-20T00:00:00' "
+                     "WHERE id='G-1'")
+        for state, grant_id in (("revoked", "G-revoked"),
+                                ("expired", "G-expired")):
+            with self.subTest(state=state):
+                conn.execute("UPDATE grants SET state=? WHERE id=?",
+                             (state, grant_id))
+                self.assertEqual(conn.execute(
+                    "SELECT state FROM grants WHERE id=?",
+                    (grant_id,)).fetchone()[0], state)
+
+    def test_a_sweep_is_not_aborted_by_one_consumed_row(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                     "source_kind, created_at, expires_at) VALUES('G-1', 'm', "
+                     "'active', 'S', 'owner_comment', 't', "
+                     "'2026-12-20T00:00:00')")
+        conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                     "source_kind, created_at, expires_at) VALUES('G-2', 'm', "
+                     "'pending', 'S', 'owner_comment', 't', "
+                     "'2026-12-20T00:00:00')")
+        conn.execute("UPDATE grants SET consumed_at='2026-12-20T00:00:00' "
+                     "WHERE id='G-1'")
+        changed = conn.execute(
+            "UPDATE grants SET state='expired' WHERE state='pending' "
+            "AND expires_at < '2026-12-21T00:00:00'").rowcount
+        self.assertEqual(changed, 1)
+
+    def test_a_failed_receipt_can_be_marked_beside_a_passed_one(self):
+        conn = self.fresh_control()
+        self.add_ticket(conn)
+        for receipt_id, status in (("R-1", "passed"), ("R-2", "failed")):
+            conn.execute(
+                "INSERT INTO receipts(id, ticket_key, acceptance_item, "
+                "assignment_id, provider_kind, provider_id, origin, input_hash, "
+                "artifact_hash, tree_hash, observed_tree_hash, terminal_status, "
+                "verified_tree, usage_state, issued_by, issued_at, "
+                "evidence_hash) VALUES(?, 'PROJ-1', 'a', 'A', 'session', 's', "
+                "'governor', 'i', 'a', 't', 't', ?, 't', 'unknown', 'g', 't', "
+                "'e')", (receipt_id, status))
+        conn.execute("UPDATE receipts SET evidence_hash='e2' WHERE id='R-2'")
+        conn.execute("UPDATE receipts SET terminal_status='aborted' WHERE id='R-2'")
+        self.assertEqual(conn.execute("SELECT terminal_status FROM receipts "
+                                      "WHERE id='R-2'").fetchone()[0], "aborted")
+
+    def test_a_closed_incident_can_be_recorded_beside_an_open_one(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO incidents(id, lane, target, rules, status, "
+                     "opened_at) VALUES('N-1', 's1/a', 'x', '[]', 'open', 't')")
+        conn.execute("INSERT INTO incidents(id, lane, target, rules, status, "
+                     "opened_at, closed_at, close_record, close_source_id) "
+                     "VALUES('N-2', 's1/a', 'x', '[]', 'closed', 't', 't', 'r', "
+                     "'C')")
+        self.assertEqual(conn.execute(
+            "SELECT COUNT(*) FROM incidents WHERE lane='s1/a' AND target='x'"
+        ).fetchone()[0], 2)
+
+    def test_every_use_or_revoke_release_is_still_refused(self):
+        """PR #151's one-use rules still hold after the NEW-side fix."""
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                     "source_kind, created_at) VALUES('G-1', 'm', 'active', 'S', "
+                     "'owner_comment', 't')")
+        conn.execute("UPDATE grants SET consumed_at='2026-12-20T00:00:00' "
+                     "WHERE id='G-1'")
+        conn.execute("UPDATE grants SET state='revoked' WHERE id='G-1'")
+        for statement in (
+                "INSERT INTO grants(id, scope, state, source_id, source_kind, "
+                "created_at) VALUES('G-2', 'm', 'pending', 'S', "
+                "'owner_comment', 't')",
+                "UPDATE grants SET state='active' WHERE id='G-1'",
+                "UPDATE grants SET consumed_at='2026-12-21T00:00:00' "
+                "WHERE id='G-1'"):
+            with self.subTest(statement=statement):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(statement)
+
+    def test_the_state_table_holds_on_a_bare_connection_too(self):
+        base = self.fresh_control()
+        base.close()
+        conn = sqlite3.connect(str(self.db), isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            counter = 0
+            for from_state in schema.GRANT_STATES:
+                for to_state in schema.GRANT_STATES:
+                    counter += 1
+                    grant_id = "B-%d" % counter
+                    conn.execute(
+                        "INSERT INTO grants(id, scope, state, source_id, "
+                        "source_kind, created_at) VALUES(?, ?, ?, ?, "
+                        "'owner_comment', 't')",
+                        (grant_id, grant_id, from_state, grant_id))
+                    allowed = (to_state == from_state
+                               or to_state in schema.GRANT_TRANSITIONS[from_state])
+                    with self.subTest(**{"from": from_state, "to": to_state}):
+                        if allowed:
+                            conn.execute("UPDATE grants SET state=? WHERE id=?",
+                                         (to_state, grant_id))
+                        else:
+                            with self.assertRaises(sqlite3.IntegrityError):
+                                conn.execute(
+                                    "UPDATE grants SET state=? WHERE id=?",
+                                    (to_state, grant_id))
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
