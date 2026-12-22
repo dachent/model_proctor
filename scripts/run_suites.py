@@ -194,21 +194,31 @@ def run_part(part, root, base_env, timeout_s, tree):
 
 
 def run_matrix(suites, splits, jobs, timeout_s, root, base_env, echo=print,
-               tree=None):
+               tree=None, alone=()):
     # the tree is the working directory; `root` is only where part temp dirs live
     parts = plan(suites, splits, ".")
     check_partition(parts, suites, splits, ".")
     order = {suite: index for index, suite in enumerate(suites)}
     # the longest parts first, so the pool does not end on one straggler
-    queue = sorted(parts, key=lambda part: (order[part.suite],
-                                            -len(part.modules or [])))
+    tree = tree or os.getcwd()
+    # a suite named `--alone` runs first with nothing else beside it: its tests
+    # are timing-sensitive (subprocess ceilings, WMI), and a part that fails
+    # only under load is not something to loosen.
+    first = [part for part in parts if part.suite in alone]
+    queue = sorted([part for part in parts if part.suite not in alone],
+                   key=lambda part: (order[part.suite], -len(part.modules or [])))
     results = []
     started = time.time()
+    for part in first:
+        part = run_part(part, root, base_env, timeout_s, tree)
+        results.append(part)
+        verdict = part.problem or f"ran {part.ran}, failed {part.failed}"
+        echo(f"[{part.seconds:6.1f}s] {part.label} -> {verdict}", flush=True)
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         futures = []
         for part in queue:
             futures.append(pool.submit(run_part, part, root, base_env,
-                                       timeout_s, tree or os.getcwd()))
+                                       timeout_s, tree))
         for future in futures:
             part = future.result()
             results.append(part)
@@ -258,6 +268,8 @@ def main(argv=None):
     parser.add_argument("--split", action="append", default=[],
                         help="<suite>=<parts>: split this suite over that many processes")
     parser.add_argument("--jobs", type=int, default=4, help="concurrent parts")
+    parser.add_argument("--alone", action="append", default=[],
+                        help="a suite that runs first, with nothing beside it")
     parser.add_argument("--timeout-s", type=int, default=DEFAULT_TIMEOUT_S,
                         help="one part's ceiling; a part over it fails")
     parser.add_argument("--counts", default="current-counts.json")
@@ -282,7 +294,7 @@ def main(argv=None):
     try:
         try:
             results, total = run_matrix(args.suite, splits, args.jobs, args.timeout_s,
-                                        root, base_env)
+                                        root, base_env, alone=args.alone)
         except SuiteError as exc:
             Path(args.counts).write_text("{}", encoding="utf-8")
             print(f"MATRIX FAILED: {exc}", flush=True)

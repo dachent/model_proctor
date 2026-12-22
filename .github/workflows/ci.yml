@@ -36,7 +36,7 @@ jobs:
           # reads current-counts.json, unchanged.
           python scripts/run_suites.py --counts current-counts.json --jobs 4 `
             --suite "packages/arguspilot/tests" `
-            --suite "harnesses/kimi-code/delegate/tests" --split "harnesses/kimi-code/delegate/tests=3" `
+            --suite "harnesses/kimi-code/delegate/tests" --alone "harnesses/kimi-code/delegate/tests" `
             --suite "harnesses/kimi-code/runner/tests" `
             --suite "harnesses/kimi-code/replay/tests" `
             --suite "harnesses/kimi-code/wirewatch/tests" `

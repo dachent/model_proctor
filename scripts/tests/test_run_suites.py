@@ -212,6 +212,18 @@ class MatrixTest(unittest.TestCase):
                                      "--jobs", "2")
             self.assertEqual(code, 0, text)
 
+    def test_an_alone_suite_runs_and_the_rest_still_runs(self):
+        # the first wave (a suite whose tests are timing-sensitive) and the
+        # parallel wave both run, and the counts are still summed per suite
+        with Tree(self) as tree:
+            tree.suite("slow/tests", {"test_s": PASSING})
+            tree.suite("fast/tests", {"test_f": PASSING})
+            code, text, _ = tree.run("--suite", "slow/tests", "--suite", "fast/tests",
+                                     "--alone", "slow/tests")
+            self.assertEqual(code, 0, text)
+            self.assertEqual(tree.counts()["slow/tests"]["ran"], 1)
+            self.assertEqual(tree.counts()["fast/tests"]["ran"], 1)
+
     def test_the_counts_file_is_the_shape_check_baseline_reads(self):
         with Tree(self) as tree:
             tree.suite("one/tests", {"test_a": PASSING})
