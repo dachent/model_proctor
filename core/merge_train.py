@@ -176,6 +176,8 @@ class DerivedRule:
     regenerate: bool = True
     outputs: Tuple[str, ...] = ()
     timeout_s: float = DEFAULT_TIMEOUT_S
+    tools: Tuple[str, ...] = ()
+    inputs: Tuple[str, ...] = ()
 
 
 def _safe_repo_path(path):
@@ -233,7 +235,8 @@ def read_derived(repo, base_sha, path=DERIVED_RULE_PATH):
     for entry in entries:
         if not isinstance(entry, dict):
             raise TrainRefused(f"{path}: a derived entry is not an object")
-        unknown = set(entry) - {"path", "command", "regenerate", "outputs", "timeout_s"}
+        unknown = set(entry) - {"path", "command", "regenerate", "outputs",
+                                "timeout_s", "tools", "inputs"}
         if unknown:
             raise TrainRefused(f"{path}: unknown derived keys {sorted(unknown)}")
         for key in ("path", "command"):
@@ -258,11 +261,26 @@ def read_derived(repo, base_sha, path=DERIVED_RULE_PATH):
                 or timeout <= 0):
             raise TrainRefused(f"{path}: {rule_path} 'timeout_s' is not a positive "
                                f"number")
+        tools = entry.get("tools") or []
+        if not isinstance(tools, list) or not all(isinstance(item, str) and item
+                                                  for item in tools):
+            raise TrainRefused(f"{path}: {rule_path} 'tools' is not a list of paths")
+        tools = tuple(_safe_repo_path(item) for item in tools)
+        inputs = entry.get("inputs") or []
+        if not isinstance(inputs, list) or not all(isinstance(item, str) and item
+                                                   for item in inputs):
+            raise TrainRefused(f"{path}: {rule_path} 'inputs' is not a list of paths")
+        inputs = tuple(_safe_repo_path(item[:-1]) + "/" if item.endswith("/")
+                       else _safe_repo_path(item) for item in inputs)
+        if not tools:
+            # a rule that names no tools gets the command's own repo paths
+            tools = tuple(_safe_repo_path(part) for part in command[1:]
+                          if not part.startswith("-") and "/" in part.replace("\\", "/"))
         if rule_path in seen:
             raise TrainRefused(f"{path}: {rule_path} is declared twice")
         seen.add(rule_path)
         rules.append(DerivedRule(rule_path, tuple(command), regenerate, outputs,
-                                 float(timeout)))
+                                 float(timeout), tools, inputs))
     return tuple(rules)
 
 
@@ -282,12 +300,21 @@ def _git(args, cwd=None, git_dir=None, timeout=DEFAULT_TIMEOUT_S):
     command += list(args)
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    proc = subprocess.Popen(command, cwd=str(cwd) if cwd else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
-        return subprocess.run(command, cwd=str(cwd) if cwd else None,
-                              capture_output=True, text=True, encoding="utf-8",
-                              errors="surrogateescape", env=env, timeout=timeout)
+        out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        _kill_tree(proc.pid)
+        try:
+            out, err = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = b"", b""
         raise TrainRefused(f"git {' '.join(str(a) for a in args)[:80]} timed out")
+    return subprocess.CompletedProcess(command, proc.returncode,
+                                       out.decode("utf-8", "surrogateescape"),
+                                       err.decode("utf-8", "surrogateescape"))
 
 
 def _git_bytes(args, cwd=None, git_dir=None, timeout=DEFAULT_TIMEOUT_S):
@@ -314,7 +341,44 @@ class MergeOutcome:
     note: str = ""
 
 
-def _pid_alive(pid):
+def _is_reparse(path):
+    """A junction or symlink: `is_symlink()` misses junctions on Windows."""
+    try:
+        attrs = os.lstat(str(path)).st_file_attributes
+    except (AttributeError, OSError):
+        return False
+    return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _pid_created(pid):
+    """A Windows process's creation time; None when it cannot be read."""
+    if os.name != "nt" or not isinstance(pid, int) or pid <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    created, exited, kernel, user = (wintypes.FILETIME(), wintypes.FILETIME(),
+                                     wintypes.FILETIME(), wintypes.FILETIME())
+    try:
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created),
+                                        ctypes.byref(exited), ctypes.byref(kernel),
+                                        ctypes.byref(user)):
+            return None
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _pid_alive(pid, created=None):
+    """True while the process lives; a process this login cannot open is alive.
+
+    A number alone is not identity: ids are reused, so a holder that recorded
+    the process's creation time is only alive while that time still matches.
+    """
     if not isinstance(pid, int) or pid <= 0:
         return True
     if os.name == "nt":
@@ -323,13 +387,20 @@ def _pid_alive(pid):
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
         if not handle:
-            return False
+            return True
         try:
-            return kernel32.WaitForSingleObject(handle, 0) == 0x00000102  # TIMEOUT
+            still_running = kernel32.WaitForSingleObject(handle, 0) == 0x00000102
         finally:
             kernel32.CloseHandle(handle)
+        if not still_running:
+            return False
+        if created:
+            return _pid_created(pid) == created
+        return True
     try:
         os.kill(pid, 0)
+    except PermissionError:
+        return True
     except OSError:
         return False
     return True
@@ -606,11 +677,14 @@ class ScratchRepo:
             raise TrainRefused(f"resolution: cannot stage {path}")
 
     def apply_patch(self, patch_path):
-        check = _git(["apply", "--check", str(patch_path)], cwd=self.path)
-        if check.returncode != 0:
-            return False, check.stderr.strip()[:400]
-        out = _git(["apply", "--index", str(patch_path)], cwd=self.path)
-        return out.returncode == 0, out.stderr.strip()[:400]
+        # the path is unmerged: `git apply --index` refuses it, so the patch is
+        # applied to the working tree and staged afterwards, like a hand edit
+        for extra in ([], ["--3way"]):
+            check = _git(["apply", "--check"] + extra + [str(patch_path)], cwd=self.path)
+            if check.returncode == 0:
+                out = _git(["apply"] + extra + [str(patch_path)], cwd=self.path)
+                return out.returncode == 0, out.stderr.strip()[:400]
+        return False, (check.stderr or "").strip()[:400]
 
     def commit_all(self, message):
         out = _git(["add", "-A", "."], cwd=self.path)
@@ -844,12 +918,20 @@ class LocalRunHost:
                        cwd=tree)
             if out.returncode != 0:
                 raise TrainRefused(f"the run {run_id} cannot set the base ref")
+            child = subprocess.Popen(self.command, cwd=str(tree),
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8", errors="replace",
+                                     env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
             try:
-                proc = subprocess.run(self.command, cwd=str(tree), capture_output=True,
-                                      text=True, encoding="utf-8", errors="replace",
-                                      timeout=DEFAULT_TIMEOUT_S,
-                                      env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+                text, _ = child.communicate(timeout=DEFAULT_TIMEOUT_S)
+                proc = subprocess.CompletedProcess(self.command, child.returncode,
+                                                   text, "")
             except subprocess.TimeoutExpired:
+                _kill_tree(child.pid)
+                try:
+                    child.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    child.kill()
                 status, log = RED, f"the stub CI timed out after {DEFAULT_TIMEOUT_S}s"
             else:
                 status = GREEN if proc.returncode == 0 else RED
@@ -917,7 +999,7 @@ class FileLease:
                     continue
                 if holder.get("owner") == owner:
                     return True
-                if _pid_alive(holder.get("pid")):
+                if _pid_alive(holder.get("pid"), holder.get("pid_created")):
                     return False
                 try:
                     self.path.unlink()
@@ -926,6 +1008,7 @@ class FileLease:
                 continue
             with os.fdopen(handle, "w", encoding="utf-8") as stream:
                 json.dump({"owner": owner, "pid": os.getpid(),
+                           "pid_created": _pid_created(os.getpid()),
                            "created": time.time()}, stream)
             return True
         return False
@@ -968,16 +1051,27 @@ class RecordStore:
                         encoding="utf-8")
         os.replace(temp, path)
 
+    FINAL = ("not_landed", "void", "readback_mismatch")
+
     def pending(self):
+        """Every record that is not final: pending, merged, unconfirmed, or landed
+        without its read-back."""
         out = []
         for path in sorted(self.dir.glob("batch-*.json")):
             try:
                 doc = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 raise TrainRefused(f"the record {path} cannot be read")
-            if doc.get("state") == "pending":
-                out.append(doc)
+            state = doc.get("state")
+            if state in self.FINAL:
+                continue
+            if state == "landed" and doc.get("readback"):
+                continue
+            out.append(doc)
         return out
+
+    def unsettled(self):
+        return self.pending()
 
 
 def _call(target, name, *args, **kwargs):
@@ -1038,6 +1132,7 @@ class MergeTrain:
         self.pushes: List[dict] = []
         self.gone: set = set()
         self.landed_numbers: set = set()
+        self.blocked_bases: set = set()
 
     # -- the pass ------------------------------------------------------
 
@@ -1078,21 +1173,55 @@ class MergeTrain:
         return report
 
     def _reconcile(self, report):
-        """Complete or close a record an earlier process left unfinished."""
-        for pending in self.records.pending():
-            composed = pending.get("composed_sha")
-            state = "not_landed"
-            try:
-                head = _call(self.host, "read_head", self.base_ref)
-                if head == composed or (composed and self.repo.has_object(composed)
-                                        and self.repo.is_ancestor(composed, head)):
-                    state = "landed"
-            except TrainRefused:
-                state = "unconfirmed"
-            self.records.complete(pending, state=state, recovered=True,
+        """Settle every record that is not final, against the base it names.
+
+        A record is settled after a fetch: its merge commit is an ancestor of
+        that base's head (landed) or it is not (not landed). A landed record
+        then gets the read-back and the tree check it never got. A host that
+        cannot be read leaves the record open, blocks landings on that base for
+        this run, and is tried again at the next start.
+        """
+        heads = {}
+        for record in self.records.unsettled():
+            base = record.get("base_ref") or self.base_ref
+            if base not in heads:
+                try:
+                    self.repo.fetch()
+                    heads[base] = _call(self.host, "read_head", base)
+                except TrainRefused as exc:
+                    heads[base] = None
+                    report["pages"].append(f"record {record.get('record_path')}: "
+                                           f"{base} cannot be read: {exc}")
+            head = heads[base]
+            if head is None:
+                self.records.complete(record, state="unconfirmed", recovered=True,
+                                      recovered_at=time.time())
+                report["recovered"].append({"record": record.get("record_path"),
+                                            "state": "unconfirmed", "base": base,
+                                            "composed_sha": record.get("composed_sha")})
+                self.blocked_bases.add(base)
+                continue
+            composed = record.get("composed_sha")
+            landed = bool(composed) and (head == composed
+                                         or self.repo.is_ancestor(composed, head))
+            if not landed:
+                self.records.complete(record, state="not_landed", recovered=True,
+                                      recovered_at=time.time())
+                report["recovered"].append({"record": record.get("record_path"),
+                                            "state": "not_landed", "base": base,
+                                            "composed_sha": composed})
+                continue
+            tree = _call(self.host, "tree_of", composed)
+            record["readback"] = {"head": head, "tree": tree, "recovered": True}
+            state = ("landed" if tree == record.get("composed_tree")
+                     else "readback_mismatch")
+            if state != "landed":
+                report["pages"].append(f"record {record.get('record_path')}: the tree "
+                                       f"at {composed[:12]} is not the tested tree")
+            self.records.complete(record, state=state, recovered=True,
                                   recovered_at=time.time())
-            report["recovered"].append({"record": pending.get("record_path"),
-                                        "state": state,
+            report["recovered"].append({"record": record.get("record_path"),
+                                        "state": state, "base": base,
                                         "composed_sha": composed})
 
     def _batch(self, batch, queue, report):
@@ -1309,7 +1438,7 @@ class MergeTrain:
         if entry.number in seen:
             return 0
         seen.add(entry.number)
-        levels = [self._depth(by_number[dep][0], by_number, seen) + 1
+        levels = [self._depth(by_number[dep][0], by_number, set(seen)) + 1
                   for dep in entry.depends_on if dep in by_number]
         return max(levels) if levels else 0
 
@@ -1628,6 +1757,14 @@ class MergeTrain:
 
     def _bisect_and_eject(self, remaining, base_sha, rules, red, state, record, report):
         """Blame by bisect, with a base probe and a flake check; None stops."""
+        if len(remaining) == 1:
+            # one PR: the only thing to compare it with is the base itself
+            if not self._prefix_green([], base_sha, rules, {"prs": []}):
+                record["base_red"] = True
+                record["pages"].append("the base alone is red: nobody is ejected")
+                report["pages"].append(record["pages"][-1])
+                record["note"] = "stopped: the base is red"
+                return None
         index, probes = self._bisect(remaining, base_sha, rules)
         if probes.get(1) is False:
             if not self._prefix_green([], base_sha, rules, {"prs": []}):
@@ -1689,6 +1826,9 @@ class MergeTrain:
     def _land(self, record, composition, base_sha, batch, head_ref, report):
         if not self.gate.holds():
             raise TrainRefused("the remote-write holder is busy")
+        if self.base_ref in self.blocked_bases:
+            raise TrainRefused(f"a record on {self.base_ref} is unsettled: its base "
+                               f"cannot be read, so nothing lands there this run")
         intent = (f"bvh:merge-{self.base_ref}-{batch}-"
                   f"{(composition.composed_sha or '')[:12]}")
         record["intent"] = intent
@@ -1842,8 +1982,8 @@ def main(argv=None):
     parser.add_argument("--runs", default=None, help="where run records are written")
     parser.add_argument("--records", default=None, help="where batch records are written")
     parser.add_argument("--record", default=None, help="where the report is written")
-    parser.add_argument("--lease", default=None,
-                        help="lease file: two processes then hold it or refuse it")
+    parser.add_argument("--lease", required=False, default=None,
+                        help="the remote-write lease file; required with --land")
     parser.add_argument("--land", action="store_true",
                         help="push, open the batch PR and merge; without it, dry run")
     args = parser.parse_args(argv)
@@ -1856,7 +1996,11 @@ def main(argv=None):
                           base_ref=args.base_ref)
     lease = None
     if args.land:
-        lease = FileLease(args.lease) if args.lease else RemoteWriteLease()
+        if not args.lease:
+            print("refused: --land needs --lease <file>: the remote-write holder "
+                  "is one file between processes", flush=True)
+            return 2
+        lease = FileLease(args.lease)
     train = MergeTrain(host, runner, repo, args.base_ref, land=args.land,
                        lease=lease, records_dir=records_dir)
     entries = _load_queue(args.queue)
