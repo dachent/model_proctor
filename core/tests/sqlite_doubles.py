@@ -32,6 +32,12 @@ NOW = "2026-12-21T00:00:00"
 LATER = "2026-12-21T01:00:00"
 
 
+def _parse(text):
+    """The one time shape, parsed without a clock or a timezone."""
+    from datetime import datetime
+    return datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%S")
+
+
 def _utc_shaped(text):
     """The one time shape (the double does not parse dates, only the shape)."""
     import re
@@ -273,6 +279,7 @@ class SqliteLeaseStore:
         return self._lease(self._row(lease_id))
 
     def overdue(self, now=None, grace_seconds=60):
+        """Held leases past their end **beyond the grace**, as page rows."""
         when = now or NOW
         if not _utc_shaped(when) or not isinstance(grace_seconds, int):
             raise ifc.InterfaceRefused("LeaseStore", "overdue",
@@ -288,12 +295,13 @@ class SqliteLeaseStore:
                               "page": "lease_unreadable",
                               "overdue_seconds": None})
                 continue
-            if row["ends_at"] <= when:
+            past = (_parse(when) - _parse(row["ends_at"])).total_seconds()
+            if past > grace_seconds:
                 pages.append({"lease_id": row["id"], "kind": row["kind"],
                               "scope": row["scope"], "owner_id": row["owner_id"],
                               "ends_at": row["ends_at"],
                               "page": "lease_overdue",
-                              "overdue_seconds": int(grace_seconds)})
+                              "overdue_seconds": int(past)})
         return pages
 
     def acquire_remote_write(self, repo, owner_id, processes=(), ttl_seconds=0):
