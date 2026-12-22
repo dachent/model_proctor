@@ -3,37 +3,60 @@
 
 What a receipt is
 =================
-A receipt records what the governor itself observed for one acceptance item on
-one tree: the #121 evidence fields (assignment, provider, input and artifact
-hashes, terminal status, verified tree, usage). It is the governor's record, so
-two rules are enforced where a store can enforce one:
+A receipt records what the governor itself observed for **one acceptance item**
+on **one tree**: the #121 evidence fields (assignment, provider, input and
+artifact hashes, terminal status, verified tree, usage). One call, one check,
+used by both readers:
 
-  * the origin is a closed list and `spool` is refused: a spool request may ask
-    for a receipt and never supply one (LED-3 R11);
-  * the receipt **and** its ledger event are written in one transaction on the
-    ledger's own connection, event first. A crash between them leaves neither,
-    and `validate` refuses a receipt whose ledger event is missing or names
-    another tree.
+  * `read()` and `validate()` recompute the row's `evidence_hash` from the row
+    and require it to equal the stored one **and** the one in the receipt's
+    ledger event; the event must be of kind `receipt`, for this id, the last
+    event for it, and its payload must agree with the row on tree, terminal
+    status, ticket, acceptance item and origin. A row altered behind the
+    guards, an event of another kind, a second receipt event, an event that
+    disagrees — each is refused and named. None of them reads as absent, and
+    none of them reads as valid.
+  * `validate()` then compares that tree with the tree the caller is about to
+    act on (`receipt_tree_mismatch`).
 
-That last point is what "the tree the ledger records" means here: the tree lives
-in the ledger, and a receipt that does not agree with it is not a receipt. The
-table's own guards make a passed receipt final (no UPDATE, DELETE or REPLACE),
-so a passed receipt can never be moved to another tree: a new tree gets a new
-receipt.
+Who writes, and what the store can and cannot prove
+===================================================
+Receipts are the governor's record. `origin` is a closed list and `spool` is
+refused, so a spool request can ask for a receipt and never supply one. **Every
+other origin is declared by the caller**: a store inside the governor's process
+cannot tell the governor from a process that opened the same database and said
+"governor". What stops an agent is that it cannot open the store — the state
+directory and `control.db` are the governor's (3.4's D3 row, S1a's path rule and
+its direct-write probe, S7a's runtime). What this module adds is only what a
+store can check: an origin in the list, and an `issued_by` that does not
+contradict it (an origin that means "the governor observed this" must name the
+governor's identity, never a lane or an agent).
 
-The hash rule (LED-3 R23)
-=========================
-A tracked file is hashed as its committed blob — CRLF and a lone CR become LF, so
-a CRLF checkout and an LF one give one hash and a line-ending setting cannot
-change what a receipt covers (`ledger.text_hash`, P02's, unchanged). A generated
-or custody file is hashed as the exact bytes kept. A tree is the hash of its
-sorted `(path, digest, kind)` rows, and a reparse point is refused rather than
-read through: a junction is not a symlink (`sweeper.is_reparse_point`, S1b's).
+The tree is git's, not ours (LED-3 R23)
+=======================================
+LED-3 R23 says a tracked file is hashed as its **committed blob**. So this
+module builds no tree hash of its own: `tree_id()` returns git's own tree id
+(`git rev-parse <revision>^{tree}`) for a clean checkout, and `tracked_file_hash()`
+returns the sha256 of the blob git has for one path. That covers line endings
+where git decides them (two clones, one checkout with CRLF and one with LF, give
+one id), and it also covers file modes, binary damage, rename versus add, and a
+path containing a newline — all of which a digest list joined by newlines can
+confuse. `exact_hash()` and `file_hash()` stay for generated and custody files,
+byte for byte, because those files are not in git at all.
+
+Two lines for consumers
+=======================
+1. `validate()` returns **failed** receipts too: it checks the record, not the
+   outcome. Read `terminal_status` before treating a receipt as a pass.
+2. A success inside a transaction the caller opened is **provisional**: the row
+   and its event are released into the caller's transaction, and they exist only
+   if that transaction commits. Open your own transaction and let this store be
+   the only work in it when you need a durable receipt.
 
 Who opens the connection
 ========================
-The caller's ledger does (`Ledger.connection()`), and nothing here opens a store
-of its own. The transaction is made here because `interfaces.py` fixes
+The caller's ledger does (`Ledger.connection()`); nothing here opens a store of
+its own. The transaction is made here because `interfaces.py` fixes
 `Ledger.append` as "made inside the caller's transaction, so P03, P04, P07 and
 P12 never depend on P02's private API" — the ledger has no public unit yet (the
 lane report records that wish).
@@ -49,33 +72,53 @@ Stdlib only, Python 3.10.
 """
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import subprocess
 
 import interfaces as ifc
 import ledger as ledger_mod
 import state_schema as schema
 import sweeper
 
-TRACKED = "tracked"
-EXACT = "exact"
-HASH_KINDS = (TRACKED, EXACT)
 INTERFACE = "ReceiptStore"
 
 # The identifier shape S2.md settles for a spool name, used here for the one
 # tracker key a receipt may name: a receipt for 17 tickets (lesson #23) is not a
 # receipt for one acceptance item.
 TICKET_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+TREE_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+# The identities an origin that means "the governor observed this" may name.
+# A lane, a session or an agent is not one of them (AUT-2: a lane is not the
+# owner and not the governor); whether such a process can reach the store at all
+# is S1a/S7a's question, not this module's.
+GOVERNOR_ISSUERS = ("governor", "svc-bvh-gov")
+GOVERNOR_ORIGINS = ("governor", "trusted_command", "code_host_run")
 
 # The columns the store writes, in one place: the rebuild recipe in S2.md needs
 # the writable column list of a table, and the tests write a row behind the
-# store's back to prove `validate` does not trust it.
+# store's back to prove the readers do not trust it.
 ROW_COLUMNS = ("id", "ticket_key", "run_id", "acceptance_item", "assignment_id",
                "provider_kind", "provider_id", "origin", "input_hash",
                "artifact_hash", "tree_hash", "observed_tree_hash",
                "terminal_status", "verified_tree", "usage_id", "usage_state",
                "issued_by", "issued_at", "evidence_hash")
 
+# The columns an evidence hash covers: the row, without the hash itself.
+HASH_COLUMNS = tuple(name for name in ROW_COLUMNS if name != "evidence_hash")
+
+# What the ledger event must agree with the row on (its payload fields).
+PAYLOAD_FIELDS = (("tree_hash", "tree_hash"),
+                  ("terminal_status", "terminal_status"),
+                  ("ticket_key", "ticket_key"),
+                  ("acceptance_item", "acceptance_item"),
+                  ("origin", "origin"),
+                  ("observed_tree_hash", "observed_tree_hash"),
+                  ("verified_tree", "verified_tree"),
+                  ("assignment_id", "assignment_id"),
+                  ("artifact_hash", "artifact_hash"))
 
 
 def _refuse(call, code, detail=None):
@@ -86,111 +129,161 @@ def _has_surrogate(text):
     return any(0xD800 <= ord(character) <= 0xDFFF for character in text)
 
 
+def _check_text(call, name, value, required=False,
+                code=ifc.RECEIPT_INCOMPLETE):
+    """An identifier a store can hold exactly: no lone surrogate, no NUL."""
+    if value is None:
+        if required:
+            _refuse(call, code, f"{name} is required")
+        return None
+    if not isinstance(value, str):
+        _refuse(call, code,
+                f"{name} must be text, not {type(value).__name__}")
+    if required and not value.strip():
+        _refuse(call, code, f"{name} is empty")
+    if _has_surrogate(value):
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"{name} holds a lone surrogate, which is not text a store can "
+                f"hold")
+    if "\x00" in value:
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"{name} holds a NUL, which is not text a store can hold")
+    return value
+
+
+def _check_path(call, path):
+    """A path a file or git call can take: text, no NUL, no lone surrogate."""
+    if not isinstance(path, (str, os.PathLike)):
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"not a path: {type(path).__name__}")
+    text = os.fspath(path)
+    if isinstance(text, bytes):
+        try:
+            text = text.decode("utf-8")
+        except UnicodeDecodeError:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    "a path that is not UTF-8 text cannot be named")
+    return _check_text(call, "path", str(text), required=True)
+
+
 # ---------------------------------------------------------------------------
-# The hash rule (LED-3 R23).
+# The hash rule (LED-3 R23): git's tree, and exact bytes for what git does not
+# hold.
 # ---------------------------------------------------------------------------
 
-def _bytes(call, data):
+def exact_hash(data):
+    """A generated or custody file's hash: the exact bytes kept, never normalised."""
     if isinstance(data, str):
         data = data.encode("utf-8")
     elif isinstance(data, (bytes, bytearray)):
         data = bytes(data)
     else:
-        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+        _refuse("exact_hash", ifc.RECEIPT_INCOMPLETE,
                 f"not text or bytes: {type(data).__name__}")
-    return data
+    return hashlib.sha256(data).hexdigest()
 
 
-def tracked_hash(data):
-    """A tracked text's canonical hash: CRLF and CR are LF, so a checkout agrees."""
-    return ledger_mod.text_hash(_bytes("tracked_hash", data))
-
-
-def exact_hash(data):
-    """A generated or custody file's hash: the exact bytes kept, never normalised."""
-    return hashlib.sha256(_bytes("exact_hash", data)).hexdigest()
-
-
-def file_hash(path, kind=TRACKED):
-    """One file's digest under the rule its class asks for.
+def file_hash(path):
+    """One generated or custody file's digest: its exact bytes.
 
     A path that is itself a reparse point is refused, not read through: measuring
     the link measures the target (`sweeper.is_reparse_point`, S1b's — a junction
     is not a symlink to `os.path.islink`). A *walk* below a link is the walker's
     job, and `core/sweeper.py` is the walker that refuses one.
     """
-    if kind not in HASH_KINDS:
+    text = _check_path("file_hash", path)
+    if sweeper.is_reparse_point(text):
         _refuse("file_hash", ifc.RECEIPT_INCOMPLETE,
-                f"{kind!r} is not a hash kind; one of {HASH_KINDS}")
-    if sweeper.is_reparse_point(path):
-        _refuse("file_hash", ifc.RECEIPT_INCOMPLETE,
-                f"reparse point, never read through: {path}")
+                f"reparse point, never read through: {text}")
     try:
-        with open(path, "rb") as handle:
+        with open(text, "rb") as handle:
             data = handle.read()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         _refuse("file_hash", ifc.RECEIPT_INCOMPLETE,
                 f"unreadable, so it cannot be hashed: {type(exc).__name__}: {exc}")
-    return tracked_hash(data) if kind == TRACKED else exact_hash(data)
+    return exact_hash(data)
 
 
-def tree_hash(entries):
-    """The digest of a tree: its sorted `(kind, digest, path)` rows.
+def _git(call, repo, *args, text=True):
+    """Run one git command; `None` when git refuses it, a refusal when it cannot run."""
+    try:
+        result = subprocess.run(["git", "-C", repo] + list(args),
+                                capture_output=True, text=text, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"git could not be run: {type(exc).__name__}: {exc}")
+    if result.returncode != 0:
+        return None
+    return result.stdout
 
-    `entries` is a mapping `path -> digest` (every row a tracked blob) or an
-    iterable of `(path, digest)` / `(path, digest, kind)` triples. An empty tree
-    is refused: it is not the tree a receipt covers.
+
+def tree_id(repo, revision="HEAD"):
+    """git's own tree id of `revision` in a clean, readable checkout (R23).
+
+    The tree is what the commit holds: the blob of every tracked file, its mode
+    and its exact name. A checkout with anything modified or untracked is
+    refused, because the tree that was verified has to be the tree that was
+    checked out; an unreadable checkout and an unknown revision are refused too.
     """
-    rows = entries.items() if hasattr(entries, "items") else entries
-    rendered = []
-    seen = set()
-    for entry in rows:
-        if isinstance(entry, str):
-            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                    f"a tree row is a path and its digest, not {entry!r}")
-        try:
-            length = len(entry)
-        except TypeError:
-            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                    f"not a tree row: {entry!r}")
-        if length == 2:
-            path, digest = entry
-            kind = TRACKED
-        elif length == 3:
-            path, digest, kind = entry
-        else:
-            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                    f"not a tree row: {entry!r}")
-        if not isinstance(path, str) or not path.strip():
-            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                    f"a tree row needs a path: {path!r}")
-        if path in seen:
-            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                    f"two rows for one path: {path!r}")
-        seen.add(path)
-        if not isinstance(digest, str) or not digest.strip():
-            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                    f"a tree row needs a digest: {path!r}")
-        if kind not in HASH_KINDS:
-            _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                    f"{kind!r} is not a hash kind: {path!r}")
-        rendered.append("%s %s  %s" % (kind, digest, path))
-    if not rendered:
-        _refuse("tree_hash", ifc.RECEIPT_INCOMPLETE,
-                "an empty tree is not a tree")
-    body = "\n".join(sorted(rendered))
-    return "tree:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+    text = _check_path("tree_id", repo)
+    _check_text("tree_id", "revision", revision, required=True)
+    # one call: is this a work tree, and what is the revision's tree. A bare
+    # repository has no work tree, so it has nothing that could be dirty.
+    answer = _git("tree_id", text, "rev-parse", "--is-inside-work-tree",
+                  "%s^{tree}" % revision)
+    if answer is None:
+        if _git("tree_id", text, "rev-parse", "--git-dir") is None:
+            _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
+                    f"not a readable git checkout: {text}")
+        _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
+                f"no commit {revision!r} in {text}")
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    if (len(lines) != 2 or lines[0] not in ("true", "false")
+            or not TREE_ID.fullmatch(lines[1])):
+        _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
+                f"git answered {lines!r}, which is not a tree id")
+    if lines[0] == "true":
+        status = _git("tree_id", text, "status", "--porcelain",
+                      "--untracked-files=normal")
+        if status is None:
+            _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
+                    f"the checkout's status cannot be read: {text}")
+        if status.strip():
+            _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
+                    f"the checkout is dirty, so its tree is not the commit's: "
+                    f"{status.strip().splitlines()[0]}")
+    return lines[1]
 
 
-def evidence_hash(receipt):
-    """The hash of the row a receipt becomes, computed by the store.
+def tracked_file_hash(repo, revision, path):
+    """The sha256 of the committed blob git holds for one tracked path (R23).
 
-    A caller's own `evidence_hash` is a claim, not evidence: the store hashes
-    the fields it is about to write, in the normalised form it writes them (an
-    absent usage is `unknown`, as 4.3a item 5 says), so a row changed afterwards
-    no longer matches its own hash.
+    A CRLF checkout and an LF one give one hash, because the blob is what was
+    committed, not what the checkout did to it.
     """
-    values = {
+    text = _check_path("tracked_file_hash", repo)
+    _check_text("tracked_file_hash", "revision", revision, required=True)
+    name = _check_path("tracked_file_hash", path)
+    data = _git("tracked_file_hash", text, "cat-file", "blob",
+                "%s:%s" % (revision, name), text=False)
+    if data is None:
+        _refuse("tracked_file_hash", ifc.RECEIPT_INCOMPLETE,
+                f"no tracked file {name!r} at {revision!r}")
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# The evidence hash: the row, as the store writes it.
+# ---------------------------------------------------------------------------
+
+def row_values(row):
+    """The values an evidence hash is computed from, in their stored form."""
+    return {name: row[name] for name in HASH_COLUMNS}
+
+
+def receipt_values(receipt):
+    """The values a receipt will be stored as (an absent usage is `unknown`)."""
+    return {
         "id": receipt.receipt_id, "ticket_key": receipt.ticket_key,
         "run_id": receipt.run_id, "acceptance_item": receipt.acceptance_item,
         "assignment_id": receipt.assignment_id,
@@ -205,9 +298,23 @@ def evidence_hash(receipt):
         "usage_state": getattr(receipt, "usage_state", None) or "unknown",
         "issued_by": receipt.issued_by, "issued_at": receipt.issued_at,
     }
-    body = json.dumps(values, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=True)
+
+
+def values_hash(values):
+    """The canonical hash of one row's values: no `repr`, no locale, no clock."""
+    body = json.dumps({name: values.get(name) for name in HASH_COLUMNS},
+                      sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def evidence_hash(receipt):
+    """The hash of the row a receipt becomes, computed by the store.
+
+    A caller's own `evidence_hash` is a claim, not evidence: the store hashes
+    the fields it is about to write, in the normalised form it writes them, so a
+    row changed afterwards no longer matches its own hash and is refused.
+    """
+    return values_hash(receipt_values(receipt))
 
 
 # ---------------------------------------------------------------------------
@@ -326,22 +433,8 @@ class _unit:
 
 def _insert_row(conn, receipt, digest):
     """The one write of the row. A test kills the process here, on purpose."""
-    values = {
-        "id": receipt.receipt_id, "ticket_key": receipt.ticket_key,
-        "run_id": receipt.run_id, "acceptance_item": receipt.acceptance_item,
-        "assignment_id": receipt.assignment_id,
-        "provider_kind": receipt.provider_kind,
-        "provider_id": receipt.provider_id, "origin": receipt.origin,
-        "input_hash": receipt.input_hash,
-        "artifact_hash": receipt.artifact_hash,
-        "tree_hash": receipt.tree_hash,
-        "observed_tree_hash": receipt.observed_tree_hash,
-        "terminal_status": receipt.terminal_status,
-        "verified_tree": receipt.verified_tree, "usage_id": receipt.usage_id,
-        "usage_state": getattr(receipt, "usage_state", None) or "unknown",
-        "issued_by": receipt.issued_by, "issued_at": receipt.issued_at,
-        "evidence_hash": digest,
-    }
+    values = receipt_values(receipt)
+    values["evidence_hash"] = digest
     conn.execute("INSERT INTO receipts(%s) VALUES(%s)"
                  % (", ".join(ROW_COLUMNS), ", ".join("?" * len(ROW_COLUMNS))),
                  tuple(values[name] for name in ROW_COLUMNS))
@@ -383,15 +476,11 @@ class ReceiptStore:
     def _checked(self, receipt):
         """Every rule that does not need the store, answered before it is touched."""
         for field in ifc.Receipt.EVIDENCE_FIELDS:
-            value = getattr(receipt, field, None)
-            if not isinstance(value, str) or not value.strip():
-                _refuse("issue", ifc.RECEIPT_INCOMPLETE, f"{field} is empty")
-            if _has_surrogate(value):
-                _refuse("issue", ifc.RECEIPT_INCOMPLETE,
-                        f"{field} holds a lone surrogate, which is not text a "
-                        f"store can hold")
-        if not isinstance(receipt.receipt_id, str) or not receipt.receipt_id.strip():
-            _refuse("issue", ifc.RECEIPT_INCOMPLETE, "receipt_id is empty")
+            _check_text("issue", field, getattr(receipt, field, None),
+                        required=True)
+        _check_text("issue", "receipt_id", receipt.receipt_id, required=True)
+        _check_text("issue", "run_id", receipt.run_id)
+        _check_text("issue", "usage_id", getattr(receipt, "usage_id", None))
         if not TICKET_KEY.fullmatch(receipt.ticket_key):
             _refuse("issue", ifc.RECEIPT_INCOMPLETE,
                     f"one tracker key per receipt, not {receipt.ticket_key!r}")
@@ -409,7 +498,8 @@ class ReceiptStore:
                     f"usage_state {usage_state!r} is not one of "
                     f"{schema.USAGE_STATES}: a missing reading is 'unknown', "
                     f"never a zero")
-        if usage_state == "reported" and not (receipt.usage_id or "").strip():
+        if usage_state == "reported" and not (
+                isinstance(receipt.usage_id, str) and receipt.usage_id.strip()):
             _refuse("issue", ifc.RECEIPT_INCOMPLETE,
                     "usage_id is empty: a reading reported as reported names "
                     "the row it was reported in")
@@ -419,6 +509,14 @@ class ReceiptStore:
         if receipt.origin not in schema.RECEIPT_ORIGINS:
             _refuse("issue", ifc.RECEIPT_ORIGIN_UNKNOWN,
                     f"{receipt.origin!r} is not one of {schema.RECEIPT_ORIGINS}")
+        if (receipt.origin in GOVERNOR_ORIGINS
+                and receipt.issued_by not in GOVERNOR_ISSUERS):
+            _refuse("issue", ifc.RECEIPT_INCOMPLETE,
+                    f"origin {receipt.origin!r} means the governor observed "
+                    f"this, so issued_by must be one of {GOVERNOR_ISSUERS}, not "
+                    f"{receipt.issued_by!r}: an origin is declared by the "
+                    f"caller, and this is the one part of the declaration the "
+                    f"store can check")
         if receipt.tree_hash != receipt.observed_tree_hash:
             _refuse("issue", ifc.RECEIPT_TREE_MISMATCH,
                     "the receipt's tree is not the tree the governor observed")
@@ -451,11 +549,28 @@ class ReceiptStore:
                 (receipt.ticket_key, receipt.acceptance_item,
                  receipt.tree_hash)).fetchone()
             if row is not None:
+                try:
+                    self._verified(row[0], "issue")
+                except ifc.InterfaceRefused as exc:
+                    # the row that holds the slot is not a receipt: the store
+                    # says which one and what to do, instead of a generic refusal
+                    _refuse("issue", ifc.RECEIPT_INCOMPLETE,
+                            f"one passed receipt per ticket, item and tree, and "
+                            f"{row[0]!r} holds this one — but that row is not a "
+                            f"receipt ({exc.detail}). The store is altered: "
+                            f"restore it from the last backup (S2's restore "
+                            f"drill, S7b's), record the alteration as an "
+                            f"incident, and issue the receipt again. A second "
+                            f"passed receipt for one tree is never written over "
+                            f"one that does not verify.")
                 _refuse("issue", ifc.RECEIPT_INCOMPLETE,
                         f"one passed receipt per ticket, item and tree: "
                         f"{row[0]!r} already covers this one")
 
     def _event(self, receipt, digest):
+        values = receipt_values(receipt)
+        payload = {name: values[column] for name, column in PAYLOAD_FIELDS}
+        payload["evidence_hash"] = digest
         return ifc.Event(
             # the id is derived, so a retry of one receipt is the same event and
             # the ledger refuses it as a duplicate
@@ -464,73 +579,87 @@ class ReceiptStore:
             entity_id=receipt.receipt_id, at=receipt.issued_at,
             actor=receipt.issued_by, actor_role="governor",
             ticket_key=receipt.ticket_key, run_id=receipt.run_id,
-            evidence_hash=receipt.tree_hash,
-            payload={"tree_hash": receipt.tree_hash,
-                     "observed_tree_hash": receipt.observed_tree_hash,
-                     "verified_tree": receipt.verified_tree,
-                     "acceptance_item": receipt.acceptance_item,
-                     "terminal_status": receipt.terminal_status,
-                     "origin": receipt.origin,
-                     "assignment_id": receipt.assignment_id,
-                     "artifact_hash": receipt.artifact_hash,
-                     "evidence_hash": digest})
+            evidence_hash=receipt.tree_hash, payload=payload)
+
+    # -- the one check a reader makes --------------------------------------
+    def _verified(self, receipt_id, call):
+        """The receipt only when its row and its ledger event are one record."""
+        row = self._row(receipt_id, call)
+        if row is None:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE, f"no receipt {receipt_id!r}")
+        recomputed = values_hash(row_values(row))
+        if recomputed != row["evidence_hash"]:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    f"the row of {receipt_id!r} does not describe itself: it "
+                    f"carries {row['evidence_hash']!r} and hashes to "
+                    f"{recomputed!r} — an altered row is refused, and the store "
+                    f"is restored, never patched")
+        events = self._receipt_events(receipt_id, call)
+        if not events:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    f"receipt {receipt_id!r} has no ledger event of kind "
+                    f"'receipt', so it is not a receipt this store wrote")
+        if len(events) > 1:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    f"receipt {receipt_id!r} has {len(events)} receipt events; "
+                    f"one receipt is one event")
+        event = events[0]
+        latest = self._conn.execute(
+            "SELECT id FROM events WHERE entity_type='receipt' AND entity_id=? "
+            "ORDER BY seq DESC LIMIT 1", (receipt_id,)).fetchone()
+        if latest is None or latest[0] != event["id"]:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    f"an event of another kind follows the receipt event of "
+                    f"{receipt_id!r}")
+        if event["evidence_hash"] != row["tree_hash"]:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    f"the ledger event of {receipt_id!r} holds another tree")
+        payload = _payload(call, event, receipt_id)
+        if payload.get("evidence_hash") != recomputed:
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    f"the ledger event of {receipt_id!r} holds another evidence "
+                    f"hash than its row")
+        for name, column in PAYLOAD_FIELDS:
+            if payload.get(name) != row[column]:
+                _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                        f"the ledger event of {receipt_id!r} disagrees with its "
+                        f"row on {name}")
+        return self._receipt(row)
 
     # -- read --------------------------------------------------------------
     def read(self, receipt_id):
-        if not isinstance(receipt_id, str) or not receipt_id.strip():
-            _refuse("read", ifc.ARGUMENT_MISSING, "read names the receipt")
-        row = self._row(receipt_id)
-        if row is None:
-            _refuse("read", ifc.RECEIPT_INCOMPLETE,
-                    f"no receipt {receipt_id!r}")
-        if self._event_row(receipt_id) is None:
-            _refuse("read", ifc.RECEIPT_INCOMPLETE,
-                    f"receipt {receipt_id!r} has no ledger event, so it is not "
-                    f"a receipt this store wrote")
-        return self._receipt(row)
+        _check_text("read", "receipt_id", receipt_id, required=True,
+                    code=ifc.ARGUMENT_MISSING)
+        return self._verified(receipt_id, "read")
 
     # -- validate ----------------------------------------------------------
     def validate(self, receipt_id, tree_hash):
-        if not isinstance(receipt_id, str) or not receipt_id.strip():
-            _refuse("validate", ifc.ARGUMENT_MISSING, "validate names the receipt")
-        if not isinstance(tree_hash, str) or not tree_hash.strip():
-            _refuse("validate", ifc.ARGUMENT_MISSING, "validate names the tree")
-        receipt = self.read(receipt_id)
-        event = self._event_row(receipt_id)
-        try:
-            payload = json.loads(event["payload"] or "{}")
-        except ValueError:
-            _refuse("validate", ifc.RECEIPT_INCOMPLETE,
-                    f"the ledger event for {receipt_id!r} cannot be read, so "
-                    f"the tree it holds is unknown")
-        if not isinstance(payload, dict):
-            _refuse("validate", ifc.RECEIPT_INCOMPLETE,
-                    f"the ledger event for {receipt_id!r} holds no record")
-        if (event["evidence_hash"] != receipt.tree_hash
-                or payload.get("tree_hash") != receipt.tree_hash):
-            _refuse("validate", ifc.RECEIPT_TREE_MISMATCH,
-                    f"the ledger holds another tree for {receipt_id!r}")
+        _check_text("validate", "receipt_id", receipt_id, required=True,
+                    code=ifc.ARGUMENT_MISSING)
+        _check_text("validate", "tree_hash", tree_hash, required=True,
+                    code=ifc.ARGUMENT_MISSING)
+        receipt = self._verified(receipt_id, "validate")
         if receipt.tree_hash != tree_hash:
             _refuse("validate", ifc.RECEIPT_TREE_MISMATCH,
                     f"{receipt_id!r} is for another tree than {tree_hash!r}")
         return receipt
 
     # -- rows --------------------------------------------------------------
-    def _row(self, receipt_id):
+    def _row(self, receipt_id, call):
         try:
             return self._conn.execute("SELECT * FROM receipts WHERE id=?",
                                       (receipt_id,)).fetchone()
         except sqlite3.Error as exc:
-            raise _store_refusal("read", exc) from None
+            raise _store_refusal(call, exc) from None
 
-    def _event_row(self, receipt_id):
+    def _receipt_events(self, receipt_id, call):
         try:
             return self._conn.execute(
                 "SELECT * FROM events WHERE entity_type='receipt' AND "
-                "entity_id=? ORDER BY seq DESC LIMIT 1",
-                (receipt_id,)).fetchone()
+                "entity_id=? AND kind='receipt' ORDER BY seq",
+                (receipt_id,)).fetchall()
         except sqlite3.Error as exc:
-            raise _store_refusal("validate", exc) from None
+            raise _store_refusal(call, exc) from None
 
     @staticmethod
     def _receipt(row):
@@ -547,3 +676,17 @@ class ReceiptStore:
             issued_at=row["issued_at"], run_id=row["run_id"],
             usage_state=row["usage_state"], usage_id=row["usage_id"],
             evidence_hash=row["evidence_hash"])
+
+
+def _payload(call, event, receipt_id):
+    """The event's payload as a record; an unreadable one is 'unknown', not ''."""
+    try:
+        payload = json.loads(event["payload"] or "{}")
+    except ValueError:
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"the ledger event of {receipt_id!r} cannot be read, so what it "
+                f"holds is unknown")
+    if not isinstance(payload, dict):
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"the ledger event of {receipt_id!r} holds no record")
+    return payload
