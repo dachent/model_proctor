@@ -138,7 +138,7 @@ def _busy_refusal(call, busy):
         f"{busy.error}")
 
 
-def _atomic_write(path, text, call="write_request"):
+def _atomic_write(path, text, call):
     """Write beside the target and rename; a crash leaves a `.tmp-` file only."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -253,7 +253,8 @@ def write_request(spool_root, request, at=None):
                                    f"{path} already holds a request; an id is "
                                    "used once")
     body = _request_payload(request, at=at)
-    return _atomic_write(path, json.dumps(body, indent=2, sort_keys=True) + "\n")
+    return _atomic_write(path, json.dumps(body, indent=2, sort_keys=True) + "\n",
+                         call="write_request")
 
 
 def read_request(path):
@@ -381,7 +382,8 @@ def write_answer(spool_root, answer):
             "answer is written once")
     body = answer_body(answer)
     return _atomic_write(target,
-                         json.dumps(body, indent=2, sort_keys=True) + "\n")
+                         json.dumps(body, indent=2, sort_keys=True) + "\n",
+                         call="write_answer")
 
 
 def read_answer(spool_root, sid, request_id):
@@ -471,7 +473,8 @@ def write_snapshot(state_root, payload, tick, at=None):
                                    "a snapshot carries a payload, even an empty one")
     body = snapshot_body(payload, tick, at=at)
     return _atomic_write(snapshot_path(state_root),
-                         json.dumps(body, indent=2, sort_keys=True) + "\n")
+                         json.dumps(body, indent=2, sort_keys=True) + "\n",
+                         call="write_snapshot")
 
 
 def _stale(tick, tick_at, payload, reason):
