@@ -12,9 +12,12 @@ before it leaves, in this order:
      store is verified in full **once per gate object** (`open_store`, the
      shipped opener); each check then opens a read-only handle and confirms
      cheaply that it is the same, unchanged store — the file's identity,
-     `user_version` and the recorded `schema_version`. A store that was changed,
-     replaced or unreadable is verified in full again. The cost of one write is
-     therefore the size of the *incidents*, not of the store.
+     `user_version`, SQLite's own `PRAGMA schema_version` and the recorded
+     `schema_version`, read in the same read transaction as the incidents. The
+     cookie is what catches a schema changed by another process inside a WAL
+     that the file's identity does not show until a checkpoint. A store that was
+     changed, replaced or unreadable is verified in full again. The cost of one
+     write is therefore the size of the *incidents*, not of the store.
   2. **The project's `data_policy`** (STO-6, STO-7), through the one call
      `outbound_scan.require_allowed` and the one engine behind it.
 
@@ -78,10 +81,11 @@ seen at all: the fresh read is a separate connection, so it reads committed
 state only. A caller that opens an incident must commit it before the write it
 wants blocked.
 
-A scan that times out cannot be cancelled in a thread. The gate keeps the
-timed-out scan and refuses every later write with `scan_timeout` while that scan
-is still running, so timed-out scanners cannot pile up; once it ends the gate
-proceeds again.
+A scan that times out cannot be cancelled in a thread. One scan runs per
+process (a module-level lock taken with the scan's own budget), so ten gates or
+ten threads cannot add ten hung scans: the ones that cannot take the lock
+refuse with `scan_timeout`, and every gate stays closed until the running scan
+has ended. A gate that timed out holds its own refusal until its scan is gone.
 
 Stdlib only, Python 3.10.
 """
@@ -178,13 +182,23 @@ class OutboundGateRefused(PermissionError):
 class _ScanTimeout(RuntimeError):
     """The scanner did not answer inside the gate's budget."""
 
-    def __init__(self, thread):
+    def __init__(self, thread=None, reason=None):
         self.thread = thread
-        super().__init__("the scan did not answer inside the budget")
+        self.reason = reason or "it did not answer within the budget"
+        super().__init__(self.reason)
+
+
+# One running scan per process. A scan cannot be cancelled in a thread, so a
+# second one would only add another hung thread; the lock is taken with the
+# scan's own time limit and is released by the scan's thread when it ends, which
+# keeps every gate closed until every timed-out scan has ended.
+_SCAN_LOCK = threading.Lock()
 
 
 def _run_with_timeout(function, seconds):
     """Run `function` in a thread; hand the thread back, or raise on the budget."""
+    if not _SCAN_LOCK.acquire(timeout=seconds):
+        raise _ScanTimeout(None, "another scan is still running")
     box = {}
 
     def run():
@@ -192,12 +206,14 @@ def _run_with_timeout(function, seconds):
             box["value"] = function()
         except BaseException as exc:  # handed back to the caller's thread
             box["error"] = exc
+        finally:
+            _SCAN_LOCK.release()
 
     thread = threading.Thread(target=run, name="bvh-outbound-scan", daemon=True)
     thread.start()
     thread.join(seconds)
     if thread.is_alive():
-        raise _ScanTimeout(thread)
+        raise _ScanTimeout(thread, "it did not answer within the budget")
     if "error" in box:
         raise box["error"]
     return box.get("value")
@@ -476,15 +492,23 @@ class OutboundGate:
         return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
     def _cheap_signature(self, path, conn):
-        """The store's identity and versions from an open handle; None if unreadable."""
+        """The store's identity and versions from an open handle; None if unreadable.
+
+        `PRAGMA schema_version` is SQLite's own schema cookie: it moves when any
+        connection changes the schema, including inside a WAL that the main
+        file's identity does not show until a checkpoint. `schema_meta`'s
+        recorded version moves only when the harness writes it, so both are read.
+        """
         try:
             user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
             row = conn.execute("SELECT value FROM schema_meta WHERE "
                                "key='schema_version'").fetchone()
             identity = self._identity(path)
         except Exception:
             return None
-        return (identity, user_version, row[0] if row is not None else None)
+        return (identity, user_version, schema_cookie,
+                row[0] if row is not None else None)
 
     def _verify(self, path, op, target):
         """The full verification, once per store; records the cheap signature."""
@@ -533,23 +557,38 @@ class OutboundGate:
                 incident_ids=[row["id"] for row in twins])
 
     def _require_lane(self, op, target, field=None):
-        """One fresh read of the incident store; any error blocks."""
+        """One fresh read of the incident store; any error blocks.
+
+        The signature and the incidents come from one read transaction, so the
+        schema cookie and the rows the check sees are the same snapshot.
+        """
         path = self._store_path(op, target)
         if path is None:
             self._lane_on(self._conn, op, target, field)
             return
         conn = self._open_read(path, op, target)
         try:
+            conn.execute("BEGIN")
             signature = self._cheap_signature(path, conn)
             if signature is None or signature != self._verified:
+                self._rollback(conn)
                 conn.close()
                 conn = None
                 self._verify(path, op, target)
                 conn = self._open_read(path, op, target)
+                conn.execute("BEGIN")
             self._lane_on(conn, op, target, field)
         finally:
             if conn is not None:
+                self._rollback(conn)
                 conn.close()
+
+    @staticmethod
+    def _rollback(conn):
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
 
     # -- the scan --------------------------------------------------------------
     def _scan(self, op, target, field, text):
@@ -574,12 +613,12 @@ class OutboundGate:
                 f"the data_policy scan refused field {field!r} "
                 f"({_scan_kind(exc.reason)})", field=field) from None
         except _ScanTimeout as exc:
-            self._stuck = exc.thread
+            if exc.thread is not None:
+                self._stuck = exc.thread
             raise OutboundGateRefused(
                 op, target, POLICY_REFUSED,
                 f"the data_policy scan refused field {field!r} "
-                f"({SCAN_TIMEOUT}: it did not answer within "
-                f"{self._scan_timeout:g}s)", field=field) from None
+                f"({SCAN_TIMEOUT}: {exc.reason})", field=field) from None
         except Exception as exc:  # fail closed; never the scanner's message
             raise OutboundGateRefused(
                 op, target, POLICY_REFUSED,
