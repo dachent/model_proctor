@@ -118,28 +118,51 @@ class IncidentLifecycleTest(IncidentCase):
 
     def test_an_owner_record_closes_it_and_the_lane_runs_again(self):
         _path, incident = self.tainted()
-        closed = self.mod.close(self.state, incident["id"],
-                                record="rotated the credential, owner ticket OPS-1",
-                                source_id="owner-comment-4700112233", role="owner")
+        closed = self.mod.close(
+            self.state, incident["id"],
+            record=f"rotated the credential, ticket OPS-1, {incident['id']}",
+            source_id="owner-comment-4700112233", role="owner")
         self.assertEqual(closed["status"], "closed")
         self.assertEqual(closed["closed"]["source_id"], "owner-comment-4700112233")
+        self.assertIn(incident["id"], closed["closed"]["record"])
         self.assertTrue(closed["closed"]["at"])
+        # One login: the role is a string the caller supplies, so the channel
+        # is recorded as possible, never as a refusal (plan 3.1).
+        self.assertEqual(closed["closed"]["channel"], "possible")
+        self.assertEqual(self.mod.OWNER_CHANNEL_ASSURANCE, "possible")
         self.assertFalse(self.mod.lane_blocked(self.state, "s1/ledger"))
         self.mod.require_lane(self.state, "s1/ledger")
         self.mod.require_custody(self.state, lane="s1/ledger", target=_path)
 
+    def test_a_record_that_does_not_name_the_incident_is_refused(self):
+        _path, incident = self.tainted()
+        with self.assertRaises(self.mod.RecordNotBound):
+            self.mod.close(self.state, incident["id"], record="looks fine",
+                           source_id="owner-1", role="owner")
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/ledger"))
+
+    def test_the_source_id_cannot_be_the_incident_id(self):
+        _path, incident = self.tainted()
+        with self.assertRaises(self.mod.RecordRequired):
+            self.mod.close(self.state, incident["id"],
+                           record=f"closed {incident['id']}",
+                           source_id=incident["id"], role="owner")
+
     def test_a_second_close_is_refused(self):
         _path, incident = self.tainted()
-        self.mod.close(self.state, incident["id"], record="done",
+        self.mod.close(self.state, incident["id"],
+                       record=f"done {incident['id']}",
                        source_id="owner-1", role="owner")
         with self.assertRaises(ValueError):
-            self.mod.close(self.state, incident["id"], record="again",
+            self.mod.close(self.state, incident["id"],
+                           record=f"again {incident['id']}",
                            source_id="owner-1", role="owner")
 
     def test_an_unknown_incident_is_a_loud_error(self):
         with self.assertRaises(KeyError):
-            self.mod.close(self.state, "INC-does-not-exist", record="r",
-                           source_id="s", role="owner")
+            self.mod.close(self.state, "INC-does-not-exist",
+                           record="closed INC-does-not-exist",
+                           source_id="owner-1", role="owner")
 
     def test_the_store_is_one_file_and_reloads(self):
         _path, incident = self.tainted()
@@ -212,6 +235,89 @@ class CustodyScanTest(unittest.TestCase):
         second = self.mod.scan_transcript(self.state, path, lane="s1/ledger")
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(len(self.mod.open_incidents(self.state)), 1)
+
+
+class StoreFailClosedTest(unittest.TestCase):
+    """A store that cannot be read is not "no incidents" (blocker, round 3)."""
+
+    def setUp(self):
+        self.mod = load()
+        self.state = Path(tempfile.mkdtemp(prefix="incidents-corrupt-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="incidents-corrupt-work-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.state, ignore_errors=True)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _open(self):
+        wire = self.tmp / "wire.jsonl"
+        wire.write_text(synthetic(), encoding="utf-8")
+        return self.mod.scan_transcript(self.state, wire, lane="s1/ledger")
+
+    def test_a_missing_store_is_empty_and_blocks_nothing(self):
+        self.assertFalse(self.mod.lane_blocked(self.state, "s1/ledger"))
+        self.assertEqual(self.mod.open_incidents(self.state), [])
+
+    def test_a_corrupt_store_keeps_the_lane_blocked(self):
+        incident = self._open()
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/ledger"))
+        store = self.state / "incidents.json"
+        store.write_text("{not json", encoding="utf-8")
+        # Blocked, not released: the block cannot be read away.
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/ledger"))
+        self.assertTrue(self.mod.lane_blocked(self.state, "any/other/lane"))
+        with self.assertRaises(self.mod.LaneBlocked) as ctx:
+            self.mod.require_lane(self.state, "s1/ledger")
+        self.assertIn("store_unreadable", str(ctx.exception))
+        with self.assertRaises(self.mod.CustodyRefused) as ctx:
+            self.mod.require_custody(self.state, lane="s1/ledger",
+                                     target=self.tmp / "x")
+        self.assertIn("store_unreadable", str(ctx.exception))
+        with self.assertRaises(self.mod.StoreUnreadable):
+            self.mod.open_incidents(self.state)
+        with self.assertRaises(self.mod.StoreUnreadable):
+            self.mod.close(self.state, incident["id"], record=incident["id"],
+                           source_id="owner-1", role="owner")
+        # And the original incident is intact: the block was real, not a guess.
+        self.assertIn("not json", store.read_text(encoding="utf-8"))
+
+    def test_a_wrong_shape_store_keeps_the_lane_blocked(self):
+        self._open()
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "something-else", "incidents": []}),
+            encoding="utf-8")
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/ledger"))
+        with self.assertRaises(self.mod.StoreUnreadable):
+            self.mod.open_incidents(self.state)
+
+
+class PolicyInScanTest(unittest.TestCase):
+    """scan_transcript validates the policy it is given (round-3 nit)."""
+
+    def setUp(self):
+        self.mod = load()
+        self.state = Path(tempfile.mkdtemp(prefix="incidents-policy-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="incidents-policy-work-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.state, ignore_errors=True)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_an_unwired_policy_is_refused(self):
+        wire = self.tmp / "wire.jsonl"
+        wire.write_text("clean\n", encoding="utf-8")
+        with self.assertRaises(Exception) as ctx:
+            self.mod.scan_transcript(self.state, wire, lane="s1/x",
+                                     policy={"scan": "allow"})
+        self.assertIn("unwired_scan", str(ctx.exception))
+
+    def test_a_valid_policy_is_used(self):
+        key = synthetic()
+        wire = self.tmp / "wire.jsonl"
+        wire.write_text(key, encoding="utf-8")
+        policy = {"scan": "secret-engine/v1", "fail_closed": True}
+        self.assertIsNotNone(self.mod.scan_transcript(self.state, wire,
+                                                      lane="s1/x", policy=policy))
 
 
 if __name__ == "__main__":

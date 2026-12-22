@@ -115,11 +115,12 @@ class RootsTest(PathsEnv):
 
 class PathResolveTest(PathsEnv):
     def test_write_inside_an_agent_root_is_allowed(self):
-        target = self.paths.roots()["scratch"] / "run" / "out.txt"
+        # The agent resolves the fixed roots; a table may not move them.
+        target = self.fixed()["scratch"] / "run" / "out.txt"
         self.assertEqual(self.resolve("write", target), target)
 
     def test_session_root_write_allowed(self):
-        target = self.paths.roots()["sessions"] / "sid" / "trace.db"
+        target = self.fixed()["sessions"] / "sid" / "trace.db"
         self.assertTrue(self.resolve("write", target) == target)
 
     def test_out_of_root_write_is_refused(self):
@@ -129,7 +130,7 @@ class PathResolveTest(PathsEnv):
         self.refused("write", Path(tempfile.gettempdir()) / "paths-escape.txt")
 
     def test_parent_traversal_refused(self):
-        target = self.paths.roots()["scratch"] / ".." / ".." / "escaped.txt"
+        target = self.fixed()["scratch"] / ".." / ".." / "escaped.txt"
         self.refused("write", target)
 
     # The agent's governor-only and global roots are the FIXED ones: a
@@ -167,7 +168,7 @@ class PathResolveTest(PathsEnv):
         exc = self.refused("install", self.fixed()["tools"] / "runner.py")
         self.assertEqual(exc.reason, "global_install", exc)
         self.refused("install", Path(sysconfig_user_site()) / "x")
-        exc = self.refused("install", self.paths.roots()["scratch"] / "x.exe")
+        exc = self.refused("install", self.fixed()["scratch"] / "x.exe")
         self.assertEqual(exc.reason, "agent_install", exc)
 
     def test_global_install_locations_refused(self):
@@ -194,7 +195,7 @@ class PathResolveTest(PathsEnv):
                      role=self.paths.ROLE_GOVERNOR)
 
     def test_ads_stream_path_refused_for_agent(self):
-        scratch = self.paths.roots()["scratch"]
+        scratch = self.fixed()["scratch"]
         for target in (scratch / "CLAUDE.md:evil",
                        scratch / "x.txt::$DATA",
                        scratch / "AGENTS.md:any"):
@@ -246,7 +247,7 @@ class PathResolveTest(PathsEnv):
 
     def test_unknown_operation_is_a_value_error(self):
         with self.assertRaises(ValueError):
-            self.paths.resolve("frobnicate", self.paths.roots()["scratch"] / "x")
+            self.paths.resolve("frobnicate", self.fixed()["scratch"] / "x")
 
 
 class DirectWriteProbeTest(PathsEnv):
@@ -386,12 +387,25 @@ class CarriedFixesTest(PathsEnv):
             self.paths.resolve("write", fixed_state, roots_table=self.table)
         self.assertEqual(ctx.exception.reason, "gov_only")
 
-    def test_roots_table_still_moves_the_ephemeral_classes(self):
+    def test_roots_table_does_not_move_an_ephemeral_class_for_the_agent(self):
         table = dict(self.table)
         table["wt"] = self.tmp / "wt-alt"
         target = self.tmp / "wt-alt" / "lane" / "x"
-        self.assertEqual(self.paths.resolve("write", target, roots_table=table),
-                         target)
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve("write", target, roots_table=table)
+        self.assertEqual(ctx.exception.reason, "out_of_root")
+
+    def test_the_agents_review_repro_is_refused(self):
+        """resolve('write', C:/Users/Public/evil.txt, roots_table={'scratch': ...})"""
+        public = self.tmp / "Public"
+        public.mkdir()
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve("write", public / "evil.txt",
+                               roots_table={"scratch": str(public)})
+        self.assertEqual(ctx.exception.reason, "out_of_root")
+        # The owner's view of the same table does see it, which is the point.
+        self.paths.resolve("write", public / "evil.txt", role="owner",
+                           roots_table={"scratch": str(public)})
 
     def test_the_governor_still_gets_the_whole_table(self):
         lie = dict(self.table)
@@ -461,6 +475,14 @@ class RoutingTest(PathsEnv):
                 else:
                     os.environ[key] = value
         self.assertTrue(str(path).startswith(str(self.tmp / "scratch-delegate")))
+
+    def test_a_scratch_root_containing_a_protected_root_is_refused(self):
+        environ = dict(os.environ)
+        environ["BVH_PATH_SCRATCH"] = str(self.tmp)
+        environ["BVH_ROOT"] = str(self.tmp / "harness")
+        with self.assertRaises(self.paths.PathRefused) as ctx:
+            self.paths.resolve_scratch(self.tmp / "runs", environ=environ)
+        self.assertEqual(ctx.exception.reason, "scratch_in_protected")
 
     def test_the_runner_scratch_is_resolved(self):
         runner = load_by_path(RUNNER_PY, "_runner_routing_under_test")

@@ -7,6 +7,12 @@ PR or move a ticket. The adapter is a recorder here, so "no remote write" is an
 assertion about calls that were never made.
 """
 import importlib.util
+import os
+
+try:
+    import _winapi
+except ImportError:  # pragma: no cover - Windows-only module
+    _winapi = None
 import shutil
 import tempfile
 import unittest
@@ -109,6 +115,40 @@ class DryRunTest(unittest.TestCase):
             self.dry.remote_write("comment", recorder, "OPS-1")
         self.assertIn("dry_run", str(ctx.exception))
         self.assertIn("comment", str(ctx.exception))
+
+
+class RealPathTest(unittest.TestCase):
+    def setUp(self):
+        self.mod = load()
+        self.tmp = Path(tempfile.mkdtemp(prefix="sandbox-real-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_linked_folder_inside_the_sandbox_cannot_escape_it(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        box = self.mod.Sandbox(self.tmp / "sandbox")
+        (box.root / "logs").mkdir(parents=True)
+        try:
+            _winapi.CreateJunction(str(outside), str(box.root / "logs" / "escape"))
+        except (ImportError, OSError):
+            try:
+                os.symlink(str(outside), str(box.root / "logs" / "escape"))
+            except (OSError, NotImplementedError):
+                self.skipTest("neither a junction nor a symlink could be made here")
+        with self.assertRaises(self.mod.SandboxRefused):
+            box.path("logs", "escape", "x.txt")
+
+    def test_the_attempt_record_is_the_source_of_the_remote_write_list(self):
+        box = self.mod.Sandbox(self.tmp / "sandbox")
+        dry = self.mod.DryRun(box)
+        with self.assertRaises(self.mod.DryRunRefused):
+            dry.remote_write("comment", lambda *a, **k: None, "OPS-1")
+        self.assertEqual(dry.remote_writes(), [])
+        # A recorded write (no such path exists in a dry run) is reported.
+        dry.attempts.append({"kind": "comment", "target": "x", "outcome": "written"})
+        self.assertEqual(len(dry.remote_writes()), 1)
 
 
 if __name__ == "__main__":

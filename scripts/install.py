@@ -69,10 +69,12 @@ RUNNER_FILES = [(KIMI, "runner", "runner.py"), (KIMI, "runner", "pilot.py"),
                 (ROOT, "core", "task_schema.py"),
                 (ROOT, "core", "timeout_stack.py"),
                 (ROOT, "core", "paths.py"),
-                # S1b: the delegate seals its help-free child env with these
-                # (scan_engine), seeds the pinned skills with these
-                # (skill_pins), and the launcher refuses a version mismatch
-                # against the lock (preflight, RUN-1).
+                # S1b: the delegate seals its child env with these
+                # (scan_engine) and seeds the pinned skills with these
+                # (skill_pins). preflight.py and versions.lock.json are
+                # installed so the launch preflight (RUN-1) can run from the
+                # flat layout; S10's launcher is what calls it, and nothing
+                # calls it from this installer.
                 (ROOT, "core", "scan_engine.py"),
                 (ROOT, "core", "skill_pins.py"),
                 (ROOT, "core", "preflight.py"),

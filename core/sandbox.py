@@ -58,8 +58,10 @@ class Sandbox(object):
             if text in (".", "..") or ".." in Path(text).parts:
                 raise SandboxRefused(f"traversal part {text!r} in a sandbox path")
             target = target / text
-        root = os.path.normcase(os.path.abspath(str(self.root)))
-        resolved = os.path.normcase(os.path.abspath(str(target)))
+        # realpath, not abspath: a symlinked folder inside the sandbox must not
+        # turn a path that lands outside it into an "inside" answer.
+        root = os.path.normcase(os.path.realpath(str(self.root)))
+        resolved = os.path.normcase(os.path.realpath(str(target)))
         if resolved != root and not resolved.startswith(root + os.sep):
             raise SandboxRefused(f"{target} is outside the sandbox {self.root}")
         return target
@@ -91,8 +93,13 @@ class DryRun(object):
         raise DryRunRefused(kind, target)
 
     def remote_writes(self):
-        """Every remote write a dry run made: always none."""
-        return []
+        """Every remote write a dry run made, read from its own record.
+
+        The list is derived from `attempts`, not a constant: if a future change
+        ever let one through, this reports it instead of hiding it.
+        """
+        return [attempt for attempt in self.attempts
+                if attempt.get("outcome") == "written"]
 
     def assert_no_remote_writes(self):
         made = self.remote_writes()

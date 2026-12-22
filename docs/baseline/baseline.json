@@ -1,7 +1,7 @@
 {
   "core/tests": {
     "failed": 0,
-    "ran": 238,
+    "ran": 271,
     "skipped": 0
   },
   "evals/tests": {
@@ -11,7 +11,7 @@
   },
   "harnesses/kimi-code/delegate/tests": {
     "failed": 0,
-    "ran": 247,
+    "ran": 252,
     "skipped": 0
   },
   "harnesses/kimi-code/loop/tests": {

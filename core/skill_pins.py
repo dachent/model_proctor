@@ -59,9 +59,46 @@ def shipped_lock_path(here=None):
     return None
 
 
+def plugin_root(skills_root):
+    """The installed Superpowers plugin, derived from the Kimi skills root.
+
+    One place defines it: the seed reads the skills under it and the preflight
+    reads its manifest, so the two cannot drift apart.
+    """
+    return Path(skills_root).parent / "plugins" / "managed" / "superpowers"
+
+
 def default_source(skills_root):
-    """The installed Superpowers skills, derived from the Kimi skills root."""
-    return Path(skills_root).parent / "plugins" / "managed" / "superpowers" / "skills"
+    """The installed Superpowers skills directory."""
+    return plugin_root(skills_root) / "skills"
+
+
+def manifest_path(skills_root):
+    """The installed plugin's `package.json` (its version)."""
+    return plugin_root(skills_root) / "package.json"
+
+
+def tree_sha256(directory):
+    """A hash of a whole skill directory: every file's path and bytes.
+
+    The lock used to pin only `SKILL.md` while the seed copied the whole
+    directory, so a changed `writing-good-tests.md` was copied unverified. The
+    tree hash is what the seed checks before and after the copy.
+    """
+    directory = Path(directory)
+    digest = hashlib.sha256()
+    entries = []
+    for dirpath, _dirs, names in os.walk(directory):
+        for name in names:
+            path = Path(dirpath) / name
+            rel = str(path.relative_to(directory)).replace(os.sep, "/")
+            entries.append((rel, hashlib.sha256(path.read_bytes()).hexdigest()))
+    for rel, sha in sorted(entries):
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(sha.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
 
 
 def load_pins(lock):
@@ -75,6 +112,8 @@ def load_pins(lock):
     for skill, entry in skills.items():
         if not isinstance(entry, dict) or not entry.get("sha256"):
             raise PinRefused(f"pins_invalid: {skill} has no sha256")
+        if not entry.get("tree_sha256"):
+            raise PinRefused(f"pins_invalid: {skill} has no tree_sha256")
     return pins
 
 
@@ -98,7 +137,8 @@ def verify_source(source, pins, role):
     problems = []
     hashes = {}
     for name in role_skills(pins, role):
-        skill_file = source / name / "SKILL.md"
+        skill_dir = source / name
+        skill_file = skill_dir / "SKILL.md"
         if not skill_file.is_file():
             problems.append(f"source_missing:{name}")
             continue
@@ -107,7 +147,11 @@ def verify_source(source, pins, role):
         if digest != expected:
             problems.append(f"pin_mismatch:{name}")
             continue
-        hashes[name] = digest
+        tree = tree_sha256(skill_dir)
+        if tree != pins["skills"][name]["tree_sha256"]:
+            problems.append(f"pin_tree_mismatch:{name}")
+            continue
+        hashes[name] = {"sha256": digest, "tree_sha256": tree}
     return problems, hashes
 
 
@@ -140,6 +184,9 @@ def seed(home, role, source, pins):
             if target.is_dir():
                 shutil.rmtree(target)
             os.replace(str(staging / name), str(target))
+            placed = tree_sha256(target)
+            if placed != hashes[name]["tree_sha256"]:
+                raise PinRefused(f"copied_tree_mismatch:{name}")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 

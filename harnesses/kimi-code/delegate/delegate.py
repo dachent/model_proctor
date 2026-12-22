@@ -1054,8 +1054,11 @@ def create_isolated_home(path=None, dispatch_id=None, pins=None,
     src = os.environ.get("KIMI_CODE_HOME") or os.path.join(
         os.environ.get("USERPROFILE", str(Path.home())), ".kimi-code")
     if path:
-        os.makedirs(path, exist_ok=True)
-        home = path
+        # STO-1: a caller-supplied home is a write path like any other. It must
+        # be inside the dispatch scratch class; an outside home is refused
+        # rather than written to.
+        home = str(checked_scratch(path))
+        os.makedirs(home, exist_ok=True)
         if any(os.scandir(home)):
             return home  # existing home: reuse, keep its session store
     else:
@@ -1295,11 +1298,21 @@ def _read_log_capped(path, cap):
 
 
 class SecretInChildEnv(InputError):
-    """A credential-shaped value in the child env: the detached dispatch refuses.
+    """A value the detached dispatch must not write to disk: it refuses.
 
-    The child env round-trips through detach_spec.json, so a value here would
-    be written to disk — the same defect class as the credential home seeding
-    (STO-4). Names and rules only; never the value.
+    The child env round-trips through detach_spec.json, so anything written
+    there is a copy of a secret with no scanner over it — the same defect class
+    as the credential home seeding (STO-4). Two refusals, names only, never a
+    value:
+
+      * a variable whose *name* is credential-shaped (KIMI_API_KEY,
+        AWS_SECRET_ACCESS_KEY, anything with TOKEN/SECRET/KEY/PASSWORD/
+        CREDENTIAL) is withheld from the spec;
+      * a value that the scan engine recognises is withheld whatever its name.
+
+    A detached child cannot read a secret the wrapper keeps in memory, so the
+    ways forward are a contained dispatch (the value reaches the child through
+    the process, not a file) or a child that reads its own credential profile.
     """
 
     def __init__(self, variables, rules):
@@ -1308,20 +1321,53 @@ class SecretInChildEnv(InputError):
         super().__init__(
             f"secret_in_child_env: {', '.join(self.variables)} "
             f"({', '.join(self.rules)}); a detached dispatch will not write "
-            f"this environment to detach_spec.json (STO-4)")
+            f"this environment to detach_spec.json (STO-4). Run the dispatch "
+            f"contained, or give the child its own credential profile")
+
+
+# Names whose value the detached spec may carry. Everything else is withheld:
+# a whitelist, because a blacklist of names cannot see a secret under a
+# harmless name (and the engine scan below is the second gate for that).
+_WRITABLE_ENV_NAMES = frozenset(name.upper() for name in _WINDOWS_BASE_ALLOWLIST) | {
+    "KIMI_CODE_HOME", "DELEGATE_HEARTBEAT_PATH", "DELEGATE_DISPATCH_ID",
+    "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONHASHSEED", _CHILD_MARKER.upper(),
+}
+_SECRET_NAME_HINTS = ("TOKEN", "SECRET", "KEY", "PASSWORD", "PASSWD",
+                      "CREDENTIAL")
+
+
+def _env_name_writable(name):
+    upper = str(name).upper()
+    if any(hint in upper for hint in _SECRET_NAME_HINTS):
+        return False
+    return upper in _WRITABLE_ENV_NAMES
 
 
 def build_detach_spec(argv, workspace, child_env, run_dir):
-    """The detached spec, with its environment scanned before it is written."""
+    """The detached spec: only a non-secret, allowlisted subset of the env.
+
+    No value of a withheld variable is written anywhere; the names are listed
+    in `env_withheld` and the dispatch refuses (fail closed), so the child
+    never starts with a secret silently missing either.
+    """
+    writable = {name: value for name, value in child_env.items()
+                if _env_name_writable(name)}
+    withheld = sorted(name for name in child_env if not _env_name_writable(name))
     engine = _core_module("scan_engine")
+    # Every value is scanned, not only the writable ones: the engine rule is
+    # what catches a secret under a harmless name, and the name rule is what
+    # catches a credential-shaped name whose value looks like anything.
     hits = engine.scan_env(child_env)
     if hits:
         raise SecretInChildEnv([hit["name"] for hit in hits],
                                sorted({hit["rule"] for hit in hits}))
+    if withheld:
+        raise SecretInChildEnv(withheld, ["env_not_persisted"])
     return {
         "argv": argv,
         "cwd": workspace,
-        "env": child_env,
+        "env": writable,
+        "env_withheld": [],
         "stdout_log": os.path.join(run_dir, "stdout.log"),
         "stderr_log": os.path.join(run_dir, "stderr.log"),
     }
@@ -1744,6 +1790,10 @@ def _run_delegate_inner(args, start_time, agent_name):
         # refusal; any other failure stays an internal error (below).
         return _make_result("invalid", agent=agent_name,
                             error=f"skill pins: {e}"), EXIT_INVALID
+    except PermissionError as e:
+        # A --child-home outside the dispatch scratch class (STO-1 routing).
+        return _make_result("invalid", agent=agent_name,
+                            error=str(e)), EXIT_INVALID
     if child_home is not None:
         child_env["KIMI_CODE_HOME"] = child_home
     # #96 (QC E4): the nesting marker is INJECTED, never inherited — the

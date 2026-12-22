@@ -30,7 +30,7 @@
   },
   "pins": {
     "engine": "secret-engine/v1",
-    "source": "superpowers 7.0.1 skills, read read-only at seeding",
+    "source": "superpowers 7.0.1 skills, read read-only at seeding; each skill is pinned by its SKILL.md hash and its whole-tree hash",
     "roles": {
       "worker": [
         "test-driven-development",
@@ -44,16 +44,20 @@
     },
     "skills": {
       "test-driven-development": {
-        "sha256": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d"
+        "sha256": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d",
+        "tree_sha256": "acf361b1743f444028ed8123f1ccf2df6e1d4dcca65b3f982aedb42f4f68ec44"
       },
       "systematic-debugging": {
-        "sha256": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202"
+        "sha256": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202",
+        "tree_sha256": "fa3fac4e35376230eb41c5504722b8309e2428e26932c90482dd313cb3dd34ef"
       },
       "verification-before-completion": {
-        "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3"
+        "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3",
+        "tree_sha256": "29d4bd654fdc57679501bf73b2821abf4ce035c536054a3e8e90ed7ed38644c7"
       },
       "requesting-code-review": {
-        "sha256": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc"
+        "sha256": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc",
+        "tree_sha256": "de15fd681bce2e32a9fa39cf99974638291198feb38670b3eb022dce0f6f518d"
       }
     }
   }

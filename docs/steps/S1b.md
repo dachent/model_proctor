@@ -93,6 +93,32 @@ declare a class the storage contract does not have. `loopctl` state is S2's
 (`control.db`). `seat_override.py` and `pilot.py` hard-coded roots have no
 owner yet (S1a's report, item 4). Each is listed in the PARTIAL table.
 
+## Round 3 (lead review): what changed, and the PARTIAL rows
+
+Each fix has a test that failed before it; no existing test was weakened.
+
+| Finding | Fix | Test |
+|---|---|---|
+| B1 the sweeper followed junctions and deleted a sibling folder's files | `sweeper.is_reparse_point` (junction and symlink, not `os.path.islink`), `_remove_tree` removes the link it is, `usage_bytes` never descends through one | `test_sweeper.ReparsePointTest.test_a_junction_entry_is_removed_as_a_link_and_its_target_survives`, `test_usage_does_not_count_through_a_junction`, `test_a_junction_never_followed_outranks_the_old_walk` (real `_winapi.CreateJunction` fixtures) |
+| B2 `detach_spec.json` persisted the child env; `KIMI_API_KEY=<random>` passed the prefix rules | the spec carries only a non-secret, allowlisted subset by name; a credential-shaped *name* or a *value* the engine recognises refuses the detached dispatch, and nothing is written | `test_delegate.TestDetachSpecEnv.test_a_credential_shaped_name_is_never_persisted`, `test_a_secret_value_under_a_harmless_name_is_not_persisted`, `test_the_spec_carries_only_writable_names` |
+| B3 an unreadable or corrupt `incidents.json` read as "no incidents" | `StoreUnreadable`; a missing store is the only empty case; `lane_blocked` is true, `require_lane`/`require_custody` refuse with the reason | `test_incidents.StoreFailClosedTest.test_a_corrupt_store_keeps_the_lane_blocked`, `test_a_wrong_shape_store_keeps_the_lane_blocked`, `test_a_missing_store_is_empty_and_blocks_nothing` |
+| B4 `roots_table` still moved ephemeral classes for the agent | `paths.table_for`: the agent role ignores `roots_table` entirely; governor/owner keep it | `test_paths.CarriedFixesTest.test_the_agents_review_repro_is_refused`, `test_roots_table_does_not_move_an_ephemeral_class_for_the_agent`; the agent-side tests now use the fixed roots |
+| I5 the sweeper would sweep any folder; a cap decision was made on a partial measurement | `assert_sweepable` (declared class root only; refuses a drive root, the profile, a cloud folder, a folder containing a declared root) and `cap_skipped: measure_failures` | `test_sweeper.RootGuardTest.*`, `test_sweeper.PartialMeasurementTest.test_a_measure_failure_skips_the_cap_decision_and_says_so` |
+| I6 a file over 8 MiB was read truncated and reported clean | whole-file scan in line-aligned blocks, no size cap | `test_scan_engine.LargeFileTest.*` (9 MiB, a 5 MiB single line, a key at the very end) |
+| I7 the owner close was a caller-supplied role and an unverified source id | the record must name the incident, the source id must be a channel id, and the close records `channel: "possible"` | `test_incidents.IncidentLifecycleTest.test_a_record_that_does_not_name_the_incident_is_refused`, `test_the_source_id_cannot_be_the_incident_id`, `test_an_owner_record_closes_it_and_the_lane_runs_again` |
+| I8 unwired pieces | the Superpowers path comes from one place (`skill_pins.plugin_root`); the install.py claim is removed; the rest is marked PARTIAL below | `test_preflight.ShippedLockTest.*`, the lane report |
+| Nits | allow patterns/markers bounded; `scan_transcript` validates the policy; `resolve_scratch` refuses a root containing a protected root; `--child-home` routed; the skill pin hashes the whole tree; `remote_writes()` is derived from the record; `Sandbox.path` uses realpath; quota refuses a missing reading | see the files named in the test table above and `test_quota.TickTest.test_a_missing_reading_pauses_instead_of_counting_zero`, `test_a_none_free_space_pauses_instead_of_raising`, `test_sandbox.RealPathTest.*`, `test_skill_pins.SeedTest.test_a_changed_body_file_is_caught_by_the_tree_hash` |
+
+**PARTIAL, stated rather than claimed as wired:** the scan engine's callers
+(`incidents.scan_transcript`, `require_lane`, `require_custody`), `outbound_scan.require_allowed`
+and `core/preflight.py` have no production caller yet — the state service and
+adapters are S2, the lane gate is S7a's governor, the launcher is S10. The
+verifier pin set is seeded (module test) but no production path creates a
+verifier child home yet. RUN-4's "invocation observed in a real child home" is
+the 3.8 deferred live row. The incident close channel is `possible` (one login,
+plan 3.1), never a refusal.
+
+
 ## Method
 
 Tests first: every row above is written and run against the unmodified tree

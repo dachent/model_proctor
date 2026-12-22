@@ -218,30 +218,22 @@ def _agent_rule_target(target):
     return target.name.upper() in AGENT_RULE_NAMES
 
 
-# The classes a caller-supplied table may move for the agent role. Every other
-# root is one whose refusal is a control (state, custody, gov, the release and
-# global roots), so it always resolves at its fixed place.
-_SHARED_CLASSES = ("sessions", "spool", "wt", "cache", "sandbox", "scratch")
-
-
 def table_for(role, roots_table=None, environ=None):
     """The roots a resolve() call will use.
 
-    Role "agent" resolves the fixed defaults. With a `roots_table` it may move
-    the ephemeral classes only: a caller that mapped `state`, `custody`, `gov`
-    or a global root somewhere else would otherwise widen the agent's rules
-    from inside the process (S1a carried finding). Governor and owner keep the
-    whole table.
+    Role "agent" always resolves the fixed defaults and **ignores
+    `roots_table` entirely**: a table is a caller's own view, and a worker in
+    the same process must not be able to move any of its roots — not the
+    governor's, not a global root, and not an ephemeral class either (a table
+    that pointed `scratch` or `wt` at another folder made
+    `C:/Users/Public/evil.txt` a legal agent write). Governor and owner keep
+    the whole table, which is what tests and the governor use.
     """
-    if roots_table is None:
-        return default_roots() if role == ROLE_AGENT else roots(environ)
-    table = {key: Path(value) for key, value in roots_table.items()}
     if role == ROLE_AGENT:
-        table = {key: value for key, value in table.items()
-                 if key in _SHARED_CLASSES}
-        for key, value in default_roots().items():
-            table.setdefault(key, value)
-    return table
+        return default_roots()
+    if roots_table is None:
+        return roots(environ)
+    return {key: Path(value) for key, value in roots_table.items()}
 
 
 def resolve(op, target, role=ROLE_AGENT, explicit_roots=(), environ=None,
@@ -352,7 +344,10 @@ def resolve_scratch(target, environ=None):
         raise PathRefused(op, target, "scratch_in_cloud", root="scratch")
     for key in _GOV_ONLY + _GLOBAL:
         place = _canonical(table[key])
-        if _within(root, place) or _within(canon, place):
+        if _within(root, place) or _within(place, root) or _within(canon, place):
+            # The scratch root inside a protected root, the target inside one,
+            # or the scratch root CONTAINING one (a scratch root at C:\Dev
+            # would hand the agent the governor's folders) are all refused.
             raise PathRefused(op, target, "scratch_in_protected", root="scratch")
     return target
 

@@ -1779,6 +1779,34 @@ class TestDetachSpecEnv(unittest.TestCase):
         self.assertIn("PROVIDER_KEY", str(ctx.exception))
         self.assertNotIn(_SYNTHETIC_KEY, str(ctx.exception))
 
+    def test_a_credential_shaped_name_is_never_persisted(self):
+        """KIMI_API_KEY=<42 random alnum> passes every prefix rule: the name
+        alone must withhold it (round-3 blocker)."""
+        import string
+        value = "".join((string.ascii_letters * 2)[i] for i in range(42))
+        env = {"PATH": "C:\\Windows", "KIMI_API_KEY": value}
+        with self.assertRaises(self.mod.SecretInChildEnv) as ctx:
+            self.mod.build_detach_spec(["python"], self.tmp, env, self.run_dir)
+        self.assertIn("KIMI_API_KEY", str(ctx.exception))
+        self.assertIn("env_not_persisted", str(ctx.exception))
+        self.assertNotIn(value, str(ctx.exception))
+
+    def test_a_secret_value_under_a_harmless_name_is_not_persisted(self):
+        env = {"PATH": "C:\\Windows", "DELIVERY_HINT": "k " + _SYNTHETIC_KEY}
+        with self.assertRaises(self.mod.SecretInChildEnv) as ctx:
+            self.mod.build_detach_spec(["python"], self.tmp, env, self.run_dir)
+        self.assertIn("DELIVERY_HINT", str(ctx.exception))
+        self.assertIn("openai-style-key", str(ctx.exception))
+        self.assertNotIn(_SYNTHETIC_KEY, str(ctx.exception))
+
+    def test_the_spec_carries_only_writable_names(self):
+        env = {"PATH": "C:\\Windows", "KIMI_CODE_HOME": "C:\\home",
+               "DELEGATE_DISPATCH_ID": "d-1", "PROCTOR_CHILD": "1"}
+        spec = self.mod.build_detach_spec(["python"], self.tmp, env, self.run_dir)
+        self.assertEqual(spec["env"], env)
+        self.assertEqual(spec["env_withheld"], [])
+        self.assertEqual(sorted(spec["env"]), sorted(env))
+
     def test_the_spec_is_never_written_with_a_secret(self):
         env = {"PATH": "C:\\Windows", "PROVIDER_KEY": _SYNTHETIC_KEY}
         try:
@@ -1795,7 +1823,37 @@ class TestDetachSpecEnv(unittest.TestCase):
         with open(self.spec_path, encoding="utf-8") as f:
             written = json.load(f)
         self.assertEqual(written["env"], env)
+        self.assertEqual(written["env_withheld"], [])
         self.assertEqual(written["argv"], ["python"])
+        self.assertNotIn(_SYNTHETIC_KEY, json.dumps(written))
+
+
+class TestChildHomeRouting(DelegateTestBase):
+    """STO-1: a --child-home is a write path and is routed through paths."""
+
+    def test_a_child_home_outside_the_scratch_class_is_refused(self):
+        home = os.path.join(self.tmpdir, "outside-home")
+        os.makedirs(home)
+        cfg = self._config({"home-agent": make_agent(
+            self._script("print_kimi_home", _PRINT_KIMI_HOME))})
+        out, err, rc = self._run("home-agent", task="hi", config=cfg,
+                                 extra_argv=["--child-home", home])
+        result = self._assert_result(out, err, rc, "invalid", 64)
+        self.assertIn("out_of_scratch", result["error"])
+        self.assertEqual(os.listdir(home), [], "the outside home was written to")
+
+    def test_a_child_home_inside_the_scratch_class_is_used(self):
+        home = os.path.join(self.scratch, "retained-home")
+        os.makedirs(home)
+        with open(os.path.join(home, "keep.txt"), "w", encoding="utf-8") as f:
+            f.write("x")
+        cfg = self._config({"home-agent": make_agent(
+            self._script("print_kimi_home", _PRINT_KIMI_HOME))})
+        out, err, rc = self._run("home-agent", task="hi", config=cfg,
+                                 extra_argv=["--child-home", home])
+        result = self._assert_result(out, err, rc, "completed", 0)
+        self.assertEqual(os.path.normcase(result["child_home"]),
+                         os.path.normcase(home))
 
 
 class TestSkillPinsAbsent(DelegateTestBase):
@@ -1844,17 +1902,36 @@ class TestSkillPins(unittest.TestCase):
             f.write(body)
         # The pin's hash is of the bytes on disk (a text write is CRLF on
         # Windows), so read the fixture back rather than hashing the string.
-        self.hash = hashlib.sha256(
-            Path(os.path.join(self.source, "test-driven-development",
-                              "SKILL.md")).read_bytes()).hexdigest()
+        skill_dir = Path(os.path.join(self.source, "test-driven-development"))
+        self.hash = hashlib.sha256((skill_dir / "SKILL.md").read_bytes()).hexdigest()
+        tree = hashlib.sha256()
+        for rel, digest in sorted(
+                (str(path.relative_to(skill_dir)).replace(os.sep, "/"),
+                 hashlib.sha256(path.read_bytes()).hexdigest())
+                for path in skill_dir.rglob("*") if path.is_file()):
+            tree.update(rel.encode("utf-8"))
+            tree.update(bytes([0]))
+            tree.update(digest.encode("utf-8"))
+            tree.update(bytes([10]))
+        self.tree = tree.hexdigest()
         self.pins = {"roles": {"worker": ["test-driven-development"]},
-                     "skills": {"test-driven-development": {"sha256": self.hash}}}
+                     "skills": {"test-driven-development": {
+                         "sha256": self.hash, "tree_sha256": self.tree}}}
+        # A child home is a write path inside the dispatch scratch class.
+        self.scratch = os.path.join(self.tmp, "scratch")
+        os.makedirs(self.scratch)
+        self._old_scratch = os.environ.get("MODEL_PROCTOR_SCRATCH")
+        os.environ["MODEL_PROCTOR_SCRATCH"] = self.scratch
 
     def tearDown(self):
+        if self._old_scratch is None:
+            os.environ.pop("MODEL_PROCTOR_SCRATCH", None)
+        else:
+            os.environ["MODEL_PROCTOR_SCRATCH"] = self._old_scratch
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_a_child_home_is_seeded_with_the_worker_pins(self):
-        home = os.path.join(self.tmp, "child")
+        home = os.path.join(self.scratch, "child")
         os.makedirs(home)
         self.mod.create_isolated_home(home, pins=self.pins,
                                       pins_source=self.source)
@@ -1863,13 +1940,17 @@ class TestSkillPins(unittest.TestCase):
         with open(os.path.join(home, "skills.pins.json"), encoding="utf-8") as f:
             record = json.load(f)
         self.assertEqual(record["role"], "worker")
-        self.assertEqual(record["hashes"]["test-driven-development"], self.hash)
+        self.assertEqual(record["hashes"]["test-driven-development"]["sha256"],
+                         self.hash)
+        self.assertEqual(
+            record["hashes"]["test-driven-development"]["tree_sha256"], self.tree)
 
     def test_a_drifted_source_stops_the_home(self):
-        home = os.path.join(self.tmp, "child2")
+        home = os.path.join(self.scratch, "child2")
         os.makedirs(home)
         bad = {"roles": {"worker": ["test-driven-development"]},
-               "skills": {"test-driven-development": {"sha256": "0" * 64}}}
+               "skills": {"test-driven-development": {
+                   "sha256": "0" * 64, "tree_sha256": "0" * 64}}}
         with self.assertRaises(Exception) as ctx:
             self.mod.create_isolated_home(home, pins=bad, pins_source=self.source)
         self.assertIn("pin_mismatch", str(ctx.exception))

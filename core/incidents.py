@@ -34,13 +34,15 @@ ROLE_OWNER = "owner"
 
 
 class LaneBlocked(PermissionError):
-    """The lane's output holds an open incident."""
+    """The lane's output holds an open incident (or the store is unreadable)."""
 
-    def __init__(self, lane, incident_ids):
+    def __init__(self, lane, incident_ids, reason=None):
         self.lane = lane
         self.incident_ids = tuple(incident_ids)
-        super().__init__(f"lane {lane!r} is blocked by open incident(s) "
-                         f"{list(self.incident_ids)}; only the owner closes one")
+        self.reason = reason
+        detail = reason or (f"open incident(s) {list(self.incident_ids)}; "
+                            f"only the owner closes one")
+        super().__init__(f"lane {lane!r} is blocked: {detail}")
 
 
 class CustodyRefused(PermissionError):
@@ -62,6 +64,16 @@ class RecordRequired(ValueError):
     """A close needs a record and its owner-channel source id."""
 
 
+class RecordNotBound(ValueError):
+    """The close record does not name the incident it would close."""
+
+
+# What the harness can say about the owner channel: the role is a string the
+# caller supplies and every lane shares one login, so a close is `possible`,
+# never `refused` (plan 3.1, and the AT-ISO record prints it that way).
+OWNER_CHANNEL_ASSURANCE = "possible"
+
+
 class ScanRefused(RuntimeError):
     """The artifact could not be scanned, so it cannot be placed."""
 
@@ -71,6 +83,20 @@ class ScanRefused(RuntimeError):
         super().__init__(f"scan refused for {self.path}: {self.failures}")
 
 
+class StoreUnreadable(RuntimeError):
+    """The incident store exists but cannot be read as one.
+
+    Fail closed: a store that cannot be read is not "no incidents" — that
+    would release every blocked lane on a corrupt file or a locked one. A
+    *missing* store (never created) is the only empty case.
+    """
+
+    def __init__(self, path, reason):
+        self.path = str(path)
+        self.reason = reason
+        super().__init__(f"store_unreadable: {self.path}: {reason}")
+
+
 def store_path(state_dir):
     return Path(state_dir) / STORE_NAME
 
@@ -78,11 +104,18 @@ def store_path(state_dir):
 def _load(state_dir):
     path = store_path(state_dir)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {"schema": SCHEMA, "incidents": []}
-    if not isinstance(data, dict) or not isinstance(data.get("incidents"), list):
-        return {"schema": SCHEMA, "incidents": []}
+    except OSError as exc:
+        raise StoreUnreadable(path, f"{type(exc).__name__}: {exc}") from None
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise StoreUnreadable(path, f"not JSON: {exc}") from None
+    if (not isinstance(data, dict) or data.get("schema") != SCHEMA
+            or not isinstance(data.get("incidents"), list)):
+        raise StoreUnreadable(path, "wrong shape: not a bvh.incidents/v1 store")
     return data
 
 
@@ -132,11 +165,18 @@ def open_incidents(state_dir, lane=None):
 
 
 def lane_blocked(state_dir, lane):
-    return bool(open_incidents(state_dir, lane=lane))
+    """True when the lane is blocked — a store that cannot be read blocks too."""
+    try:
+        return bool(open_incidents(state_dir, lane=lane))
+    except StoreUnreadable:
+        return True
 
 
 def require_lane(state_dir, lane):
-    blocked = open_incidents(state_dir, lane=lane)
+    try:
+        blocked = open_incidents(state_dir, lane=lane)
+    except StoreUnreadable as exc:
+        raise LaneBlocked(lane, [], reason=str(exc)) from None
     if blocked:
         raise LaneBlocked(lane, [row["id"] for row in blocked])
 
@@ -147,8 +187,9 @@ def require_custody(state_dir, lane=None, target=None):
         try:
             require_lane(state_dir, lane)
         except LaneBlocked as exc:
-            raise CustodyRefused(lane, target,
-                                 f"lane blocked by {list(exc.incident_ids)}") from None
+            raise CustodyRefused(
+                lane, target,
+                exc.reason or f"lane blocked by {list(exc.incident_ids)}") from None
     if target is not None:
         wanted = os.path.normcase(os.path.abspath(str(target)))
         for row in open_incidents(state_dir):
@@ -160,14 +201,27 @@ def require_custody(state_dir, lane=None, target=None):
 
 
 def close(state_dir, incident_id, record, source_id, role="agent", at=None):
-    """Close one incident with an owner record. Both are required."""
+    """Close one incident with an owner record bound to *this* incident.
+
+    The checks this can make: the caller's role is the owner's, the record is
+    non-empty and names the incident id, and the source id is a non-empty
+    channel id that is not the incident id itself. What it cannot make, under
+    one login, is that the record is yours: the role is a string the caller
+    supplies (plan 3.1), so this channel is recorded as `possible`, never as a
+    refusal, and the harness reports it that way.
+    """
     if role != ROLE_OWNER:
         raise OwnerOnly(f"incident {incident_id} can only be closed by the "
                         f"owner, not by {role!r}")
     if not record or not str(record).strip():
         raise RecordRequired("a close needs the record text")
+    if str(incident_id) not in str(record):
+        raise RecordNotBound(f"the record must name incident {incident_id}")
     if not source_id or not str(source_id).strip():
         raise RecordRequired("a close needs the owner channel's source id")
+    if str(source_id) == str(incident_id):
+        raise RecordRequired("the source id must be the owner channel's id, "
+                             "not the incident id")
     data = _load(state_dir)
     for row in data["incidents"]:
         if row.get("id") != incident_id:
@@ -176,7 +230,8 @@ def close(state_dir, incident_id, record, source_id, role="agent", at=None):
             raise ValueError(f"incident {incident_id} is already closed")
         row["status"] = "closed"
         row["closed"] = {"at": _now(at), "record": str(record),
-                         "source_id": str(source_id), "role": ROLE_OWNER}
+                         "source_id": str(source_id), "role": ROLE_OWNER,
+                         "channel": OWNER_CHANNEL_ASSURANCE}
         _save(state_dir, data)
         return row
     raise KeyError(f"unknown incident {incident_id!r}")
@@ -198,8 +253,12 @@ def scan_transcript(state_dir, path, lane, session=None, engine=None,
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         engine = module
-    allow = (policy or {}).get("allow") if isinstance(policy, dict) else None
-    markers = (policy or {}).get("allow_markers") if isinstance(policy, dict) else None
+    if policy is not None:
+        # A `data_policy` is validated here as well: a scan asked to run under
+        # an unwired or malformed policy is refused, not run with defaults.
+        policy = engine.validate_policy(policy)
+    allow = (policy or {}).get("allow")
+    markers = (policy or {}).get("allow_markers")
     result = engine.scan_file(path, allow=allow, allow_markers=markers)
     if result.failed:
         raise ScanRefused(path, result.failures)

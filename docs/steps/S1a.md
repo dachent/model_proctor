@@ -63,7 +63,7 @@ per-dispatch state (`delegate.scratch_dir`, `runner.scratch_root`), so S1a's two
 | Advancement-gate loop root and loopctl | paths roots (read) | yes |
 | Release-lock targets | `gov` root, validated | yes |
 | Runner dispatch scratch (`<scratch>/runs`, `<scratch>/homes`, taskfiles) | `paths.resolve_scratch()` on the root (S1b); children inherit the checked root | **yes (root)** |
-| Delegate run dirs and child homes (`<scratch>/runs`, `<scratch>/homes`) | `paths.resolve_scratch()` on the base and on the dispatch path (S1b) | **yes** |
+| Delegate run dirs and child homes (`<scratch>/runs`, `<scratch>/homes`, and a caller's `--child-home`) | `paths.resolve_scratch()` on the base, on the dispatch path, and on `--child-home` (S1b: an outside home is refused as `out_of_scratch`, tested by `test_delegate.TestChildHomeRouting`) | **yes** |
 | Delegate atomically written files inside them (`detach_spec.json`, `home-seed.json`, `skills.pins.json`) | inherit the checked run dir / home | **yes (inherited)** |
 | Runner state, receipts, sealed payloads (`--state-dir`, else `<ws_parent>/.runner-state`) | outside the plan 3.4 declared roots; `--state-dir` is an arbitrary operator path | **no — S2** |
 | `loopctl` state files | S2 moves them onto `control.db` | no — S2 |

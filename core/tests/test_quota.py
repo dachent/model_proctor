@@ -71,12 +71,32 @@ class TickTest(unittest.TestCase):
         self.mod = load()
 
     def decide(self, usage=None, free=100 * GB, **over):
-        return self.mod.decide_tick(usage=usage or {}, free_bytes=free, **over)
+        measured = usage if usage is not None else {"wt": 1 * GB, "cache": 0,
+                                                    "session": 0}
+        return self.mod.decide_tick(usage=measured, free_bytes=free, **over)
 
     def test_under_the_caps_dispatch_continues(self):
         decision = self.decide()
         self.assertFalse(decision.paused)
         self.assertEqual(decision.reasons, ())
+
+    def test_a_missing_reading_pauses_instead_of_counting_zero(self):
+        decision = self.decide(usage={"wt": 1 * GB, "cache": 0})
+        self.assertTrue(decision.paused)
+        self.assertEqual(decision.reasons[0]["term"], "reading_missing")
+        self.assertIn("session", decision.reasons[0]["reading"])
+
+    def test_a_none_free_space_pauses_instead_of_raising(self):
+        decision = self.mod.decide_tick(usage={"wt": 0, "cache": 0, "session": 0},
+                                        free_bytes=None)
+        self.assertTrue(decision.paused)
+        self.assertEqual(decision.reasons[0]["term"], "reading_missing")
+        self.assertEqual(decision.reasons[0]["reading"], "free_bytes")
+
+    def test_a_none_class_reading_pauses(self):
+        decision = self.decide(usage={"wt": None, "cache": 0, "session": 0})
+        self.assertTrue(decision.paused)
+        self.assertIn("class:wt", decision.reasons[0]["reading"])
 
     def test_free_space_below_the_floor_pauses_in_one_tick(self):
         decision = self.decide(free=49 * GB)
@@ -105,7 +125,8 @@ class TickTest(unittest.TestCase):
         self.assertEqual(decision.ended_leases, ("cache",))
 
     def test_two_reasons_are_both_named(self):
-        decision = self.decide(usage={"wt": 31 * GB}, free=10 * GB)
+        decision = self.decide(usage={"wt": 31 * GB, "cache": 0, "session": 0},
+                               free=10 * GB)
         terms = {reason["term"] for reason in decision.reasons}
         self.assertEqual(terms, {"disk_floor", "class_quota"})
 

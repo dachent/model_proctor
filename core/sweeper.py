@@ -12,6 +12,14 @@ removes them ("cleanup only by the sweeper (TTL, lease, `\\\\?\\`), never
   * **protect** — a cited path, or anything under it, is never removed
     (STO-3: sweeps skip referenced paths).
 
+Two things it refuses, because a sweep is the one operation that cannot be
+undone: a root that is not one of the declared ephemeral class roots
+(`paths`'s `wt`, `cache`, `sessions`, `sandbox`), a drive root, the user
+profile, a cloud-synced folder, or a folder that contains another declared
+root; and a *reparse point* — an NTFS junction or a symlink — which is removed
+as the link it is, never followed (`os.path.islink` is False for a junction, so
+the old walk deleted a sibling folder's files through it).
+
 Long paths are the reason this is not `shutil.rmtree`: a worktree can be
 nested past MAX_PATH, where the plain API fails with `FileNotFoundError` on a
 path that exists. Every removal here goes through the extended-length prefix,
@@ -48,6 +56,20 @@ CLASS_TTL_S = {
 
 _SKIP_NAMES = (".bvh-probe-",)
 
+# Classes a sweep may touch: the ephemeral roots of plan 3.4, and no others.
+SWEEPABLE_CLASSES = ("wt", "cache", "sessions", "sandbox")
+_CLOUD_MARKERS = ("onedrive", "sharepoint", "dropbox", "icloud", "google drive")
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+class SweepRefused(PermissionError):
+    """A root the sweeper will not touch."""
+
+    def __init__(self, root, reason):
+        self.root = str(root)
+        self.reason = reason
+        super().__init__(f"sweep refused for {self.root}: {reason}")
+
 
 def extended_path(path):
     """The Windows extended-length form of an absolute path, added once."""
@@ -63,6 +85,28 @@ def extended_path(path):
 
 def _norm(path):
     return os.path.normcase(os.path.abspath(str(path)))
+
+
+def is_reparse_point(path):
+    """True for an NTFS junction, a symlink or any other reparse point.
+
+    `os.path.islink` answers False for a junction, which is exactly how a walk
+    used to descend into one and delete the files of the folder it pointed at.
+    """
+    try:
+        info = os.lstat(extended_path(path))
+    except OSError:
+        return False
+    return bool(getattr(info, "st_file_attributes", 0)
+                & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _remove_link(path):
+    """Remove the reparse point itself; the target is never touched."""
+    try:
+        os.rmdir(path)      # a directory junction or a directory symlink
+    except OSError:
+        os.unlink(path)     # a file symlink
 
 
 def _within(child, root):
@@ -82,33 +126,49 @@ def usage_bytes(path):
         top = os.lstat(root)
     except OSError:
         return 0, 0
-    if not stat.S_ISDIR(top.st_mode):
+    if not stat.S_ISDIR(top.st_mode) or is_reparse_point(path):
         return top.st_size, 0
     total = 0
     failures = 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        for name in dirnames + filenames:
-            try:
-                total += os.lstat(os.path.join(dirpath, name)).st_size
-            except OSError:
-                failures += 1
+    with os.scandir(root) as entries:
+        children = list(entries)
+    for entry in children:
+        child = os.path.join(root, entry.name)
+        try:
+            if is_reparse_point(child):
+                total += entry.stat(follow_symlinks=False).st_size
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                size, failed = usage_bytes(child)
+                total += size
+                failures += failed
+                continue
+            total += entry.stat(follow_symlinks=False).st_size
+        except OSError:
+            failures += 1
     return total, failures
 
 
 def _remove_tree(path):
-    """Remove one entry (file, link or tree) through the extended path prefix."""
+    """Remove one entry through the extended prefix; links are never followed."""
     target = extended_path(path)
-    if os.path.islink(target) or os.path.isfile(target):
+    if is_reparse_point(path) or os.path.islink(target):
+        _remove_link(target)
+        return
+    info = os.lstat(target)
+    if not stat.S_ISDIR(info.st_mode):
         os.unlink(target)
         return
-    if not os.path.isdir(target):
-        os.unlink(target)
-        return
-    for dirpath, dirnames, filenames in os.walk(target, topdown=False):
-        for name in filenames:
-            os.unlink(os.path.join(dirpath, name))
-        for name in dirnames:
-            os.rmdir(os.path.join(dirpath, name))
+    with os.scandir(target) as entries:
+        children = list(entries)
+    for entry in children:
+        child = os.path.join(target, entry.name)
+        if is_reparse_point(child):
+            _remove_link(child)
+        elif entry.is_dir(follow_symlinks=False):
+            _remove_tree(child)
+        else:
+            os.unlink(child)
     os.rmdir(target)
 
 
@@ -136,7 +196,7 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
     plan_rows = {"root": str(root), "cap": cap, "ttl_s": ttl_s,
                  "usage_before": 0, "usage_after": 0, "removed": [],
                  "failed": [], "kept": [], "over_cap_after_plan": False,
-                 "measure_failures": 0}
+                 "measure_failures": 0, "cap_skipped": None}
     if not root.is_dir():
         return plan_rows
     usage, measure_failures = usage_bytes(root)
@@ -171,11 +231,12 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
     projected = usage
     for entry in planned:
         size, _failures = usage_bytes(entry["path"])
-        if os.path.isdir(extended_path(entry["path"])):
-            projected -= max(size, 0)
-        else:
-            projected -= max(size, 0)
-    if cap is not None and projected > cap:
+        projected -= max(size, 0)
+    if cap is not None and measure_failures:
+        # A cap decision on a partial measurement is a guess: report it and
+        # make none (the TTL and lease removals above still stand).
+        plan_rows["cap_skipped"] = "measure_failures"
+    elif cap is not None and projected > cap:
         remaining = [entry for entry in entries if entry not in planned]
         remaining.sort(key=lambda item: item["mtime"])
         for entry in remaining:
@@ -193,8 +254,11 @@ def plan(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
         if entry["path"] not in reasons:
             plan_rows["kept"].append(entry["name"])
     plan_rows["usage_after"] = max(projected, 0)
-    plan_rows["over_cap_after_plan"] = bool(cap is not None
-                                            and plan_rows["usage_after"] > cap)
+    plan_rows["over_cap_after_plan"] = bool(
+        cap is not None and plan_rows["cap_skipped"] is None
+        and plan_rows["usage_after"] > cap)
+    for row in plan_rows["removed"]:
+        row["reparse_point"] = is_reparse_point(root / Path(row["path"]).name)
     return plan_rows
 
 
@@ -212,9 +276,66 @@ def apply(sweep_plan):
     return sweep_plan
 
 
+def _paths_module():
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location(
+        "_sweeper_paths", os.path.join(here, "paths.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def assert_sweepable(root, environ=None):
+    """Refuse a root a sweep must not touch. Returns the canonical root.
+
+    A sweep deletes; the classes it owns are the ephemeral ones plan 3.4 names.
+    Everything else is a refusal, named: a root that is not one of
+    `paths`'s `wt`, `cache`, `sessions`, `sandbox`; a drive root; the user
+    profile; a cloud-synced folder; and a folder that *contains* another
+    declared root (a class root at C:/Dev would hand the sweeper the
+    governor's folders).
+    """
+    root = Path(root)
+    paths = _paths_module()
+    table = paths.roots(environ)
+    canon = Path(os.path.realpath(str(root)))
+    declared = {key: Path(os.path.realpath(str(table[key])))
+                for key in SWEEPABLE_CLASSES}
+    if not any(os.path.normcase(str(canon)) == os.path.normcase(str(place))
+               for place in declared.values()):
+        raise SweepRefused(root, "not_a_class_root")
+    if os.path.normcase(str(canon)) == os.path.normcase(
+            os.path.realpath(os.path.splitdrive(str(canon))[0] + os.sep)):
+        raise SweepRefused(root, "drive_root")
+    profile = os.path.realpath(os.path.expanduser("~"))
+    if os.path.normcase(str(canon)) == os.path.normcase(profile):
+        raise SweepRefused(root, "user_profile")
+    lowered = str(canon).lower()
+    for marker in _CLOUD_MARKERS:
+        if marker in lowered:
+            raise SweepRefused(root, "cloud_synced")
+    for key, place in table.items():
+        if key == "harness_root":
+            continue
+        place_real = Path(os.path.realpath(str(place)))
+        if os.path.normcase(str(place_real)) == os.path.normcase(str(canon)):
+            continue
+        try:
+            place_real.relative_to(canon)
+        except ValueError:
+            continue
+        raise SweepRefused(root, f"contains_declared_root:{key}")
+    # The guard compares real paths (so a symlinked root cannot slip past it)
+    # but the sweep works on the path it was given: rewriting it to the
+    # realpath would also rewrite every report row and 8.3-vs-long names.
+    return root
+
+
 def sweep(root, ttl_s=None, now=None, cap=None, leases=None, protect=(),
           skip_names=_SKIP_NAMES):
     """Plan and apply one class root; returns the report with an exit code."""
-    sweep_plan = plan(root, ttl_s=ttl_s, now=now, cap=cap, leases=leases,
+    canon = assert_sweepable(root)
+    sweep_plan = plan(canon, ttl_s=ttl_s, now=now, cap=cap, leases=leases,
                       protect=protect, skip_names=skip_names)
     return apply(sweep_plan)

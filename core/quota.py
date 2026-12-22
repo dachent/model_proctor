@@ -108,15 +108,30 @@ def lease_allowed(class_name, current_bytes, extra_bytes, caps=None):
 
 
 def decide_tick(usage, free_bytes, caps=None, floor=DISK_FLOOR, at=None):
-    """Turn one tick's readings into a dispatch decision."""
+    """Turn one tick's readings into a dispatch decision.
+
+    A reading that is missing is not zero: `free_bytes is None`, or a class the
+    caller did not measure, pauses dispatch with the reading named (CTL-2's
+    shape — an absent input is a failure, never a pass).
+    """
     table = _caps(caps)
     reasons = []
     ended = []
-    if free_bytes <= floor:
+    if free_bytes is None:
+        reasons.append({"term": "reading_missing", "reading": "free_bytes"})
+    elif free_bytes <= floor:
         reasons.append({"term": "disk_floor", "free_bytes": free_bytes,
                         "floor": floor})
     for class_name in AGENT_CLASSES:
-        used = usage.get(class_name, 0)
+        if class_name not in usage:
+            reasons.append({"term": "reading_missing",
+                            "reading": f"class:{class_name}"})
+            continue
+        used = usage[class_name]
+        if used is None:
+            reasons.append({"term": "reading_missing",
+                            "reading": f"class:{class_name}"})
+            continue
         if used > table[class_name]:
             reasons.append({"term": "class_quota", "class": class_name,
                             "usage": used, "cap": table[class_name]})

@@ -231,9 +231,20 @@ def _observe_gitleaks(environ):
     return {"version": version, "sha256": sha, "source": str(candidate)}
 
 
+def _skill_pins_module():
+    import importlib.util
+    path = Path(os.path.dirname(os.path.abspath(__file__))) / "skill_pins.py"
+    spec = importlib.util.spec_from_file_location("_preflight_skill_pins", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _observe_superpowers(environ):
-    home = _kimi_home(environ)
-    manifest = home / "plugins" / "managed" / "superpowers" / "package.json"
+    # One place defines where the plugin lives: `skill_pins.plugin_root`, which
+    # the seed uses too, so the preflight and the seed cannot drift apart.
+    paths = _paths_module()
+    manifest = _skill_pins_module().manifest_path(paths.get("skills", environ or os.environ))
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:

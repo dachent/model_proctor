@@ -76,7 +76,10 @@ PATTERN_SETS = {"default": tuple(name for name, _ in RULES)}
 _COMPILED = tuple((name, re.compile(pattern)) for name, pattern in RULES)
 _ALLOW_COMPILED = tuple((name, re.compile(pattern)) for name, pattern in ALLOW_RULES)
 
-_MAX_FILE_BYTES = 8 * 1024 * 1024
+# A file is read in blocks aligned to line ends: a key never spans a newline
+# (none of the rules is DOTALL), so no overlap is needed and no file is ever
+# read truncated. A truncated read used to report "clean" past 8 MiB.
+_BLOCK_BYTES = 4 * 1024 * 1024
 _SKIP_DIRS = (".git", "__pycache__", "node_modules", ".venv", "venv")
 
 
@@ -208,21 +211,42 @@ def scan_text(text, allow=None, allow_markers=None, path=""):
     return ScanResult(findings, found=1, read=1)
 
 
-def _read_bytes(path):
+def _open_blocks(path, block_bytes=_BLOCK_BYTES):
+    """Yield the file's decoded content in blocks that end on a line boundary."""
     with open(path, "rb") as handle:
-        return handle.read(_MAX_FILE_BYTES + 1)
+        pending = []
+        size = 0
+        for line in handle:
+            pending.append(line)
+            size += len(line)
+            if size >= block_bytes:
+                block = b"".join(pending)
+                yield block.decode("utf-8", errors="replace")
+                pending = []
+                size = 0
+        if pending:
+            yield b"".join(pending).decode("utf-8", errors="replace")
 
 
 def scan_file(path, allow=None, allow_markers=None):
-    """Scan one file on disk. An unreadable file is a failure, never 'clean'."""
+    """Scan a whole file. An unreadable file is a failure, never 'clean'."""
+    findings = []
+    base_line = 1
     try:
-        data = _read_bytes(path)
+        for block in _open_blocks(path):
+            result = scan_text(block, allow=allow, allow_markers=allow_markers,
+                               path=str(path))
+            for finding in result.findings:
+                findings.append(Finding(finding.rule, path=str(path),
+                                        line=finding.line + base_line - 1,
+                                        column=finding.column,
+                                        length=finding.length))
+            base_line += block.count("\n")
     except OSError as exc:
         return ScanResult(found=1, read=0, failed=1,
                           failures=[f"{path}: {type(exc).__name__}: {exc}"])
-    result = scan_text(data, allow=allow, allow_markers=allow_markers,
-                       path=str(path))
-    return result
+    findings.sort(key=lambda f: (f.line, f.column, f.rule))
+    return ScanResult(findings, found=1, read=1)
 
 
 def scan_tree(root, allow=None, allow_markers=None, skip=()):
@@ -293,13 +317,22 @@ def validate_policy(policy):
     for entry in allow:
         if not isinstance(entry, str):
             raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow: {entry!r}")
+        if len(entry.strip()) < 2:
+            # A one-character (or empty) allow pattern would drop most findings.
+            raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_too_short: {entry!r}")
         try:
-            re.compile(entry)
+            compiled = re.compile(entry)
         except re.error as exc:
             raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow: {entry!r}: {exc}")
+        if compiled.match(""):
+            # A pattern that matches nothing at all allows every finding.
+            raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_matches_empty: {entry!r}")
     markers = policy.get("allow_markers", [])
-    if not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
+    if not isinstance(markers, list):
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_markers")
+    for marker in markers:
+        if not isinstance(marker, str) or len(marker) < 2:
+            raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_markers: {marker!r}")
     sets = policy.get("pattern_sets", ["default"])
     if not isinstance(sets, list) or any(name not in PATTERN_SETS for name in sets):
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_pattern_sets")

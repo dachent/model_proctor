@@ -183,14 +183,14 @@ class FileScanTest(unittest.TestCase):
         """CTL-2 shape: read less than found is a failure, not a clean scan."""
         (self.tmp / "a.txt").write_text("clean\n", encoding="utf-8")
         (self.tmp / "b.txt").write_text("clean\n", encoding="utf-8")
-        real_read = self.mod._read_bytes
+        real_read = self.mod._open_blocks
 
-        def fake_read(path):
+        def fake_read(path, *args, **kwargs):
             if Path(path).name == "b.txt":
                 raise OSError("access denied (fixture)")
-            return real_read(path)
+            return real_read(path, *args, **kwargs)
 
-        with mock.patch.object(self.mod, "_read_bytes", fake_read):
+        with mock.patch.object(self.mod, "_open_blocks", fake_read):
             result = self.mod.scan_tree(self.tmp)
         self.assertEqual(result.found, 2)
         self.assertEqual(result.read, 1)
@@ -302,6 +302,86 @@ class EngineScannerTest(unittest.TestCase):
         engine = self.mod.Engine({"scan": "secret-engine/v1", "fail_closed": True})
         verdict = engine.scan("write", "comment", body={"text": key})
         self.assertIs(verdict.allowed, False)
+
+
+class LargeFileTest(unittest.TestCase):
+    """Round-3 blocker: a file over the old 8 MiB cap was read truncated and
+    reported clean. The whole file is scanned now, in line-aligned blocks."""
+
+    def setUp(self):
+        self.mod = load_engine()
+        self.tmp = Path(tempfile.mkdtemp(prefix="scan-large-"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, name, payload, filler_bytes=9 * 1024 * 1024):
+        path = self.tmp / name
+        filler = ("x" * 127 + "\n").encode() * (filler_bytes // 128)
+        with open(path, "wb") as handle:
+            handle.write(filler)
+            handle.write(payload.encode("utf-8"))
+        return path
+
+    def test_a_key_past_eight_mebibytes_is_found(self):
+        key = synthetic("openai")
+        path = self._write("big.log", "key " + key + "\n")
+        self.assertGreater(path.stat().st_size, 8 * 1024 * 1024)
+        result = self.mod.scan_file(path)
+        self.assertEqual(result.failed, 0)
+        self.assertEqual(result.hits, 1)
+        self.assertIn("openai-style-key", result.rules)
+        self.assertGreater(result.findings[0].line, 60_000)
+
+    def test_a_key_in_one_line_longer_than_a_block_is_found(self):
+        key = synthetic("github")
+        path = self.tmp / "long-line.log"
+        with open(path, "wb") as handle:
+            handle.write(b"a" * (5 * 1024 * 1024))
+            handle.write((" " + key + "\n").encode())
+        result = self.mod.scan_file(path)
+        self.assertEqual(result.hits, 1, result)
+        self.assertEqual(result.findings[0].line, 1)
+
+    def test_a_key_at_the_very_end_of_a_large_file_is_found(self):
+        key = synthetic("aws")
+        path = self._write("tail.log", key)
+        self.assertEqual(self.mod.scan_file(path).hits, 1)
+
+
+class PolicyBoundsTest(unittest.TestCase):
+    """A one-character or empty-matching allow pattern would drop everything."""
+
+    def setUp(self):
+        self.mod = load_engine()
+
+    def _policy(self, **over):
+        policy = {"scan": "secret-engine/v1", "fail_closed": True}
+        policy.update(over)
+        return policy
+
+    def test_an_empty_allow_pattern_is_refused(self):
+        for entry in ("", " "):
+            with self.subTest(entry=entry):
+                with self.assertRaises(self.mod.PolicyRefused) as ctx:
+                    self.mod.validate_policy(self._policy(allow=[entry]))
+                self.assertIn("bad_allow", str(ctx.exception))
+
+    def test_a_one_character_allow_pattern_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self._policy(allow=["s"]))
+        self.assertIn("bad_allow_too_short", str(ctx.exception))
+
+    def test_a_pattern_that_matches_the_empty_string_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self._policy(allow=["x*"]))
+        self.assertIn("bad_allow_matches_empty", str(ctx.exception))
+
+    def test_a_one_character_marker_is_refused(self):
+        with self.assertRaises(self.mod.PolicyRefused) as ctx:
+            self.mod.validate_policy(self._policy(allow_markers=["e"]))
+        self.assertIn("bad_allow_markers", str(ctx.exception))
 
 
 if __name__ == "__main__":
