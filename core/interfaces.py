@@ -100,6 +100,8 @@ HEAD_MOVED = "head_moved"
 BRANCH_EXISTS = "branch_exists"
 BRANCH_MISSING = "branch_missing"
 CHECK_REFUSED = "check_refused"
+VERSION_CONFLICT = "version_conflict"
+LEASE_NOT_EXPIRED = "lease_not_expired"
 TRANSCRIPT_NOT_APPROVAL = "transcript_is_not_an_approval"
 SCHEMA_REFUSED = "schema_refused"
 INCIDENTS_UNMIGRATED = "incidents_unmigrated"
@@ -113,7 +115,8 @@ CODES = (
     GRANT_MISSING, GRANT_EXPIRED, GRANT_CONSUMED, GRANT_RELAY_ACTIVE, MEASUREMENT_UNREGISTERED,
     MEASUREMENT_NOT_DISCRIMINATING, MEASUREMENT_REFUSED, ADJUDICATION_OPEN, USAGE_UNKNOWN, POLICY_REFUSED,
     ADAPTER_REFUSED, ADAPTER_UNKNOWN, INTENT_KEY_REQUIRED, KEY_LOOKUP_MISSING, BASE_MOVED,
-    HEAD_MOVED, BRANCH_EXISTS, BRANCH_MISSING, CHECK_REFUSED, TRANSCRIPT_NOT_APPROVAL,
+    HEAD_MOVED, BRANCH_EXISTS, BRANCH_MISSING, CHECK_REFUSED, VERSION_CONFLICT,
+    LEASE_NOT_EXPIRED, TRANSCRIPT_NOT_APPROVAL,
     SCHEMA_REFUSED, INCIDENTS_UNMIGRATED,
 )
 
@@ -377,6 +380,8 @@ class DefinitionalRuling:
     measurement_script: Optional[str] = None
     measurement_script_sha256: Optional[str] = None
     measurement_script_commit: Optional[str] = None
+    condition_met_at: Optional[str] = None
+    condition_evidence: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -573,14 +578,15 @@ class LeaseStore(Protocol):
     def release_overdue(self, lease_id: str, lead_id: str, reason: str,
                         process_list: Sequence[ProcessIdentity]) -> Lease:
         """The lead's release of a lease past its end time, with the process
-        list on record (STO-2). It releases and says who did."""
+        list on record (STO-2). LEASE_NOT_EXPIRED while it is inside its time."""
 
     def held(self, scope: Optional[str] = None) -> List[Lease]:
         """Held leases, never None; [] is a legitimate answer."""
 
     def reclaim(self, lease_id: str, live: Sequence[ProcessIdentity]) -> Lease:
-        """Reclaim an expired lease; LEASE_CHILD_ALIVE for a live process and
-        LEASE_CHILD_UNREADABLE for `ProcessIdentity(pid, created_at=None)`."""
+        """Reclaim an expired lease; LEASE_NOT_EXPIRED before its end time,
+        LEASE_CHILD_ALIVE for a live process and LEASE_CHILD_UNREADABLE for
+        `ProcessIdentity(pid, created_at=None)`."""
 
     def acquire_remote_write(self, repo: str, owner_id: str,
                              processes: Sequence[ProcessIdentity],
@@ -590,6 +596,12 @@ class LeaseStore(Protocol):
     def acquire_slot(self, lane: str, session_id: str, agent: Optional[str],
                      ttl_seconds: int) -> SlotLease:
         """One slot of the dynamic cap (GOV-6)."""
+
+    def release_slot(self, slot_id: str, session_id: str) -> SlotLease:
+        """Release a slot; LEASE_NOT_HELD when the caller is not the holder."""
+
+    def held_slots(self, lane: Optional[str] = None) -> List[SlotLease]:
+        """Held slots, never None; [] is a legitimate answer."""
 
 
 @runtime_checkable
@@ -612,14 +624,22 @@ class ReceiptStore(Protocol):
 
 @runtime_checkable
 class AuthorityRegister(Protocol):
-    def revision(self) -> int:
-        """The register revision a request must carry (LED-2)."""
+    def revision(self, ticket_key: Optional[str] = None) -> int:
+        """The revision a request for `ticket_key` must carry (LED-2 R24).
+
+        One rule: the revision is that ticket's own plus the standing rules; a
+        change on another ticket does not move it. `ticket_key=None` is the
+        standing-rules revision alone.
+        """
 
     def record_ruling(self, ruling: Ruling) -> Ruling:
         """Store one ruling; a non-owner author makes it data, not authority."""
 
     def record_grant(self, grant: Grant) -> Grant:
-        """GRANT_RELAY_ACTIVE for a relay grant; a relay approves nothing."""
+        """GRANT_RELAY_ACTIVE for a relay grant (a relay approves nothing) and
+        TRANSCRIPT_NOT_APPROVAL for a grant sourced from a transcript
+        (`source_kind='user_message'`): the owner channel is a tracker or PR
+        comment by the owner account (AUT-2)."""
 
     def record_relay(self, relay: Relay) -> Relay:
         """Store one relay with its session and sequence."""
@@ -630,6 +650,13 @@ class AuthorityRegister(Protocol):
     def require_grant(self, scope: str, at: Optional[str] = None) -> Grant:
         """The one grant that authorises this action: GRANT_MISSING,
         GRANT_EXPIRED, GRANT_CONSUMED (a grant passes one action)."""
+
+    def holds(self, scope: Optional[str] = None) -> List[Hold]:
+        """Holds, held and released; [] is legitimate."""
+
+    def release_hold(self, hold_id: str, reason: str, source_id: str) -> Hold:
+        """Release a hold with its reason and the owner source; the reason is
+        required, because a released hold records why."""
 
     def consume_grant(self, grant_id: str, action_id: str,
                       event_id: str) -> Grant:
@@ -661,7 +688,14 @@ class AuthorityRegister(Protocol):
 
     def record_measurement(self, measurement: Measurement) -> Measurement:
         """Record one run; a refused or crashed run may be run again
-        (MEASUREMENT_REFUSED names the attempt, not a permanent state)."""
+        (MEASUREMENT_REFUSED names the attempt, not a permanent state).
+        MEASUREMENT_NOT_DISCRIMINATING when the results give one value for
+        every candidate, whatever the caller claims."""
+
+    def record_condition_met(self, ruling_id: str, at: str,
+                             evidence: str) -> DefinitionalRuling:
+        """Record that a conditional ruling's condition was met, with its time
+        and the evidence; ARGUMENT_MISSING without either."""
 
     def decide_definitional(self, ruling_id: str, candidate: str,
                             source_id: str) -> DefinitionalRuling:
@@ -670,13 +704,17 @@ class AuthorityRegister(Protocol):
 
 @runtime_checkable
 class Ledger(Protocol):
-    def append(self, event: Event, expected_revision: int) -> Event:
-        """Append one event inside the caller's transaction (LED-1).
+    def append(self, conn, event: Event, expected_revision: int) -> Event:
+        """Append one event on the caller's connection (LED-1).
 
-        The call never commits and never opens its own transaction: P03, P04,
-        P07 and P12 compose it with their own writes. STALE_REVISION for an
-        expected revision that is not the entity's current one, DUPLICATE_EVENT
-        for an id already used, ILLEGAL_TRANSITION for a closed-vocabulary pair.
+        `conn` is the caller's open connection, and the call runs inside the
+        caller's transaction: it never commits and never opens its own, so P03,
+        P04, P07 and P12 compose it with their own writes. `expected_revision`
+        is compared with the entity's current revision — the highest
+        `revision_after` recorded for (entity_type, entity_id), 0 when there is
+        none — and the event's own `revision_after` becomes the new current
+        revision. STALE_REVISION when they differ, DUPLICATE_EVENT for an id
+        already used, ILLEGAL_TRANSITION for a closed-vocabulary pair.
         """
 
     def events(self, entity_type: str, entity_id: str) -> List[Event]:
@@ -708,7 +746,11 @@ class TrackerAdapter(Protocol):
         """Comments with their id, author id and time."""
     def publish_plan(self, key: str, plan: PlanView, expected_version: str,
                      intent_key: str) -> Delivery:
-        """Publish the plan at the expected version and read it back."""
+        """Publish the plan over `expected_version` and read it back.
+
+        VERSION_CONFLICT when the tracker's version is not the expected one, so
+        a plan edit race loses nothing (PLN-3).
+        """
 
     def read_plan(self, key: str) -> PlanView:
         """The plan as the tracker holds it (PLN-3 read-back)."""
@@ -760,10 +802,21 @@ class CodeHost(Protocol):
         """Post a commit check; CHECK_REFUSED when the host will not take it."""
 
     def approve(self, number: int, expected_head: str, intent_key: str) -> Delivery:
-        """Approve a PR at a head; a later push resets it (MRG-1)."""
+        """Approve a PR at a head; HEAD_MOVED when the head is not that one, so
+        an approval never lands on an unevaluated head (MRG-1)."""
 
     def revoke_approval(self, number: int, intent_key: str) -> Delivery:
         """Revoke the governor's approval."""
+
+    def lookup_by_key(self, intent_key: str) -> Found:
+        """The PR, merge, check or approval carrying `bvh:<intent id>` (LED-4);
+        KEY_LOOKUP_MISSING when the host has none."""
+
+    def list_prs(self, base_ref: str) -> List[PrView]:
+        """Open PRs whose base is `base_ref`; [] is legitimate."""
+
+    def read_pr_comments(self, number: int) -> List[Comment]:
+        """PR comments with their id, author id and time."""
 
     def required_checks(self, ref: str) -> List[str]:
         """The required-check names the branch's rule asks for (MRG-1)."""
@@ -789,13 +842,16 @@ DOCUMENTED_REFUSALS = {
         "acquire": (LEASE_HELD, LEASE_INVALID, ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "add_process": (LEASE_NOT_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "release": (LEASE_NOT_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "release_overdue": (LEASE_NOT_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "release_overdue": (LEASE_NOT_HELD, LEASE_NOT_EXPIRED, ARGUMENT_MISSING,
+                            NOT_IMPLEMENTED),
         "held": (NOT_IMPLEMENTED,),
-        "reclaim": (LEASE_NOT_HELD, LEASE_CHILD_ALIVE, LEASE_CHILD_UNREADABLE,
-                    ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "reclaim": (LEASE_NOT_HELD, LEASE_NOT_EXPIRED, LEASE_CHILD_ALIVE,
+                    LEASE_CHILD_UNREADABLE, ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "acquire_remote_write": (LEASE_HELD, LEASE_INVALID, ARGUMENT_MISSING,
                                  NOT_IMPLEMENTED),
         "acquire_slot": (LEASE_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "release_slot": (LEASE_NOT_HELD, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "held_slots": (NOT_IMPLEMENTED,),
     },
     "ReceiptStore": {
         "issue": (RECEIPT_INCOMPLETE, RECEIPT_TREE_MISMATCH,
@@ -808,20 +864,25 @@ DOCUMENTED_REFUSALS = {
     "AuthorityRegister": {
         "revision": (NOT_IMPLEMENTED,),
         "record_ruling": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "record_grant": (GRANT_RELAY_ACTIVE, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "record_grant": (GRANT_RELAY_ACTIVE, TRANSCRIPT_NOT_APPROVAL,
+                         ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "record_relay": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "grants": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "require_grant": (GRANT_MISSING, GRANT_EXPIRED, GRANT_CONSUMED,
                           ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "consume_grant": (GRANT_CONSUMED, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "consume_grant": (GRANT_CONSUMED, GRANT_MISSING, ARGUMENT_MISSING,
+                          NOT_IMPLEMENTED),
         "place_hold": (HOLD_PREDICATE_REQUIRED, PREDICATE_EXPRESSION,
                        ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "evaluate_hold": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "holds": (NOT_IMPLEMENTED,),
+        "release_hold": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "record_definitional": (MEASUREMENT_UNREGISTERED, ARGUMENT_MISSING,
                                 NOT_IMPLEMENTED),
         "record_measurement": (MEASUREMENT_REFUSED,
                                MEASUREMENT_NOT_DISCRIMINATING,
                                ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "record_condition_met": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "decide_definitional": (ADJUDICATION_OPEN, ARGUMENT_MISSING,
                                 NOT_IMPLEMENTED),
     },
@@ -838,7 +899,8 @@ DOCUMENTED_REFUSALS = {
                        NOT_IMPLEMENTED),
         "lookup_by_key": (ARGUMENT_MISSING, KEY_LOOKUP_MISSING, NOT_IMPLEMENTED),
         "read_comments": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "publish_plan": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, NOT_IMPLEMENTED),
+        "publish_plan": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, VERSION_CONFLICT,
+                         NOT_IMPLEMENTED),
         "read_plan": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "validate_delivery": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
     },
@@ -857,9 +919,13 @@ DOCUMENTED_REFUSALS = {
                   NOT_IMPLEMENTED),
         "post_check": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, CHECK_REFUSED,
                        NOT_IMPLEMENTED),
-        "approve": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, NOT_IMPLEMENTED),
+        "approve": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, HEAD_MOVED,
+                    NOT_IMPLEMENTED),
         "revoke_approval": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED,
                             NOT_IMPLEMENTED),
+        "lookup_by_key": (ARGUMENT_MISSING, KEY_LOOKUP_MISSING, NOT_IMPLEMENTED),
+        "list_prs": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "read_pr_comments": (ARGUMENT_MISSING, ADAPTER_UNKNOWN, NOT_IMPLEMENTED),
         "required_checks": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "runs_for_commit": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "read_run": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
@@ -946,6 +1012,12 @@ class UnimplementedLeaseStore(_Unimplemented):
     def acquire_slot(self, *args, **kwargs):
         self._refuse("acquire_slot")
 
+    def release_slot(self, *args, **kwargs):
+        self._refuse("release_slot")
+
+    def held_slots(self, *args, **kwargs):
+        self._refuse("held_slots")
+
 
 class UnimplementedReceiptStore(_Unimplemented):
     interface = "ReceiptStore"
@@ -990,11 +1062,20 @@ class UnimplementedAuthorityRegister(_Unimplemented):
     def evaluate_hold(self, *args, **kwargs):
         self._refuse("evaluate_hold")
 
+    def holds(self, *args, **kwargs):
+        self._refuse("holds")
+
+    def release_hold(self, *args, **kwargs):
+        self._refuse("release_hold")
+
     def record_definitional(self, *args, **kwargs):
         self._refuse("record_definitional")
 
     def record_measurement(self, *args, **kwargs):
         self._refuse("record_measurement")
+
+    def record_condition_met(self, *args, **kwargs):
+        self._refuse("record_condition_met")
 
     def decide_definitional(self, *args, **kwargs):
         self._refuse("decide_definitional")
@@ -1079,6 +1160,15 @@ class UnimplementedCodeHost(_Unimplemented):
 
     def revoke_approval(self, *args, **kwargs):
         self._refuse("revoke_approval")
+
+    def lookup_by_key(self, *args, **kwargs):
+        self._refuse("lookup_by_key")
+
+    def list_prs(self, *args, **kwargs):
+        self._refuse("list_prs")
+
+    def read_pr_comments(self, *args, **kwargs):
+        self._refuse("read_pr_comments")
 
     def required_checks(self, *args, **kwargs):
         self._refuse("required_checks")

@@ -5,41 +5,44 @@ Plan 4.9: twelve wave-2 lanes share one schema, the schema and interfaces are
 frozen at S2-IF and hashed in CI, and "a post-freeze change needs a lead change
 note and re-runs every consumer's contract tests". A single hash over three
 files does not allow that: two lanes that change **different** tables or
-interfaces would each need a note that invalidates the other's, and the third
-note they would need is the one nobody writes at 2 a.m.
+interfaces would each need a note that invalidates the other's.
 
 So the unit is a **definition**, not a file:
 
-  * `table:<name>` — the table's DDL and the indexes and triggers that belong to
-    it (from the migrations' own golden schema);
+  * `table:<name>` — the table's DDL and the indexes and triggers that name it;
   * `vocabulary:<kind>` — one closed list and its transition table;
-  * `interface:<Name>` — one protocol's method signatures and the refusal codes
-    documented for each call, plus the dataclasses it returns;
-  * `codec:<name>` — a consumer-visible wire format: the spool request, the
-    answer, the snapshot and its two-tick STALE rule;
-  * `command:<name>` — the fixed signature of `init`, `reconcile` and `next`;
+  * `interface:<Name>` — one protocol's method signatures;
+  * `refusals:<Name>` — the codes documented for each call, implicit ones
+    included, because a consumer reads both;
+  * `dataclass:<Name>` — a returned record's fields with their defaults;
+  * `const:Receipt.EVIDENCE_FIELDS` — the evidence set a receipt owes;
+  * `codec:spool-request`, `codec:state-answer`, `codec:snapshot` — the wire
+    formats and their keys, the snapshot's two-tick STALE rule included;
+  * `command:init`, `command:reconcile`, `command:next` — fixed signatures;
+  * `suite:contract` — `check_interface` and the cases, calls and scenarios a
+    consumer runs;
   * `source:<path>` — the normalised bytes of a source file, for provenance.
 
-The gate is on everything except `source:*`: a comment-only edit changes no
-definition and needs no note, which is the point. Hashing is done on normalised
-text (UTF-8, no BOM, CRLF and CR to LF), so a checkout setting cannot change a
-hash.
+Every hash is built from explicit text (`_stable`), never from `repr` of an
+object, `ast.dump` or anything else whose spelling can change between Python
+versions: the same tree must hash the same on 3.10 and 3.14 (E4). Hashing is done
+on normalised text (UTF-8, no BOM, CRLF and CR to LF), so a checkout setting
+cannot change a hash either.
 
 **Notes** live in one file each, `docs/baseline/interface-notes/<NNNN>-<slug>.json`,
 so two lanes never edit the same file and git never conflicts:
 
     {"hash": "<combined>", "definitions": {"table:events": "<hash>"},
-     "reason": "...", "lead": "...", "at": "2026-12-21T00:00:00"}
+     "removed": ["table:gone"], "reason": "...", "lead": "...",
+     "at": "2026-12-21T00:00:00"}
 
-The check applies them by name: a definition whose hash differs from the frozen
-one must be named by a note whose hash for it is the current one. Two changes to
-the same definition therefore need a second note; changes to different
-definitions each carry their own and compose. A note with no reason, no lead, no
-time, no definitions, or a hash that is neither the frozen nor the current one
-is refused by the check itself, not only by `--note`.
-
-`--write` refuses while a freeze file exists: the initial freeze is one act, and
-every later change is a note.
+The check works in both directions (E1): a definition whose hash moved must be
+named by a note whose value for it is the current one, and a definition that is
+gone must be named in a note's `removed` list. A note whose combined hash does
+not match its own definitions, whose named definition does not exist, or whose
+value is not the frozen one, the current one or a value another note names, is
+refused by the check itself (E3), not only by `--note`. `--write` refuses while
+a freeze file exists: the initial freeze is one act.
 
 Stdlib only, Python 3.10.
 """
@@ -52,7 +55,7 @@ import re
 import sys
 import time
 import uuid
-from dataclasses import fields, is_dataclass
+from dataclasses import MISSING, fields, is_dataclass
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -60,11 +63,11 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import contract_suite  # noqa: E402
 import interfaces  # noqa: E402
 import state_schema  # noqa: E402
 import state_service  # noqa: E402
 
-# The three source files whose normalised bytes are recorded for provenance.
 PARTS = (
     "core/state_schema.py",
     "core/interfaces.py",
@@ -72,10 +75,11 @@ PARTS = (
 )
 FREEZE_RELATIVE = "docs/baseline/interface-freeze.json"
 NOTES_RELATIVE = "docs/baseline/interface-notes"
-VERSION = 2
+VERSION = 3
 BOM = b"\xef\xbb\xbf"
 _TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 _SLUG = re.compile(r"[^a-z0-9]+")
+NL = chr(10)
 
 
 class FreezeRefused(RuntimeError):
@@ -92,6 +96,7 @@ class CheckResult(NamedTuple):
     reason: str
     detail: str = ""
     changed: tuple = ()
+    removed: tuple = ()
     covered_by: tuple = ()
 
 
@@ -115,9 +120,77 @@ def _hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _stable(value):
+    """A version-independent spelling of a small value (E4).
+
+    No `repr` of an object: strings, numbers, booleans, None, tuples, lists and
+    dicts are rendered explicitly, so 3.10 and 3.14 agree.
+    """
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return "s:" + value
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_stable(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{_stable(key)}={_stable(value[key])}"
+                              for key in sorted(value)) + "}"
+    return "o:" + type(value).__name__
+
+
+def _annotation_name(annotation, depth=0):
+    """A version-independent name for an annotation (E4).
+
+    `str(annotation)` and `inspect.signature`'s own rendering differ between
+    Python versions for `Optional[x]` and friends, so the name is built from the
+    origin and its arguments instead.
+    """
+    if annotation is inspect.Parameter.empty or annotation is None:
+        return ""
+    if annotation is type(None):
+        return "none"
+    if isinstance(annotation, str):
+        return annotation
+    origin = getattr(annotation, "__origin__", None)
+    args = getattr(annotation, "__args__", None)
+    if origin is not None and isinstance(args, tuple) and args and depth < 4:
+        return _annotation_name(origin, depth + 1) + "[" + ",".join(
+            _annotation_name(arg, depth + 1) for arg in args) + "]"
+    name = getattr(annotation, "__qualname__", None) or getattr(
+        annotation, "__name__", None)
+    if name:
+        return str(name)
+    return "opaque"
+
+
+def _signature_text(func):
+    """(name:annotation?, ...) with only names, no version-dependent spelling."""
+    sig = inspect.signature(func)
+    parts = []
+    for name, param in sig.parameters.items():
+        text = name
+        annotation = _annotation_name(param.annotation)
+        if annotation:
+            text += ":" + annotation
+        if param.default is not inspect.Parameter.empty:
+            text += "=" + _stable(param.default)
+        parts.append(text)
+    returns = _annotation_name(sig.return_annotation)
+    return "(" + ",".join(parts) + ")" + ("->" + returns if returns else "")
+
+
 def _table_definitions():
     """One definition per table, with the indexes and triggers that name it."""
-    signature = state_schema.expected_signature()
+    try:
+        signature = state_schema.expected_signature()
+    except Exception as exc:  # a migration set that cannot build is not "frozen"
+        raise FreezeRefused("migration_failed",
+                            f"the schema cannot be built: "
+                            f"{type(exc).__name__}: {exc}") from None
     tables = {name: sql for (kind, name), sql in signature.items()
               if kind == "table"}
     dependents = {name: [] for name in tables}
@@ -125,7 +198,7 @@ def _table_definitions():
     for (kind, name), sql in signature.items():
         if kind == "table":
             continue
-        match = re.search(r"\bon\s+(\w+)", sql)
+        match = re.search("\\bon\\s+(\\w+)", sql)
         if match and match.group(1) in dependents:
             dependents[match.group(1)].append(sql)
         else:
@@ -141,8 +214,9 @@ def _table_definitions():
 def _vocabulary_definitions():
     out = {}
     for kind, words in state_schema.VOCABULARIES.items():
-        table = state_schema.TRANSITIONS.get(kind)
-        text = repr((tuple(words), sorted((table or {}).items())))
+        table = state_schema.TRANSITIONS.get(kind) or {}
+        text = _stable(list(words)) + _stable({state: list(targets)
+                                               for state, targets in table.items()})
         out["vocabulary:" + kind] = _hash(text)
     return out
 
@@ -157,39 +231,90 @@ def _interface_definitions():
         "TrackerAdapter": interfaces.TrackerAdapter,
         "CodeHost": interfaces.CodeHost,
     }
-    dataclasses = {name: obj for name, obj in vars(interfaces).items()
-                   if is_dataclass(obj) and not name.startswith("_")}
     out = {}
     for name, proto in protos.items():
+        # Every *declared* method is hashed, documented or not, so a method
+        # added to a protocol without its refusal list needs a note (E1).
+        declared = sorted(attr for attr in vars(proto) if not attr.startswith("_"))
         lines = [name]
-        for method, codes in sorted(interfaces.DOCUMENTED_REFUSALS[name].items()):
-            signature = str(inspect.signature(getattr(proto, method)))
-            lines.append(f"{method}{signature} -> {sorted(codes)}")
-        out["interface:" + name] = _hash("\n".join(lines))
-    for name, klass in sorted(dataclasses.items()):
-        text = repr([(field.name, str(field.type)) for field in fields(klass)])
-        out["dataclass:" + name] = _hash(text)
+        for method in declared:
+            lines.append(method + _signature_text(getattr(proto, method)))
+        out["interface:" + name] = _hash(NL.join(lines))
+        documented = interfaces.DOCUMENTED_REFUSALS[name]
+        refusal_lines = ["implicit:" + _stable(sorted(
+            interfaces.IMPLICIT_REFUSALS.get(name, ())))]
+        for method in declared:
+            refusal_lines.append(
+                f"{method}:" + _stable(sorted(documented.get(method, ()))))
+        for method in sorted(set(documented) - set(declared)):
+            refusal_lines.append(f"orphan:{method}:"
+                                 + _stable(sorted(documented[method])))
+        out["refusals:" + name] = _hash(NL.join(refusal_lines))
+    for name, klass in sorted(vars(interfaces).items()):
+        if not is_dataclass(klass) or name.startswith("_"):
+            continue
+        rendered = []
+        for field in fields(klass):
+            if field.default is MISSING:
+                default_text = "required"
+            else:
+                default_text = _stable(field.default)
+            rendered.append(f"{field.name}:{_annotation_name(field.type)}="
+                            f"{default_text}")
+        out["dataclass:" + name] = _hash(name + NL + NL.join(rendered))
+    out["const:Receipt.EVIDENCE_FIELDS"] = _hash(
+        _stable(list(interfaces.Receipt.EVIDENCE_FIELDS)))
     for command in ("init", "reconcile", "next"):
         out["command:" + command] = _hash(
-            f"{command}{inspect.signature(getattr(interfaces, command))}")
+            command + _signature_text(getattr(interfaces, command)))
     return out
 
 
 def _codec_definitions():
     """The wire formats a consumer reads: 4.3a item 1, inside the freeze."""
-    spool = repr((state_service.REQUEST_SCHEMA, state_service.SNAPSHOT_NAME,
-                  state_service.LOCK_NAME, state_service.TEMP_PREFIX,
-                  state_service.ID_PATTERN.pattern))
-    answer = repr((state_service.ANSWER_SCHEMA,))
-    snapshot = repr((state_service.SNAPSHOT_SCHEMA,
-                     state_service.DEFAULT_TICK_SECONDS,
-                     state_service.STALE_AFTER_TICKS,
-                     "STALE at two ticks",
-                     "missing, zero-byte, corrupt, wrong shape, no payload or "
-                     "future-dated reads STALE with its reason"))
+    # The keys are hashed from the bodies the writers actually build, so a
+    # renamed key in a writer changes the codec and needs a note (E1).
+    request_sample = state_service.request_body(
+        interfaces.StateRequest("R", "sid", "v", 1), at="t")
+    answer_sample = state_service.answer_body(
+        interfaces.StateAnswer("R", True, answered_at="t"), at="t")
+    snapshot_sample = state_service.snapshot_body({}, 1, at="t")
+    spool = _stable([state_service.REQUEST_SCHEMA, list(state_service.REQUEST_KEYS),
+                     sorted(request_sample),
+                     state_service.SNAPSHOT_NAME, state_service.LOCK_NAME,
+                     state_service.TEMP_PREFIX, state_service.ID_PATTERN.pattern])
+    answer = _stable([state_service.ANSWER_SCHEMA, list(state_service.ANSWER_KEYS),
+                      sorted(answer_sample)])
+    snapshot = _stable([state_service.SNAPSHOT_SCHEMA,
+                        list(state_service.SNAPSHOT_KEYS),
+                        sorted(snapshot_sample),
+                        state_service.DEFAULT_TICK_SECONDS,
+                        state_service.STALE_AFTER_TICKS,
+                        "STALE at two ticks",
+                        "missing, zero-byte, corrupt, wrong shape, no payload, "
+                        "future-dated or non-UTF-8 reads STALE with its reason"])
     return {"codec:spool-request": _hash(spool),
             "codec:state-answer": _hash(answer),
             "codec:snapshot": _hash(snapshot)}
+
+
+def _suite_definitions():
+    calls = [f"{call.interface}.{call.method}" for call in contract_suite.CALLS]
+    cases = [f"{case.interface}.{case.method}:{_stable(sorted(case.codes))}"
+             for case in contract_suite.CASES]
+    scenarios = [f"{scenario.interface}.{scenario.name}:"
+                 f"{_stable(sorted(scenario.codes))}"
+                 for scenario in contract_suite.SCENARIOS]
+    signature = _signature_text(contract_suite.check_interface)
+    try:
+        # the shipped body too: a gutted check_interface is a change (E2)
+        body = " ".join(inspect.getsource(contract_suite.check_interface).split())
+    except (OSError, TypeError):
+        body = "no source"
+    text = "\n".join(["check_interface" + signature, body,
+                      _stable(sorted(calls)), _stable(sorted(cases)),
+                      _stable(sorted(scenarios))])
+    return {"suite:contract": _hash(text)}
 
 
 def _source_definitions(root):
@@ -211,6 +336,7 @@ def definitions(root):
     out.update(_vocabulary_definitions())
     out.update(_interface_definitions())
     out.update(_codec_definitions())
+    out.update(_suite_definitions())
     out.update(_source_definitions(root))
     return out
 
@@ -219,8 +345,8 @@ def combined(values):
     return _hash("\n".join(f"{name}\0{values[name]}" for name in sorted(values)))
 
 
-GATED_PREFIXES = ("table:", "vocabulary:", "interface:", "dataclass:",
-                  "codec:", "command:")
+GATED_PREFIXES = ("table:", "vocabulary:", "interface:", "refusals:",
+                  "dataclass:", "const:", "codec:", "command:", "suite:")
 
 
 def _gated(values):
@@ -295,13 +421,23 @@ def _load_note(path):
         raise FreezeRefused("note_time_missing",
                             f"{path}: no time (YYYY-MM-DDTHH:MM:SS)")
     named = data.get("definitions")
-    if not isinstance(named, dict) or not named:
+    removed = data.get("removed", [])
+    if not isinstance(named, dict) or (not named and not removed):
         raise FreezeRefused("note_definitions_missing",
                             f"{path}: a note names the definitions it covers")
+    if not isinstance(removed, list) or any(not isinstance(name, str)
+                                            for name in removed):
+        raise FreezeRefused("note_invalid", f"{path}: removed is a list of names")
     for name, value in named.items():
         if not isinstance(name, str) or not isinstance(value, str):
             raise FreezeRefused("note_invalid",
                                 f"{path}: a definition is not a name/hash pair")
+    expected = combined(named) if named else _hash("")
+    if not str(data.get("hash") or ""):
+        raise FreezeRefused("note_hash_missing", f"{path}: no combined hash")
+    if data["hash"] != expected:
+        raise FreezeRefused("note_hash_mismatch",
+                            f"{path}: the combined hash is not its definitions")
     return data
 
 
@@ -320,7 +456,7 @@ def load_notes(freeze_path):
 
 def add_note(root, freeze_path, reason, lead, names=None, at=None,
              consumer_tests=()):
-    """Append one note file naming the definitions it covers."""
+    """Append one note file naming the definitions it covers and removes."""
     if not str(reason or "").strip():
         raise FreezeRefused("note_reason_missing", "a change note needs a reason")
     if not str(lead or "").strip():
@@ -330,12 +466,14 @@ def add_note(root, freeze_path, reason, lead, names=None, at=None,
         raise FreezeRefused("freeze_missing",
                             f"{freeze_path}: freeze the interfaces before noting "
                             "a change")
-    current = definitions(root)
+    current = _gated(definitions(root))
     base = frozen["definitions"]
-    changed = sorted(name for name, value in _gated(current).items()
+    changed = sorted(name for name, value in current.items()
                      if base.get(name) != value)
+    removed = sorted(name for name in base
+                     if name.startswith(GATED_PREFIXES) and name not in current)
     wanted = sorted(names) if names else changed
-    if not wanted:
+    if not wanted and not removed:
         raise FreezeRefused("note_names_no_change",
                             "no gated definition differs from the freeze")
     unknown = [name for name in wanted if name not in current]
@@ -349,6 +487,7 @@ def add_note(root, freeze_path, reason, lead, names=None, at=None,
     note = {
         "hash": combined({name: current[name] for name in wanted}),
         "definitions": {name: current[name] for name in wanted},
+        "removed": removed,
         "reason": str(reason).strip(),
         "lead": str(lead).strip(),
         "at": str(at) if at is not None else time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -366,9 +505,9 @@ def add_note(root, freeze_path, reason, lead, names=None, at=None,
 
 
 def check(root, freeze_path):
-    """Compare the tree with the freeze, applying the notes by name."""
+    """Compare the tree with the freeze, in both directions, applying the notes."""
     try:
-        current = definitions(root)
+        current_all = definitions(root)
     except FreezeRefused as exc:
         return CheckResult(False, exc.code, str(exc))
     try:
@@ -383,38 +522,54 @@ def check(root, freeze_path):
     except FreezeRefused as exc:
         return CheckResult(False, exc.code, str(exc))
     base = frozen["definitions"]
-    gated = _gated(current)
-    changed = tuple(sorted(name for name, value in gated.items()
+    current = _gated(current_all)
+    changed = tuple(sorted(name for name, value in current.items()
                            if base.get(name) != value))
-    if not changed:
+    removed = tuple(sorted(name for name in base
+                           if name.startswith(GATED_PREFIXES)
+                           and name not in current))
+    if not changed and not removed:
         return CheckResult(True, "frozen")
+    for note in notes:
+        for name in note["definitions"]:
+            if name not in current:
+                return CheckResult(False, "note_unknown_definition",
+                                   f"{note['_path']}: {name} does not exist",
+                                   changed, removed)
+        for name in note.get("removed", ()):
+            if name in current:
+                return CheckResult(False, "note_invalid",
+                                   f"{note['_path']}: {name} is named as removed "
+                                   "and still exists", changed, removed)
     newest = {}
     for note in notes:
         for name, value in note["definitions"].items():
-            if name in gated:
-                newest[name] = (value, note)
-    covered, uncovered, stale = [], [], []
+            newest[name] = value
+    covered, uncovered = [], []
     for name in changed:
-        entry = newest.get(name)
-        if entry is None:
-            uncovered.append(name)
-        elif entry[0] == gated[name]:
+        if newest.get(name) == current[name]:
             covered.append(name)
         else:
-            stale.append(name)
-    if uncovered or stale:
-        detail = (f"changed: {list(changed)}; "
-                  f"without a note: {uncovered}; "
-                  f"a note names an older hash: {stale}. A change to the schema "
-                  "or an interface needs a lead change note "
-                  "(docs/steps/S2.md, 'How a change note works').")
+            uncovered.append(name)
+    removed_uncovered = tuple(sorted(name for name in removed
+                                     if not any(name in note.get("removed", ())
+                                                for note in notes)))
+    if uncovered or removed_uncovered:
+        detail = (f"changed: {list(changed)}; removed: {list(removed)}; "
+                  f"without a note: {uncovered}; removed without a note: "
+                  f"{list(removed_uncovered)}. A change to the schema or an "
+                  "interface needs a lead change note (docs/steps/S2.md, 'How a "
+                  "change note works').")
         return CheckResult(False, "changed_without_note", detail, changed,
-                           tuple(covered))
-    names = tuple(sorted({note["_path"] for note in notes
-                          if any(note["definitions"].get(name) == gated[name]
-                                 for name in covered)}))
-    return CheckResult(True, f"change_note:{len(names)}",
-                       f"covering {list(covered)}", changed, names)
+                           removed, tuple(covered))
+    paths = tuple(sorted({note["_path"] for note in notes
+                          if any(note["definitions"].get(name) == current[name]
+                                 for name in covered)
+                          or any(name in note.get("removed", ())
+                                 for name in removed)}))
+    return CheckResult(True, f"change_note:{len(paths)}",
+                       f"covering {list(covered)} removed {list(removed)}",
+                       changed, removed, paths)
 
 
 def main(argv=None):

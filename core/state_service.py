@@ -47,6 +47,12 @@ import interfaces as ifc  # noqa: E402
 REQUEST_SCHEMA = "bvh.state-request/v1"
 ANSWER_SCHEMA = "bvh.state-answer/v1"
 SNAPSHOT_SCHEMA = "bvh.snapshot/v1"
+# The wire keys a consumer reads; the freeze hashes them (E2).
+REQUEST_KEYS = ("schema", "request_id", "sid", "verb", "register_revision",
+                "ticket_key", "payload", "requested_at", "resume_hash")
+ANSWER_KEYS = ("schema", "request_id", "ok", "code", "payload", "answered_at",
+               "register_revision")
+SNAPSHOT_KEYS = ("schema", "tick", "tick_at", "payload")
 SNAPSHOT_NAME = "snapshot.json"
 LOCK_NAME = "init.lock"
 DEFAULT_TICK_SECONDS = 30
@@ -54,7 +60,7 @@ STALE_AFTER_TICKS = 2
 TEMP_PREFIX = ".tmp-"
 
 # One shape for every identifier either side of the spool.
-ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _DEVICE_NAMES = ({"CON", "PRN", "AUX", "NUL"}
                  | {"COM%d" % n for n in range(1, 10)}
                  | {"LPT%d" % n for n in range(1, 10)})
@@ -98,7 +104,7 @@ def _atomic_write(path, text):
 def _check_id(value, what, code=ifc.REQUEST_INVALID, sid=None):
     """One identifier: the strict shape, no device name, no case collision."""
     text = value if isinstance(value, str) else ""
-    if not ID_PATTERN.match(text):
+    if ID_PATTERN.fullmatch(text) is None:
         raise ifc.InterfaceRefused("StateService", what, code,
                                    f"{value!r} is not an identifier "
                                    f"({ID_PATTERN.pattern})")
@@ -159,6 +165,9 @@ def _request_payload(request, at=None):
     }
 
 
+request_body = _request_payload
+
+
 def write_request(spool_root, request, at=None):
     """Validate, write under a temp name, rename. Returns the request path."""
     if not isinstance(request, ifc.StateRequest):
@@ -191,7 +200,7 @@ def read_request(path):
     path = Path(path)
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: the file is not UTF-8
         raise ifc.InterfaceRefused("StateService", "read_request",
                                    ifc.SPOOL_UNREADABLE,
                                    f"{type(exc).__name__}: {exc}") from None
@@ -271,6 +280,19 @@ def _session_of_answer(spool_root, answer):
     return asked[0]
 
 
+def answer_body(answer, at=None):
+    """The answer file's body; the freeze hashes its keys (E2)."""
+    return {
+        "schema": ANSWER_SCHEMA,
+        "request_id": answer.request_id,
+        "ok": answer.ok,
+        "code": answer.code,
+        "payload": answer.payload,
+        "answered_at": at or answer.answered_at or _now(),
+        "register_revision": answer.register_revision,
+    }
+
+
 def write_answer(spool_root, answer):
     if not isinstance(answer, ifc.StateAnswer):
         raise ifc.InterfaceRefused("StateService", "write_answer",
@@ -288,16 +310,14 @@ def write_answer(spool_root, answer):
                                    ifc.REQUEST_INVALID,
                                    "a refused answer carries its code")
     sid = _session_of_answer(spool_root, answer)
-    body = {
-        "schema": ANSWER_SCHEMA,
-        "request_id": answer.request_id,
-        "ok": answer.ok,
-        "code": answer.code,
-        "payload": answer.payload,
-        "answered_at": answer.answered_at or _now(),
-        "register_revision": answer.register_revision,
-    }
-    return _atomic_write(answer_path(spool_root, sid, answer.request_id),
+    target = answer_path(spool_root, sid, answer.request_id)
+    if target.exists():
+        raise ifc.InterfaceRefused(
+            "StateService", "write_answer", ifc.REQUEST_ID_REUSED,
+            f"{target} already holds the answer to {answer.request_id}; an "
+            "answer is written once")
+    body = answer_body(answer)
+    return _atomic_write(target,
                          json.dumps(body, indent=2, sort_keys=True) + "\n")
 
 
@@ -355,18 +375,23 @@ def _parse_time(text):
     return None
 
 
+def snapshot_body(payload, tick, at=None):
+    """The snapshot file's body; the freeze hashes its keys (E2)."""
+    return {
+        "schema": SNAPSHOT_SCHEMA,
+        "tick": int(tick),
+        "tick_at": _now(at),
+        "payload": payload,
+    }
+
+
 def write_snapshot(state_root, payload, tick, at=None):
     """The governor writes it at the end of a tick, atomically."""
     if payload is None:
         raise ifc.InterfaceRefused("StateService", "write_snapshot",
                                    ifc.REQUEST_INVALID,
                                    "a snapshot carries a payload, even an empty one")
-    body = {
-        "schema": SNAPSHOT_SCHEMA,
-        "tick": int(tick),
-        "tick_at": _now(at),
-        "payload": payload,
-    }
+    body = snapshot_body(payload, tick, at=at)
     return _atomic_write(snapshot_path(state_root),
                          json.dumps(body, indent=2, sort_keys=True) + "\n")
 
@@ -425,7 +450,7 @@ def _read_lock(path):
     """The holder record, or a refusal naming the file to remove by hand."""
     try:
         raw = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise ifc.InterfaceRefused(
             "StateService", "init", ifc.SPOOL_UNREADABLE,
             f"the lock file {path} cannot be read ({type(exc).__name__}); "
@@ -467,7 +492,8 @@ class init_lock:
         self.state_root.mkdir(parents=True, exist_ok=True)
         snapshot = read_snapshot(self.state_root, now=self.now,
                                  tick_seconds=self.tick_seconds)
-        if snapshot.reason in ("snapshot_unreadable", "snapshot_no_payload"):
+        if snapshot.reason in ("snapshot_unreadable", "snapshot_no_payload",
+                               "snapshot_future"):
             raise ifc.InterfaceRefused(
                 "StateService", "init", ifc.SNAPSHOT_UNREADABLE,
                 f"{snapshot_path(self.state_root)} cannot be read "

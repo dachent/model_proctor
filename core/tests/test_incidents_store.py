@@ -10,6 +10,7 @@ run. The import itself is P11's; this suite pins the gate.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import json
 import shutil
 import sqlite3
 import sys
@@ -170,6 +171,47 @@ class ImportTransactionTest(_Base):
         rows = [self.row()]
         store.mark_imported(self.conn, 1, "incidents.json", rows=rows)
         self.assertEqual(store.source(self.conn), "control.db")
+
+
+class SourceGuardTest(_Base):
+    """B7: an open incident in the store may not be skipped by the import."""
+
+    def test_an_open_incident_cannot_be_skipped(self):
+        source = self.tmp / "state" / "incidents.json"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"id": "INC-1", "lane": "s1/a", "target": "f", "rules": ["k"],
+                 "status": "open", "opened_at": "2026-12-21T00:00:00"},
+                {"id": "INC-2", "lane": "s1/b", "target": "f", "rules": ["k"],
+                 "status": "open", "opened_at": "2026-12-21T00:00:00"}]
+        source.write_text(json.dumps({"schema": "bvh.incidents/v1",
+                                      "incidents": rows}), encoding="utf-8")
+        with self.assertRaises(store.ImportRefused) as caught:
+            store.mark_imported(self.conn, 0, source, skipped=2, rows=[])
+        self.assertEqual(caught.exception.code, "import_skips_open_incident")
+        self.assertEqual(store.source(self.conn), "unmigrated")
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+
+    def test_the_full_store_imports(self):
+        source = self.tmp / "state" / "incidents.json"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"id": "INC-1", "lane": "s1/a", "target": "f", "rules": ["k"],
+                 "status": "open", "opened_at": "2026-12-21T00:00:00"}]
+        source.write_text(json.dumps({"schema": "bvh.incidents/v1",
+                                      "incidents": rows}), encoding="utf-8")
+        store.mark_imported(self.conn, 1, source, rows=rows)
+        self.assertEqual(store.source(self.conn), "control.db")
+        self.assertEqual([row["id"] for row in store.open_incidents(self.conn)],
+                         ["INC-1"])
+
+    def test_s1b_rules_as_a_list_import(self):
+        """S1b's store holds `rules` as a list; the column holds its JSON."""
+        rows = [{"id": "INC-9", "lane": "s1/a", "target": "f",
+                 "rules": ["openai-style-key"], "status": "open",
+                 "opened_at": "2026-12-21T00:00:00"}]
+        store.mark_imported(self.conn, 1, "incidents.json", rows=rows)
+        stored = self.conn.execute("SELECT rules FROM incidents WHERE id='INC-9'"
+                                   ).fetchone()[0]
+        self.assertEqual(json.loads(stored), ["openai-style-key"])
 
 
 class ErrorIsBlockedTest(_Base):

@@ -5,19 +5,26 @@ A contract test that every implementation passes is decoration. This suite
 shows both directions:
 
   * a small in-memory implementation ("bench") of each interface passes in
-    `implemented` mode — so the contract is satisfiable, not impossible;
-  * deliberately wrong implementations (permissive, empty, wrong code,
-    half-wired, missing method, wrong return type, a release that does not
-    release) each fail, so the suite has teeth;
-  * every stub refuses every call in `stub` mode, and a stub is a failure in
-    `implemented` mode: a half-wired implementation cannot pass by refusing;
-  * every documented refusal of every method has a case or a scenario, so a
-    code a caller can meet is a code a test can show.
+    `implemented` mode — so the contract is satisfiable, not impossible — and
+    the bench itself is correct where the contract says so (it does not reclaim
+    an unexpired lease, does not release a lease as overdue, does not store
+    equal results as discriminating);
+  * deliberately wrong implementations each fail, so the suite has teeth: an
+    adapter that refuses every call, a merge that returns None, a service that
+    accepts any revision, a register that hands out consumed grants or releases
+    a hold on facts it was not given, a second remote-write or slot holder, an
+    `add_process` that does nothing, a receipt store that fills missing evidence
+    in silently;
+  * every documented refusal of every method has a case or a scenario, so a code
+    a caller can meet is a code a test can show;
+  * each scenario runs on a fresh implementation, so one cannot pass on state
+    another left behind.
 
 Run: python -m unittest discover -s core/tests -v
 """
 import json
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -30,7 +37,8 @@ import contract_suite as suite  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import state_schema as schema  # noqa: E402
 
-CHECK_TRANSITIONS = ("success", "failure", "pending")
+CHECK_STATES = ("success", "failure", "pending")
+NOW = "2026-12-21T00:00:00"
 
 
 # ---------------------------------------------------------------------------
@@ -41,37 +49,46 @@ CHECK_TRANSITIONS = ("success", "failure", "pending")
 class BenchStateService:
     def __init__(self):
         self.seen = set()
+        self.current_revision = 1
 
     def submit(self, request):
-        if request.register_revision < 0:
-            raise ifc.InterfaceRefused("StateService", "submit", ifc.STALE_REVISION)
-        if not request.verb:
-            raise ifc.InterfaceRefused("StateService", "submit", ifc.REQUEST_INVALID)
         try:
             json.dumps(request.payload)
         except (TypeError, ValueError) as exc:
             raise ifc.InterfaceRefused("StateService", "submit",
                                        ifc.SPOOL_UNREADABLE,
                                        f"the request cannot be written: {exc}") from None
+        if request.register_revision < 0:
+            raise ifc.InterfaceRefused("StateService", "submit", ifc.STALE_REVISION)
+        if not request.verb:
+            raise ifc.InterfaceRefused("StateService", "submit", ifc.REQUEST_INVALID)
+        if request.register_revision < self.current_revision:
+            raise ifc.InterfaceRefused("StateService", "submit", ifc.STALE_REVISION,
+                                       f"the register is at "
+                                       f"{self.current_revision}")
         if request.request_id in self.seen:
             raise ifc.InterfaceRefused("StateService", "submit",
                                        ifc.REQUEST_ID_REUSED)
         self.seen.add(request.request_id)
-        return ifc.StateAnswer(request.request_id, True,
-                               answered_at="2026-12-21T00:00:00",
+        return ifc.StateAnswer(request.request_id, True, answered_at=NOW,
                                register_revision=request.register_revision)
 
     def snapshot(self):
-        return ifc.Snapshot(1, "2026-12-21T00:00:00", {}, False)
+        return ifc.Snapshot(1, NOW, {}, False)
 
 
 class BenchLeaseStore:
+    """Leases with a fixed clock: `ends_at <= NOW` is expired."""
+
     def __init__(self):
         self.rows = {}
         self.slots = {}
 
     def _group(self, kind, scope):
         return ("run" if kind in ("suite", "ab") else kind, scope.lower())
+
+    def _expired(self, lease):
+        return lease.ends_at <= NOW
 
     def acquire(self, kind, scope, owner_id, processes=(), ttl_seconds=0,
                 tmp_dir=None):
@@ -81,12 +98,11 @@ class BenchLeaseStore:
             raise ifc.InterfaceRefused("LeaseStore", "acquire", ifc.ARGUMENT_MISSING)
         group = self._group(kind, scope)
         for row in self.rows.values():
-            if row.state in ("held", "expired") and self._group(row.kind, row.scope) == group:
+            if row.state == "held" and self._group(row.kind, row.scope) == group:
                 raise ifc.InterfaceRefused("LeaseStore", "acquire", ifc.LEASE_HELD)
+        ends = NOW if ttl_seconds <= 0 else "2026-12-21T01:00:00"
         lease = ifc.Lease(f"L-{len(self.rows) + 1}", kind, scope, owner_id,
-                          tuple(processes), tmp_dir, "2026-12-21T00:00:00",
-                          "2026-12-21T00:00:00" if ttl_seconds <= 0
-                          else "2026-12-21T02:00:00")
+                          tuple(processes), tmp_dir, NOW, ends)
         self.rows[lease.lease_id] = lease
         return lease
 
@@ -124,6 +140,9 @@ class BenchLeaseStore:
         if row is None:
             raise ifc.InterfaceRefused("LeaseStore", "release_overdue",
                                        ifc.LEASE_NOT_HELD)
+        if not self._expired(row):
+            raise ifc.InterfaceRefused("LeaseStore", "release_overdue",
+                                       ifc.LEASE_NOT_EXPIRED)
         released = ifc.Lease(row.lease_id, row.kind, row.scope, row.owner_id,
                              tuple(process_list), row.tmp_dir, row.granted_at,
                              row.ends_at, "released", lead_id, reason)
@@ -132,8 +151,7 @@ class BenchLeaseStore:
 
     def held(self, scope=None):
         return [row for row in self.rows.values()
-                if row.state in ("held", "expired")
-                and (scope is None or row.scope == scope)]
+                if row.state == "held" and (scope is None or row.scope == scope)]
 
     def reclaim(self, lease_id, live):
         if not lease_id:
@@ -141,6 +159,9 @@ class BenchLeaseStore:
         row = self.rows.get(lease_id)
         if row is None:
             raise ifc.InterfaceRefused("LeaseStore", "reclaim", ifc.LEASE_NOT_HELD)
+        if not self._expired(row):
+            raise ifc.InterfaceRefused("LeaseStore", "reclaim",
+                                       ifc.LEASE_NOT_EXPIRED)
         for process in live or ():
             if not process.readable:
                 raise ifc.InterfaceRefused("LeaseStore", "reclaim",
@@ -166,12 +187,30 @@ class BenchLeaseStore:
         if not lane or not session_id:
             raise ifc.InterfaceRefused("LeaseStore", "acquire_slot",
                                        ifc.ARGUMENT_MISSING)
-        if session_id in self.slots:
+        if session_id in self.slots and self.slots[session_id].state == "held":
             raise ifc.InterfaceRefused("LeaseStore", "acquire_slot", ifc.LEASE_HELD)
         slot = ifc.SlotLease(f"S-{len(self.slots) + 1}", lane, session_id, agent,
-                             "2026-12-21T00:00:00", None)
+                             NOW, None)
         self.slots[session_id] = slot
         return slot
+
+    def release_slot(self, slot_id, session_id):
+        if not slot_id or not session_id:
+            raise ifc.InterfaceRefused("LeaseStore", "release_slot",
+                                       ifc.ARGUMENT_MISSING)
+        for key, slot in self.slots.items():
+            if slot.slot_id == slot_id and slot.session_id == session_id:
+                released = ifc.SlotLease(slot.slot_id, slot.lane, slot.session_id,
+                                         slot.agent, slot.taken_at, slot.ends_at,
+                                         "released")
+                self.slots[key] = released
+                return released
+        raise ifc.InterfaceRefused("LeaseStore", "release_slot",
+                                   ifc.LEASE_NOT_HELD)
+
+    def held_slots(self, lane=None):
+        return [slot for slot in self.slots.values() if slot.state == "held"
+                and (lane is None or slot.lane == lane)]
 
 
 class BenchReceiptStore:
@@ -192,6 +231,17 @@ class BenchReceiptStore:
         if receipt.tree_hash != receipt.observed_tree_hash:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                        ifc.RECEIPT_TREE_MISMATCH)
+        if receipt.terminal_status == "passed" and receipt.verified_tree != receipt.tree_hash:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                       ifc.RECEIPT_TREE_MISMATCH,
+                                       "a passed receipt verifies its own tree")
+        key = (receipt.ticket_key, receipt.acceptance_item, receipt.tree_hash)
+        for row in self.rows.values():
+            if (row.terminal_status == "passed"
+                    and (row.ticket_key, row.acceptance_item, row.tree_hash) == key):
+                raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                           ifc.RECEIPT_INCOMPLETE,
+                                           "one passed receipt per tree")
         self.rows[receipt.receipt_id] = receipt
         return receipt
 
@@ -215,14 +265,14 @@ class BenchReceiptStore:
 
 class BenchAuthorityRegister:
     def __init__(self):
-        self.holds = {}
+        self.holds_by_id = {}
         self.live_grants = {}
         self.rulings = {}
         self.relays = {}
         self.definitional = {}
         self.measurements = {}
 
-    def revision(self):
+    def revision(self, ticket_key=None):
         return 1
 
     def record_ruling(self, ruling):
@@ -239,6 +289,9 @@ class BenchAuthorityRegister:
         if grant.source_kind == "relay" and grant.state == "active":
             raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
                                        ifc.GRANT_RELAY_ACTIVE)
+        if grant.source_kind == "user_message":
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
+                                       ifc.TRANSCRIPT_NOT_APPROVAL)
         self.live_grants[grant.grant_id] = grant
         return grant
 
@@ -249,17 +302,21 @@ class BenchAuthorityRegister:
         self.relays[relay.relay_id] = relay
         return relay
 
+    def grants_in(self, scope):
+        return [grant for grant in self.live_grants.values()
+                if grant.scope == scope and grant.state == "active"]
+
     def grants(self, scope, at=None):
         if not scope:
             raise ifc.InterfaceRefused("AuthorityRegister", "grants",
                                        ifc.ARGUMENT_MISSING)
-        return [grant for grant in self.live_grants.values()
-                if grant.scope == scope and grant.state == "active"]
+        return self.grants_in(scope)
+
     def require_grant(self, scope, at=None):
         if not scope:
             raise ifc.InterfaceRefused("AuthorityRegister", "require_grant",
                                        ifc.ARGUMENT_MISSING)
-        found = self.grants(scope)
+        found = self.grants_in(scope)
         if not found:
             raise ifc.InterfaceRefused("AuthorityRegister", "require_grant",
                                        ifc.GRANT_MISSING)
@@ -267,7 +324,7 @@ class BenchAuthorityRegister:
         if grant.consumed_at:
             raise ifc.InterfaceRefused("AuthorityRegister", "require_grant",
                                        ifc.GRANT_CONSUMED)
-        now = at or "2026-12-21T00:00:00"
+        now = at or NOW
         if grant.expires_at and grant.expires_at <= now:
             raise ifc.InterfaceRefused("AuthorityRegister", "require_grant",
                                        ifc.GRANT_EXPIRED)
@@ -284,10 +341,13 @@ class BenchAuthorityRegister:
         if grant.consumed_at:
             raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
                                        ifc.GRANT_CONSUMED)
+        if grant.state != "active":
+            raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
+                                       ifc.GRANT_MISSING, "not active")
         consumed = ifc.Grant(grant.grant_id, grant.scope, grant.state,
                              grant.source_id, grant.source_kind, grant.expires_at,
                              grant.relay_session, grant.relay_seq,
-                             grant.manifest_id, "2026-12-21T00:00:00", action_id)
+                             grant.manifest_id, NOW, action_id)
         self.live_grants[grant_id] = consumed
         return consumed
 
@@ -303,13 +363,17 @@ class BenchAuthorityRegister:
                 raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
                                            ifc.PREDICATE_EXPRESSION,
                                            predicate.predicate_type)
-        hold = ifc.Hold(f"H-{len(self.holds) + 1}", scope, reason, source_id,
-                        "held", tuple(predicates))
-        self.holds[hold.hold_id] = hold
+        hold = ifc.Hold(f"H-{len(self.holds_by_id) + 1}", scope, reason,
+                        source_id, "held", tuple(predicates))
+        self.holds_by_id[hold.hold_id] = hold
         return hold
 
+    def holds(self, scope=None):
+        return [hold for hold in self.holds_by_id.values()
+                if scope is None or hold.scope == scope]
+
     def evaluate_hold(self, hold_id, facts):
-        hold = self.holds.get(hold_id)
+        hold = self.holds_by_id.get(hold_id)
         if hold is None:
             raise ifc.InterfaceRefused("AuthorityRegister", "evaluate_hold",
                                        ifc.ARGUMENT_MISSING)
@@ -333,10 +397,20 @@ class BenchAuthorityRegister:
                 if not facts.get("now") or facts["now"] < predicate.due_at:
                     return hold
         return ifc.Hold(hold.hold_id, hold.scope, hold.reason, hold.source_id,
-                        "released", hold.predicates, "2026-12-21T00:00:00", "met")
+                        "released", hold.predicates, NOW, "met")
+
+    def release_hold(self, hold_id, reason, source_id):
+        hold = self.holds_by_id.get(hold_id)
+        if hold is None or not reason or not source_id:
+            raise ifc.InterfaceRefused("AuthorityRegister", "release_hold",
+                                       ifc.ARGUMENT_MISSING)
+        released = ifc.Hold(hold.hold_id, hold.scope, hold.reason, source_id,
+                            "released", hold.predicates, NOW, reason)
+        self.holds_by_id[hold_id] = released
+        return released
 
     def record_definitional(self, ruling):
-        if not ruling.ruling_id or not ruling.question:
+        if not ruling.ruling_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_definitional",
                                        ifc.ARGUMENT_MISSING)
         registered = (ruling.measurement_script
@@ -356,11 +430,31 @@ class BenchAuthorityRegister:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
                                        ifc.MEASUREMENT_REFUSED,
                                        measurement.refused_reason or "never ended")
+        values = list((measurement.results or {}).values())
+        if len(set(map(str, values))) < 2:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
+                                       ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                                       "one result for every candidate")
         if measurement.discriminating is False:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
                                        ifc.MEASUREMENT_NOT_DISCRIMINATING)
         self.measurements[measurement.measurement_id] = measurement
         return measurement
+
+    def record_condition_met(self, ruling_id, at, evidence):
+        ruling = self.definitional.get(ruling_id)
+        if ruling is None or not at or not evidence:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                       "record_condition_met",
+                                       ifc.ARGUMENT_MISSING)
+        met = ifc.DefinitionalRuling(
+            ruling.ruling_id, ruling.question, ruling.owner_verbatim,
+            ruling.candidates, ruling.condition_text, ruling.condition_state,
+            ruling.chosen_candidate, ruling.measurement_script,
+            ruling.measurement_script_sha256, ruling.measurement_script_commit,
+            at, evidence)
+        self.definitional[ruling_id] = met
+        return met
 
     def decide_definitional(self, ruling_id, candidate, source_id):
         if not candidate or not source_id:
@@ -379,15 +473,15 @@ class BenchAuthorityRegister:
 class BenchLedger:
     def __init__(self):
         self.rows = {}
-        self.by_entity = {}
+        self.current = {}
 
-    def append(self, event, expected_revision):
+    def append(self, conn, event, expected_revision):
         if not event.event_id or not event.entity_id:
             raise ifc.InterfaceRefused("Ledger", "append", ifc.ARGUMENT_MISSING)
         if event.event_id in self.rows:
             raise ifc.InterfaceRefused("Ledger", "append", ifc.DUPLICATE_EVENT)
         key = (event.entity_type, event.entity_id)
-        current = self.by_entity.get(key, 0)
+        current = self.current.get(key, 0)
         if expected_revision != current:
             raise ifc.InterfaceRefused("Ledger", "append", ifc.STALE_REVISION,
                                        f"expected {expected_revision}, current {current}")
@@ -399,18 +493,15 @@ class BenchLedger:
                                            ifc.ILLEGAL_TRANSITION,
                                            str(exc)) from None
         self.rows[event.event_id] = event
-        self.by_entity[key] = (event.revision_after if event.revision_after
-                               is not None else current + 1)
+        self.current[key] = (event.revision_after if event.revision_after
+                             is not None else current + 1)
         return event
-
-    def events_for(self, entity_type, entity_id):
-        return [event for event in self.rows.values()
-                if event.entity_type == entity_type and event.entity_id == entity_id]
 
     def events(self, entity_type, entity_id):
         if not entity_type or not entity_id:
             raise ifc.InterfaceRefused("Ledger", "events", ifc.ARGUMENT_MISSING)
-        return self.events_for(entity_type, entity_id)
+        return [event for event in self.rows.values()
+                if event.entity_type == entity_type and event.entity_id == entity_id]
 
 
 class BenchTracker:
@@ -420,6 +511,7 @@ class BenchTracker:
                                                  body="the body")}
         self.comments = {}
         self.plans = {"PROJ-1": ifc.PlanView("comment:1", "d", "v1")}
+        self.keys = {}
 
     def read_ticket(self, key):
         if not key:
@@ -444,6 +536,7 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "comment",
                                        ifc.INTENT_KEY_REQUIRED)
+        self.keys[intent_key] = ifc.Found(intent_key, "c-1", "comment")
         return ifc.Delivery("written", key=intent_key, remote_id="c-1",
                             read_back=body)
 
@@ -457,14 +550,17 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.INTENT_KEY_REQUIRED)
+        self.keys[intent_key] = ifc.Found(intent_key, "t-1", "transition")
         return ifc.Delivery("written", key=intent_key)
 
     def lookup_by_key(self, intent_key):
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
                                        ifc.ARGUMENT_MISSING)
-        raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
-                                   ifc.KEY_LOOKUP_MISSING, intent_key)
+        if intent_key not in self.keys:
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
+        return self.keys[intent_key]
 
     def read_comments(self, key):
         if not key:
@@ -479,7 +575,13 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.INTENT_KEY_REQUIRED)
+        current = self.plans.get(key)
+        if current is not None and expected_version != current.version:
+            raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
+                                       ifc.VERSION_CONFLICT,
+                                       f"the tracker is at {current.version}")
         self.plans[key] = plan
+        self.keys[intent_key] = ifc.Found(intent_key, "p-1", "plan")
         return ifc.Delivery("read_back", key=intent_key, read_back=plan.digest)
 
     def read_plan(self, key):
@@ -501,7 +603,13 @@ class BenchTracker:
 class BenchCodeHost:
     def __init__(self):
         self.refs = {"main": "0" * 40, "integration/s1": "1" * 40}
-        self.prs = {}
+        self.prs = {1: ifc.PrView("example/repo", 1, "HEAD", "HEAD",
+                                  "integration/s1", "BASE", "author", "open",
+                                  True)}
+        self.comments = {1: []}
+        self.keys = {}
+        self.runs = {"run-1": ifc.RunView("run-1", "0" * 40, "success",
+                                          jobs=("suites",))}
 
     def read_head(self, ref):
         if not ref:
@@ -515,7 +623,8 @@ class BenchCodeHost:
     def tree_of(self, rev):
         if not rev:
             raise ifc.InterfaceRefused("CodeHost", "tree_of", ifc.ARGUMENT_MISSING)
-        if rev not in self.refs and rev not in ("rev", "rev-1", "head", "sha"):
+        if rev not in self.refs and rev not in ("rev", "rev-1", "rev-2", "HEAD",
+                                                "BASE", "sha", "0" * 40):
             raise ifc.InterfaceRefused("CodeHost", "tree_of", ifc.ADAPTER_UNKNOWN)
         return f"tree-{rev[:8]}"
 
@@ -543,6 +652,7 @@ class BenchCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "create_branch",
                                        ifc.BRANCH_EXISTS, name)
         self.refs[name] = rev
+        self.keys[intent_key] = ifc.Found(intent_key, name, "branch")
         return ifc.RefWrite(name, rev, True, intent_key)
 
     def update_branch(self, name, rev, expected_sha, intent_key):
@@ -568,12 +678,14 @@ class BenchCodeHost:
         if not intent_key:
             raise ifc.InterfaceRefused("CodeHost", "open_pr",
                                        ifc.INTENT_KEY_REQUIRED)
-        number = len(self.prs) + 1
+        number = max(self.prs) + 1
         view = ifc.PrView("example/repo", number, head_ref,
-                          self.refs.get(head_ref, "head-sha"), base_ref,
-                          self.refs.get(base_ref, "base-sha"), "author", "open",
+                          self.refs.get(head_ref, head_ref), base_ref,
+                          self.refs.get(base_ref, base_ref), "author", "open",
                           True)
         self.prs[number] = view
+        self.comments.setdefault(number, [])
+        self.keys[intent_key] = ifc.Found(intent_key, str(number), "pr")
         return number
 
     def pr_state(self, number):
@@ -598,17 +710,19 @@ class BenchCodeHost:
                                        f"expected {expected_head}, "
                                        f"found {view.head_sha}")
         self.refs[view.base_ref] = view.head_sha
+        self.keys[intent_key] = ifc.Found(intent_key, str(number), "merge")
         return view.head_sha
 
     def post_check(self, sha, name, state, summary, intent_key):
         if not sha or not name:
             raise ifc.InterfaceRefused("CodeHost", "post_check",
                                        ifc.ARGUMENT_MISSING)
-        if state not in CHECK_TRANSITIONS:
+        if state not in CHECK_STATES:
             raise ifc.InterfaceRefused("CodeHost", "post_check", ifc.CHECK_REFUSED)
         if not intent_key:
             raise ifc.InterfaceRefused("CodeHost", "post_check",
                                        ifc.INTENT_KEY_REQUIRED)
+        self.keys[intent_key] = ifc.Found(intent_key, f"check-{name}", "check")
         return ifc.Delivery("written", key=intent_key, remote_id=f"check-{name}")
 
     def approve(self, number, expected_head, intent_key):
@@ -617,8 +731,13 @@ class BenchCodeHost:
         if not intent_key:
             raise ifc.InterfaceRefused("CodeHost", "approve",
                                        ifc.INTENT_KEY_REQUIRED)
-        if number not in self.prs:
-            raise ifc.InterfaceRefused("CodeHost", "approve", ifc.ADAPTER_UNKNOWN)
+        view = self.pr_state(number)
+        if view.head_sha != expected_head:
+            raise ifc.InterfaceRefused("CodeHost", "approve", ifc.HEAD_MOVED,
+                                       f"expected {expected_head}, "
+                                       f"found {view.head_sha}")
+        self.keys[intent_key] = ifc.Found(intent_key, f"approval-{number}",
+                                          "approval")
         return ifc.Delivery("written", key=intent_key, remote_id=f"approval-{number}")
 
     def revoke_approval(self, number, intent_key):
@@ -628,10 +747,27 @@ class BenchCodeHost:
         if not intent_key:
             raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
                                        ifc.INTENT_KEY_REQUIRED)
-        if number not in self.prs:
-            raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
-                                       ifc.ADAPTER_UNKNOWN)
+        self.pr_state(number)
         return ifc.Delivery("written", key=intent_key)
+
+    def lookup_by_key(self, intent_key):
+        if not intent_key:
+            raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
+                                       ifc.ARGUMENT_MISSING)
+        if intent_key not in self.keys:
+            raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
+        return self.keys[intent_key]
+
+    def list_prs(self, base_ref):
+        if not base_ref:
+            raise ifc.InterfaceRefused("CodeHost", "list_prs",
+                                       ifc.ARGUMENT_MISSING)
+        return [view for view in self.prs.values() if view.base_ref == base_ref]
+
+    def read_pr_comments(self, number):
+        self.pr_state(number)
+        return list(self.comments.get(number, []))
 
     def required_checks(self, ref):
         if not ref:
@@ -643,14 +779,15 @@ class BenchCodeHost:
         if not repo or not sha:
             raise ifc.InterfaceRefused("CodeHost", "runs_for_commit",
                                        ifc.ARGUMENT_MISSING)
-        return []
+        return [run for run in self.runs.values() if run.sha == sha]
 
     def read_run(self, run_id):
         if not run_id:
             raise ifc.InterfaceRefused("CodeHost", "read_run",
                                        ifc.ARGUMENT_MISSING)
-        raise ifc.InterfaceRefused("CodeHost", "read_run", ifc.ADAPTER_UNKNOWN,
-                                   run_id)
+        if run_id not in self.runs:
+            raise ifc.InterfaceRefused("CodeHost", "read_run", ifc.ADAPTER_UNKNOWN)
+        return self.runs[run_id]
 
     def validate_delivery(self, repo, number, expected):
         if not repo or not number or expected is None:
@@ -682,6 +819,42 @@ class BenchPassesTest(unittest.TestCase):
         for name, factory in BENCH.items():
             with self.subTest(interface=name):
                 suite.check_interface(_Inner(), name, factory(), expect="implemented")
+
+    def test_each_scenario_runs_on_a_fresh_implementation(self):
+        """D3: one scenario cannot be carried by another's state."""
+        for scenario in suite.SCENARIOS:
+            with self.subTest(interface=scenario.interface, name=scenario.name):
+                try:
+                    scenario.run(BENCH[scenario.interface]())
+                except Exception as exc:  # noqa: BLE001 - the point is the outcome
+                    self.fail(f"{scenario.name} failed alone: "
+                              f"{type(exc).__name__}: {exc}")
+
+    def test_the_bench_release_really_releases(self):
+        leases = BenchLeaseStore()
+        first = leases.acquire("suite", "z", "me", (), 60)
+        leases.release(first.lease_id, "me")
+        again = leases.acquire("suite", "z", "you", (), 60)
+        self.assertNotEqual(again.lease_id, first.lease_id)
+
+    def test_the_bench_does_not_reclaim_an_unexpired_lease(self):
+        leases = BenchLeaseStore()
+        live = leases.acquire("suite", "z", "me", (), 3600)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            leases.reclaim(live.lease_id, ())
+        self.assertEqual(caught.exception.code, ifc.LEASE_NOT_EXPIRED)
+
+    def test_the_bench_does_not_store_equal_results_as_discriminating(self):
+        register = BenchAuthorityRegister()
+        register.record_definitional(ifc.DefinitionalRuling(
+            "D", "q", "v", candidates=("a", "b"), measurement_script="s.py",
+            measurement_script_sha256="h", measurement_script_commit="c"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            register.record_measurement(suite._measurement(
+                definitional_id="D", results={"a": 7, "b": 7},
+                discriminating=True))
+        self.assertEqual(caught.exception.code,
+                         ifc.MEASUREMENT_NOT_DISCRIMINATING)
 
 
 class StubModeTest(unittest.TestCase):
@@ -746,32 +919,34 @@ def missing_method_fake(interface):
 class FakesFailTest(unittest.TestCase):
     """The control for every check above: a wrong implementation must not pass."""
 
+    def fails(self, interface, impl):
+        with self.assertRaises(AssertionError):
+            suite.check_interface(_Inner(), interface, impl)
+
     def test_a_permissive_fake_fails_every_interface(self):
         for name in ifc.STUBS:
             with self.subTest(interface=name):
-                with self.assertRaises(AssertionError):
-                    suite.check_interface(_Inner(), name, permissive_fake(name))
+                self.fails(name, permissive_fake(name))
 
     def test_an_empty_fake_fails(self):
         for name in ifc.STUBS:
             with self.subTest(interface=name):
-                with self.assertRaises(AssertionError):
-                    suite.check_interface(_Inner(), name, empty_fake(name))
+                self.fails(name, empty_fake(name))
 
     def test_a_wrong_refusal_code_fails(self):
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "ReceiptStore",
-                                  wrong_code_fake("ReceiptStore"))
+        self.fails("ReceiptStore", wrong_code_fake("ReceiptStore"))
+
+    def test_an_adapter_that_refuses_every_call_fails(self):
+        """D1: every adapter method needs a success case that must succeed."""
+        for name in ("TrackerAdapter", "CodeHost"):
+            with self.subTest(interface=name):
+                self.fails(name, wrong_code_fake(name))
 
     def test_a_half_wired_fake_fails_in_implemented_mode(self):
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "AuthorityRegister",
-                                  half_wired_fake("AuthorityRegister"))
+        self.fails("AuthorityRegister", half_wired_fake("AuthorityRegister"))
 
     def test_a_missing_method_fails(self):
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "CodeHost",
-                                  missing_method_fake("CodeHost"))
+        self.fails("CodeHost", missing_method_fake("CodeHost"))
 
     def test_a_wrong_return_type_fails(self):
         class NoneSnapshot(BenchStateService):
@@ -783,15 +958,24 @@ class FakesFailTest(unittest.TestCase):
                 return []
 
         class IntGrants(BenchAuthorityRegister):
-            def revision(self):
+            def revision(self, ticket_key=None):
                 return None
 
         for name, impl in (("StateService", NoneSnapshot()),
                            ("ReceiptStore", ListReceipts()),
                            ("AuthorityRegister", IntGrants())):
             with self.subTest(interface=name):
-                with self.assertRaises(AssertionError):
-                    suite.check_interface(_Inner(), name, impl)
+                self.fails(name, impl)
+
+    def test_a_merge_that_returns_none_fails(self):
+        class NoneMerge(BenchCodeHost):
+            def merge(self, number, expected_head, expected_base, message,
+                      intent_key):
+                super().merge(number, expected_head, expected_base, message,
+                              intent_key)
+                return None
+
+        self.fails("CodeHost", NoneMerge())
 
     def test_an_answer_without_its_code_fails(self):
         class NoCode(BenchStateService):
@@ -799,8 +983,27 @@ class FakesFailTest(unittest.TestCase):
                 super().submit(request)
                 return ifc.StateAnswer(request.request_id, False)
 
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "StateService", NoCode())
+        self.fails("StateService", NoCode())
+
+    def test_a_service_that_accepts_any_revision_fails(self):
+        class AnyRevision(BenchStateService):
+            def submit(self, request):
+                self.current_revision = 0
+                return super().submit(request)
+
+        self.fails("StateService", AnyRevision())
+
+    def test_a_register_that_hands_out_a_consumed_grant_fails(self):
+        class Reusable(BenchAuthorityRegister):
+            def require_grant(self, scope, at=None):
+                found = self.grants_in(scope)
+                if not found:
+                    raise ifc.InterfaceRefused("AuthorityRegister",
+                                               "require_grant",
+                                               ifc.GRANT_MISSING)
+                return found[0]
+
+        self.fails("AuthorityRegister", Reusable())
 
     def test_a_release_that_does_not_release_fails(self):
         class StickyLease(BenchLeaseStore):
@@ -812,19 +1015,55 @@ class FakesFailTest(unittest.TestCase):
                                  row.processes, row.tmp_dir, row.granted_at,
                                  row.ends_at, "held", owner_id, reason)
 
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "LeaseStore", StickyLease())
+        self.fails("LeaseStore", StickyLease())
 
-    def test_a_permissive_definitional_register_fails(self):
+    def test_a_second_remote_write_or_slot_holder_fails(self):
+        class AnyHolder(BenchLeaseStore):
+            def acquire_remote_write(self, repo, owner_id, processes=(),
+                                     ttl_seconds=0):
+                return ifc.Lease(f"RW-{len(self.rows)}", "remote_write", repo,
+                                 owner_id)
+
+            def acquire_slot(self, lane, session_id, agent, ttl_seconds):
+                return ifc.SlotLease(f"S-{session_id}", lane, session_id, agent)
+
+        self.fails("LeaseStore", AnyHolder())
+
+    def test_an_add_process_that_does_nothing_fails(self):
+        class NoOp(BenchLeaseStore):
+            def add_process(self, lease_id, process, role=None):
+                return self.rows[lease_id]
+
+        self.fails("LeaseStore", NoOp())
+
+    def test_a_predicate_that_is_always_met_fails(self):
+        class AlwaysMet(BenchAuthorityRegister):
+            def evaluate_hold(self, hold_id, facts):
+                hold = self.holds_by_id.get(hold_id)
+                return ifc.Hold(hold.hold_id, hold.scope, hold.reason,
+                                hold.source_id, "released", hold.predicates,
+                                suite.NOW, "met")
+
+        self.fails("AuthorityRegister", AlwaysMet())
+
+    def test_a_receipt_store_that_fills_missing_evidence_fails(self):
+        class Fillery(BenchReceiptStore):
+            def issue(self, receipt):
+                filled = ifc.Receipt(**{**receipt.__dict__,
+                                        "assignment_id": receipt.assignment_id or "x",
+                                        "provider_id": receipt.provider_id or "x",
+                                        "input_hash": receipt.input_hash or "x"})
+                return super().issue(filled)
+
+        self.fails("ReceiptStore", Fillery())
+
+    def test_a_definitional_register_that_accepts_one_result_fails(self):
         class Permissive(BenchAuthorityRegister):
-            def record_definitional(self, ruling):
-                return ruling
-
             def record_measurement(self, measurement):
+                self.measurements[measurement.measurement_id] = measurement
                 return measurement
 
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "AuthorityRegister", Permissive())
+        self.fails("AuthorityRegister", Permissive())
 
     def test_a_tracker_write_without_its_key_fails(self):
         class NoKey(BenchTracker):
@@ -834,8 +1073,15 @@ class FakesFailTest(unittest.TestCase):
                                                ifc.ARGUMENT_MISSING)
                 return ifc.Delivery("written", key=None)
 
-        with self.assertRaises(AssertionError):
-            suite.check_interface(_Inner(), "TrackerAdapter", NoKey())
+        self.fails("TrackerAdapter", NoKey())
+
+    def test_a_publish_that_ignores_the_expected_version_fails(self):
+        class IgnoresVersion(BenchTracker):
+            def publish_plan(self, key, plan, expected_version, intent_key):
+                self.plans[key] = plan
+                return ifc.Delivery("read_back", key=intent_key)
+
+        self.fails("TrackerAdapter", IgnoresVersion())
 
     def test_an_unknown_expectation_is_refused(self):
         with self.assertRaises(ValueError):
@@ -850,17 +1096,23 @@ class DocumentationDriftTest(unittest.TestCase):
     def test_every_case_code_is_documented_for_its_call(self):
         self.assertEqual(suite.undocumented_cases(), [])
 
-    def test_every_interface_has_cases(self):
+    def test_every_interface_has_cases_and_calls(self):
         for name in ifc.STUBS:
-            self.assertTrue([case for case in suite.CASES
-                             if case.interface == name],
-                            f"{name} has no documented invalid call")
+            with self.subTest(interface=name):
+                self.assertTrue([case for case in suite.CASES
+                                 if case.interface == name])
+                self.assertTrue([call for call in suite.CALLS
+                                 if call.interface == name])
 
-    def test_every_interface_has_a_valid_call(self):
-        for name in ifc.STUBS:
-            self.assertTrue([call for call in suite.CALLS
-                             if call.interface == name],
-                            f"{name} has no typed call")
+    def test_every_documented_method_has_a_success_call_or_a_scenario(self):
+        """A method with no success call would let a refusing adapter pass."""
+        succeeded = {(call.interface, call.method) for call in suite.CALLS}
+        for scenario in suite.SCENARIOS:
+            for method in ifc.INTERFACE_METHODS[scenario.interface]:
+                succeeded.add((scenario.interface, method))
+        missing = [(name, method) for name, methods in ifc.INTERFACE_METHODS.items()
+                   for method in methods if (name, method) not in succeeded]
+        self.assertEqual(missing, [])
 
     def test_an_empty_result_is_declared_per_method(self):
         for pair in suite.EMPTY_OK:
@@ -869,8 +1121,8 @@ class DocumentationDriftTest(unittest.TestCase):
 
     def test_the_tracker_and_code_host_contract_has_its_scenarios(self):
         """S-PLN owns the conformance suite and the fake (TRK-2)."""
-        code_host = [s for s in suite.SCENARIOS if s.interface == "CodeHost"]
-        self.assertTrue(code_host)
+        self.assertTrue([s for s in suite.SCENARIOS
+                         if s.interface == "CodeHost"])
         self.assertEqual([s for s in suite.SCENARIOS
                           if s.interface == "TrackerAdapter"], [])
 

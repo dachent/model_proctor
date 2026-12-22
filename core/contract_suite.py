@@ -11,25 +11,27 @@ calls one function per interface:
 Four things are checked, and each can fail:
 
   1. the method set is the documented set;
-  2. every documented invalid call refuses with a code the interface lists, and
-     **every documented code has a case or a scenario that provokes it** —
-     `documented_without_case()` names any code a caller could meet but no test
-     can show;
-  3. a call with valid arguments returns the declared type, or refuses with a
-     documented code: `None`, a bare `False` and an empty mapping are failures;
-  4. stateful scenarios: a second lease refused, a release that really releases,
-     a differing tree rejected, a grant consumed once, a base that moved.
+  2. a call with valid arguments **returns the declared type**: `CALLS` must
+     succeed, so an adapter that refuses every call as `adapter_unknown` fails;
+  3. every documented invalid call refuses with a code the interface lists, and
+     every documented code has a case or a scenario that provokes it;
+  4. stateful scenarios — one per rule a real implementation owes (a release
+     that frees, a second holder refused, an unexpired lease not reclaimed, a
+     grant consumed once, predicates that are only met when their facts are,
+     a ledger's revision rule). Each scenario runs on a **fresh implementation**
+     (D3), so one scenario cannot pass on state another left behind.
 
-`expect="implemented"` fails on `not_implemented` **anywhere**, so a half-wired
-implementation cannot pass by refusing. `expect="stub"` is the mode for the
-unimplemented stubs: every call must raise `not_implemented` naming the package
-that owes it, and nothing may return.
+`expect="implemented"` fails on `not_implemented` anywhere, and a refusal from a
+`CALLS` entry is a failure. `expect="stub"` is the mode for the unimplemented
+stubs: every call must raise `not_implemented` naming its package, and nothing
+may return.
 
 Stdlib only, Python 3.10.
 """
 import os
+import sqlite3
 import sys
-from typing import Any, Callable, Dict, List, NamedTuple, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Tuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -112,7 +114,8 @@ def _measurement(**overrides):
               "script_path": "scripts/measure.py", "script_sha256": "abc",
               "script_commit": "0" * 40, "run_by": "governor",
               "started_at": "2026-12-21T00:00:00",
-              "ended_at": "2026-12-21T00:01:00", "discriminating": True}
+              "ended_at": "2026-12-21T00:01:00", "discriminating": True,
+              "results": {"a": 1, "b": 2}}
     values.update(overrides)
     return ifc.Measurement(**values)
 
@@ -149,18 +152,21 @@ CASES: Tuple[Case, ...] = (
          (ifc.LEASE_NOT_HELD,), "an unknown lease holds no process"),
     Case("LeaseStore", "reclaim", ("no-such-lease", ()), (ifc.LEASE_NOT_HELD,),
          "an unknown lease cannot be reclaimed"),
-    Case("LeaseStore", "release_overdue", ("L-1", "", "expired", ()),
-         (ifc.ARGUMENT_MISSING,), "the lead is named"),
-    Case("LeaseStore", "release_overdue", ("no-such-lease", "lead", "expired",
-                                           ()),
-         (ifc.LEASE_NOT_HELD,), "an unknown lease is not the lead's to release"),
     Case("LeaseStore", "reclaim", ("", ()), (ifc.ARGUMENT_MISSING,),
          "reclaim names the lease"),
+    Case("LeaseStore", "release_overdue", ("no-such-lease", "lead", "expired", ()),
+         (ifc.LEASE_NOT_HELD,), "an unknown lease is not the lead's to release"),
+    Case("LeaseStore", "release_overdue", ("L-1", "", "expired", ()),
+         (ifc.ARGUMENT_MISSING,), "the lead is named"),
     Case("LeaseStore", "acquire_remote_write", ("", "run-1",
                                                 (ifc.ProcessIdentity(1, "1"),), 60),
          (ifc.LEASE_INVALID, ifc.ARGUMENT_MISSING), "a repo key is required"),
     Case("LeaseStore", "acquire_slot", ("", "sid", None, 60),
          (ifc.ARGUMENT_MISSING,), "a slot names its lane"),
+    Case("LeaseStore", "release_slot", ("", "sid"), (ifc.ARGUMENT_MISSING,),
+         "a slot release names the slot"),
+    Case("LeaseStore", "release_slot", ("no-such-slot", "sid"),
+         (ifc.LEASE_NOT_HELD,), "a slot only its holder releases"),
     # --- ReceiptStore
     Case("ReceiptStore", "issue", (_receipt(artifact_hash=""),),
          (ifc.RECEIPT_INCOMPLETE,), "an evidence field may not be empty"),
@@ -171,6 +177,8 @@ CASES: Tuple[Case, ...] = (
          (ifc.RECEIPT_SPOOL_SUPPLIED,), "a spool request never supplies one"),
     Case("ReceiptStore", "issue", (_receipt(origin="somewhere"),),
          (ifc.RECEIPT_ORIGIN_UNKNOWN,), "the origin is a closed list"),
+    Case("ReceiptStore", "issue", (_receipt(verified_tree="other"),),
+         (ifc.RECEIPT_TREE_MISMATCH,), "a passed receipt verifies its own tree"),
     Case("ReceiptStore", "read", ("",), (ifc.ARGUMENT_MISSING,),
          "read names the receipt"),
     Case("ReceiptStore", "read", ("no-such-receipt",), (ifc.RECEIPT_INCOMPLETE,),
@@ -185,6 +193,9 @@ CASES: Tuple[Case, ...] = (
     Case("AuthorityRegister", "record_grant",
          (_grant(source_kind="relay", relay_session="s", relay_seq=1),),
          (ifc.GRANT_RELAY_ACTIVE,), "a relay grant approves nothing"),
+    Case("AuthorityRegister", "record_grant",
+         (_grant(source_kind="user_message", source_id="transcript"),),
+         (ifc.TRANSCRIPT_NOT_APPROVAL,), "a transcript is not an approval"),
     Case("AuthorityRegister", "record_grant", (_grant(grant_id=""),),
          (ifc.ARGUMENT_MISSING,), "a grant has an id and a scope"),
     Case("AuthorityRegister", "record_relay",
@@ -198,6 +209,8 @@ CASES: Tuple[Case, ...] = (
          (ifc.GRANT_MISSING,), "a scope with no grant has none"),
     Case("AuthorityRegister", "consume_grant", ("", "action", "ev"),
          (ifc.ARGUMENT_MISSING,), "a consume names its grant"),
+    Case("AuthorityRegister", "consume_grant", ("no-such-grant", "action", "ev"),
+         (ifc.GRANT_MISSING,), "an unknown grant is refused"),
     Case("AuthorityRegister", "place_hold", ("s1", "reason", "C-1", ()),
          (ifc.HOLD_PREDICATE_REQUIRED,), "a hold with no release predicate"),
     Case("AuthorityRegister", "place_hold",
@@ -208,12 +221,20 @@ CASES: Tuple[Case, ...] = (
          (ifc.ARGUMENT_MISSING,), "a hold names its scope"),
     Case("AuthorityRegister", "evaluate_hold", ("no-such-hold", {}),
          (ifc.ARGUMENT_MISSING,), "an unknown hold is refused"),
+    Case("AuthorityRegister", "release_hold", ("no-such-hold", "", ""),
+         (ifc.ARGUMENT_MISSING,), "a release names its reason and source"),
     Case("AuthorityRegister", "record_definitional",
          (ifc.DefinitionalRuling("D-1", "q", "the rule",
                                  candidates=("a", "b")),),
          (ifc.MEASUREMENT_UNREGISTERED,), "no registered measurement script"),
+    Case("AuthorityRegister", "record_definitional",
+         (ifc.DefinitionalRuling("", "q", "the rule", candidates=("a",),
+                                 measurement_script="s.py",
+                                 measurement_script_sha256="abc",
+                                 measurement_script_commit="c"),),
+         (ifc.ARGUMENT_MISSING,), "a definitional ruling has an id"),
     Case("AuthorityRegister", "record_measurement",
-         (_measurement(discriminating=False, refused_reason=None),),
+         (_measurement(results={"a": 1, "b": 1}),),
          (ifc.MEASUREMENT_NOT_DISCRIMINATING,),
          "one result for every candidate is refused"),
     Case("AuthorityRegister", "record_measurement",
@@ -222,18 +243,14 @@ CASES: Tuple[Case, ...] = (
     Case("AuthorityRegister", "record_measurement",
          (_measurement(measurement_id=""),), (ifc.ARGUMENT_MISSING,),
          "a measurement has an id"),
-    Case("AuthorityRegister", "record_definitional",
-         (ifc.DefinitionalRuling("", "q", "the rule", candidates=("a",),
-                                 measurement_script="s.py",
-                                 measurement_script_sha256="abc",
-                                 measurement_script_commit="c"),),
-         (ifc.ARGUMENT_MISSING,), "a definitional ruling has an id"),
+    Case("AuthorityRegister", "record_condition_met", ("no-such-ruling", "", ""),
+         (ifc.ARGUMENT_MISSING,), "a condition has its time and evidence"),
     Case("AuthorityRegister", "decide_definitional", ("R-1", "", "C-1"),
          (ifc.ARGUMENT_MISSING,), "a decision names its candidate"),
     # --- Ledger
-    Case("Ledger", "append", (_event(event_id=""), 0), (ifc.ARGUMENT_MISSING,),
-         "an event has an id"),
-    Case("Ledger", "append", (_event(state_from="DONE", state_to="CODING"), 0),
+    Case("Ledger", "append", (None, _event(event_id=""), 0),
+         (ifc.ARGUMENT_MISSING,), "an event has an id"),
+    Case("Ledger", "append", (None, _event(state_from="DONE", state_to="CODING"), 0),
          (ifc.ILLEGAL_TRANSITION,), "the closed ticket vocabulary refuses it"),
     Case("Ledger", "events", ("", "PROJ-1"), (ifc.ARGUMENT_MISSING,),
          "events names its entity"),
@@ -262,6 +279,9 @@ CASES: Tuple[Case, ...] = (
          (ifc.INTENT_KEY_REQUIRED,), "publishing carries its key"),
     Case("TrackerAdapter", "publish_plan", ("", _plan(), "v1", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "publishing names its ticket"),
+    Case("TrackerAdapter", "publish_plan",
+         ("PROJ-1", _plan(version="v2"), "v0", "bvh:x"),
+         (ifc.VERSION_CONFLICT,), "a plan edit race loses nothing"),
     Case("TrackerAdapter", "read_plan", ("",), (ifc.ARGUMENT_MISSING,),
          "a plan is read by ticket"),
     Case("TrackerAdapter", "validate_delivery", ("PROJ-1", None),
@@ -293,10 +313,14 @@ CASES: Tuple[Case, ...] = (
          "a PR is read by number"),
     Case("CodeHost", "pr_state", (0,), (ifc.ARGUMENT_MISSING,),
          "a PR number is positive"),
+    Case("CodeHost", "pr_state", (99,), (ifc.ADAPTER_UNKNOWN,),
+         "an unknown PR is refused"),
     Case("CodeHost", "merge", (1, "", "base", "m", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "a merge names its expected head"),
     Case("CodeHost", "merge", (1, "head", "base", "m", ""),
          (ifc.INTENT_KEY_REQUIRED,), "a merge carries its key"),
+    Case("CodeHost", "merge", (1, "head", "", "m", "bvh:x"),
+         (ifc.ARGUMENT_MISSING,), "a merge names its expected base"),
     Case("CodeHost", "post_check", ("sha", "name", "bogus", "s", "bvh:x"),
          (ifc.CHECK_REFUSED,), "a check state outside the list"),
     Case("CodeHost", "post_check", ("sha", "name", "success", "s", ""),
@@ -311,8 +335,14 @@ CASES: Tuple[Case, ...] = (
          "a revoke carries its key"),
     Case("CodeHost", "revoke_approval", (0, "bvh:x"), (ifc.ARGUMENT_MISSING,),
          "a revoke names its PR"),
-    Case("CodeHost", "merge", (1, "head", "", "m", "bvh:x"),
-         (ifc.ARGUMENT_MISSING,), "a merge names its expected base"),
+    Case("CodeHost", "lookup_by_key", ("",), (ifc.ARGUMENT_MISSING,),
+         "a lookup names its key"),
+    Case("CodeHost", "lookup_by_key", ("bvh:no-such",),
+         (ifc.KEY_LOOKUP_MISSING,), "a key the host does not carry"),
+    Case("CodeHost", "list_prs", ("",), (ifc.ARGUMENT_MISSING,),
+         "open PRs are listed by base"),
+    Case("CodeHost", "read_pr_comments", (0,), (ifc.ARGUMENT_MISSING,),
+         "comments are read for a PR"),
     Case("CodeHost", "required_checks", ("",), (ifc.ARGUMENT_MISSING,),
          "required checks are read by ref"),
     Case("CodeHost", "runs_for_commit", ("example/repo", ""),
@@ -322,6 +352,24 @@ CASES: Tuple[Case, ...] = (
     Case("CodeHost", "validate_delivery", ("", 0, None), (ifc.ARGUMENT_MISSING,),
          "a delivery is validated against something"),
 )
+
+
+# ---------------------------------------------------------------------------
+# The stateful scenarios: the behaviour an implementation owes.
+# ---------------------------------------------------------------------------
+
+def _scenario_state_revision(impl):
+    first = impl.submit(_request(request_id="REQ-A", register_revision=1))
+    if not isinstance(first, ifc.StateAnswer) or not first.ok:
+        raise ContractError(f"a request at the current revision was refused: "
+                            f"{first!r}")
+    try:
+        impl.submit(_request(request_id="REQ-B", register_revision=0))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.STALE_REVISION:
+            raise ContractError(f"an old revision refused as {exc.code}")
+    else:
+        raise ContractError("a request with an old register revision was accepted")
 
 
 def _scenario_state_ids(impl):
@@ -379,6 +427,67 @@ def _scenario_lease_children(impl):
     impl.reclaim(expired.lease_id, ())
 
 
+def _scenario_lease_time(impl):
+    """An unexpired lease is not reclaimed and not released as overdue."""
+    live = impl.acquire("worktree", "wt-30", "run-1", (), 3600, None)
+    try:
+        impl.reclaim(live.lease_id, ())
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.LEASE_NOT_EXPIRED:
+            raise ContractError(f"an unexpired reclaim refused as {exc.code}")
+    else:
+        raise ContractError("an unexpired lease was reclaimed")
+    try:
+        impl.release_overdue(live.lease_id, "lead", "cleanup", ())
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.LEASE_NOT_EXPIRED:
+            raise ContractError(f"a not-overdue release refused as {exc.code}")
+    else:
+        raise ContractError("a lease inside its time was released as overdue")
+
+
+def _scenario_lease_processes(impl):
+    lease = impl.acquire("suite", "scope-3", "run-1", (), 60, None)
+    updated = impl.add_process(lease.lease_id, ifc.ProcessIdentity(4242, "1"),
+                               "suite")
+    if not isinstance(updated, ifc.Lease) or len(updated.processes) != 1:
+        raise ContractError(f"add_process returned {updated!r}; the process is "
+                            "not recorded")
+    if impl.held("scope-3")[0].processes != updated.processes:
+        raise ContractError("the held lease does not carry the added process")
+
+
+def _scenario_remote_write_holder(impl):
+    first = impl.acquire_remote_write("example/repo", "run-1", (), 60)
+    if not isinstance(first, ifc.Lease) or first.kind != "remote_write":
+        raise ContractError(f"acquire_remote_write returned {first!r}")
+    try:
+        impl.acquire_remote_write("Example/Repo", "run-2", (), 60)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.LEASE_HELD:
+            raise ContractError(f"a second holder refused as {exc.code}")
+    else:
+        raise ContractError("a second remote-write holder was granted")
+
+
+def _scenario_slot(impl):
+    first = impl.acquire_slot("s1/a", "sid-1", None, 60)
+    if not isinstance(first, ifc.SlotLease):
+        raise ContractError(f"acquire_slot returned {first!r}")
+    try:
+        impl.acquire_slot("s1/a", "sid-1", None, 60)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.LEASE_HELD:
+            raise ContractError(f"a second slot refused as {exc.code}")
+    else:
+        raise ContractError("a second slot for one session was granted")
+    released = impl.release_slot(first.slot_id, "sid-1")
+    if not isinstance(released, ifc.SlotLease):
+        raise ContractError(f"release_slot returned {released!r}")
+    if [slot.slot_id for slot in impl.held_slots()]:
+        raise ContractError("a released slot is still held")
+
+
 def _scenario_receipt_tree(impl):
     issued = impl.issue(_receipt())
     if not isinstance(issued, ifc.Receipt):
@@ -391,6 +500,25 @@ def _scenario_receipt_tree(impl):
             raise ContractError(f"a differing tree refused as {exc.code}")
     else:
         raise ContractError("a differing-tree receipt was accepted")
+
+
+def _scenario_receipt_evidence(impl):
+    """Every evidence field is required; a store may not fill one in."""
+    overrides = {"acceptance_item": "", "assignment_id": "", "provider_kind": "",
+                 "provider_id": "", "origin": "", "input_hash": "",
+                 "artifact_hash": "", "tree_hash": "", "observed_tree_hash": "",
+                 "terminal_status": "", "verified_tree": "", "issued_by": "",
+                 "issued_at": ""}
+    for index, (field, empty) in enumerate(sorted(overrides.items())):
+        receipt = _receipt(receipt_id=f"R-{index}")
+        receipt = receipt.__class__(**{**receipt.__dict__, field: empty})
+        try:
+            impl.issue(receipt)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.RECEIPT_INCOMPLETE:
+                raise ContractError(f"an empty {field} refused as {exc.code}")
+        else:
+            raise ContractError(f"a receipt with no {field} was stored")
 
 
 def _scenario_grant_once(impl):
@@ -408,6 +536,13 @@ def _scenario_grant_once(impl):
             raise ContractError(f"a second consume refused as {exc.code}")
     else:
         raise ContractError("a grant passed a second action")
+    try:
+        impl.require_grant("merge-9")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.GRANT_CONSUMED:
+            raise ContractError(f"a consumed grant was handed out ({exc.code})")
+    else:
+        raise ContractError("a consumed grant still authorises an action")
 
 
 def _scenario_grant_expired(impl):
@@ -422,23 +557,56 @@ def _scenario_grant_expired(impl):
         raise ContractError("an expired grant authorised an action")
 
 
+def _scenario_transcript_grant(impl):
+    try:
+        impl.record_grant(_grant(grant_id="G-7", scope="merge-7",
+                                 source_kind="user_message",
+                                 source_id="transcript"))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.TRANSCRIPT_NOT_APPROVAL:
+            raise ContractError(f"a transcript grant refused as {exc.code}")
+    else:
+        raise ContractError("a grant sourced from a transcript was recorded")
+
+
 def _scenario_hold_release(impl):
-    hold = impl.place_hold("s1", "a reason", "C-1",
-                           (ifc.HoldPredicate(predicate_type="ticket_status",
-                                              ticket_key="PROJ-1",
-                                              ticket_state="DONE"),))
-    if not isinstance(hold, ifc.Hold) or len(hold.predicates) != 1:
+    """Every predicate type is only met by its own fact."""
+    predicates = (
+        ifc.HoldPredicate("ticket_status", ticket_key="PROJ-1",
+                          ticket_state="DONE"),
+        ifc.HoldPredicate("pr_merged", repo="example/repo", pr_number=1),
+        ifc.HoldPredicate("at_green", at_id="AT-1"),
+        ifc.HoldPredicate("ruling_present", ruling_id="RU-1"),
+        ifc.HoldPredicate("time", due_at="2026-12-21T00:00:00"),
+    )
+    hold = impl.place_hold("s1", "a reason", "C-1", predicates)
+    if not isinstance(hold, ifc.Hold) or len(hold.predicates) != 5:
         raise ContractError(f"place_hold returned {hold!r}")
-    unmet = impl.evaluate_hold(hold.hold_id,
-                               {"ticket_status": {"PROJ-1": "CODING"}})
-    if unmet.state != "held":
-        raise ContractError(f"an unmet predicate released the hold: {unmet!r}")
-    missing = impl.evaluate_hold(hold.hold_id, {})
-    if missing.state != "held":
-        raise ContractError("a missing fact counted as met")
-    met = impl.evaluate_hold(hold.hold_id, {"ticket_status": {"PROJ-1": "DONE"}})
+    if impl.evaluate_hold(hold.hold_id, {}).state != "held":
+        raise ContractError("a hold with no facts counted as met")
+    partial = {"ticket_status": {"PROJ-1": "DONE"},
+               "pr_merged": {"example/repo": {1: True}},
+               "at_green": {"AT-1": True},
+               "ruling_present": {"RU-1": True}}
+    if impl.evaluate_hold(hold.hold_id, partial).state != "held":
+        raise ContractError("a time predicate counted as met before its time")
+    full = dict(partial, now="2026-12-22T00:00:00")
+    met = impl.evaluate_hold(hold.hold_id, full)
     if met.state != "released":
-        raise ContractError(f"a met predicate did not release: {met!r}")
+        raise ContractError(f"all predicates met did not release: {met!r}")
+
+
+def _scenario_hold_release_reason(impl):
+    hold = impl.place_hold("s2", "a reason", "C-1",
+                           (ifc.HoldPredicate("at_green", at_id="AT-2"),))
+    released = impl.release_hold(hold.hold_id, "the gate is green", "C-9")
+    if not isinstance(released, ifc.Hold):
+        raise ContractError(f"release_hold returned {released!r}")
+    if released.state != "released" or released.release_reason != "the gate is green":
+        raise ContractError(f"a released hold does not record its reason: "
+                            f"{released!r}")
+    if [row.hold_id for row in impl.holds("s2")] != [hold.hold_id]:
+        raise ContractError("holds did not list the released hold")
 
 
 def _scenario_adjudication_open(impl):
@@ -457,29 +625,70 @@ def _scenario_adjudication_open(impl):
             raise ContractError(f"an unmet condition refused as {exc.code}")
     else:
         raise ContractError("an unmet condition was decided")
+    met = impl.record_condition_met("D-9", "2026-12-22T00:00:00", "the PR merged")
+    if not isinstance(met, ifc.DefinitionalRuling) or not met.condition_met_at:
+        raise ContractError(f"record_condition_met returned {met!r}")
+
+
+def _scenario_measurement_discriminates(impl):
+    impl.record_definitional(
+        ifc.DefinitionalRuling("D-8", "q", "the rule", candidates=("a", "b"),
+                               measurement_script="scripts/measure.py",
+                               measurement_script_sha256="abc",
+                               measurement_script_commit="0" * 40))
+    try:
+        impl.record_measurement(_measurement(definitional_id="D-8",
+                                             results={"a": 7, "b": 7},
+                                             discriminating=True))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.MEASUREMENT_NOT_DISCRIMINATING:
+            raise ContractError(f"equal results refused as {exc.code}")
+    else:
+        raise ContractError("a measurement that gives one result for every "
+                            "candidate was stored as discriminating")
 
 
 def _scenario_ledger_cas(impl):
-    first = impl.append(_event(event_id="EV-1", state_from="CODING",
-                               state_to="VERIFY", revision_before=1,
-                               revision_after=2), 1)
-    if not isinstance(first, ifc.Event):
-        raise ContractError(f"append returned {first!r}")
+    conn = sqlite3.connect(":memory:")
     try:
-        impl.append(_event(event_id="EV-2", revision_before=1,
-                           revision_after=3), 1)
-    except ifc.InterfaceRefused as exc:
-        if exc.code != ifc.STALE_REVISION:
-            raise ContractError(f"a stale revision refused as {exc.code}")
-    else:
-        raise ContractError("a stale expected revision was accepted")
-    try:
-        impl.append(_event(event_id="EV-1"), 2)
-    except ifc.InterfaceRefused as exc:
-        if exc.code != ifc.DUPLICATE_EVENT:
-            raise ContractError(f"a duplicate id refused as {exc.code}")
-    else:
-        raise ContractError("a duplicate event id was accepted")
+        first = impl.append(conn, _event(event_id="EV-1", state_from="CODING",
+                                         state_to="VERIFY", revision_before=0,
+                                         revision_after=1), 0)
+        if not isinstance(first, ifc.Event):
+            raise ContractError(f"append returned {first!r}")
+        try:
+            impl.append(conn, _event(event_id="EV-2", revision_before=0,
+                                     revision_after=9), 0)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.STALE_REVISION:
+                raise ContractError(f"a stale revision refused as {exc.code}")
+        else:
+            raise ContractError("a stale expected revision was accepted")
+        try:
+            impl.append(conn, _event(event_id="EV-1"), 1)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.DUPLICATE_EVENT:
+                raise ContractError(f"a duplicate id refused as {exc.code}")
+        else:
+            raise ContractError("a duplicate event id was accepted")
+        # an event that records no revision still advances the expected one
+        impl.append(conn, _event(event_id="EV-3"), 1)
+        impl.append(conn, _event(event_id="EV-4"), 2)
+    finally:
+        conn.close()
+
+
+def _scenario_lookup_and_prs(impl):
+    number = impl.open_pr("topic-9", "integration/s1", "t", "bvh:90",
+                          "bvh:90")
+    found = impl.lookup_by_key("bvh:90")
+    if not isinstance(found, ifc.Found):
+        raise ContractError(f"lookup_by_key returned {found!r}")
+    listed = impl.list_prs("integration/s1")
+    if not isinstance(listed, list) or not listed:
+        raise ContractError(f"list_prs returned {listed!r}")
+    if not isinstance(impl.read_pr_comments(number), list):
+        raise ContractError("read_pr_comments did not return a list")
 
 
 def _scenario_branch_and_merge(impl):
@@ -499,23 +708,22 @@ def _scenario_branch_and_merge(impl):
     state = impl.pr_state(number)
     if not isinstance(state, ifc.PrView):
         raise ContractError(f"pr_state returned {state!r}")
+    merged = impl.merge(number, state.head_sha, state.base_sha, "m", "bvh:4")
+    if not isinstance(merged, str) or not merged:
+        raise ContractError(f"merge returned {merged!r}, not a merge commit")
     try:
-        impl.merge(number, state.head_sha, "another-base", "m", "bvh:4")
-    except ifc.InterfaceRefused as exc:
-        if exc.code != ifc.BASE_MOVED:
-            raise ContractError(f"a moved base refused as {exc.code}")
-    else:
-        raise ContractError("a merge on another base was accepted")
-    try:
-        impl.merge(number, "another-head", state.base_sha, "m", "bvh:5")
+        impl.approve(number, "another-head", "bvh:5")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.HEAD_MOVED:
-            raise ContractError(f"a moved head refused as {exc.code}")
+            raise ContractError(f"an approval on another head refused as "
+                                f"{exc.code}")
     else:
-        raise ContractError("a merge on another head was accepted")
+        raise ContractError("an approval landed on a head the caller did not name")
 
 
 SCENARIOS: Tuple[Scenario, ...] = (
+    Scenario("StateService", "a request needs its ticket's revision",
+             _scenario_state_revision, (ifc.STALE_REVISION,)),
     Scenario("StateService", "a request id is used once", _scenario_state_ids,
              (ifc.REQUEST_ID_REUSED,)),
     Scenario("LeaseStore", "one holder, and a release that frees",
@@ -523,30 +731,50 @@ SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("LeaseStore", "a child alive or unreadable holds the lease",
              _scenario_lease_children,
              (ifc.LEASE_CHILD_ALIVE, ifc.LEASE_CHILD_UNREADABLE)),
+    Scenario("LeaseStore", "an unexpired lease is not reclaimed",
+             _scenario_lease_time, (ifc.LEASE_NOT_EXPIRED,)),
+    Scenario("LeaseStore", "a process added is on the lease",
+             _scenario_lease_processes, ()),
+    Scenario("LeaseStore", "one remote-write holder per repo",
+             _scenario_remote_write_holder, (ifc.LEASE_HELD,)),
+    Scenario("LeaseStore", "one slot per session, and a release frees it",
+             _scenario_slot, (ifc.LEASE_HELD,)),
     Scenario("ReceiptStore", "a differing tree is rejected", _scenario_receipt_tree,
              (ifc.RECEIPT_TREE_MISMATCH,)),
+    Scenario("ReceiptStore", "every evidence field is required",
+             _scenario_receipt_evidence, (ifc.RECEIPT_INCOMPLETE,)),
     Scenario("AuthorityRegister", "a grant passes one action", _scenario_grant_once,
              (ifc.GRANT_CONSUMED,)),
     Scenario("AuthorityRegister", "an expired grant authorises nothing",
              _scenario_grant_expired, (ifc.GRANT_EXPIRED,)),
+    Scenario("AuthorityRegister", "a transcript is not an approval",
+             _scenario_transcript_grant, (ifc.TRANSCRIPT_NOT_APPROVAL,)),
     Scenario("AuthorityRegister", "a hold releases only on its predicates",
              _scenario_hold_release, ()),
+    Scenario("AuthorityRegister", "a hold released by hand records why",
+             _scenario_hold_release_reason, ()),
     Scenario("AuthorityRegister", "a conditional adjudication stays open",
              _scenario_adjudication_open, (ifc.ADJUDICATION_OPEN,)),
+    Scenario("AuthorityRegister", "a measurement must discriminate",
+             _scenario_measurement_discriminates,
+             (ifc.MEASUREMENT_NOT_DISCRIMINATING,)),
     Scenario("Ledger", "one event per revision, one per id", _scenario_ledger_cas,
              (ifc.STALE_REVISION, ifc.DUPLICATE_EVENT)),
     Scenario("CodeHost", "a branch is created once, a merge is pinned",
              _scenario_branch_and_merge,
              (ifc.BRANCH_EXISTS, ifc.BASE_MOVED, ifc.HEAD_MOVED)),
+    Scenario("CodeHost", "a write is found by its key, and PRs are listed",
+             _scenario_lookup_and_prs, ()),
 )
 
-# A call with valid arguments must return the declared type (or a documented
-# refusal). `None`, a bare bool and an empty mapping are failures.
+# A call with valid arguments must **succeed** and return the declared type.
+# None, a bare bool, an empty mapping and any refusal are failures.
 CALLS: Tuple[Call, ...] = (
     Call("StateService", "submit", (_request(request_id="REQ-C"),),
          ifc.StateAnswer),
     Call("StateService", "snapshot", (), ifc.Snapshot),
     Call("LeaseStore", "held", (), list),
+    Call("LeaseStore", "held_slots", (), list),
     Call("LeaseStore", "acquire", ("worktree", "wt-1", "run-1", (), 60, None),
          ifc.Lease),
     Call("LeaseStore", "acquire_slot", ("s1/a", "sid-1", None, 60), ifc.SlotLease),
@@ -555,20 +783,22 @@ CALLS: Tuple[Call, ...] = (
     Call("ReceiptStore", "issue", (_receipt(receipt_id="R-C"),), ifc.Receipt),
     Call("AuthorityRegister", "revision", (), int),
     Call("AuthorityRegister", "grants", ("a-scope",), list),
+    Call("AuthorityRegister", "holds", (), list),
     Call("AuthorityRegister", "record_ruling", (_ruling(ruling_id="RU-C"),),
          ifc.Ruling),
     Call("AuthorityRegister", "record_relay",
          (ifc.Relay("RL-C", "s", "s", 1, "r", "t", "h"),), ifc.Relay),
     Call("AuthorityRegister", "record_measurement",
-         (_measurement(measurement_id="M-C", ended_at="2026-12-21T00:01:00",
-                       results={"a": 1, "b": 2}, discriminating=True),),
-         ifc.Measurement),
-    Call("Ledger", "append", (_event(event_id="EV-C"), 0), ifc.Event),
+         (_measurement(measurement_id="M-C"),), ifc.Measurement),
+    Call("Ledger", "append", (sqlite3.connect(":memory:"), _event(event_id="EV-C"), 0),
+         ifc.Event),
     Call("Ledger", "events", ("ticket", "PROJ-1"), list),
+    Call("TrackerAdapter", "read_ticket", ("PROJ-1",), ifc.TicketView),
     Call("TrackerAdapter", "list_ready", ({"keys": ["PROJ-1"]},), list),
     Call("TrackerAdapter", "comment", ("PROJ-1", "body", "bvh:10"), ifc.Delivery),
     Call("TrackerAdapter", "transition", ("PROJ-1", "REVIEW", "C-1", "bvh:11"),
          ifc.Delivery),
+    Call("TrackerAdapter", "lookup_by_key", ("bvh:10",), ifc.Found),
     Call("TrackerAdapter", "read_comments", ("PROJ-1",), list),
     Call("TrackerAdapter", "publish_plan", ("PROJ-1", _plan(), "v1", "bvh:12"),
          ifc.Delivery),
@@ -579,12 +809,20 @@ CALLS: Tuple[Call, ...] = (
     Call("CodeHost", "tree_of", ("main",), str),
     Call("CodeHost", "read_blob", ("main", "AGENTS.md"), bytes),
     Call("CodeHost", "compare", ("integration/s1", "topic"), ifc.Compare),
-    Call("CodeHost", "update_branch", ("topic-2", "rev", "old", "bvh:13"),
+    Call("CodeHost", "create_branch", ("topic-2", "rev", "bvh:13"), ifc.RefWrite),
+    Call("CodeHost", "update_branch", ("topic-2", "rev-2", "rev", "bvh:14"),
          ifc.RefWrite),
-    Call("CodeHost", "post_check", ("sha", "bar", "success", "s", "bvh:14"),
+    Call("CodeHost", "open_pr", ("topic-2", "integration/s1", "t", "b", "bvh:15"),
+         int),
+    Call("CodeHost", "pr_state", (1,), ifc.PrView),
+    Call("CodeHost", "merge", (1, "HEAD", "BASE", "m", "bvh:16"), str),
+    Call("CodeHost", "post_check", ("sha", "bar", "success", "s", "bvh:17"),
          ifc.Delivery),
-    Call("CodeHost", "approve", (1, "head", "bvh:15"), ifc.Delivery),
-    Call("CodeHost", "revoke_approval", (1, "bvh:16"), ifc.Delivery),
+    Call("CodeHost", "approve", (1, "HEAD", "bvh:18"), ifc.Delivery),
+    Call("CodeHost", "revoke_approval", (1, "bvh:19"), ifc.Delivery),
+    Call("CodeHost", "lookup_by_key", ("bvh:15",), ifc.Found),
+    Call("CodeHost", "list_prs", ("integration/s1",), list),
+    Call("CodeHost", "read_pr_comments", (1,), list),
     Call("CodeHost", "required_checks", ("integration/s1",), list),
     Call("CodeHost", "runs_for_commit", ("example/repo", "0" * 40), list),
     Call("CodeHost", "read_run", ("run-1",), ifc.RunView),
@@ -595,17 +833,30 @@ CALLS: Tuple[Call, ...] = (
 # Methods where an empty result is a legitimate answer (and never a refusal).
 EMPTY_OK = {
     ("LeaseStore", "held"),
+    ("LeaseStore", "held_slots"),
     ("AuthorityRegister", "grants"),
+    ("AuthorityRegister", "holds"),
     ("Ledger", "events"),
     ("TrackerAdapter", "list_ready"),
     ("TrackerAdapter", "read_comments"),
+    ("CodeHost", "list_prs"),
+    ("CodeHost", "read_pr_comments"),
     ("CodeHost", "runs_for_commit"),
     ("CodeHost", "required_checks"),
 }
 
+EMPTY_CALLS = {
+    ("LeaseStore", "held"): lambda impl: impl.held(),
+    ("LeaseStore", "held_slots"): lambda impl: impl.held_slots(),
+    ("TrackerAdapter", "list_ready"): lambda impl: impl.list_ready(
+        {"keys": ["PROJ-1"]}),
+    ("CodeHost", "list_prs"): lambda impl: impl.list_prs("integration/s1"),
+    ("CodeHost", "runs_for_commit"): lambda impl: impl.runs_for_commit(
+        "example/repo", "0" * 40),
+}
 
-# The shape of a returned record, beyond its type: an answer that refuses must
-# name its code, and an answer that succeeds must say when.
+
+# The shape of a returned record, beyond its type.
 def _check_answer(tc, value):
     if value.ok:
         tc.assertTrue(value.answered_at,
@@ -663,6 +914,7 @@ def check_documented_refusals(tc, interface, impl, expect="implemented"):
 
 
 def check_return_types(tc, interface, impl, expect="implemented"):
+    """A valid call must succeed and return the declared type."""
     for call in CALLS:
         if call.interface != interface:
             continue
@@ -673,14 +925,11 @@ def check_return_types(tc, interface, impl, expect="implemented"):
                 if expect == "stub":
                     tc.assertEqual(exc.code, ifc.NOT_IMPLEMENTED)
                     continue
-                tc.assertNotEqual(exc.code, ifc.NOT_IMPLEMENTED,
-                                  f"{interface}.{call.method} is not implemented")
-                implicit = ifc.IMPLICIT_REFUSALS.get(interface, ())
-                if exc.code not in implicit:
-                    tc.assertIn(exc.code,
-                                ifc.DOCUMENTED_REFUSALS[interface][call.method],
-                                f"{interface}.{call.method} refused as "
-                                f"{exc.code}, which is not documented for it")
+                tc.fail(f"{interface}.{call.method} refused ({exc.code}) a call "
+                        "with valid arguments; a consumer cannot use it")
+            except Exception as exc:
+                tc.fail(f"{interface}.{call.method} raised {type(exc).__name__}: "
+                        f"{exc}")
                 continue
             if expect == "stub":
                 tc.fail(f"{interface}.{call.method} returned {value!r} in stub "
@@ -699,28 +948,52 @@ def check_return_types(tc, interface, impl, expect="implemented"):
                 shape(tc, value)
 
 
-def check_scenarios(tc, interface, impl):
+def _fresh(impl, factory, interface):
+    """A new implementation for one scenario (D3)."""
+    if factory is not None:
+        return factory()
+    if impl is not None:
+        try:
+            return type(impl)()
+        except Exception:  # a constructor that needs arguments
+            return impl
+    return None
+
+
+def check_scenarios(tc, interface, impl=None, factory=None):
     for scenario in SCENARIOS:
         if scenario.interface != interface:
             continue
         with tc.subTest(interface=interface, scenario=scenario.name):
+            fresh = _fresh(impl, factory, interface)
             try:
-                scenario.run(impl)
+                scenario.run(fresh)
             except ContractError as exc:
                 tc.fail(str(exc))
             except ifc.InterfaceRefused as exc:
                 tc.fail(f"scenario {scenario.name!r} met {exc.code}: {exc.detail}")
+            except Exception as exc:
+                tc.fail(f"scenario {scenario.name!r} raised "
+                        f"{type(exc).__name__}: {exc}")
 
 
-def check_interface(tc, interface, impl, expect="implemented"):
-    """The whole contract for one implementation."""
+def check_interface(tc, interface, impl=None, expect="implemented", factory=None):
+    """The whole contract for one implementation.
+
+    `impl` is an instance and/or `factory` a zero-argument callable; scenarios
+    run on a fresh implementation from the factory (or a new instance of the
+    impl's class), one each.
+    """
     if expect not in ("implemented", "stub"):
         raise ValueError(f"unknown expectation {expect!r}")
-    check_method_set(tc, interface, impl)
-    check_documented_refusals(tc, interface, impl, expect=expect)
-    check_return_types(tc, interface, impl, expect=expect)
+    if impl is None and factory is None:
+        raise ValueError("check_interface needs an impl or a factory")
+    target = impl if impl is not None else factory()
+    check_method_set(tc, interface, target)
+    check_documented_refusals(tc, interface, target, expect=expect)
+    check_return_types(tc, interface, target, expect=expect)
     if expect == "implemented":
-        check_scenarios(tc, interface, impl)
+        check_scenarios(tc, interface, impl=impl, factory=factory)
 
 
 def check_all_stubs(tc):
@@ -761,6 +1034,8 @@ def undocumented_cases():
             out.append((case.interface, case.method, "method not documented"))
             continue
         for code in case.codes:
+            if code in ifc.IMPLICIT_REFUSALS.get(case.interface, ()):
+                continue
             if code not in documented[case.method]:
                 out.append((case.interface, case.method, code))
     return sorted(out)

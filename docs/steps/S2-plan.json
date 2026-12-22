@@ -88,6 +88,14 @@
       [
         "LeaseStore",
         "release_overdue"
+      ],
+      [
+        "LeaseStore",
+        "release_slot"
+      ],
+      [
+        "LeaseStore",
+        "held_slots"
       ]
     ],
     "P06 capacity": [
@@ -123,7 +131,19 @@
       ],
       [
         "AuthorityRegister",
+        "holds"
+      ],
+      [
+        "AuthorityRegister",
+        "release_hold"
+      ],
+      [
+        "AuthorityRegister",
         "consume_grant"
+      ],
+      [
+        "AuthorityRegister",
+        "record_ruling"
       ],
       [
         "Ledger",
@@ -142,6 +162,10 @@
       [
         "AuthorityRegister",
         "decide_definitional"
+      ],
+      [
+        "AuthorityRegister",
+        "record_condition_met"
       ],
       [
         "LeaseStore",
@@ -174,6 +198,10 @@
       [
         "CodeHost",
         "approve"
+      ],
+      [
+        "CodeHost",
+        "lookup_by_key"
       ]
     ],
     "P11 incidents": [
@@ -255,6 +283,10 @@
     "S2-MT train": [
       [
         "CodeHost",
+        "lookup_by_key"
+      ],
+      [
+        "CodeHost",
         "read_head"
       ],
       [
@@ -328,6 +360,14 @@
       [
         "CodeHost",
         "pr_state"
+      ],
+      [
+        "CodeHost",
+        "read_pr_comments"
+      ],
+      [
+        "CodeHost",
+        "list_prs"
       ],
       [
         "ReceiptStore",
@@ -495,7 +535,7 @@
     "aut-1-non-gated-work-during-hold": "P01",
     "aut-1-wrongly-marked-yours-released-with-reason": "P07",
     "aut-2-non-owner-ruling-rejected": "P07",
-    "aut-2-rulings-imported-from-manifest": "P02",
+    "aut-2-rulings-imported-from-manifest": "P07",
     "aut-2-scope-and-hash-changed-not-approved": "P07",
     "aut-2-scope-edited-after-g0-not-approved": "P07",
     "aut-2-scopes-imported-from-manifest": "P02",
@@ -512,6 +552,7 @@
     "gov-6-corrupt-slot-row-held": "P06",
     "gov-6-killed-tree-frees-slot": "P06",
     "gov-6-over-cap-dispatch-refused": "S7a",
+    "gov-6-slot-request-over-cap-refused": "P06",
     "if-ab-record-shape": "S2-IF",
     "if-cfg1-data-policy-field": "S2-IF",
     "if-freeze-hash": "S2-IF",
@@ -623,11 +664,11 @@
         "led-1-anchor-prefix-rewrite-caught",
         "led-1-failed-schema-change-old-release",
         "aut-2-scopes-imported-from-manifest",
-        "aut-2-rulings-imported-from-manifest",
         "ab-1-verdict-and-waiver-record"
       ],
       "carried": [
-        "S-IMP: `check_plan` no longer binds the plan digest; this package stores the digest and S5 binds `check_plan` to it (named in S5's carried list)"
+        "S-IMP: `check_plan` no longer binds the plan digest; this package stores the digest and S5 binds `check_plan` to it (named in S5's carried list)",
+        "AUT-2: the manifest import writes `g0_manifest`; the 7.1 rulings are imported by P07, which owns `rulings` and `record_ruling`"
       ],
       "files": [
         "core/ledger.py",
@@ -658,13 +699,11 @@
         "ab_verdicts",
         "ab_items",
         "waivers",
-        "rulings",
         "g0_manifest",
         "schema_meta"
       ],
       "tests": {
         "ab-1-verdict-and-waiver-record": "core/tests/test_ledger.py::Verdict.test_a_waiver_names_its_item_and_is_not_transferable",
-        "aut-2-rulings-imported-from-manifest": "core/tests/test_ledger.py::Manifest.test_the_seven_one_rulings_come_from_the_same_blob",
         "aut-2-scopes-imported-from-manifest": "core/tests/test_ledger.py::Manifest.test_the_twelve_scopes_come_from_the_pinned_blob",
         "led-1-anchor-prefix-rewrite-caught": "core/tests/test_anchor.py::Rewrite.test_a_rewritten_prefix_withholds_the_post",
         "led-1-failed-schema-change-old-release": "core/tests/test_backup.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration",
@@ -774,6 +813,7 @@
         "gov-6-cap-follows-readings",
         "gov-6-killed-tree-frees-slot",
         "gov-6-corrupt-slot-row-held",
+        "gov-6-slot-request-over-cap-refused",
         "gov-5-missing-usage-is-unknown"
       ],
       "carried": [
@@ -801,7 +841,8 @@
         "gov-5-missing-usage-is-unknown": "core/tests/test_usage_log.py::Unknown.test_a_missing_reading_is_unknown_not_zero",
         "gov-6-cap-follows-readings": "core/tests/test_cap_meter.py::Readings.test_injected_readings_change_the_cap_in_one_tick",
         "gov-6-corrupt-slot-row-held": "core/tests/test_cap_meter.py::Slots.test_an_unreadable_slot_row_holds",
-        "gov-6-killed-tree-frees-slot": "core/tests/test_cap_meter.py::Slots.test_a_dead_tree_frees_its_slot"
+        "gov-6-killed-tree-frees-slot": "core/tests/test_cap_meter.py::Slots.test_a_dead_tree_frees_its_slot",
+        "gov-6-slot-request-over-cap-refused": "core/tests/test_cap_meter.py::Slots.test_a_slot_request_above_the_cap_is_refused"
       },
       "touches": []
     },
@@ -815,6 +856,7 @@
         "aut-1-expired-grant-refused",
         "aut-2-scope-edited-after-g0-not-approved",
         "aut-2-scope-and-hash-changed-not-approved",
+        "aut-2-rulings-imported-from-manifest",
         "aut-2-transcript-creates-no-approval",
         "aut-2-non-owner-ruling-rejected",
         "aut-2-two-relays-same-name",
@@ -840,7 +882,8 @@
         "hold_predicates",
         "directives",
         "relays",
-        "relay_conflicts"
+        "relay_conflicts",
+        "rulings"
       ],
       "tests": {
         "aut-1-expired-grant-refused": "core/tests/test_grant_register.py::Grant.test_an_expired_grant_is_refused",
@@ -850,6 +893,7 @@
         "aut-1-hold-without-predicate-refused": "core/tests/test_grant_register.py::Hold.test_a_hold_without_a_predicate_is_refused",
         "aut-1-wrongly-marked-yours-released-with-reason": "core/tests/test_grant_register.py::Hold.test_an_action_wrongly_marked_as_the_owners_is_released_with_a_reason",
         "aut-2-non-owner-ruling-rejected": "core/tests/test_grant_register.py::Author.test_a_ruling_from_another_account_is_not_a_grant",
+        "aut-2-rulings-imported-from-manifest": "core/tests/test_grant_register.py::Manifest.test_the_seven_one_rulings_come_from_the_same_blob",
         "aut-2-scope-and-hash-changed-not-approved": "core/tests/test_grant_register.py::Manifest.test_a_scope_changed_together_with_its_hash_is_not_approved",
         "aut-2-scope-edited-after-g0-not-approved": "core/tests/test_grant_register.py::Manifest.test_a_scope_edited_after_g0_is_not_approved",
         "aut-2-ticket-text-never-a-directive": "core/tests/test_grant_register.py::Author.test_instruction_shaped_ticket_text_stays_data",
@@ -1052,7 +1096,8 @@
     "gov-6-cap-follows-readings": "4.3 S2; 5 #50 (GOV-6, S2 leg); 5.1 SoT D33",
     "gov-6-corrupt-slot-row-held": "4.3 S2 (GOV-6: unreadable = held)",
     "gov-6-killed-tree-frees-slot": "5.1 SoT D33 (GOV-6)",
-    "gov-6-over-cap-dispatch-refused": "5 #50 (GOV-6, S7a leg): the plan's S7a row says 'dispatch above the computed cap refused'",
+    "gov-6-over-cap-dispatch-refused": "5 #50 (GOV-6, S7a leg): the plan's S7a row says 'dispatch above the computed cap refused'; the S2 leg is `gov-6-slot-request-over-cap-refused`",
+    "gov-6-slot-request-over-cap-refused": "S2 scope ('GOV-6 (row 50; 5.1): over-cap dispatch is refused'): the meter refuses a slot request above the cap it computed",
     "if-ab-record-shape": "4.3 S2 R24 (the A/B verdict and waiver record for S6); AB-1",
     "if-cfg1-data-policy-field": "4.3 S2 R9; CFG-1; 5.1 SoT I14/Q3",
     "if-freeze-hash": "4.3 S2 R24; 4.9",

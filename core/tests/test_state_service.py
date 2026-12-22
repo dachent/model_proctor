@@ -163,6 +163,12 @@ class EnvelopeTest(_Base):
 class IdentifierTest(_Base):
     """B3: one strict shape, checked on write and on read."""
 
+    def test_a_trailing_newline_is_refused(self):
+        for sid in ("a" + chr(10), "a" + chr(13)):
+            with self.subTest(sid=repr(sid)):
+                with self.assertRaises(ifc.InterfaceRefused):
+                    svc.write_request(self.spool, self.request(sid=sid))
+
     def test_a_trailing_dot_is_refused(self):
         with self.assertRaises(ifc.InterfaceRefused):
             svc.write_request(self.spool, self.request(sid="a."))
@@ -250,6 +256,45 @@ class IdentifierTest(_Base):
         with self.assertRaises(ifc.InterfaceRefused):
             svc.write_answer(self.spool, ifc.StateAnswer("REQ-1", False,
                                                          answered_at="t"))
+
+
+class ReadRefusalTest(_Base):
+    """B7: a non-UTF-8 file and a second answer are typed refusals."""
+
+    def test_a_non_utf8_request_is_a_typed_refusal(self):
+        directory = self.spool / "sid-1"
+        directory.mkdir(parents=True)
+        path = directory / "req-u.json"
+        path.write_bytes(b"\xff\xfe{")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.read_request(path)
+        self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+
+    def test_a_non_utf8_lock_is_a_typed_refusal(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        svc.lock_path(self.state).write_bytes(b"\xff\xfe")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            with svc.init_lock(self.state, "lead"):
+                pass
+        self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+
+    def test_a_non_utf8_snapshot_is_stale(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "snapshot.json").write_bytes(b"\xff\xfe")
+        snap = svc.read_snapshot(self.state, now="2026-12-21T00:00:00")
+        self.assertTrue(snap.stale)
+        self.assertEqual(snap.reason, "snapshot_unreadable")
+
+    def test_a_second_answer_is_refused(self):
+        svc.write_request(self.spool, self.request())
+        svc.write_answer(self.spool, ifc.StateAnswer("REQ-1", True,
+                                                     answered_at="t"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.write_answer(self.spool, ifc.StateAnswer("REQ-1", True,
+                                                         answered_at="t2"))
+        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
+        self.assertEqual(svc.read_answer(self.spool, "sid-1", "REQ-1").answered_at,
+                         "t")
 
 
 class SnapshotTest(_Base):
@@ -370,6 +415,15 @@ class InitLockTest(_Base):
                 pass
         self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
         self.assertIn("governor", caught.exception.detail)
+
+    def test_init_refuses_a_future_snapshot(self):
+        """B7: a clock that ran ahead means whether a governor runs is unknown."""
+        svc.write_snapshot(self.state, {}, tick=1, at="2099-01-01T00:00:00")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            with svc.init_lock(self.state, "lead", now="2026-12-21T00:00:00"):
+                pass
+        self.assertEqual(caught.exception.code, ifc.SNAPSHOT_UNREADABLE)
+        self.assertIn("by hand", caught.exception.detail)
 
     def test_a_stale_snapshot_does_not_block_init(self):
         svc.write_snapshot(self.state, {}, tick=1, at="2026-12-21T00:00:00")

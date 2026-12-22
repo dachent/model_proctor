@@ -176,6 +176,22 @@ class VersionTest(_Base):
             "PRAGMA journal_mode").fetchone()[0]
         self.assertEqual(mode, "delete")
 
+    def test_a_refused_newer_file_keeps_its_wal(self):
+        schema.open_control(self.db, create=True).close()
+        conn = sqlite3.connect(str(self.db), isolation_level=None)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("UPDATE schema_meta SET value='2' WHERE key='schema_version'")
+        before = sha256(self.db)
+        wal = Path(str(self.db) + "-wal")
+        self.assertTrue(wal.is_file())
+        wal_before = sha256(wal)
+        with self.assertRaises(schema.SchemaRefused) as caught:
+            schema.open_control(self.db)
+        self.assertEqual(caught.exception.code, "schema_newer")
+        self.assertEqual(sha256(self.db), before)
+        self.assertTrue(wal.is_file(), "the refused file lost its -wal")
+        self.assertEqual(sha256(wal), wal_before)
+
     def test_a_directory_is_not_a_store(self):
         with self.assertRaises(schema.SchemaRefused) as caught:
             schema.open_control(self.tmp)
@@ -385,7 +401,9 @@ class EventTest(_Base):
 
     def insert(self, conn, event_id, revision_after, entity_id="T1", **extra):
         values = {"id": event_id, "kind": "state", "entity_type": "ticket",
-                  "entity_id": entity_id, "revision_after": revision_after}
+                  "entity_id": entity_id}
+        if extra.get("state_from") or extra.get("state_to"):
+            values["revision_after"] = revision_after
         values.update(extra)
         keys = ", ".join(values)
         marks = ", ".join("?" for _ in values)
@@ -401,9 +419,12 @@ class EventTest(_Base):
 
     def test_a_second_event_claiming_one_revision_is_refused(self):
         conn = self.fresh_control()
-        self.insert(conn, "EV-1", 1)
+        self.insert(conn, "EV-1", 1, state_from="PLAN_DRAFT",
+                    state_to="PLAN_PUBLISHED", revision_before=0)
         with self.assertRaises(sqlite3.IntegrityError):
-            self.insert(conn, "EV-2", 1)
+            self.insert(conn, "EV-2", 1, state_from="PLAN_DRAFT",
+                        state_to="PLAN_PUBLISHED", revision_before=0,
+                        entity_id="T1")
 
     def test_a_state_change_without_both_revisions_is_refused(self):
         conn = self.fresh_control()
@@ -414,6 +435,14 @@ class EventTest(_Base):
         conn = self.fresh_control()
         self.insert(conn, "EV-1", 2, state_from="CODING", state_to="VERIFY",
                     revision_before=1)
+
+    def test_a_creation_event_is_allowed_at_the_first_revision_only(self):
+        conn = self.fresh_control()
+        self.insert(conn, "EV-1", 0, state_from=None, state_to="PLAN_DRAFT",
+                    revision_before=0)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.insert(conn, "EV-2", 5, state_from=None, state_to="PLAN_DRAFT",
+                        revision_before=0, entity_id="T2")
 
     def test_events_are_append_only(self):
         conn = self.fresh_control()
@@ -627,6 +656,12 @@ class RegisterConstraintTest(_Base):
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute("UPDATE grants SET consumed_at=NULL WHERE id='G-1'")
 
+    def test_a_revoked_grant_cannot_be_consumed(self):
+        conn = self.fresh_control()
+        self.add_grant(conn, state="revoked")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE grants SET consumed_at='t' WHERE id='G-1'")
+
     def test_only_one_live_grant_per_source_and_scope(self):
         conn = self.fresh_control()
         self.add_grant(conn)
@@ -736,6 +771,12 @@ class ReceiptShapeTest(_Base):
         with self.assertRaises(sqlite3.IntegrityError):
             self.receipt(conn, observed_tree_hash="other")
 
+    def test_a_passed_receipt_verifies_its_own_tree(self):
+        conn = self.fresh_control()
+        self.add_ticket(conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.receipt(conn, verified_tree="other")
+
     def test_a_spool_origin_is_refused(self):
         conn = self.fresh_control()
         self.add_ticket(conn)
@@ -799,6 +840,13 @@ class RemoteWriteTest(_Base):
             conn.execute("INSERT INTO remote_write_results(intent_id, outcome) "
                          "VALUES('I-1', 'LANDED')")
 
+    def test_a_confirmed_write_does_not_go_back(self):
+        conn = self.fresh_control()
+        self.intent(conn, state="CONFIRMED")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE remote_write_intents SET state='INTENDED' "
+                         "WHERE intent_id='I-1'")
+
     def test_the_intent_state_is_a_closed_lifecycle(self):
         conn = self.fresh_control()
         with self.assertRaises(sqlite3.IntegrityError):
@@ -815,16 +863,19 @@ class RemoteWriteTest(_Base):
 class AbTest(_Base):
     """AB-1 and A11."""
 
-    def run_row(self, conn, run_id, arm, tree="t"):
+    def run_row(self, conn, run_id, arm, tree=None):
         conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, status) "
-                     "VALUES(?, ?, ?, 'm', 'complete')", (run_id, arm, tree))
+                     "VALUES(?, ?, ?, 'm', 'complete')", (run_id, arm, tree or run_id))
 
     def verdict(self, conn, verdict_id="V-1", verdict="PASS", a="A-1", b="B-1",
-                planted=1, **extra):
+                planted=1, repeat="A-2", **extra):
+        conn.execute("INSERT OR IGNORE INTO ab_runs(id, arm, tree_sha, "
+                     "manifest_hash, status) VALUES(?, 'A', ?, 'm', 'complete')",
+                     (repeat, repeat))
         row = {"id": verdict_id, "sprint": "s1", "a_run": a, "b_run": b,
-               "a_tree_sha": "ta", "b_tree_sha": "tb", "verdict": verdict,
-               "planted_checked": planted, "compared_paths": "[]",
-               "created_at": "t"}
+               "a_repeat_run": repeat, "a_tree_sha": a, "b_tree_sha": b,
+               "verdict": verdict, "planted_checked": planted,
+               "compared_paths": "[]", "created_at": "t"}
         row.update(extra)
         keys = ", ".join(row)
         marks = ", ".join("?" for _ in row)
@@ -1096,6 +1147,400 @@ class IncidentSourceTest(_Base):
         conn = self.fresh_control()
         with self.assertRaises(schema.IncidentsUnmigrated):
             schema.set_incidents_source(conn, "somewhere")
+
+
+class DefinitionalUpdateTest(_Base):
+    """A1: the close rules hold on UPDATE too, and the measurement is its own."""
+
+    def add_ruling(self, conn, ruling_id="D"):
+        conn.execute("INSERT INTO definitional_rulings(id, question, "
+                     "owner_verbatim, condition_text, condition_state, "
+                     "measurement_script_path, measurement_script_sha256, "
+                     "measurement_script_commit, created_at) VALUES(?, 'q', "
+                     "'the rule', 'when X lands', 'OPEN', 's.py', 'abc', 'c', 't')",
+                     (ruling_id,))
+
+    def add_measurement(self, conn, measurement_id="M", ruling_id="D",
+                        discriminating=1):
+        conn.execute("INSERT INTO measurements(id, definitional_id, attempt_no, "
+                     "script_path, script_sha256, script_commit, run_by, "
+                     "started_at, ended_at, discriminating) VALUES(?, ?, 1, "
+                     "'s.py', 'abc', 'c', 'gov', 't', 't', ?)",
+                     (measurement_id, ruling_id, discriminating))
+
+    def close(self, conn, ruling_id="D", candidate="a", measurement="M"):
+        conn.execute("UPDATE definitional_rulings SET condition_state='CLOSED', "
+                     "chosen_candidate=?, measurement_id=?, closed_at='t', "
+                     "condition_met_at='t', condition_evidence='the PR merged' "
+                     "WHERE id=?", (candidate, measurement, ruling_id))
+
+    def test_a_close_by_update_needs_a_real_candidate(self):
+        conn = self.fresh_control()
+        self.add_ruling(conn)
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C', 'D', 'a', 'A')")
+        self.add_measurement(conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.close(conn, candidate="ghost")
+
+    def test_a_close_by_update_needs_a_discriminating_measurement(self):
+        conn = self.fresh_control()
+        self.add_ruling(conn)
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C', 'D', 'a', 'A')")
+        self.add_measurement(conn, discriminating=0)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.close(conn)
+
+    def test_the_measurement_must_belong_to_this_ruling(self):
+        conn = self.fresh_control()
+        self.add_ruling(conn)
+        self.add_ruling(conn, ruling_id="E")
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C', 'D', 'a', 'A')")
+        self.add_measurement(conn, measurement_id="M-E", ruling_id="E")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.close(conn)
+
+    def test_a_close_by_update_without_a_measurement_is_refused(self):
+        conn = self.fresh_control()
+        self.add_ruling(conn)
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C', 'D', 'a', 'A')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE definitional_rulings SET condition_state='CLOSED',"
+                         " chosen_candidate='a', closed_at='t', "
+                         "condition_met_at='t', condition_evidence='e' WHERE id='D'")
+
+    def test_the_full_legal_path_works(self):
+        conn = self.fresh_control()
+        self.add_ruling(conn)
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C', 'D', 'a', 'A')")
+        self.add_measurement(conn)
+        self.close(conn)
+        row = conn.execute("SELECT condition_state, chosen_candidate FROM "
+                           "definitional_rulings WHERE id='D'").fetchone()
+        self.assertEqual(tuple(row), ("CLOSED", "a"))
+
+    def test_a_closed_ruling_can_still_record_its_evidence(self):
+        conn = self.fresh_control()
+        self.add_ruling(conn)
+        conn.execute("INSERT INTO ruling_candidates(id, definitional_id, "
+                     "candidate_key, label) VALUES('C', 'D', 'a', 'A')")
+        self.add_measurement(conn)
+        self.close(conn)
+        conn.execute("UPDATE definitional_rulings SET condition_evidence='more' "
+                     "WHERE id='D'")
+
+
+class ReplaceTest(_Base):
+    """A2: INSERT OR REPLACE and UPSERT cannot rewrite what must not change."""
+
+    def replace(self, conn, table, values):
+        keys = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        conn.execute(f"INSERT OR REPLACE INTO {table}({keys}) VALUES({marks})",
+                     tuple(values.values()))
+
+    def upsert(self, conn, table, values, key):
+        keys = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        updates = ", ".join(f"{name}=excluded.{name}" for name in values
+                            if name != key)
+        conn.execute(f"INSERT INTO {table}({keys}) VALUES({marks}) "
+                     f"ON CONFLICT({key}) DO UPDATE SET {updates}",
+                     tuple(values.values()))
+
+    def add_event(self, conn, event_id="E-1", seq=1, revision=1):
+        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                     "entity_id, revision_after) VALUES(?, ?, 't', 'note', "
+                     "'ticket', 'T1', ?)", (event_id, seq, revision))
+
+    def add_grant(self, conn, grant_id="G-1", consumed="t1"):
+        conn.execute("INSERT INTO grants(id, scope, state, source_id, "
+                     "source_kind, created_at, consumed_at, consumed_event_id) "
+                     "VALUES(?, 'merge', 'active', 'C-1', 'owner_comment', 't', ?, "
+                     "'EV')", (grant_id, consumed))
+
+    def test_an_event_cannot_be_replaced_by_id(self):
+        conn = self.fresh_control()
+        self.add_event(conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "events", {"id": "E-1", "seq": 9, "at": "forged",
+                                          "kind": "note", "entity_type": "ticket",
+                                          "entity_id": "T1"})
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.upsert(conn, "events", {"id": "E-1", "seq": 9, "at": "forged",
+                                         "kind": "note", "entity_type": "ticket",
+                                         "entity_id": "T1"}, "id")
+
+    def test_an_event_cannot_be_replaced_by_seq(self):
+        conn = self.fresh_control()
+        self.add_event(conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "events", {"id": "E-2", "seq": 1, "at": "forged",
+                                          "kind": "note", "entity_type": "ticket",
+                                          "entity_id": "T2"})
+
+    def test_an_event_cannot_be_replaced_by_its_cas_key(self):
+        conn = self.fresh_control()
+        self.add_event(conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "events", {"id": "E-3", "seq": 3, "at": "forged",
+                                          "kind": "note", "entity_type": "ticket",
+                                          "entity_id": "T1",
+                                          "revision_after": 1})
+
+    def test_an_event_cannot_be_deleted_or_updated(self):
+        conn = self.fresh_control()
+        self.add_event(conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM events WHERE id='E-1'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE events SET payload='x' WHERE id='E-1'")
+
+    def test_a_consumed_grant_cannot_be_reset_by_replace(self):
+        conn = self.fresh_control()
+        self.add_grant(conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "grants", {"id": "G-1", "scope": "merge",
+                                          "state": "active", "source_id": "C-1",
+                                          "source_kind": "owner_comment",
+                                          "created_at": "t"})
+        self.assertEqual(conn.execute("SELECT consumed_at FROM grants WHERE "
+                                      "id='G-1'").fetchone()[0], "t1")
+
+    def test_a_passed_receipt_cannot_be_replaced(self):
+        conn = self.fresh_control()
+        self.add_ticket(conn)
+        row = {"id": "R-1", "ticket_key": "PROJ-1", "acceptance_item": "a",
+               "assignment_id": "A", "provider_kind": "session",
+               "provider_id": "s", "origin": "governor", "input_hash": "i",
+               "artifact_hash": "a", "tree_hash": "t", "observed_tree_hash": "t",
+               "terminal_status": "passed", "verified_tree": "t",
+               "usage_state": "unknown", "issued_by": "g", "issued_at": "t",
+               "evidence_hash": "e"}
+        keys = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        conn.execute(f"INSERT INTO receipts({keys}) VALUES({marks})", tuple(row.values()))
+        forged = dict(row, verification="forged")
+        forged.pop("verification")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "receipts", forged)
+
+    def test_a_remote_write_result_cannot_be_replaced(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO remote_write_intents(intent_id, key, kind, state,"
+                     " target, key_placement, body_hash, created_by, created_at) "
+                     "VALUES('I', 'bvh:I', 'comment', 'WRITTEN', 't', 'b', 'h', "
+                     "'g', 't')")
+        conn.execute("INSERT INTO remote_write_results(intent_id, outcome) VALUES"
+                     "('I', 'OUTCOME_UNKNOWN')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "remote_write_results", {"intent_id": "I",
+                                                        "outcome": "LANDED"})
+
+    def test_a_waiver_cannot_be_replaced(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, status)"
+                     " VALUES('A-1', 'A', 'A-1', 'm', 'complete')")
+        conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, status)"
+                     " VALUES('A-2', 'A', 'A-2', 'm', 'complete')")
+        conn.execute("INSERT INTO ab_runs(id, arm, tree_sha, manifest_hash, status)"
+                     " VALUES('B-1', 'B', 'B-1', 'm', 'complete')")
+        conn.execute("INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, "
+                     "b_run, a_tree_sha, b_tree_sha, verdict, planted_checked, "
+                     "compared_paths, created_at) VALUES('V', 's1', 'A-1', 'A-2', "
+                     "'B-1', 'A-1', 'B-1', 'PASS', 1, '[]', 't')")
+        conn.execute("INSERT INTO waivers(id, verdict_id, item, owner_source_id, "
+                     "text, created_at) VALUES('W', 'V', 'row 17', 'C-1', 't', 't')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "waivers", {"id": "W", "verdict_id": "V",
+                                           "item": "changed",
+                                           "owner_source_id": "C-1", "text": "x",
+                                           "created_at": "t"})
+
+    def test_an_anchor_cannot_be_replaced(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO anchors(id, at, events_seq, chain_head, state) "
+                     "VALUES('AN', 't', 1, 'h', 'posted')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.replace(conn, "anchors", {"id": "AN", "at": "t", "events_seq": 99,
+                                           "chain_head": "forged", "state": "posted"})
+
+
+class LoopFieldsTest(_Base):
+    """A3: the loop tables carry what the three files persist, taken from them."""
+
+    def loopctl(self):
+        import importlib.util
+        loop = ROOT / "harnesses" / "kimi-code" / "loop"
+        spec_path = loop / "loop_spec.py"
+        ctl_path = loop / "loopctl.py"
+        for name, path in (("loop_spec_probe", spec_path), ("loopctl_probe", ctl_path)):
+            if name in sys.modules:
+                continue
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+        return sys.modules["loop_spec_probe"], sys.modules["loopctl_probe"]
+
+    def test_installed_json_keys_have_columns(self):
+        loop_spec, loopctl = self.loopctl()
+        state = self.tmp / "loop-state"
+        workspace = self.tmp / "ws"
+        workspace.mkdir()
+        spec = loop_spec.LoopSpec(session_id="session-1", state_dir=str(state))
+        loopctl.bind(spec, workspace=workspace, bound_at=1_000_000)
+        installed = json.loads((state / "installed.json").read_text(encoding="utf-8"))
+        conn = self.fresh_control()
+        names = set(columns(conn, "loop_state"))
+        missing = sorted(set(installed) - names)
+        self.assertEqual(missing, [], f"installed.json keys without a column: "
+                                      f"{missing}")
+        # and one row built from it inserts
+        row = {"loop_id": str(state), "spec_hash": installed["spec_sha256"],
+               "session_id": installed["session_id"],
+               "state": "bound", "updated_at": "t"}
+        for key, value in installed.items():
+            if key in names and key not in row and isinstance(value, (str, int)):
+                row[key] = value
+            elif key in names and key not in row and isinstance(value, (list, dict)):
+                row[key] = json.dumps(value)
+        keys = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        conn.execute(f"INSERT INTO loop_state({keys}) VALUES({marks})",
+                     tuple(row.values()))
+
+    def test_job0_run_keys_have_columns(self):
+        loop_spec, loopctl = self.loopctl()
+        state = self.tmp / "loop-job0"
+        workspace = self.tmp / "ws2"
+        workspace.mkdir()
+        spec = loop_spec.LoopSpec(session_id="session-2", state_dir=str(state))
+        loopctl.bind(spec, workspace=workspace, bound_at=1_000_000)
+        wire = ROOT / "harnesses" / "kimi-code" / "wirewatch" / "tests" / \
+               "fixtures" / "wire"
+        wires = sorted(wire.glob("*.jsonl"))[:1]
+        result = loopctl.job0(state, wires=[str(p) for p in wires],
+                              cwd_boundary=str(workspace))
+        self.assertTrue((state / "job0" / "last_run.json").is_file(), result)
+        run = json.loads((state / "job0" / "last_run.json").read_text(encoding="utf-8"))
+        conn = self.fresh_control()
+        names = set(columns(conn, "loop_state")) | set(columns(conn, "advancement_gate"))
+        mapped = {"finished_at": "finished_at", "verdict": "job0_verdict",
+                  "reason": "job0_reason", "stop_keys": "stop_keys",
+                  "journal": "job0_journal", "summary_sha256": "job0_summary_sha256",
+                  "wire_bytes": "job0_wire_bytes", "findings": "job0_findings",
+                  "job0_max_age_ms": "job0_max_age_ms", "wires": None,
+                  "stops": None, "session_id": "session_id"}
+        for key in run:
+            column = mapped.get(key, key)
+            if column is None:
+                continue
+            self.assertIn(column, names, f"job0_run key {key} has no column")
+
+    def test_a_repeated_clear_keeps_a_count(self):
+        loop_spec, loopctl = self.loopctl()
+        state = self.tmp / "loop-clear"
+        workspace = self.tmp / "ws3"
+        workspace.mkdir()
+        spec = loop_spec.LoopSpec(session_id="session-3", state_dir=str(state))
+        loopctl.bind(spec, workspace=workspace, bound_at=1_000_000)
+        source = (ROOT / "harnesses" / "kimi-code" / "loop" / "loopctl.py"
+                  ).read_text(encoding="utf-8")
+        for name in ("clear_count", "cleared_at", "reason", "by", "key",
+                     "kind"):
+            self.assertIn(f'"{name}"', source,
+                          f"loopctl's clear record has no {name}")
+        conn = self.fresh_control()
+        names = set(columns(conn, "loop_findings"))
+        for key in ("kind", "key", "at", "cleared_at", "clear_count", "reason",
+                    "cleared_by"):
+            self.assertIn(key, names)
+        conn.execute("INSERT INTO loop_state(loop_id, session_id, spec_hash, state,"
+                     " updated_at) VALUES('L', 's', 'h', 'bound', 't')")
+        conn.execute("INSERT INTO loop_findings(id, loop_id, kind, key, at, "
+                     "cleared_at, clear_count, reason) VALUES('F1', 'L', 'cleared',"
+                     " 'k1', 2, 2, 1, 'fixed')")
+        conn.execute("INSERT INTO loop_findings(id, loop_id, kind, key, at, "
+                     "cleared_at, clear_count, reason) VALUES('F2', 'L', 'cleared',"
+                     " 'k1', 3, 3, 2, 'fixed again')")
+        conn.execute("INSERT INTO loop_findings(id, loop_id, kind, key, toast) "
+                     "VALUES('F3', 'L', 'toast', 'k1', 'shown')")
+
+    def test_a_runner_journal_field_has_a_column(self):
+        source = (ROOT / "harnesses" / "kimi-code" / "runner" / "runner.py").read_text(
+            encoding="utf-8")
+        conn = self.fresh_control()
+        names = set(columns(conn, "journal_entries"))
+        import re
+        fields = set()
+        for line in source.splitlines():
+            if '"event": "' not in line:
+                continue
+            for name in re.findall(r'"([a-z_]+)":', line):
+                if name != "event":
+                    fields.add(name)
+        self.assertTrue(fields)
+        missing = sorted(name for name in fields if name not in names)
+        self.assertEqual(missing, [], f"journal fields without a column: {missing}")
+
+    def test_a_fractional_timeout_and_an_interrupted_turn_are_stored(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO journal_entries(id, source, journal_id, seq, at, "
+                     "event, timeout_s, envelope_status) VALUES('J', 'runner', "
+                     "'root', 0, 't', 'dispatch_open', 60.5, 'interrupted')")
+        row = conn.execute("SELECT timeout_s, envelope_status FROM journal_entries"
+                           ).fetchone()
+        self.assertEqual(tuple(row), (60.5, "interrupted"))
+
+
+class SpoolKeyTest(_Base):
+    """B1: a request id is unique per session."""
+
+    def test_the_same_request_id_fits_two_sessions(self):
+        conn = self.fresh_control()
+        for sid in ("a", "b"):
+            conn.execute("INSERT INTO spool_requests(request_id, sid, verb, "
+                         "register_revision, received_at, state) VALUES('same', ?, "
+                         "'x', 1, 't', 'received')", (sid,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO spool_requests(request_id, sid, verb, "
+                         "register_revision, received_at, state) VALUES('same', "
+                         "'a', 'x', 1, 't', 'received')")
+
+
+class ManifestTest(_Base):
+    """B4: an unknown pusher is recorded as unknown."""
+
+    def test_a_null_pusher_is_recorded_as_unknown(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
+                     "scope_count, ruling_count, imported_at) VALUES('G', 'r', "
+                     "'main', 's', NULL, 12, 3, 't')")
+        self.assertEqual(conn.execute("SELECT pusher_recorded FROM g0_manifest"
+                                      ).fetchone()[0], 0)
+
+    def test_a_known_pusher_is_recorded_as_known(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
+                     "scope_count, ruling_count, imported_at) VALUES('G', 'r', "
+                     "'main', 's', 'someone', 12, 3, 't')")
+        self.assertEqual(conn.execute("SELECT pusher_recorded FROM g0_manifest"
+                                      ).fetchone()[0], 1)
+
+    def test_the_same_blob_is_registered_once(self):
+        conn = self.fresh_control()
+        conn.execute("INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
+                     "scope_count, ruling_count, imported_at) VALUES"
+                     "('G-1', 'r', 'main', 's', 'u', 12, 3, 't')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO g0_manifest(id, repo, ref, sha, pusher, "
+                         "scope_count, ruling_count, imported_at) VALUES"
+                         "('G-2', 'r', 'main', 's', 'u2', 12, 3, 't')")
 
 
 class CompletenessTest(_Base):

@@ -117,6 +117,47 @@ class DefinitionTest(_Tree):
         self.assertEqual(caught.exception.code, "part_missing")
 
 
+class StableTextTest(unittest.TestCase):
+    """E4: the same tree hashes the same on 3.10 and 3.14, with stored values."""
+
+    def test_the_annotation_renderer_matches_its_stored_text(self):
+        from typing import Dict, List, Optional, Sequence
+        stored = {
+            Optional[str]: "Union[str,none]",
+            Dict[str, int]: "dict[str,int]",
+            List[int]: "list[int]",
+            Sequence[str]: "Sequence[str]",
+            str: "str",
+            int: "int",
+        }
+        for annotation, expected in stored.items():
+            with self.subTest(annotation=expected):
+                self.assertEqual(freeze._annotation_name(annotation), expected)
+
+    def test_the_signature_renderer_matches_its_stored_text(self):
+        self.assertEqual(
+            freeze._signature_text(freeze.interfaces.StateService.submit),
+            "(self,request:StateRequest)->StateAnswer")
+        self.assertEqual(
+            freeze._signature_text(freeze.interfaces.LeaseStore.reclaim),
+            "(self,lease_id:str,live:Sequence[ProcessIdentity])->Lease")
+
+    def test_no_rendering_carries_a_version_dependent_spelling(self):
+        for name, value in freeze.definitions(ROOT).items():
+            self.assertNotIn("typing.", name + value)
+
+    def test_the_stored_hashes_are_this_tree_s(self):
+        """The freeze file is the stored expectation; a render change shows."""
+        data = json.loads((ROOT / freeze.FREEZE_RELATIVE).read_text(encoding="utf-8"))
+        current = freeze.definitions(ROOT)
+        for name in ("codec:snapshot", "codec:spool-request",
+                     "interface:CodeHost", "suite:contract",
+                     "const:Receipt.EVIDENCE_FIELDS"):
+            with self.subTest(definition=name):
+                self.assertEqual(data["definitions"][name], current[name])
+        self.assertEqual(data["combined"], freeze.combined(current))
+
+
 class FreezeFileTest(_Tree):
     def test_the_initial_freeze_is_written_once(self):
         record = self.write_freeze()
@@ -301,13 +342,81 @@ class NoteValidationTest(_Tree):
 
     def test_a_note_naming_an_older_hash_does_not_cover(self):
         self.write_freeze()
-        self.write_note({"definitions": {"table:events": sha("older")},
+        older = {"table:events": sha("older")}
+        self.write_note({"definitions": older, "hash": freeze.combined(older),
                          "reason": "why", "lead": "lead",
                          "at": "2026-12-21T00:00:00"})
         with self.patched(self.changed()):
             result = freeze.check(self.tmp, self.freeze_path)
         self.assertFalse(result.ok)
-        self.assertIn("older hash", result.detail)
+        self.assertEqual(result.reason, "changed_without_note")
+        self.assertIn("table:events", result.detail)
+
+    def test_a_note_whose_combined_hash_is_not_its_definitions_is_refused(self):
+        """E3: the check refuses it, not only --note."""
+        self.write_freeze()
+        self.write_note({"definitions": {"table:events": sha("changed")},
+                         "hash": "garbage", "reason": "why", "lead": "lead",
+                         "at": "2026-12-21T00:00:00"})
+        with self.patched(self.changed()):
+            result = freeze.check(self.tmp, self.freeze_path)
+        self.assertEqual(result.reason, "note_hash_mismatch")
+
+    def test_a_note_without_its_combined_hash_is_refused(self):
+        self.write_freeze()
+        self.write_note({"definitions": {"table:events": sha("changed")},
+                         "reason": "why", "lead": "lead",
+                         "at": "2026-12-21T00:00:00"})
+        with self.patched(self.changed()):
+            result = freeze.check(self.tmp, self.freeze_path)
+        self.assertEqual(result.reason, "note_hash_missing")
+
+    def test_a_note_naming_a_definition_that_does_not_exist_is_refused(self):
+        self.write_freeze()
+        named = {"table:events": sha("changed"), "table:nope": sha("x")}
+        self.write_note({"definitions": named, "hash": freeze.combined(named),
+                         "reason": "why", "lead": "lead",
+                         "at": "2026-12-21T00:00:00"})
+        with self.patched(self.changed()):
+            result = freeze.check(self.tmp, self.freeze_path)
+        self.assertEqual(result.reason, "note_unknown_definition")
+
+
+class RemovalTest(_Tree):
+    """E1: a removed or renamed definition needs a note too."""
+
+    def test_a_removed_definition_needs_a_note(self):
+        self.write_freeze()
+        values = dict(self.base)
+        del values["table:waivers"]
+        with self.patched(values):
+            result = freeze.check(self.tmp, self.freeze_path)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, "changed_without_note")
+        self.assertIn("table:waivers", result.detail)
+        with self.patched(values):
+            freeze.add_note(self.tmp, self.freeze_path, "waivers folded in",
+                            "lead")
+            again = freeze.check(self.tmp, self.freeze_path)
+        self.assertTrue(again.ok, again.reason)
+        self.assertEqual(again.removed, ("table:waivers",))
+
+    def test_a_note_that_names_a_removal_of_something_present_is_refused(self):
+        self.write_freeze()
+        named = {}
+        self.write_note = None
+        directory = freeze.notes_dir(self.freeze_path)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "0001-bad.json").write_text(json.dumps({
+            "definitions": {"table:events": sha("changed")},
+            "hash": freeze.combined({"table:events": sha("changed")}),
+            "removed": ["table:events"], "reason": "why", "lead": "lead",
+            "at": "2026-12-21T00:00:00"}), encoding="utf-8")
+        values = dict(self.base)
+        values["table:events"] = sha("changed")
+        with self.patched(values):
+            result = freeze.check(self.tmp, self.freeze_path)
+        self.assertEqual(result.reason, "note_invalid")
 
 
 class CliTest(_Tree):

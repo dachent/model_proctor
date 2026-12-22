@@ -6,10 +6,15 @@ cut from `origin/integration/s1` at `a00b6b1`. Wave 1's other lane is `S2-MT`
 (the merge train, `core/merge_train.py`); the lead folded the train's
 integration run into it, so wave 1 has two lanes, not three.
 
-Round 2 (this revision) answers the two review sets on PR #149: the schema, the
-transport, the interfaces, the contract suite, the freeze and the step plan were
-all revised. Every item has a test that failed on `d3159fe` before the fix; the
-per-item evidence is in `r2-S2-IF.md`.
+Round 2 answered the first two review sets on PR #149 (schema, transport,
+interfaces, contract suite, freeze, plan); round 3 answers the second: the rules
+that a trigger or CHECK enforces are now tested on every path (INSERT, UPDATE,
+DELETE, INSERT OR REPLACE, UPSERT), the loop state carries every field the three
+files persist, the spool and A/B keys are fixed before the freeze, the
+interfaces gain the release, lookup, listing and condition-met calls, the
+contract suite requires every valid call to succeed, and the freeze compares in
+both directions with version-stable hashes. Every item has a test that failed on
+`64b2fff` before the fix; the per-item evidence is in `r3-S2-IF.md`.
 
 ## What this lane delivers, and what it does not
 

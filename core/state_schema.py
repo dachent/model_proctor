@@ -36,8 +36,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -171,24 +173,28 @@ PLAN_TRANSITIONS = {
 }
 PLAN_TERMINAL = ("SUPERSEDED",)
 EVENT_KINDS = ("state", "decision", "refusal", "receipt", "write", "anchor",
-               "hold", "grant", "usage", "note")
+               "hold", "grant", "usage", "note", "lease", "incident",
+               "session", "ruling", "measurement", "ab", "cap", "backup",
+               "restore", "import", "page")
 SESSION_STATES = ("imported", "active", "idle", "closed", "missing", "unreadable")
 LOOP_STATES = ("bound", "unbound", "drifted", "stopped")
 LOOP_JOB_STATES = ("pending", "running", "done", "failed", "unknown")
 RESTORE_OUTCOMES = ("passed", "failed", "not_run")
-TURN_OUTCOMES = ("open", "completed", "interrupted", "failed", "unknown")
+TURN_OUTCOMES = ("open", "completed", "interrupted", "cancelled", "failed",
+                 "unknown")
 HOST_EVENT_KINDS = ("turn", "message", "steer", "cancel", "error")
 AB_RUN_STATUSES = ("queued", "running", "complete", "failed", "aborted",
                    "incomplete")
 AB_ITEM_RESULTS = ("same", "changed", "missing", "not_measured", "added")
-FINDING_KINDS = ("delivered", "cleared")
+FINDING_KINDS = ("delivered", "cleared", "toast")
 # The council's own verdict words (S8 writes them; the record is here so a
 # round row cannot carry free text where a verdict belongs).
 COUNCIL_VERDICTS = ("PASS", "FAIL", "NOT CONVERGED", "VOID")
 # The delegate's envelope statuses and its heartbeat reader's statuses, as the
 # two files name them; the journal columns that carry them are closed lists too.
-ENVELOPE_STATUSES = ("completed", "failed", "timeout", "killed", "invalid",
-                     "refused", "internal_error", "payload_running_detached")
+ENVELOPE_STATUSES = ("completed", "failed", "timeout", "interrupted", "killed",
+                     "invalid", "refused", "internal_error",
+                     "payload_running_detached")
 PAYLOAD_STATUSES = ("ok", "absent", "empty", "corrupt", "stale", "unreadable",
                     "unavailable")
 LOOP_OUTCOMES = ("ESCALATED", "NOMINAL", "UNKNOWN", "LOCKED", "DRIFT")
@@ -467,7 +473,10 @@ def _control_statements():
         payload TEXT,
         prev_hash TEXT,
         chain_hash TEXT,
-        CHECK ((state_from IS NULL AND state_to IS NULL)
+        CHECK ((state_from IS NULL AND state_to IS NULL
+                AND (revision_before IS NULL OR revision_after IS NOT NULL))
+               OR (state_from IS NULL AND state_to IS NOT NULL
+                   AND revision_before = 0 AND revision_after IN (0, 1))
                OR (state_from IS NOT NULL AND state_to IS NOT NULL
                    AND revision_before IS NOT NULL AND revision_after IS NOT NULL)),
         CHECK (revision_before IS NULL OR revision_after IS NULL
@@ -482,6 +491,17 @@ def _control_statements():
     s.append("""CREATE TRIGGER events_no_update BEFORE UPDATE ON events
         BEGIN SELECT RAISE(ABORT, 'events_append_only'); END""")
     s.append("""CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+        BEGIN SELECT RAISE(ABORT, 'events_append_only'); END""")
+    # A2: INSERT OR REPLACE (and an UPSERT) would delete the old row and write a
+    # new one, which is a rewrite of the log. The trigger refuses any insert
+    # whose id, seq or CAS key is already there, whatever the conflict clause.
+    s.append("""CREATE TRIGGER events_no_replace BEFORE INSERT ON events
+        WHEN EXISTS (SELECT 1 FROM events
+                     WHERE id = NEW.id OR seq = NEW.seq
+                        OR (NEW.revision_after IS NOT NULL
+                            AND entity_type = NEW.entity_type
+                            AND entity_id = NEW.entity_id
+                            AND revision_after = NEW.revision_after))
         BEGIN SELECT RAISE(ABORT, 'events_append_only'); END""")
     # LED-4: the intent row written before the remote call (carrying its
     # lifecycle state and the key the remote object will carry) and the result
@@ -513,6 +533,15 @@ def _control_statements():
         confirmed_at TEXT,
         reconcile_seq INTEGER CHECK (%s)
     )""" % (_in("outcome", REMOTE_WRITE_OUTCOMES), _int_or_null("reconcile_seq")))
+    s.append("""CREATE TRIGGER remote_write_no_replace_result
+        BEFORE INSERT ON remote_write_results
+        WHEN EXISTS (SELECT 1 FROM remote_write_results
+                     WHERE intent_id = NEW.intent_id)
+        BEGIN SELECT RAISE(ABORT, 'remote_write_result_exists'); END""")
+    s.append("""CREATE TRIGGER remote_write_confirmed_is_final
+        BEFORE UPDATE OF state ON remote_write_intents
+        WHEN OLD.state = 'CONFIRMED' AND NEW.state <> 'CONFIRMED'
+        BEGIN SELECT RAISE(ABORT, 'remote_write_confirmed_is_final'); END""")
     s.append("""CREATE TRIGGER remote_write_result_needs_intent
         BEFORE INSERT ON remote_write_results
         WHEN (SELECT state FROM remote_write_intents
@@ -542,6 +571,7 @@ def _control_statements():
         issued_at TEXT NOT NULL,
         evidence_hash TEXT NOT NULL,
         CHECK (tree_hash = observed_tree_hash),
+        CHECK (terminal_status <> 'passed' OR verified_tree = tree_hash),
         CHECK (origin <> 'spool'),
         CHECK (usage_state <> 'reported' OR usage_id IS NOT NULL)
     )""" % (_in("provider_kind", PROVIDER_KINDS),
@@ -671,11 +701,14 @@ def _control_statements():
         repo TEXT NOT NULL,
         ref TEXT NOT NULL,
         sha TEXT NOT NULL,
-        pusher TEXT NOT NULL,
+        pusher TEXT,
+        pusher_recorded INTEGER GENERATED ALWAYS AS
+            (CASE WHEN pusher IS NULL THEN 0 ELSE 1 END) STORED,
         scope_count INTEGER NOT NULL CHECK (%s),
         ruling_count INTEGER NOT NULL CHECK (%s),
         imported_at TEXT NOT NULL,
         UNIQUE (repo, ref, sha)
+        CHECK (pusher_recorded IN (0, 1))
     )""" % (_nonneg("scope_count"), _nonneg("ruling_count")))
     # AUT-1/AUT-2: a grant is typed with its scope, expiry and source id; a
     # relay carries its session and sequence and is never active; a consume
@@ -705,6 +738,18 @@ def _control_statements():
             _int_or_null("relay_seq")))
     s.append("""CREATE UNIQUE INDEX grants_one_live
         ON grants(scope, source_id) WHERE state = 'active'""")
+    s.append("""CREATE TRIGGER grants_no_consume_when_not_active
+        BEFORE UPDATE OF consumed_at ON grants
+        WHEN NEW.consumed_at IS NOT NULL AND OLD.consumed_at IS NULL
+             AND NEW.state <> 'active'
+        BEGIN SELECT RAISE(ABORT, 'grant_not_active'); END""")
+    s.append("""CREATE TRIGGER grants_no_replace_consumed
+        BEFORE INSERT ON grants
+        WHEN EXISTS (SELECT 1 FROM grants
+                     WHERE id = NEW.id
+                       AND (consumed_at IS NOT NULL
+                            OR state IN ('revoked', 'expired', 'OUTCOME_UNKNOWN')))
+        BEGIN SELECT RAISE(ABORT, 'grant_already_consumed'); END""")
     s.append("""CREATE TRIGGER grants_consumed_once
         BEFORE UPDATE OF consumed_at, consumed_event_id, action_id ON grants
         WHEN OLD.consumed_at IS NOT NULL
@@ -799,6 +844,9 @@ def _control_statements():
         condition_state TEXT NOT NULL CHECK (%s),
         chosen_candidate TEXT,
         measurement_id TEXT REFERENCES measurements(id),
+        measurement_script_path TEXT,
+        measurement_script_sha256 TEXT,
+        measurement_script_commit TEXT,
         condition_met_at TEXT,
         condition_evidence TEXT,
         created_at TEXT NOT NULL,
@@ -832,19 +880,25 @@ def _control_statements():
         CHECK (discriminating IS NOT 1 OR refused_reason IS NULL),
         UNIQUE (definitional_id, script_sha256, attempt_no)
     )""" % _nonneg("attempt_no"))
-    s.append("""CREATE TRIGGER definitional_closed_needs_candidate
-        BEFORE INSERT ON definitional_rulings
+    # A1: the same rules on INSERT and on UPDATE, and the measurement must be
+    # this ruling's own and discriminating.
+    for event in ("INSERT", "UPDATE"):
+        s.append("""CREATE TRIGGER definitional_closed_needs_candidate_%s
+        BEFORE %s ON definitional_rulings
         WHEN NEW.condition_state = 'CLOSED'
              AND NOT EXISTS (SELECT 1 FROM ruling_candidates
                              WHERE definitional_id = NEW.id
                                AND candidate_key = NEW.chosen_candidate)
-        BEGIN SELECT RAISE(ABORT, 'chosen_candidate_missing'); END""")
-    s.append("""CREATE TRIGGER definitional_closed_needs_measurement
-        BEFORE INSERT ON definitional_rulings
+        BEGIN SELECT RAISE(ABORT, 'chosen_candidate_missing'); END"""
+                 % (event.lower(), event))
+        s.append("""CREATE TRIGGER definitional_closed_needs_measurement_%s
+        BEFORE %s ON definitional_rulings
         WHEN NEW.condition_state = 'CLOSED'
-             AND (SELECT discriminating FROM measurements
-                  WHERE id = NEW.measurement_id) IS NOT 1
-        BEGIN SELECT RAISE(ABORT, 'measurement_not_discriminating'); END""")
+             AND ((SELECT discriminating FROM measurements
+                   WHERE id = NEW.measurement_id
+                     AND definitional_id = NEW.id) IS NOT 1)
+        BEGIN SELECT RAISE(ABORT, 'measurement_not_discriminating'); END"""
+                 % (event.lower(), event))
     s.append("""CREATE TABLE sessions (
         sid TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL,
@@ -886,19 +940,54 @@ def _control_statements():
         copied_at TEXT NOT NULL,
         role_counts TEXT
     )""" % _nonneg("bytes"))
+    # A3: every field loopctl's installed.json and job0_run.json hold, with a
+    # column of its own; the test drives loopctl and reads the real output.
     s.append("""CREATE TABLE loop_state (
         loop_id TEXT PRIMARY KEY NOT NULL,
         session_id TEXT NOT NULL,
-        spec_hash TEXT NOT NULL,
+        version TEXT,
+        header TEXT,
+        workspace TEXT,
+        state_dir TEXT,
+        cron_expr TEXT,
+        cron_arguments TEXT,
+        cadence_minutes INTEGER CHECK (%s),
+        fire_budget_s INTEGER CHECK (%s),
+        job0_max_age_ms INTEGER CHECK (%s),
         prompt_sha256 TEXT,
         template_sha256 TEXT,
+        spec_sha256 TEXT,
+        spec_hash TEXT NOT NULL,
+        prompt_bytes INTEGER CHECK (%s),
+        prompt_lines INTEGER CHECK (%s),
+        outcomes TEXT,
+        jobs TEXT,
+        drift_guard_scope TEXT,
+        toast_delivery TEXT,
+        bound_at INTEGER CHECK (%s),
         spec_path TEXT,
+        spec TEXT,
+        job0_verdict TEXT CHECK (job0_verdict IS NULL
+                                 OR job0_verdict IN ('ESCALATED', 'NOMINAL',
+                                                     'UNKNOWN', 'LOCKED',
+                                                     'DRIFT')),
+        job0_reason TEXT,
+        job0_summary_sha256 TEXT,
+        job0_journal TEXT,
+        job0_wire_bytes INTEGER CHECK (%s),
+        job0_findings INTEGER CHECK (%s),
+        stop_keys TEXT,
+        finished_at INTEGER CHECK (%s),
         state TEXT NOT NULL CHECK (%s),
         job_seq INTEGER NOT NULL DEFAULT 0 CHECK (%s),
         revision INTEGER NOT NULL DEFAULT 0 CHECK (%s),
         updated_at TEXT NOT NULL
-    )""" % (_in("state", LOOP_STATES), _nonneg("job_seq"),
-            _nonneg("revision")))
+    )""" % (_nonneg_or_null("cadence_minutes"), _nonneg_or_null("fire_budget_s"),
+            _nonneg_or_null("job0_max_age_ms"), _nonneg_or_null("prompt_bytes"),
+            _nonneg_or_null("prompt_lines"), _nonneg_or_null("bound_at"),
+            _nonneg_or_null("job0_wire_bytes"), _nonneg_or_null("job0_findings"),
+            _nonneg_or_null("finished_at"), _in("state", LOOP_STATES),
+            _nonneg("job_seq"), _nonneg("revision")))
     s.append("""CREATE TABLE loop_jobs (
         loop_id TEXT NOT NULL REFERENCES loop_state(loop_id),
         job_no INTEGER NOT NULL CHECK (%s),
@@ -914,12 +1003,15 @@ def _control_statements():
         PRIMARY KEY (loop_id, job_no)
     )""" % (_nonneg("job_no"), _in("state", LOOP_JOB_STATES)))
     # loopctl's delivered/cleared findings (a JSONL that moves here).
+    # Delivered, toasted and cleared rows share one table; a key may be cleared
+    # many times (a counted clear), so the key is not a key here (A3).
     s.append("""CREATE TABLE loop_findings (
         id TEXT PRIMARY KEY NOT NULL,
         loop_id TEXT NOT NULL REFERENCES loop_state(loop_id),
         kind TEXT NOT NULL CHECK (%s),
         key TEXT NOT NULL,
         first_seen INTEGER CHECK (%s),
+        at INTEGER CHECK (%s),
         cleared_at INTEGER CHECK (%s),
         severity TEXT,
         trigger_name TEXT,
@@ -927,9 +1019,17 @@ def _control_statements():
         reason TEXT,
         cleared_by TEXT,
         clear_count INTEGER CHECK (%s),
-        UNIQUE (loop_id, kind, key)
+        channel TEXT,
+        toast TEXT,
+        session_id TEXT,
+        cwd TEXT,
+        title TEXT,
+        body TEXT
     )""" % (_in("kind", FINDING_KINDS), _int_or_null("first_seen"),
-            _int_or_null("cleared_at"), _int_or_null("clear_count")))
+            _int_or_null("at"), _int_or_null("cleared_at"),
+            _int_or_null("clear_count")))
+    s.append("""CREATE INDEX loop_findings_key
+        ON loop_findings(loop_id, kind, key)""")
     s.append("""CREATE TABLE advancement_gate (
         loop_id TEXT PRIMARY KEY NOT NULL REFERENCES loop_state(loop_id),
         stop_unresolved INTEGER NOT NULL CHECK (stop_unresolved IN (0, 1)),
@@ -953,12 +1053,7 @@ def _control_statements():
         dispatch_id TEXT,
         dispatch_seq INTEGER CHECK (%s),
         agent TEXT,
-        envelope_status TEXT CHECK (envelope_status IS NULL
-                                    OR envelope_status IN
-                                       ('completed', 'failed', 'timeout',
-                                        'killed', 'invalid', 'refused',
-                                        'internal_error',
-                                        'payload_running_detached')),
+        envelope_status TEXT CHECK (envelope_status IS NULL OR %s),
         detached INTEGER CHECK (detached IS NULL OR detached IN (0, 1)),
         duration_seconds REAL CHECK (duration_seconds IS NULL
                                      OR typeof(duration_seconds) = 'real'
@@ -966,10 +1061,7 @@ def _control_statements():
         heartbeats INTEGER CHECK (%s),
         payload_heartbeats INTEGER CHECK (%s),
         payload_heartbeat_status TEXT CHECK (payload_heartbeat_status IS NULL
-                                             OR payload_heartbeat_status IN
-                                                ('ok', 'absent', 'empty',
-                                                 'corrupt', 'stale',
-                                                 'unreadable', 'unavailable')),
+                                             OR %s),
         payload_seq INTEGER CHECK (%s),
         payload_pid INTEGER CHECK (%s),
         stage TEXT,
@@ -986,7 +1078,9 @@ def _control_statements():
         for_dispatch_id TEXT,
         orphaned_dispatch_id TEXT,
         age_seconds REAL,
-        timeout_s INTEGER CHECK (%s),
+        timeout_s REAL CHECK (timeout_s IS NULL
+                              OR (typeof(timeout_s) IN ('integer', 'real')
+                                  AND timeout_s >= 0)),
         runner_pid INTEGER CHECK (%s),
         child_session_id TEXT,
         child_home TEXT,
@@ -995,13 +1089,16 @@ def _control_statements():
         imported_from TEXT,
         imported_sha256 TEXT,
         payload TEXT,
+        raw TEXT,
+        line INTEGER CHECK (line IS NULL OR line >= 0),
         UNIQUE (source, journal_id, seq)
     )""" % (_in("source", JOURNAL_SOURCES), _nonneg("seq"),
             _int_or_null("dispatch_seq"), _int_or_null("heartbeats"),
             _int_or_null("payload_heartbeats"), _int_or_null("payload_seq"),
             _int_or_null("payload_pid"), _int_or_null("beat"),
             _int_or_null("reinit_count"), _int_or_null("exit_code"),
-            _int_or_null("timeout_s"), _int_or_null("runner_pid")))
+            _int_or_null("runner_pid"), _in("envelope_status", ENVELOPE_STATUSES),
+            _in("payload_heartbeat_status", PAYLOAD_STATUSES)))
     s.append("""CREATE TABLE anchors (
         id TEXT PRIMARY KEY NOT NULL,
         at TEXT NOT NULL,
@@ -1013,6 +1110,10 @@ def _control_statements():
         state TEXT NOT NULL CHECK (%s),
         note TEXT
     )""" % (_nonneg("events_seq"), _in("state", ANCHOR_STATES)))
+    s.append("""CREATE TRIGGER anchors_no_replace
+        BEFORE INSERT ON anchors
+        WHEN EXISTS (SELECT 1 FROM anchors WHERE id = NEW.id)
+        BEGIN SELECT RAISE(ABORT, 'anchor_exists'); END""")
     s.append("""CREATE TABLE backups (
         id TEXT PRIMARY KEY NOT NULL,
         at TEXT NOT NULL,
@@ -1058,18 +1159,29 @@ def _control_statements():
         compared_paths TEXT NOT NULL,
         declared_changes TEXT,
         created_at TEXT NOT NULL,
-        CHECK (verdict NOT IN ('PASS', 'FAIL')
+        CHECK (verdict NOT IN ('PASS', 'FAIL', 'NO OUTPUT CHANGE')
                OR (b_run IS NOT NULL AND b_tree_sha IS NOT NULL)),
-        CHECK (verdict <> 'PASS' OR planted_checked = 1)
+        CHECK (verdict NOT IN ('PASS', 'NO OUTPUT CHANGE')
+               OR planted_checked = 1),
+        CHECK (verdict <> 'PASS' OR a_repeat_run IS NOT NULL)
     )""" % (_nonneg("attempt_no"), _in("verdict", VERDICTS)))
-    s.append("""CREATE TRIGGER ab_verdict_needs_right_arms
-        BEFORE INSERT ON ab_verdicts
+    for event in ("INSERT", "UPDATE"):
+        s.append("""CREATE TRIGGER ab_verdict_needs_right_arms_%s
+        BEFORE %s ON ab_verdicts
         WHEN (SELECT arm FROM ab_runs WHERE id = NEW.a_run) IS NOT 'A'
           OR (NEW.a_repeat_run IS NOT NULL
               AND (SELECT arm FROM ab_runs WHERE id = NEW.a_repeat_run) IS NOT 'A')
           OR (NEW.b_run IS NOT NULL
               AND (SELECT arm FROM ab_runs WHERE id = NEW.b_run) IS NOT 'B')
-        BEGIN SELECT RAISE(ABORT, 'ab_arm_mismatch'); END""")
+        BEGIN SELECT RAISE(ABORT, 'ab_arm_mismatch'); END"""
+                 % (event.lower(), event))
+        s.append("""CREATE TRIGGER ab_verdict_tree_matches_run_%s
+        BEFORE %s ON ab_verdicts
+        WHEN (SELECT tree_sha FROM ab_runs WHERE id = NEW.a_run) IS NOT NEW.a_tree_sha
+          OR (NEW.b_run IS NOT NULL
+              AND (SELECT tree_sha FROM ab_runs WHERE id = NEW.b_run) IS NOT NEW.b_tree_sha)
+        BEGIN SELECT RAISE(ABORT, 'ab_tree_mismatch'); END"""
+                 % (event.lower(), event))
     s.append("""CREATE TABLE ab_items (
         id TEXT PRIMARY KEY NOT NULL,
         verdict_id TEXT NOT NULL REFERENCES ab_verdicts(id),
@@ -1078,6 +1190,11 @@ def _control_statements():
         detail TEXT,
         UNIQUE (verdict_id, path)
     )""" % _in("result", AB_ITEM_RESULTS))
+    s.append("""CREATE TRIGGER receipts_no_replace_passed
+        BEFORE INSERT ON receipts
+        WHEN EXISTS (SELECT 1 FROM receipts
+                     WHERE id = NEW.id AND terminal_status = 'passed')
+        BEGIN SELECT RAISE(ABORT, 'receipt_already_passed'); END""")
     s.append("""CREATE TABLE waivers (
         id TEXT PRIMARY KEY NOT NULL,
         verdict_id TEXT NOT NULL REFERENCES ab_verdicts(id),
@@ -1087,6 +1204,10 @@ def _control_statements():
         created_at TEXT NOT NULL,
         transferable INTEGER NOT NULL DEFAULT 0 CHECK (transferable = 0)
     )""")
+    s.append("""CREATE TRIGGER waivers_no_replace
+        BEFORE INSERT ON waivers
+        WHEN EXISTS (SELECT 1 FROM waivers WHERE id = NEW.id)
+        BEGIN SELECT RAISE(ABORT, 'waiver_exists'); END""")
     s.append("""CREATE TABLE incidents (
         id TEXT PRIMARY KEY NOT NULL,
         lane TEXT NOT NULL,
@@ -1116,10 +1237,11 @@ def _control_statements():
         sha256 TEXT,
         imported INTEGER NOT NULL CHECK (%s),
         skipped INTEGER NOT NULL CHECK (%s),
+        merged INTEGER NOT NULL DEFAULT 0 CHECK (%s),
         note TEXT
-    )""" % (_nonneg("imported"), _nonneg("skipped")))
+    )""" % (_nonneg("imported"), _nonneg("skipped"), _nonneg("merged")))
     s.append("""CREATE TABLE spool_requests (
-        request_id TEXT PRIMARY KEY NOT NULL,
+        request_id TEXT NOT NULL,
         sid TEXT NOT NULL,
         verb TEXT NOT NULL,
         register_revision INTEGER NOT NULL CHECK (%s),
@@ -1127,7 +1249,8 @@ def _control_statements():
         resume_hash TEXT,
         received_at TEXT NOT NULL,
         state TEXT NOT NULL CHECK (%s),
-        answer TEXT
+        answer TEXT,
+        PRIMARY KEY (sid, request_id)
     )""" % (_nonneg("register_revision"), _in("state", SPOOL_STATES)))
     s.append("""CREATE TABLE locks (
         name TEXT PRIMARY KEY NOT NULL,
@@ -1345,31 +1468,83 @@ def _read_version(conn):
                             detail=f"schema_version {row[0]!r} is not an integer")
 
 
+def _open_readonly(path):
+    """(connection, made_a_copy) that cannot write the original.
+
+    B8: a refused file keeps its bytes *and* its `-wal`. A read-only URI open
+    does not touch either; when a leftover `-wal` cannot be read that way (the
+    `-shm` is missing), the file and its sidecars are copied beside the temp
+    directory and the copy is inspected, so the original is never opened for
+    writing.
+    """
+    path = Path(path)
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
+                               isolation_level=None, timeout=1.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        return conn, None
+    except sqlite3.DatabaseError:
+        pass
+    temporary = Path(tempfile.mkdtemp(prefix="bvh-inspect-"))
+    copy = temporary / path.name
+    shutil.copyfile(path, copy)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(path) + suffix)
+        if sidecar.exists():
+            shutil.copyfile(sidecar, Path(str(copy) + suffix))
+    conn = _connect(copy)
+    return conn, temporary
+
+
 def _inspect(path, migrations, expected_tables, wanted_version):
     """Open the file without writing and answer the version, or refuse."""
-    conn = _connect(path)
+    conn, temporary = _open_readonly(path)
     try:
         version = _read_version(conn)
     except sqlite3.DatabaseError as exc:
         conn.close()
+        if temporary is not None:
+            shutil.rmtree(temporary, ignore_errors=True)
         raise SchemaRefused("store_unreadable", path,
                             f"{type(exc).__name__}: {exc}") from None
     except Exception:
         conn.close()
+        if temporary is not None:
+            shutil.rmtree(temporary, ignore_errors=True)
         raise
     if version is None:
         conn.close()
         return None
-    if version > wanted_version:
+    if temporary is not None:
         conn.close()
+        shutil.rmtree(temporary, ignore_errors=True)
+        conn = None
+    if version > wanted_version:
+        if conn is not None:
+            conn.close()
         raise SchemaRefused("schema_newer", path, (
             f"file version {version} > code version {wanted_version}; a governor "
             "of another version must not start"))
     if version < wanted_version:
-        conn.close()
+        if conn is not None:
+            conn.close()
         raise SchemaRefused("upgrade_required", path, (
             f"file version {version} < code version {wanted_version}; migrate a "
             "copy (upgrade_with_copy) and switch after a completed tick"))
+    if conn is None:
+        # the version was read from a copy; the caller opens the real file
+        # read-write now that it is known to be this schema's
+        conn = _connect(path)
+        try:
+            if expected_tables:
+                require_tables(conn, expected_tables)
+            verify_schema(conn, migrations)
+            verify(conn)
+        except Exception:
+            conn.close()
+            raise
+        return conn
     try:
         if expected_tables:
             require_tables(conn, expected_tables)
@@ -1378,6 +1553,8 @@ def _inspect(path, migrations, expected_tables, wanted_version):
     except Exception:
         conn.close()
         raise
+    conn.close()
+    conn = _connect(path)
     return conn
 
 
@@ -1391,7 +1568,7 @@ def version_of(path):
     if path.stat().st_size == 0:
         raise SchemaRefused("store_unreadable", path,
                             "a zero-byte file is not a store")
-    conn = _connect(path)
+    conn, temporary = _open_readonly(path)
     try:
         return _read_version(conn)
     except sqlite3.DatabaseError as exc:
@@ -1399,6 +1576,8 @@ def version_of(path):
                             f"{type(exc).__name__}: {exc}") from None
     finally:
         conn.close()
+        if temporary is not None:
+            shutil.rmtree(temporary, ignore_errors=True)
 
 
 def _ensure_parent(path):

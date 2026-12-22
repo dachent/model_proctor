@@ -31,6 +31,7 @@ faithful, the migration has not run.
 
 Stdlib only, Python 3.10.
 """
+import json
 import os
 import sqlite3
 import sys
@@ -72,6 +73,21 @@ class StoreUnreadable(RuntimeError):
         super().__init__(f"incidents_store_unreadable: {detail or ''}".strip())
 
 
+def _read_source(path):
+    """S1b's JSON store at `path`, or None when the path is not one."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("incidents"), list):
+        return None
+    return data["incidents"]
+
+
 def open_store(path, create=False):
     """Open the control store for incident reads; refuse anything unreadable."""
     return schema.open_control(path, create=create)
@@ -92,13 +108,22 @@ def _require_tables(conn):
         raise StoreUnreadable(f"{type(exc).__name__}: {exc}") from None
 
 
+def _rules_text(rules):
+    """S1b's store holds a list; the column holds its JSON text."""
+    if rules is None:
+        return "[]"
+    if isinstance(rules, str):
+        return rules
+    return json.dumps(list(rules))
+
+
 def _insert_incident(conn, row):
     conn.execute(
         "INSERT INTO incidents(id, lane, session, target, rules, status, "
         "opened_at, opened_by, closed_at, close_record, close_source_id, "
         "close_channel) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (row["id"], row["lane"], row.get("session"), row["target"],
-         row.get("rules") or "[]", row.get("status") or "open",
+         _rules_text(row.get("rules")), row.get("status") or "open",
          row["opened_at"], row.get("opened_by"), row.get("closed_at"),
          row.get("close_record"), row.get("close_source_id"),
          row.get("close_channel")))
@@ -121,22 +146,42 @@ def mark_imported(conn, imported, path, rows=None, skipped=0, sha256=None,
                             f"{imported!r} is not a count")
     if not isinstance(skipped, int) or isinstance(skipped, bool) or skipped < 0:
         raise ImportRefused("import_count_invalid", f"skipped {skipped!r}")
+    source_rows = _read_source(path)
+    if source_rows is not None:
+        open_in_source = [row for row in source_rows
+                          if (row.get("status") or "open") == "open"]
+        named = {row.get("id") for row in (rows or ())
+                 if (row.get("status") or "open") == "open"}
+        missing = [row["id"] for row in open_in_source if row["id"] not in named]
+        if missing:
+            raise ImportRefused(
+                "import_skips_open_incident",
+                f"{len(missing)} open incident(s) would be skipped "
+                f"({missing[:3]}); an open incident must be imported")
+    merged = 0
     conn.execute("BEGIN IMMEDIATE")
     try:
         for row in rows or ():
-            _insert_incident(conn, row)
+            try:
+                _insert_incident(conn, row)
+            except sqlite3.IntegrityError as exc:
+                if "incidents.lane, incidents.target" in str(exc):
+                    merged += 1
+                    continue
+                raise
         present = conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
-        if present != imported:
+        if present + merged != imported:
             raise ImportRefused(
                 "import_rows_mismatch",
-                f"claimed {imported}, present {present}; the import landed "
-                "nothing")
+                f"claimed {imported}, present {present} (+{merged} merged); "
+                "the import landed nothing")
         conn.execute(
             "INSERT INTO incident_imports(id, at, source, path, sha256, "
-            "imported, skipped, note) VALUES(?, ?, 'json', ?, ?, ?, ?, NULL)",
+            "imported, skipped, merged, note) VALUES(?, ?, 'json', ?, ?, ?, ?, "
+            "?, NULL)",
             ("IMP-" + uuid.uuid4().hex[:12],
              at or time.strftime("%Y-%m-%dT%H:%M:%S"), str(path), sha256,
-             imported, skipped))
+             imported, skipped, merged))
         schema.set_incidents_source(conn, "control.db")
         conn.execute("COMMIT")
     except Exception:
