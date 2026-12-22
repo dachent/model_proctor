@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "core/state_schema.py",
-  "reason": "frozen at S2-IF; the schema-version refusal is S2's"
+  "reason": "the file is frozen at S2-IF, so no CONTROLS marker can be added to it; its refusals (a newer file, an older file, a foreign database) are raised in-process with codes and are covered by test_state_schema and by the contract suite, not by a CLI seed (S4 part A)."
 }

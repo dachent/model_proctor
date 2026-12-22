@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "core/paths.py",
-  "reason": "S1a's control (agent-file scan, root probes); wave 2"
+  "reason": "STO-1's write allowlist and CTL-8's agent-file scan are controls, and their rule is exercised by test_paths and test_agent_files and by placement's CI step; the registry cannot hold them because a seed must name an exact code and `--scan-agent-files` prints the offender path and exits 1 with no code (S4 part A, 2026-12-22). A coded refusal belongs to such a module's owner; until then this file is the allow-list entry, not a claim that the rule is seeded."
 }

@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "scripts/lock_release.py",
-  "reason": "S1a's release lock; wave 2"
+  "reason": "STO-1's release lock is a control; `set` reports `acl_applied` and an error, and `probe` records refused-or-possible (plan 3.1), neither of which is a refusal code a seed could assert on one login (S4 part A)."
 }

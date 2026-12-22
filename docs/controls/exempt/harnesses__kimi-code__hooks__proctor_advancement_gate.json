@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
-  "reason": "the host gate S1b/loop ships; wave 2"
+  "reason": "the host gate is a PowerShell PreToolUse hook run by the agent host, not a python module with a __main__ guard, so the seed runner cannot enter through it; its acceptance is the loop's hook test, and S7a installs it (S4 part A)."
 }

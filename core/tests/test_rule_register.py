@@ -132,6 +132,9 @@ def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-lat
     steps = [
         ("Control registry", "python core/control_registry.py --check", True),
         ("Rule register", "python core/rule_register.py --check", False),
+        ("Frozen schema and interfaces (S2-IF)",
+         "python core/interface_freeze.py --check --base $env:BVH_BASE_SHA",
+         "freeze"),
         ("Placement", "python core/placement.py --check", False),
         ("Seed runner", "python core/seed_runner.py --all", False),
         ("Baseline floor", "python scripts/check_baseline.py --baseline "
@@ -144,11 +147,16 @@ def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-lat
         if command == comment_out_baseline:
             continue
         out += "      - name: %s" % name + chr(10) + "        shell: pwsh" + chr(10)
-        if wants_base:
+        if wants_base is True:
             out += "        env:" + chr(10)
             out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
                     + chr(10))
             out += "          BVH_BASE_SHA_PUSH: ${{ github.event.before }}" + chr(10)
+        elif wants_base == "freeze":
+            # The freeze step carries the base alone: it reads it as an argument.
+            out += "        env:" + chr(10)
+            out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
+                    + chr(10))
         if command == conditional:
             out += "        if: always()" + chr(10)
         out += "        run: |" + chr(10)

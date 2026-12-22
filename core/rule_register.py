@@ -305,6 +305,7 @@ REQUIRED_COMMANDS = (
     "python core/rule_register.py --check",
     "python core/placement.py --check",
     "python core/seed_runner.py --all",
+    "python core/interface_freeze.py --check --base $env:BVH_BASE_SHA",
     "python scripts/check_baseline.py --baseline docs/baseline/baseline.json "
     "--current current-counts.json",
 )
