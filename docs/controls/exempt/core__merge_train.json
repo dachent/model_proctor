@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/merge_train.py",
+  "reason": "the merge train's command line (--land, exit 1/2); S4 wave 2 registers its control"
+}

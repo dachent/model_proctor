@@ -459,15 +459,20 @@ class NoTreeHost(mt.LocalGitHost):
 
 class TrainCase(unittest.TestCase):
     template = None
+    # One seed repository for the whole module: every test copies it, so the
+    # build (a bare remote, a clone and the commits) is paid once, not once
+    # per class. `tearDownModule` removes it.
+    shared = None
 
     @classmethod
     def setUpClass(cls):
-        holder = type("Holder", (object,), {})()
-        holder.addCleanup = lambda *args, **kwargs: None
-        root = Fixture(holder)
-        cls.template = {"remote": str(root.remote), "seed": str(root.seed),
-                        "root": str(root.root)}
-        cls.addClassCleanup(shutil.rmtree, str(root.root), True)
+        if TrainCase.shared is None:
+            holder = type("Holder", (object,), {})()
+            holder.addCleanup = lambda *args, **kwargs: None
+            root = Fixture(holder)
+            TrainCase.shared = {"remote": str(root.remote), "seed": str(root.seed),
+                                "root": str(root.root)}
+        cls.template = TrainCase.shared
 
     def fixture(self, **kwargs):
         return Fixture(self, **kwargs)
@@ -2425,6 +2430,13 @@ class OrderingFailClosedTest(TrainCase):
         self.assertIsNotNone(report["refused"])
         self.assertIn("cannot be read", report["refused"])
         self.assertEqual(report["landed"], [])
+
+
+def tearDownModule():
+    """Remove the one seed repository the module built for its tests."""
+    if TrainCase.shared is not None:
+        shutil.rmtree(TrainCase.shared["root"], True)
+        TrainCase.shared = None
 
 
 if __name__ == "__main__":
