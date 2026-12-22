@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""The incident store once control.db exists: an unmigrated store refuses.
+
+S1b left one hole open on purpose: `incidents.json` missing means "no
+incidents", because before S2 there was nothing else it could mean. The moment
+`control.db` exists that reading is wrong — deleting the JSON file would
+release every blocked lane. So the source is recorded in `schema_meta`, a new
+store starts `unmigrated`, and every read refuses until the import has actually
+run. The import itself is P11's; this suite pins the gate.
+
+Run: python -m unittest discover -s core/tests -v
+"""
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "core"))
+
+import incidents_store as store  # noqa: E402
+import state_schema as schema  # noqa: E402
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-incidents-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.db = self.tmp / "state" / "control.db"
+        self.conn = store.open_store(self.db, create=True)
+        self.addCleanup(self.conn.close)
+
+    def add_incident(self, incident_id="INC-1", lane="s1/a", target="art.txt",
+                     status="open", closed=False):
+        self.conn.execute(
+            "INSERT INTO incidents(id, lane, target, rules, status, opened_at, "
+            "closed_at, close_record, close_source_id) VALUES(?, ?, ?, '[\"key\"]', "
+            "?, '2026-12-21T00:00:00', ?, ?, ?)",
+            (incident_id, lane, target, status,
+             "2026-12-21T01:00:00" if closed else None,
+             "INC-1 closed by owner" if closed else None,
+             "C-1" if closed else None))
+
+
+class UnmigratedTest(_Base):
+    """The carry item: a missing JSON store is not 'no incidents'."""
+
+    def test_a_new_store_is_unmigrated(self):
+        self.assertEqual(store.source(self.conn), "unmigrated")
+
+    def test_reading_an_unmigrated_store_refuses_even_with_no_json_file(self):
+        json_store = self.tmp / "state" / "incidents.json"
+        self.assertFalse(json_store.exists())
+        with self.assertRaises(schema.IncidentsUnmigrated):
+            store.open_incidents(self.conn)
+
+    def test_an_unmigrated_store_keeps_the_lane_blocked(self):
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+        with self.assertRaises(store.incidents.LaneBlocked) as caught:
+            store.require_lane(self.conn, "s1/a")
+        self.assertIn("incidents_unmigrated", str(caught.exception))
+
+    def test_a_half_moved_source_refuses(self):
+        self.conn.execute("UPDATE schema_meta SET value='half-moved' WHERE key=?",
+                          (schema.INCIDENTS_SOURCE_KEY,))
+        with self.assertRaises(schema.IncidentsUnmigrated):
+            store.open_incidents(self.conn)
+
+    def test_a_missing_store_refuses_rather_than_reading_empty(self):
+        other = self.tmp / "state2" / "control.db"
+        with self.assertRaises(schema.SchemaRefused):
+            store.open_store(other, create=False)
+
+
+class MigratedTest(_Base):
+    def setUp(self):
+        super().setUp()
+        store.mark_imported(self.conn, imported=0, path="incidents.json")
+
+    def test_a_migrated_empty_store_is_no_incidents(self):
+        self.assertEqual(store.source(self.conn), "control.db")
+        self.assertEqual(store.open_incidents(self.conn), [])
+        self.assertFalse(store.lane_blocked(self.conn, "s1/a"))
+
+    def test_an_open_incident_blocks_only_its_lane(self):
+        self.add_incident()
+        self.assertEqual([row["id"] for row in store.open_incidents(self.conn)],
+                         ["INC-1"])
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+        self.assertFalse(store.lane_blocked(self.conn, "s1/b"))
+        with self.assertRaises(store.incidents.LaneBlocked):
+            store.require_lane(self.conn, "s1/a")
+        store.require_lane(self.conn, "s1/b")
+
+    def test_custody_for_a_blocked_lane_is_refused(self):
+        self.add_incident()
+        with self.assertRaises(store.incidents.CustodyRefused):
+            store.require_custody(self.conn, lane="s1/a", target="out.txt")
+        store.require_custody(self.conn, lane="s1/b", target="out.txt")
+
+    def test_custody_of_the_tainted_artifact_is_refused_for_another_lane(self):
+        self.add_incident(target="shared.txt")
+        with self.assertRaises(store.incidents.CustodyRefused):
+            store.require_custody(self.conn, lane="s1/b", target="shared.txt")
+
+    def test_a_closed_incident_blocks_nothing(self):
+        self.add_incident(status="closed", closed=True)
+        self.assertFalse(store.lane_blocked(self.conn, "s1/a"))
+
+    def test_a_second_import_is_refused(self):
+        with self.assertRaises(store.ImportAlreadyDone):
+            store.mark_imported(self.conn, imported=1, path="incidents.json")
+
+    def test_the_import_is_recorded_with_its_counts(self):
+        rows = self.conn.execute("SELECT source, path, imported, skipped "
+                                 "FROM incident_imports").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source"], "json")
+        self.assertEqual(rows[0]["path"], "incidents.json")
+
+    def test_an_unreadable_store_keeps_the_lane_blocked(self):
+        self.conn.close()
+        self.db.write_bytes(b"not a database" * 20)
+        with self.assertRaises(schema.SchemaRefused):
+            store.open_store(self.db)
+        self.assertTrue(store.lane_blocked_path(self.db, "s1/a"))
+
+
+class SchemaRefusalTest(unittest.TestCase):
+    def test_a_connection_without_the_incident_tables_refuses(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bvh-incidents-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO schema_meta VALUES('incidents_source', 'control.db')")
+        with self.assertRaises(schema.SchemaRefused) as caught:
+            store.open_incidents(conn)
+        self.assertEqual(caught.exception.code, "schema_incomplete")
+
+
+if __name__ == "__main__":
+    unittest.main()

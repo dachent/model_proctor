@@ -1,0 +1,10 @@
+{
+  "combined": "47553ad3a2b67d7061cf056d68e46464513d7f81937e088bef7ca84bfa2bc669",
+  "notes": [],
+  "parts": {
+    "core/contract_suite.py": "e4590ce5e5ea662787ba6558fd3e603ebe00a22969ffc2cdf6d061340a341ba4",
+    "core/interfaces.py": "43354f9124e06bbb0dea621e54f136727ef0002cb747395c98d31848c9d9d447",
+    "core/state_schema.py": "0ffa52bf53670d20c992ae9104af740da31dd793e131093d2356224645db5012"
+  },
+  "version": 1
+}
