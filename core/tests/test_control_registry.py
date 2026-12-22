@@ -274,6 +274,24 @@ class Shape(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class MissingFiles(unittest.TestCase):
+    def test_a_missing_exempt_file_is_a_refusal_with_a_code(self):
+        mod = load()
+        tmp = Path(tempfile.mkdtemp(prefix="ctl1-exempt-"))
+        try:
+            (tmp / "tool.py").write_text(MODULE_TEXT, encoding="utf-8", newline="")
+            (tmp / "docs" / "controls").mkdir(parents=True)
+            (tmp / "docs" / "controls" / "registry.json").write_text(
+                json.dumps({"schema": "bvh.controls/1", "controls": [entry()]}),
+                encoding="utf-8", newline="")
+            report = mod.check(root=tmp)
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["code"], "inputs_incomplete")
+            self.assertIn("exempt", report["detail"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class Inventory(Base):
     def test_a_control_outside_the_inventory_is_refused(self):
         self.write_inventory([])

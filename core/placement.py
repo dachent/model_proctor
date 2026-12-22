@@ -193,7 +193,10 @@ def scan_definitions(root, agents_text, records=()):
             if not residual:
                 previous = line
                 continue
-            in_root = residual and _normal(residual) in known
+            # A restatement must be a sentence, not a word that happens to occur
+            # in the root file: "rule" alone is not the rule's text.
+            in_root = (len(_normal(residual).split()) >= 3
+                       and _normal(residual) in known)
             wrapped = bool(previous.strip())
             sampled = line.startswith(("    ", "\t"))
             if in_root or wrapped or sampled:

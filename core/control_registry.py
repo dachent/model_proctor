@@ -539,6 +539,11 @@ def check(root=None, path=None, base=None):
         entries, notes = load(root, path, strict=False)
         exempt = _load_exempt(root)
         inventory = _load_inventory(root)
+    except gate_base.InputRefused as exc:
+        # An absent or unreadable exempt/inventory file is a refusal with its
+        # code, never a traceback out of the CLI.
+        report.update(code=exc.code, detail=str(exc), counts=exc.counts)
+        return report
     except RegistryRefused as exc:
         problems = report["problems"] + list(exc.problems)
         # The specific refusal is the answer; the shape code is only the wrapper.

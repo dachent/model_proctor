@@ -225,6 +225,14 @@ class RuleDefinitions(Base):
                                  "rule_defined_outside_agents_md")
                 (self.tmp / name).unlink()
 
+    def test_a_txt_or_upper_case_file_with_a_short_rule_is_found(self):
+        for name in ("docs/x.txt", "docs/x.MD"):
+            with self.subTest(name=name):
+                self.add(name, "[CTL-8] rule\n")
+                self.assertEqual(self.check()["code"],
+                                 "rule_defined_outside_agents_md")
+                (self.tmp / name).unlink()
+
     def test_prose_that_cites_an_id_stays_green(self):
         self.add("docs/notes.md", "# notes\n\nSee CTL-8 and STO-1 for the rule.\n")
         self.assertTrue(self.check()["ok"], self.check())
