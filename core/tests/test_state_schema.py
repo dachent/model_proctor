@@ -2707,6 +2707,27 @@ class RebuildRecipeTest(_Base):
                     out.add(name)
         return sorted(out)
 
+    def child_rows(self, conn, table):
+        """One valid child row for the tables this test seeds a child into.
+
+        A table with a referencing row is listed here by name; every other
+        referencing table is counted and expected to stay empty, so a child row
+        that silently failed to insert cannot pass as "nothing to keep".
+        """
+        key = [row[1] for row in conn.execute(
+            "PRAGMA table_info(%r)" % table).fetchall() if row[5]][0]
+        parent = conn.execute("SELECT %s FROM %s LIMIT 1" % (key, table)
+                              ).fetchone()[0]
+        rows = []
+        if table == "ab_verdicts":
+            rows.append(("ab_items", {"id": "child-ab-item",
+                                      "verdict_id": parent,
+                                      "path": "the/path", "result": "same"}))
+        if table == "leases":
+            rows.append(("lease_processes", {"lease_id": parent, "pid": 1,
+                                             "created_at": "1"}))
+        return rows
+
     def store_with_rows(self, table):
         """A store holding one row of `table` and a child row where one exists."""
         directory = self.tmp / ("rebuild-" + table)
@@ -2720,24 +2741,13 @@ class RebuildRecipeTest(_Base):
                 "'refs/heads/main', 'a' * 40, 'me', 1, 1, 't')")
         else:
             self.seeder().seed(conn, table)
-        for child in self.children_of(conn, table):
-            columns = self.columns_of(conn, child)
-            if "id" not in columns:
-                continue
-            values = {"id": "child-" + table}
-            for column in columns:
-                if column.endswith("_id") and column != "id":
-                    row = conn.execute(
-                        "SELECT id FROM %s LIMIT 1" % table).fetchone()
-                    if row is not None:
-                        values[column] = row[0]
+        for child, values in self.child_rows(conn, table):
             marks = ", ".join("?" for _ in values)
-            try:
-                conn.execute("INSERT INTO %s(%s) VALUES(%s)"
-                             % (child, ", ".join(values), marks),
-                             tuple(values.values()))
-            except sqlite3.IntegrityError:
-                pass          # a child this seed cannot satisfy is not a row
+            # a child row that does not insert is a broken fixture, not a
+            # skipped row: the count below would then prove nothing
+            conn.execute("INSERT INTO %s(%s) VALUES(%s)"
+                         % (child, ", ".join(values), marks),
+                         tuple(values.values()))
         fresh = schema.schema_signature(conn)
         columns = self.columns_of(conn, table)
         counts = {table: conn.execute("SELECT COUNT(*) FROM %s" % table
