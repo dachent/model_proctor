@@ -116,7 +116,7 @@
       "step": "S4, S11-inc",
       "status": "built",
       "tests": [
-        "core/tests/test_sprint_ab.py::Verdicts.test_a_green_b_after_a_failed_b_on_one_head_is_a_flip"
+        "core/tests/test_sprint_ab.py::Verdicts.test_a_flip_is_not_a_pass"
       ],
       "remaining": "the S4 quarantine and the serial list"
     },

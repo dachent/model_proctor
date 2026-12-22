@@ -353,6 +353,33 @@ class Reparse(_Temp):
         self.assertEqual(ctx.exception.code, "log_refused")
 
 
+class PlanNames(_Temp):
+    def test_the_plan_recorded_uncovered_ids_are_marked(self):
+        report = self.check([prompt("msg_1"), prompt("msg_2", at=2000)],
+                            captured_ids=["msg_1", "msg_2"], covered_ids=["msg_1"])
+        record = self.record(captured_ids=["msg_1", "msg_2"], covered_ids=["msg_1"])
+        record["recorded_uncovered"] = ["msg_2"]
+        report = owner_coverage.check(
+            {"log": str(self.log([prompt("msg_1"), prompt("msg_2", at=2000)])),
+             "session": SESSION}, record)
+        self.assertTrue(report.uncovered[0]["recorded"])
+        self.assertIn("plan's recorded uncovered list", report.summary())
+
+    def test_a_window_is_named_by_its_dates(self):
+        events = [prompt("msg_%d" % n, at=10_000 + n) for n in range(4)]
+        report = self.check(events, captured_ids=["msg_%d" % n for n in range(4)],
+                            covered_ids=[])
+        self.assertRegex(report.windows[0]["label"],
+                         r"^%s \d{4}-\d{2}-\d{2} .*UTC\)$" % SESSION[:8])
+
+    def test_an_absent_second_source_is_named_with_its_owner_step(self):
+        report = self.check([prompt("msg_1")], captured_ids=["msg_1"],
+                            covered_ids=["msg_1"])
+        self.assertEqual(report.attribution_source, "none")
+        self.assertTrue(any("S2/P09" in note for note in report.notes),
+                        report.notes)
+
+
 class Om1Reproduction(_Temp):
     """The OM1 shape: a covered run, a long window with no lane input, and a
     handful of messages the extract could not account for."""

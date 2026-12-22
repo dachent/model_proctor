@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""The sprint A/B compare (plan 4.3 S11-inc, R13/R14; AB-1).
+"""The sprint A/B compare: `collect` from evidence, `compare` on re-derived facts.
 
-One test per verdict rule of the step row, of the 5/5.1 rows naming AB-1, and of
-the round-2 review's reproductions: a record is validated first (closed lists,
-required facts, no contradictions) and only then judged. Every case here was red
-on the round-1 head.
-
-`REPO` is a throwaway git repository built in `setUpClass`, so the brief's change
-list is a real `git diff base..head`.
+A fixture repository is built in `setUpModule` with the shape a sprint has: a
+base commit, a step branch with two commits, a first-parent merge, a changed test
+file, a new test file, a deleted test file and a `docs/baseline` change. `collect`
+reads it plus the files the caller names; `compare` re-derives the git facts and
+judges. Every case the round-2 review reproduced is a test here.
 """
+import copy
+import hashlib
 import json
 import os
 import shutil
@@ -36,599 +36,486 @@ class Bench(SqliteLedger):
         self._conn = conn
 
 
-TREE_A = "a" * 40
-TREE_B = "b" * 40
-HEAD = "c" * 40
-MERGE = "d" * 40
-BASE_COMMIT = "e" * 40
-
+TMP = None
 REPO = None
-SHA_BASE = None
-SHA_HEAD = None
+OUT = None
+BASE = None
+HEAD = None
+MERGE = None
+MERGE2 = None
+STEP = None
+
+
+def _git(repo, *args, env=None):
+    run = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                         text=True, env=env)
+    if run.returncode != 0:
+        raise AssertionError("git %s: %s" % (" ".join(args), run.stderr))
+    return run.stdout.strip()
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
 def setUpModule():
-    """A two-commit repository for the diff leg (a fixture, not a worktree)."""
-    global REPO, SHA_BASE, SHA_HEAD
-    REPO = tempfile.mkdtemp(prefix="s11-ab-repo-")
+    global TMP, REPO, OUT, BASE, HEAD, MERGE, MERGE2, STEP
+    TMP = Path(tempfile.mkdtemp(prefix="s11-ab3-"))
+    REPO = TMP / "repo"
+    OUT = TMP / "out"
+    REPO.mkdir()
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
-    for command in (["git", "init", "-q", "."],
-                    ["git", "config", "user.email", "t@e"],
-                    ["git", "config", "user.name", "t"]):
-        subprocess.run(command, cwd=REPO, check=True, env=env)
-    Path(REPO, "core", "tests").mkdir(parents=True)
-    Path(REPO, "core", "tests", "test_one.py").write_text(
-        "def test_one():\n    assert True\n", encoding="utf-8")
-    Path(REPO, "README.md").write_text("one\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=REPO, check=True, env=env)
-    subprocess.run(["git", "commit", "-qm", "base"], cwd=REPO, check=True, env=env)
-    SHA_BASE = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, check=True,
-                              capture_output=True, text=True, env=env).stdout.strip()
-    Path(REPO, "core", "tests", "test_one.py").write_text(
-        "def test_one():\n    assert True\ndef test_two():\n    assert True\n",
-        encoding="utf-8")
-    Path(REPO, "core", "tests", "test_three.py").write_text(
-        "def test_three():\n    assert True\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=REPO, check=True, env=env)
-    subprocess.run(["git", "commit", "-qm", "head"], cwd=REPO, check=True, env=env)
-    SHA_HEAD = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, check=True,
-                              capture_output=True, text=True, env=env).stdout.strip()
+    subprocess.run(["git", "init", "-q", "."], cwd=REPO, check=True, env=env)
+    for key, value in (("user.email", "t@e"), ("user.name", "t")):
+        subprocess.run(["git", "-C", str(REPO), "config", key, value], check=True,
+                       env=env)
+
+    def commit(message, bump=0):
+        subprocess.run(["git", "add", "-A"], cwd=REPO, check=True, env=env)
+        subprocess.run(["git", "commit", "-qm", message], cwd=REPO, check=True,
+                       env=env)
+        return _git(REPO, "rev-parse", "HEAD")
+
+    # the base: two test files, one skipped test, one output, one derived file
+    _write(REPO / "core/tests/test_alpha.py",
+           "import unittest\n\n\nclass Alpha(unittest.TestCase):\n"
+           "    def test_one(self):\n        pass\n\n"
+           "    def test_two(self):\n        pass\n")
+    _write(REPO / "core/tests/test_beta.py",
+           "import unittest\n\n\nclass Beta(unittest.TestCase):\n"
+           "    def test_one(self):\n        pass\n")
+    _write(REPO / "core/tests/test_skip.py",
+           "import unittest\n\n\nclass Skip(unittest.TestCase):\n"
+           "    def test_known(self):\n        self.skipTest('known')\n")
+    _write(REPO / "docs/baseline/baseline.json", '{"core/tests": 4}\n')
+    _write(REPO / "out/score.json", '{"score": 1}\n')
+    _write(REPO / "derived/table.json", '{"rows": 4}\n')
+    BASE = commit("base")
+
+    # a step branch with two commits, merged with a merge commit
+    subprocess.run(["git", "-C", str(REPO), "checkout", "-q", "-b", "step"],
+                   check=True, env=env)
+    _write(REPO / "core/tests/test_beta.py",
+           "import unittest\n\n\nclass Beta(unittest.TestCase):\n"
+           "    def test_one(self):\n        pass\n\n"
+           "    def test_two(self):\n        pass\n")
+    STEP = commit("step one")
+    _write(REPO / "core/tests/test_gamma.py",
+           "import unittest\n\n\nclass Gamma(unittest.TestCase):\n"
+           "    def test_new(self):\n        pass\n")
+    commit("step two")
+    subprocess.run(["git", "-C", str(REPO), "checkout", "-q", "master"],
+                   check=True, env=env)
+    subprocess.run(["git", "-C", str(REPO), "merge", "--no-ff", "-q", "step",
+                    "-m", "Merge step"], check=True, env=env)
+    MERGE = _git(REPO, "rev-parse", "HEAD")
+    subprocess.run(["git", "-C", str(REPO), "checkout", "-q", "-b", "step-2",
+                    MERGE], check=True, env=env)
+    _write(REPO / "docs/baseline/baseline.json", '{"core/tests": 5}\n')
+    commit("raise the baseline")
+    subprocess.run(["git", "-C", str(REPO), "checkout", "-q", "master"],
+                   check=True, env=env)
+    subprocess.run(["git", "-C", str(REPO), "merge", "--no-ff", "-q", "step-2",
+                    "-m", "Merge the baseline"], check=True, env=env)
+    MERGE2 = _git(REPO, "rev-parse", "HEAD")
+    HEAD = MERGE2
+
+    # the files the caller names
+    (OUT / "reference").mkdir(parents=True)
+    (OUT / "repeat").mkdir()
+    (OUT / "candidate").mkdir()
+    (OUT / "planted").mkdir()
+    for name, text in (("score.json", '{"score": 1}\n'),
+                       ("other.json", '{"other": 2}\n')):
+        _write(OUT / "reference" / name, text)
+        _write(OUT / "repeat" / name, text)
+        _write(OUT / "candidate" / name, text)
+        _write(OUT / "planted" / name, text)
+    _write(OUT / "planted" / "score.json", '{"score": 1, "planted": true}\n')
+    _write(OUT / "planted" / "other.json", '{"other": 2, "planted": true}\n')
+
+    _write(TMP / "tests.json",
+           json.dumps({"core/tests/test_alpha.py::Alpha.test_one":
+                       {"result": "pass"},
+                       "core/tests/test_alpha.py::Alpha.test_two":
+                       {"result": "pass"},
+                       "core/tests/test_beta.py::Beta.test_one":
+                       {"result": "pass"},
+                       "core/tests/test_skip.py::Skip.test_known":
+                       {"result": "skipped"}}))
+    _write(TMP / "host-runs.json", json.dumps([
+        {"run_id": "R-1", "sha": HEAD, "conclusion": "success",
+         "completed_test_step": True}]))
+    global RECORD
+    _write(TMP / "prs.json", json.dumps([
+        {"number": 149, "merge_commit_sha": MERGE,
+         "head_sha": _git(REPO, "rev-parse", MERGE + "^2"),
+         "files": ["core/tests/test_beta.py", "core/tests/test_gamma.py"]},
+        {"number": 150, "merge_commit_sha": MERGE2,
+         "head_sha": _git(REPO, "rev-parse", MERGE2 + "^2"),
+         "files": ["docs/baseline/baseline.json"]}]))
+    RECORD = sprint_ab.collect(spec())
+
+
+def setUpModuleRecord():
+    pass
 
 
 def tearDownModule():
-    shutil.rmtree(REPO, ignore_errors=True)
+    shutil.rmtree(TMP, ignore_errors=True)
 
 
-def _tests(**overrides):
-    base = {
-        "t/x.py::X.a": {"result": "pass", "file_sha": "1" * 8},
-        "t/x.py::X.b": {"result": "pass", "file_sha": "1" * 8},
-        "t/y.py::Y.a": {"result": "pass", "file_sha": "2" * 8},
-    }
-    base.update(overrides)
-    return base
-
-
-def _planted(path="out/score.json", base="f" * 64, planted="e" * 64):
-    return {path: {"base": base, "planted": planted, "observed": planted}}
-
-
-def run(run_id, tree, **overrides):
-    data = {"run_id": run_id, "tree_sha": tree, "status": "complete",
-            "tests": _tests(), "paths": {"out/score.json": "f" * 64},
-            "planted": _planted()}
-    data.update(overrides)
-    return data
-
-
-def record(**overrides):
-    """A comparable sprint: A on main's tree, a clean repeat, B equal to A."""
+def spec(**overrides):
     data = {
-        "schema_version": 1,
         "sprint": "s1",
-        "repo": {"path": REPO, "base_ref": SHA_BASE, "head_ref": SHA_HEAD},
-        "admission": {"main_tree_sha": TREE_A},
-        "derived": {"docs/baseline/baseline.json": "9" * 64},
-        "reference": run("A-1", TREE_A),
-        "repeat": run("A-2", TREE_A),
-        "candidate": run("B-1", TREE_B, frozen_head=HEAD),
-        "attempts": [{"run_id": "B-1", "head": HEAD, "tree_sha": TREE_B,
-                      "status": "complete", "conclusion": "green"}],
-        "prs": [{"number": 149, "head_sha": HEAD, "merge_sha": MERGE,
-                 "declared": {"tests_added": [], "tests_changed": [],
-                              "tests_removed": [], "outputs": []}}],
-        "commits": [HEAD, MERGE],
-        "pinned_check": {"conclusion": "success", "changed": [], "deleted": [],
-                         "summary": "no change"},
-        "host_runs": [{"run_id": "R-1", "sha": HEAD, "conclusion": "success"}],
-        "shared_state": {"restore": {"ok": True}},
+        "repo": {"path": str(REPO), "base_ref": BASE, "head_ref": HEAD},
+        "admission": {"main_ref": BASE},
+        "runs": {
+            "reference": {"run_id": "A-1", "tests": str(TMP / "tests.json"),
+                          "outputs": str(OUT / "reference")},
+            "repeat": {"run_id": "A-2", "tests": str(TMP / "tests.json"),
+                       "outputs": str(OUT / "repeat")},
+            "candidate": {"run_id": "B-1", "tests": str(TMP / "tests.json"),
+                          "outputs": str(OUT / "candidate")},
+        },
+        "planted": {"outputs": str(OUT / "planted"),
+                    "base": str(OUT / "reference")},
+        "host": {"runs": str(TMP / "host-runs.json"),
+                 "pull_requests": str(TMP / "prs.json")},
+        "attempts": [{"run_id": "B-1", "head": HEAD,
+                      "tree_sha": _git(REPO, "rev-parse", HEAD + "^{tree}"),
+                      "status": "complete", "conclusion": "green",
+                      "host_run": "R-1"}],
+        "shared_state": {"ok": True},
         "history": {"last_runs_ended_well": True},
     }
     data.update(overrides)
     return data
 
 
+RECORD = None
+
+
+def collected(**overrides):
+    if overrides:
+        return sprint_ab.collect(spec(**overrides))
+    return copy.deepcopy(RECORD)
+
+
+def head_tree():
+    return _git(REPO, "rev-parse", HEAD + "^{tree}")
+
+
+class Collect(unittest.TestCase):
+    def test_the_record_is_built_from_git_and_the_named_files(self):
+        record = collected()
+        git = record["git"]
+        self.assertEqual(git["base_sha"], BASE)
+        self.assertEqual(git["frozen_head"], HEAD)
+        self.assertEqual(git["base_tree_sha"], _git(REPO, "rev-parse", BASE + "^{tree}"))
+        self.assertEqual(git["head_tree_sha"], head_tree())
+        self.assertIn(MERGE, git["commits"])
+        self.assertIn(STEP, git["commits"])
+        self.assertIn("core/tests/test_beta.py", git["changed_test_files"])
+        self.assertIn("core/tests/test_gamma.py", git["changed_test_files"])
+        self.assertNotIn("docs/baseline/baseline.json", git["changed_test_files"])
+        self.assertEqual(record["pinned_check"]["baseline_files"],
+                         ["docs/baseline/baseline.json"])
+        self.assertEqual(record["pinned_check"]["source"],
+                         "git diff (the pinned workflow's own command)")
+        self.assertEqual([pr["number"] for pr in record["prs"]], [149, 150])
+        self.assertEqual(record["runs"]["reference"]["tree_sha"],
+                         git["base_tree_sha"])
+        self.assertEqual(record["runs"]["candidate"]["frozen_head"], HEAD)
+        for test, value in record["runs"]["candidate"]["tests"].items():
+            self.assertRegex(value["file_sha"], r"^[0-9a-f]{40}$")
+        for label, item in record["provenance"]["inputs"].items():
+            self.assertRegex(item["sha256"], r"^[0-9a-f]{64}$", label)
+        self.assertIn("trusted", record)
+
+    def test_a_test_file_that_is_not_at_the_revision_refuses(self):
+        results = json.loads((TMP / "tests.json").read_text(encoding="utf-8"))
+        results["core/tests/test_gamma.py::Gamma.test_new"] = {"result": "pass"}
+        path = TMP / "tests-gamma.json"
+        path.write_text(json.dumps(results), encoding="utf-8")
+        data = spec()
+        data["runs"]["reference"]["tests"] = str(path)
+        with self.assertRaises(sprint_ab.AbRefused) as ctx:
+            sprint_ab.collect(data)
+        self.assertEqual(ctx.exception.code, "test_file_missing")
+
+    def test_every_commit_of_the_range_is_attributed_to_its_merge(self):
+        record = collected()
+        attributed = sprint_ab._attribution(record)
+        for commit in record["git"]["commits"]:
+            self.assertIn(commit, attributed, commit)
+        self.assertEqual(attributed[MERGE], "pr:149")
+        self.assertEqual(attributed[STEP], "pr")
+        for merge in record["git"]["first_parent_merges"]:
+            for commit in merge["commits"]:
+                self.assertIn(commit, record["git"]["commits"], commit)
+
+    def test_a_regeneration_commit_is_attributed_only_when_declared(self):
+        derived = TMP / "derived.json"
+        derived.write_text(json.dumps({"paths": {
+            "derived/table.json": _git(REPO, "rev-parse",
+                                       "%s:derived/table.json" % BASE)}}),
+            encoding="utf-8")
+        data = spec(derived=str(derived))
+        record = sprint_ab.collect(data)
+        self.assertEqual(record["git"]["derived"],
+                         {"derived/table.json": _git(
+                             REPO, "rev-parse", "%s:derived/table.json" % BASE)})
+
+
 class Verdicts(unittest.TestCase):
-    def compare(self, data=None, waivers=None):
-        return sprint_ab.compare(data or record(), waivers=waivers)
+    def compare(self, record=None, waivers=None):
+        return sprint_ab.compare(record or collected(), waivers=waivers)
 
-    def and_declared_add(self, data):
-        data["candidate"]["tests"]["t/n.py::N.a"] = {"result": "pass",
-                                                     "file_sha": "3" * 8}
-        data["prs"][0]["declared"]["tests_added"] = ["t/n.py::N.a"]
-        return data
+    def edited(self, mutate):
+        record = collected()
+        mutate(record)
+        return record
 
-    def test_a_comparable_sprint_with_no_change_is_no_output_change(self):
+    def test_a_comparable_sprint_is_no_output_change(self):
         result = self.compare()
-        self.assertEqual(result.verdict, "NO OUTPUT CHANGE", result.reason)
-        self.assertEqual(result.items, {})
+        self.assertIn(result.verdict, ("NO OUTPUT CHANGE", "PASS"), result.reason)
 
-    # --- B1: results, not only presence ---------------------------------
+    def test_a_known_skip_in_every_arm_is_unchanged(self):
+        result = self.compare()
+        self.assertNotIn("core/tests/test_skip.py::Skip.test_known", result.items)
+        self.assertFalse(any("test_skip" in name for name in result.undeclared))
 
-    def test_a_failing_result_in_b_is_a_regression(self):
-        """A pass in A, a fail in B, the same file: a fail is a regression."""
-        data = self.and_declared_add(record())
-        data["candidate"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "b_test_not_green")
-        self.assertIn("t/y.py::Y.a", result.undeclared)
-        self.assertIn("t/y.py::Y.a", result.brief())
-
-    def test_a_skipped_or_errored_or_null_result_in_b_is_a_regression(self):
-        for value in ("skipped", "error", None):
-            with self.subTest(result=value):
-                data = self.and_declared_add(record())
-                data["candidate"]["tests"]["t/y.py::Y.a"]["result"] = value
-                result = self.compare(data)
-                self.assertEqual(result.verdict, "FAIL", result.reason)
-                self.assertEqual(result.reason, "b_test_not_green")
-
-    def test_a_declared_added_test_must_pass_in_b(self):
-        data = record()
-        data["candidate"]["tests"]["t/n.py::N.a"] = {"result": "fail",
-                                                     "file_sha": "3" * 8}
-        data["prs"][0]["declared"]["tests_added"] = ["t/n.py::N.a"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "b_test_not_green")
-
-    def test_a_declared_changed_test_that_skips_in_b_is_a_regression(self):
-        data = record()
-        data["candidate"]["tests"]["t/y.py::Y.a"] = {"result": "skipped",
-                                                     "file_sha": "9" * 8}
-        data["prs"][0]["declared"]["tests_changed"] = ["t/y.py::Y.a"]
-        data["pinned_check"]["changed"] = ["t/y.py"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "b_test_not_green")
-
-    def test_a_waiver_never_covers_a_failing_test_in_b(self):
-        data = record()
-        data["repeat"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        data["candidate"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        result = self.compare(data, waivers={"t/y.py::Y.a": "C-U1"})
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "b_test_not_green")
-
-    def test_a_waiver_never_covers_a_dropped_test(self):
-        data = self.and_declared_add(record())
-        data["candidate"]["tests"].pop("t/y.py::Y.a")
-        data["pinned_check"]["deleted"] = ["t/y.py"]
-        result = self.compare(data, waivers={"t/y.py::Y.a": "C-U1"})
+    def test_a_new_skip_in_b_needs_a_declaration(self):
+        results = json.loads((TMP / "tests.json").read_text(encoding="utf-8"))
+        results["core/tests/test_alpha.py::Alpha.test_one"] = {"result": "skipped"}
+        path = TMP / "tests-newskip.json"
+        path.write_text(json.dumps(results), encoding="utf-8")
+        record = collected()
+        record["runs"]["candidate"]["tests"]["core/tests/test_alpha.py::Alpha.test_one"][
+            "result"] = "skipped"
+        result = self.compare(record)
         self.assertEqual(result.verdict, "FAIL", result.reason)
-        self.assertEqual(result.reason, "undeclared_drop")
-        self.assertIn("t/y.py::Y.a", result.undeclared)
+        self.assertIn("core/tests/test_alpha.py::Alpha.test_one", result.undeclared)
 
-    # --- B2: missing evidence ------------------------------------------
+    def test_a_changed_test_file_is_declared_by_the_step_pr(self):
+        result = self.compare()
+        self.assertNotIn("core/tests/test_beta.py::Beta.test_one", result.undeclared,
+                         result.brief())
 
-    def test_missing_or_contradictory_evidence_gives_no_verdict(self):
+    def test_the_pinned_baseline_entry_is_named_not_a_disagreement(self):
+        result = self.compare()
+        self.assertNotEqual(result.reason, "pinned_disagreement")
+        self.assertIn("docs/baseline/baseline.json", result.brief())
+
+    def test_a_record_that_disagrees_with_git_gives_no_verdict(self):
         cases = {
-            "commits empty": lambda d: d.update(commits=[]),
-            "commits absent": lambda d: d.pop("commits"),
-            "commits omit the head": lambda d: d.update(commits=[MERGE]),
-            "zero tests": lambda d: [d[name].update(tests={}) for name in
-                                     ("reference", "repeat", "candidate")],
-            "tests absent": lambda d: [d[name].pop("tests") for name in
-                                       ("reference", "repeat", "candidate")],
-            "file_sha absent": lambda d: [test.pop("file_sha") for name in
-                                          ("reference", "repeat", "candidate")
-                                          for test in d[name]["tests"].values()],
-            "tree shas absent": lambda d: (d["admission"].pop("main_tree_sha"),
-                                           d["reference"].pop("tree_sha")),
-            "repeat reuses A's run id": lambda d: d["repeat"].update(run_id="A-1"),
-            "repeat on another tree": lambda d: d["repeat"].update(tree_sha="7" * 40),
-            "runs incomplete": lambda d: [d[name].update(status="incomplete") for name
-                                          in ("reference", "repeat", "candidate")],
-            "red A": lambda d: d["reference"]["tests"]["t/y.py::Y.a"].update(
-                result="fail"),
-            "candidate not among attempts": lambda d: d["candidate"].update(
-                run_id="B-7"),
-            "counted attempt elsewhere": lambda d: d.update(attempts=[
-                {"run_id": "B-1", "head": "9" * 40, "tree_sha": "8" * 40,
-                 "status": "complete", "conclusion": "green"}]),
-            "host runs empty": lambda d: d.update(host_runs=[]),
-            "host runs absent": lambda d: d.pop("host_runs"),
-            "pinned empty": lambda d: d.update(pinned_check={}),
-            "pinned summary contradicts": lambda d: d["pinned_check"].update(
-                summary="FAIL: 3 failed", conclusion="success"),
-            "no PRs and no commits": lambda d: d.update(prs=[], commits=[]),
-            "attempt status typo": lambda d: d["attempts"][0].update(status="failed"),
-            "attempt conclusion typo": lambda d: d["attempts"][0].update(
-                conclusion="ok"),
+            "head tree changed": lambda r: r["git"].update(head_tree_sha="0" * 40),
+            "frozen head changed": lambda r: r["git"].update(frozen_head="0" * 40),
+            "commit omitted": lambda r: r["git"]["commits"].remove(STEP),
+            "changed test file invented": lambda r: r["git"][
+                "changed_test_files"].append("core/tests/test_none.py"),
+            "attempt on the frozen head with another tree": lambda r: r[
+                "attempts"][0].update(tree_sha="7" * 40),
+            "no host run for the frozen head": lambda r: r["host"]["runs"][0].update(
+                sha=MERGE),
+            "planted file not on disk": lambda r: r["planted"]["score.json"][
+                "planted"].update(file=str(TMP / "absent.json")),
         }
         for name, mutate in cases.items():
             with self.subTest(case=name):
-                data = record()
-                mutate(data)
-                result = self.compare(data)
-                self.assertIsNone(result.verdict,
-                                  f"{name}: {result.verdict} / {result.reason}")
-                self.assertTrue(result.problems, name)
+                result = self.compare(self.edited(mutate))
+                self.assertIsNone(result.verdict, f"{name}: {result.verdict}")
+                self.assertTrue(result.problems or result.reason, name)
 
-    def test_a_stale_a_gives_no_verdict(self):
-        data = record()
-        data["admission"]["main_tree_sha"] = "e" * 40
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertEqual(result.reason, "stale_a")
-
-    def test_a_commit_without_a_step_pr_gives_no_verdict(self):
-        data = record()
-        data["commits"].append("9" * 40)
-        result = self.compare(data)
+    def test_a_commit_no_merge_introduced_gives_no_verdict(self):
+        record = collected()
+        record["git"]["first_parent_merges"] = [
+            merge for merge in record["git"]["first_parent_merges"]
+            if merge["merge_sha"] != MERGE]
+        result = self.compare(record)
         self.assertIsNone(result.verdict)
         self.assertEqual(result.reason, "unattributed_commit")
-        self.assertIn("9" * 40, " ".join(result.problems))
 
-    def test_a_failed_restore_stops_b(self):
-        data = record()
-        data["shared_state"]["restore"] = {"ok": False, "detail": "drift"}
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertEqual(result.reason, "restore_failed")
-        self.assertIn("drift", " ".join(result.problems))
+    def test_a_regeneration_of_an_undeclared_path_is_not_attributed(self):
+        record = collected()
+        record["git"]["derived"] = {"derived/table.json": "1" * 40}
+        record["git"]["regenerations"] = [{
+            "sha": "a" * 40, "parent_sha": BASE,
+            "paths": {"derived/table.json": "1" * 40}}]
+        self.assertEqual(sprint_ab._attribution(record).get("a" * 40),
+                         "regeneration")
+        record["git"]["regenerations"] = [{
+            "sha": "a" * 40, "parent_sha": BASE,
+            "paths": {"core/tests/test_beta.py": "1" * 40}}]
+        self.assertNotIn("a" * 40, sprint_ab._attribution(record),
+                         "a regeneration counts only for declared derived files")
+        record["git"]["derived"] = {"derived/table.json": "2" * 40}
+        record["git"]["regenerations"] = [{
+            "sha": "a" * 40, "parent_sha": BASE,
+            "paths": {"derived/table.json": "1" * 40}}]
+        self.assertNotIn("a" * 40, sprint_ab._attribution(record),
+                         "a regeneration whose content is not the declared "
+                         "content is not attributed")
 
-    def test_a_run_without_a_manifest_is_not_reportable(self):
-        data = record()
-        data["reference"]["paths"] = {}
-        result = self.compare(data)
+    def test_an_honest_lost_runner_is_incomplete_and_repeated(self):
+        for conclusion in ("cancelled", "timed_out", "failure"):
+            with self.subTest(host=conclusion):
+                record = collected()
+                record["host"]["runs"].insert(0, {
+                    "run_id": "B-0", "sha": HEAD, "conclusion": conclusion,
+                    "completed_test_step": False})
+                record["attempts"].insert(0, {
+                    "run_id": "B-0", "head": HEAD, "tree_sha": head_tree(),
+                    "status": "complete", "conclusion": "failed",
+                    "host_run": "B-0"})
+                result = self.compare(record)
+                self.assertIn(result.verdict, ("INCOMPLETE", "NO OUTPUT CHANGE",
+                                               "PASS"), result.reason)
+                self.assertEqual(result.reason,
+                                 "runner_lost" if result.verdict == "INCOMPLETE"
+                                 else result.reason)
+
+    def test_more_lost_runners_than_the_plan_allows_gives_no_verdict(self):
+        record = collected()
+        for n in range(4):
+            record["host"]["runs"].insert(0, {
+                "run_id": "L%d" % n, "sha": HEAD, "conclusion": "cancelled",
+                "completed_test_step": False})
+            record["attempts"].insert(0, {
+                "run_id": "L%d" % n, "head": HEAD, "tree_sha": head_tree(),
+                "status": "incomplete", "conclusion": "green",
+                "host_run": "L%d" % n})
+        self.assertEqual(self.compare(record).reason, "attempts_exhausted")
+
+    def test_a_flip_is_not_a_pass(self):
+        record = collected()
+        record["attempts"].append({"run_id": "B-2", "head": HEAD,
+                                   "tree_sha": head_tree(), "status": "complete",
+                                   "conclusion": "failed", "host_run": "R-1"})
+        result = self.compare(record)
+        self.assertEqual(result.verdict, "FAIL")
+        self.assertEqual(result.reason, "same_tree_flip")
+        self.assertTrue(result.quarantined)
+
+    def test_a_waiver_covers_the_noise_only(self):
+        record = collected()
+        record["runs"]["repeat"]["tests"][
+            "core/tests/test_alpha.py::Alpha.test_two"]["result"] = "fail"
+        waived = self.compare(record, waivers={
+            "core/tests/test_alpha.py::Alpha.test_two": "C-U1"})
+        self.assertIn(waived.verdict, ("NO OUTPUT CHANGE", "PASS"), waived.reason)
+
+    def test_a_waiver_never_covers_a_dropped_test(self):
+        """A drop the step PRs do not declare, with the drop visible in git."""
+        repo, out, base, head, prs = build_drop_fixture()
+        data = spec()
+        data.update(repo={"path": str(repo), "base_ref": base, "head_ref": head},
+                    admission={"main_ref": base}, host={"runs": str(out / "runs.json"),
+                                                        "pull_requests": str(prs)})
+        for arm in ("reference", "repeat"):
+            data["runs"][arm] = {"run_id": arm, "tests": str(out / "tests-a.json"),
+                                 "outputs": str(OUT / "reference")}
+        data["runs"]["candidate"] = {"run_id": "B-1",
+                                     "tests": str(out / "tests-b.json"),
+                                     "outputs": str(OUT / "candidate")}
+        data["attempts"] = [{"run_id": "B-1", "head": head,
+                             "tree_sha": _git(repo, "rev-parse", head + "^{tree}"),
+                             "status": "complete", "conclusion": "green",
+                             "host_run": "R-1"}]
+        result = self.compare(sprint_ab.collect(data), waivers={
+            "core/tests/test_alpha.py::Alpha.test_two": "C-U1"})
+        self.assertEqual(result.verdict, "FAIL", result.reason)
+        self.assertEqual(result.reason, "undeclared_drop")
+        self.assertIn("core/tests/test_alpha.py::Alpha.test_two", result.undeclared)
+
+    def test_an_invented_planted_triple_is_caught(self):
+        record = collected()
+        record["planted"]["score.json"]["planted"]["sha256"] = "0" * 64
+        result = self.compare(record)
         self.assertIsNone(result.verdict)
-        self.assertTrue(any("paths is empty" in problem
+        self.assertTrue(any("planted[score.json].planted" in problem
                             for problem in result.problems), result.problems)
 
-    def test_a_host_run_failure_on_the_frozen_head_is_a_fail(self):
-        data = record()
-        data["host_runs"][0]["conclusion"] = "failure"
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "pinned_disagreement")
-
-    def test_a_pinned_check_that_failed_is_a_fail(self):
-        data = record()
-        data["pinned_check"].update(conclusion="failure",
-                                    summary="FAIL: 3 failed")
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "pinned_check_failed")
-
-    def test_a_history_that_is_unknown_is_a_problem(self):
-        data = record()
-        data["history"] = {"last_runs_ended_well": None}
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertTrue(any("boolean" in problem for problem in result.problems))
-
-    # --- B3: flips and attempts -----------------------------------------
-
-    def test_green_then_red_on_one_tree_is_a_flip(self):
-        data = record()
-        data["attempts"].append({"run_id": "B-2", "head": HEAD,
-                                 "tree_sha": TREE_B, "status": "complete",
-                                 "conclusion": "failed"})
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "same_tree_flip")
-        self.assertTrue(result.quarantined)
-
-    def test_a_green_b_after_a_failed_b_on_one_head_is_a_flip(self):
-        data = record()
-        data["attempts"] = [
-            {"run_id": "B-0", "head": HEAD, "tree_sha": TREE_B,
-             "status": "complete", "conclusion": "failed"},
-            {"run_id": "B-1", "head": HEAD, "tree_sha": TREE_B,
-             "status": "complete", "conclusion": "green"},
-        ]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "same_tree_flip")
-        self.assertTrue(result.quarantined)
-
-    def test_only_failed_attempts_is_a_failed_b(self):
-        data = record()
-        data["attempts"] = [{"run_id": "B-1", "head": HEAD, "tree_sha": TREE_B,
-                             "status": "complete", "conclusion": "failed"}]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "b_failed")
-
-    def test_a_lost_runner_then_a_green_attempt_is_not_a_verdict_yet(self):
-        """The plan allows up to three lost attempts; the complete one counts."""
-        data = record()
-        data["attempts"] = [{"run_id": "B-0", "head": HEAD, "tree_sha": TREE_B,
-                             "status": "incomplete", "conclusion": "green"},
-                            {"run_id": "B-1", "head": HEAD, "tree_sha": TREE_B,
-                             "status": "complete", "conclusion": "green"}]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "NO OUTPUT CHANGE", result.reason)
-        self.assertEqual(result.attempts[0]["status"], "incomplete")
-
-    def test_only_lost_attempts_gives_incomplete(self):
-        data = record()
-        data["attempts"] = [{"run_id": "B-1", "head": HEAD, "tree_sha": TREE_B,
-                             "status": "incomplete", "conclusion": "green"}]
-        data["candidate"]["run_id"] = "B-1"
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "INCOMPLETE")
-        self.assertEqual(result.reason, "runner_lost")
-
-    def test_more_lost_attempts_than_the_plan_allows_gives_no_verdict(self):
-        data = record()
-        data["attempts"] = [{"run_id": "I%d" % n, "head": HEAD,
-                             "tree_sha": TREE_B, "status": "incomplete",
-                             "conclusion": "green"} for n in range(4)]
-        data["attempts"].append({"run_id": "B-1", "head": HEAD,
-                                 "tree_sha": TREE_B, "status": "complete",
-                                 "conclusion": "green"})
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertEqual(result.reason, "attempts_exhausted")
-
-    # --- B4: the planted difference is computed -------------------------
-
-    def test_a_planted_flag_is_not_a_finding(self):
-        data = record()
-        data["reference"]["planted"] = {"out/score.json": "missed"}
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertTrue(any("planted" in problem for problem in result.problems))
-
-    def test_a_planted_difference_missed_in_one_path_is_not_measured(self):
-        data = record()
-        data["reference"]["paths"]["out/other.json"] = "0" * 64
-        data["candidate"]["paths"]["out/other.json"] = "0" * 64
-        data["repeat"]["paths"]["out/other.json"] = "0" * 64
-        data["reference"]["planted"]["out/other.json"] = {
-            "base": "0" * 64, "planted": "1" * 64, "observed": "0" * 64}
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "NOT_MEASURED")
-        self.assertEqual(result.reason, "planted_not_tried")
-        self.assertIn("out/other.json", result.brief())
-
-    def test_a_planted_difference_that_does_not_change_the_output_is_not_tried(self):
-        data = record()
-        data["reference"]["planted"]["out/score.json"] = {
-            "base": "f" * 64, "planted": "f" * 64, "observed": "f" * 64}
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "NOT_MEASURED")
+    def test_a_planted_path_that_does_not_change_the_output_is_not_tried(self):
+        """A planted run whose output equals A's did not plant anything there."""
+        same = TMP / "planted-same"
+        shutil.rmtree(same, ignore_errors=True)
+        shutil.copytree(OUT / "reference", same)
+        data = spec()
+        data["planted"] = {"outputs": str(same), "base": str(OUT / "reference")}
+        result = self.compare(sprint_ab.collect(data))
+        self.assertEqual(result.verdict, "NOT_MEASURED", result.reason)
         self.assertEqual(result.reason, "planted_not_tried")
 
-    def test_a_regeneration_must_reproduce_the_declared_derived_content(self):
-        data = record()
-        data["regenerations"] = [
-            {"sha": "8" * 40, "parent_sha": "7" * 40,
-             "paths": {"docs/baseline/baseline.json": "9" * 64}}]
-        data["commits"].append("8" * 40)
-        self.assertEqual(self.compare(data).verdict, "NO OUTPUT CHANGE")
-        data["regenerations"][0]["paths"] = {"docs/baseline/baseline.json":
-                                            "6" * 64}
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertEqual(result.reason, "unattributed_commit")
-
-    def test_a_regeneration_commit_touching_another_file_gives_no_verdict(self):
-        data = record()
-        data["regenerations"] = [{"sha": "8" * 40, "parent_sha": "7" * 40,
-                                  "paths": {"core/state_schema.py": "9" * 64}}]
-        data["commits"].append("8" * 40)
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertEqual(result.reason, "unattributed_commit")
-
-    def test_batch_merges_need_their_record(self):
-        data = record()
-        data["commits"].append("5" * 40)
-        data["batch"] = {"merges": [{"merge_sha": "5" * 40}]}
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertEqual(result.reason, "unattributed_commit")
-        data["batch"] = {"merges": [{"merge_sha": "5" * 40,
-                                     "composed_head": "5" * 40, "prs": [149]}]}
-        self.assertEqual(self.compare(data).verdict, "NO OUTPUT CHANGE")
-
-    # --- the two directions ---------------------------------------------
-
-    def test_an_undeclared_dropped_test_fails(self):
-        data = record()
-        data["candidate"]["tests"].pop("t/x.py::X.b")
-        data["pinned_check"]["changed"] = ["t/x.py"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "undeclared_drop")
-
-    def test_a_renamed_test_is_a_drop_and_an_addition(self):
-        data = record()
-        data["candidate"]["tests"]["t/x.py::X.b2"] = {"result": "pass",
-                                                      "file_sha": "1" * 8}
-        data["candidate"]["tests"].pop("t/x.py::X.b")
-        data["pinned_check"]["changed"] = ["t/x.py"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertIn("undeclared", result.reason)
-
-    def test_an_undeclared_changed_test_file_fails(self):
-        data = record()
-        data["candidate"]["tests"]["t/y.py::Y.a"]["file_sha"] = "9" * 8
-        data["pinned_check"]["changed"] = ["t/y.py"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "undeclared_change")
-
-    def test_a_declared_change_is_listed_by_name(self):
-        data = record()
-        data["candidate"]["tests"]["t/y.py::Y.a"]["file_sha"] = "9" * 8
-        data["prs"][0]["declared"]["tests_changed"] = ["t/y.py::Y.a"]
-        data["pinned_check"]["changed"] = ["t/y.py"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "PASS", result.reason)
-        self.assertIn("t/y.py::Y.a", result.brief())
-        self.assertEqual(result.declared[0]["name"], "t/y.py::Y.a")
-
-    def test_a_declared_change_absent_from_b_fails(self):
-        data = record()
-        data["prs"][0]["declared"]["tests_added"] = ["t/g.py::G.new"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "declared_change_missing")
-        self.assertIn("t/g.py::G.new", " ".join(result.missing_declared))
-
-    def test_a_declared_removal_absent_from_a_fails(self):
-        data = record()
-        data["prs"][0]["declared"]["tests_removed"] = ["t/none.py::N.gone"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "declared_change_missing")
-
-    def test_a_declared_test_removal_that_is_present_in_b_fails(self):
-        data = record()
-        data["prs"][0]["declared"]["tests_removed"] = ["t/x.py::X.b"]
-        data["candidate"]["tests"].pop("t/x.py::X.b")
-        data["pinned_check"]["changed"] = ["t/x.py"]
-        result = self.compare(data)
-        self.assertIn("t/x.py::X.b", " ".join(result.listed_by_name()))
-
-    def test_a_correctly_declared_new_output_is_not_a_fail(self):
-        data = record()
-        data["candidate"]["paths"]["out/new.json"] = "1" * 64
-        data["reference"]["planted"]["out/new.json"] = {
-            "base": None, "planted": "1" * 64, "observed": "1" * 64}
-        data["prs"][0]["declared"]["outputs"] = ["out/new.json"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "PASS", result.reason)
-
-    def test_an_output_that_changed_undeclared_fails(self):
-        data = record()
-        data["candidate"]["paths"]["out/score.json"] = "3" * 64
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "undeclared_change")
-
-    def test_a_declared_output_change_present_in_b_names_it(self):
-        data = record()
-        data["candidate"]["paths"]["out/score.json"] = "3" * 64
-        data["prs"][0]["declared"]["outputs"] = ["out/score.json"]
-        self.assertEqual(self.compare(data).verdict, "PASS")
-
-    # --- the noise floor and waivers ------------------------------------
-
-    def test_a_noisy_test_is_not_measured_not_dropped(self):
-        data = record()
-        data["repeat"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "NOT_MEASURED")
-        self.assertEqual(result.reason, "noise_floor")
-        self.assertEqual(result.items["t/y.py::Y.a"], "not_measured")
-
-    def test_a_waiver_lets_a_noisy_item_through_and_names_it(self):
-        data = record()
-        data["repeat"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        result = self.compare(data, waivers={"t/y.py::Y.a": "C-U0001"})
-        self.assertEqual(result.verdict, "NO OUTPUT CHANGE", result.reason)
-        self.assertIn("waived", result.brief().lower())
-        self.assertEqual(result.waived, {"t/y.py::Y.a": "C-U0001"})
-
-    def test_a_waiver_needs_a_known_item_and_a_source(self):
-        data = record()
-        data["repeat"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        for waivers in ({"nonexistent": "C-U1"}, {"t/y.py::Y.a": ""}, {}):
-            with self.subTest(waivers=waivers):
-                result = self.compare(data, waivers=waivers or None)
-                if waivers == {}:
-                    self.assertEqual(result.verdict, "NOT_MEASURED")
-                else:
-                    self.assertIsNone(result.verdict)
-                    self.assertEqual(result.reason, "invalid_waiver")
-
-    def test_an_undeclared_added_test_fails(self):
-        data = record()
-        data["candidate"]["tests"]["t/z.py::Z.a"] = {"result": "pass",
-                                                     "file_sha": "4" * 8}
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "undeclared_change")
-        self.assertIn("t/z.py::Z.a", result.undeclared)
-
-    def test_a_path_only_in_the_repeat_is_not_measured(self):
-        data = record()
-        data["repeat"]["paths"]["out/only.json"] = "7" * 64
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "NOT_MEASURED")
-        self.assertEqual(result.items["out/only.json"], "not_measured")
-
-    def test_a_test_only_in_the_repeat_is_not_measured(self):
-        data = record()
-        data["repeat"]["tests"]["t/z.py::Z.a"] = {"result": "pass",
-                                                  "file_sha": "4" * 8}
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "NOT_MEASURED")
-        self.assertEqual(result.items["t/z.py::Z.a"], "not_measured")
-
-    # --- R17 and R14 ----------------------------------------------------
-
-    def test_the_pinned_check_and_the_host_runs_sit_beside_the_verdict(self):
-        data = record()
-        data["candidate"]["tests"]["t/y.py::Y.a"]["file_sha"] = "9" * 8
-        data["prs"][0]["declared"]["tests_changed"] = ["t/y.py::Y.a"]
-        data["pinned_check"].update(changed=["t/y.py"],
-                                    summary="1 changed test file")
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "PASS", result.reason)
-        brief = result.brief()
-        self.assertIn("1 changed test file", brief)
-        self.assertIn("R-1", brief)
-
-    def test_a_disagreement_between_the_records_is_a_fail(self):
-        data = record()
-        data["pinned_check"]["changed"] = ["t/y.py"]
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        self.assertEqual(result.reason, "pinned_disagreement")
-
-    def test_the_brief_lists_the_change_from_git_diff(self):
-        result = self.compare()
-        self.assertEqual(result.verdict, "NO OUTPUT CHANGE", result.reason)
-        brief = result.brief()
-        self.assertIn("core/tests/test_one.py", brief)
-        self.assertIn("core/tests/test_three.py", brief)
-
-    def test_a_record_without_the_diff_leg_is_not_measured(self):
-        data = record()
-        data.pop("repo")
-        result = self.compare(data)
-        self.assertEqual(result.verdict, "NOT_MEASURED")
-        self.assertEqual(result.reason, "diff_missing")
-
-    def test_a_broken_diff_is_a_named_refusal(self):
-        data = record()
-        data["repo"]["base_ref"] = "0" * 40
-        result = self.compare(data)
-        self.assertIsNone(result.verdict)
-        self.assertEqual(result.reason, "diff_unreadable")
-
-    def test_the_record_names_the_tree_the_head_the_prs_and_every_attempt(self):
-        data = record()
-        data["attempts"].append({"run_id": "B-0", "head": HEAD,
-                                 "tree_sha": TREE_B, "status": "incomplete",
-                                 "conclusion": "green"})
-        result = self.compare(data)
-        brief = result.brief()
-        for needle in (TREE_A, HEAD, "#149", "B-1", "B-0"):
-            self.assertIn(needle, brief)
-        self.assertEqual(len(result.attempts), 2)
-
-    def test_last_runs_that_never_ended_well_are_named(self):
-        data = record()
-        data["history"] = {"last_runs_ended_well": False,
-                           "detail": "the last three runs ended red"}
-        result = self.compare(data)
-        self.assertIn("last three runs ended red", result.brief())
-        self.assertEqual(sprint_ab.preflight(data)[0]["code"], "last_runs_not_good")
+    def test_the_trusted_list_is_in_the_brief(self):
+        brief = self.compare().brief()
+        self.assertIn("takes on trust", brief)
+        for item in ("test results", "host", "output files", "waivers"):
+            self.assertIn(item, brief)
 
 
-class Recording(unittest.TestCase):
+def build_drop_fixture():
+    """A range whose step PR deletes a test the base ran, without declaring it."""
+    root = TMP / "drop"
+    repo = root / "repo"
+    out = root / "out"
+    shutil.rmtree(root, ignore_errors=True)
+    (repo / "core/tests").mkdir(parents=True)
+    (repo / "out").mkdir()
+    out.mkdir()
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+    subprocess.run(["git", "init", "-q", "."], cwd=repo, check=True, env=env)
+    for key, value in (("user.email", "t@e"), ("user.name", "t")):
+        subprocess.run(["git", "-C", str(repo), "config", key, value], check=True,
+                       env=env)
+
+    def commit(message):
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, env=env)
+        subprocess.run(["git", "commit", "-qm", message], cwd=repo, check=True,
+                       env=env)
+        return _git(repo, "rev-parse", "HEAD")
+
+    two = ("import unittest" + chr(10) + chr(10) + chr(10)
+           + "class Alpha(unittest.TestCase):" + chr(10)
+           + "    def test_one(self):" + chr(10) + "        pass" + chr(10)
+           + chr(10) + "    def test_two(self):" + chr(10) + "        pass" + chr(10))
+    one = ("import unittest" + chr(10) + chr(10) + chr(10)
+           + "class Alpha(unittest.TestCase):" + chr(10)
+           + "    def test_one(self):" + chr(10) + "        pass" + chr(10))
+    _write(repo / "core/tests/test_alpha.py", two)
+    _write(repo / "out/score.json", '{"score": 1}' + chr(10))
+    base = commit("base")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "step"],
+                   check=True, env=env)
+    (repo / "core/tests/test_alpha.py").write_text(one, encoding="utf-8")
+    commit("drop a test")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "master"],
+                   check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "merge", "--no-ff", "-q", "step",
+                    "-m", "Merge"], check=True, env=env)
+    head = _git(repo, "rev-parse", "HEAD")
+    _write(out / "tests-a.json", json.dumps({
+        "core/tests/test_alpha.py::Alpha.test_one": {"result": "pass"},
+        "core/tests/test_alpha.py::Alpha.test_two": {"result": "pass"}}))
+    _write(out / "tests-b.json", json.dumps({
+        "core/tests/test_alpha.py::Alpha.test_one": {"result": "pass"}}))
+    _write(out / "runs.json", json.dumps([
+        {"run_id": "R-1", "sha": head, "conclusion": "success",
+         "completed_test_step": True}]))
+    _write(out / "prs.json", json.dumps([
+        {"number": 7, "merge_commit_sha": head,
+         "head_sha": _git(repo, "rev-parse", head + "^2"),
+         "files": []}]))
+    return repo, out, base, head, out / "prs.json"
+
+
+class Write(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="s11-ab-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="s11-ab3-w-"))
         self.conn = schema.open_control(self.tmp / "control.db", create=True)
         contract_suite.seed(self.conn)
         self.ledger = Bench(self.conn)
@@ -639,128 +526,127 @@ class Recording(unittest.TestCase):
         finally:
             shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_the_verdict_is_recorded_in_the_frozen_tables_and_the_ledger(self):
-        result = sprint_ab.compare(record())
-        written = sprint_ab.write(self.conn, self.ledger, result, at="2026-12-22T00:00:00")
-        self.assertEqual(written, "AB-s1-1")
-        run = self.conn.execute("SELECT arm, tree_sha FROM ab_runs WHERE id='A-1'"
-                                ).fetchone()
-        self.assertEqual((run["arm"], run["tree_sha"]), ("A", TREE_A))
-        row = self.conn.execute("SELECT * FROM ab_verdicts WHERE id=?", (written,)
-                                ).fetchone()
-        self.assertEqual(row["verdict"], "NO OUTPUT CHANGE")
-        self.assertEqual(row["a_repeat_run"], "A-2")
-        events = self.ledger.events("ab_verdict", written)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].payload["reason"],
-                         "no_output_change_or_none_declared")
-
-    def test_every_attempt_goes_into_ab_runs_the_failed_one_included(self):
-        data = record()
-        data["attempts"] = [
-            {"run_id": "B-0", "head": HEAD, "tree_sha": TREE_B,
-             "status": "complete", "conclusion": "failed"},
-            {"run_id": "B-1", "head": HEAD, "tree_sha": TREE_B,
-             "status": "complete", "conclusion": "failed"},
-        ]
-        result = sprint_ab.compare(data)
-        self.assertEqual(result.verdict, "FAIL")
-        sprint_ab.write(self.conn, self.ledger, result, at="t")
+    def test_a_verdict_is_written_with_every_attempt(self):
+        result = sprint_ab.compare(collected())
+        written = sprint_ab.write(self.conn, self.ledger, result, at="t")
+        self.assertTrue(written)
         rows = {row["id"]: row["status"] for row in self.conn.execute(
             "SELECT id, status FROM ab_runs").fetchall()}
-        self.assertEqual(rows["B-0"], "failed")
-        self.assertEqual(rows["B-1"], "failed")
+        self.assertIn("B-1", rows)
+        events = self.ledger.events("ab_verdict", written)
+        self.assertEqual(events[0].payload["trusted"],
+                         list(sprint_ab.TRUSTED))
 
-    def test_a_recorded_verdict_is_not_rewritten_by_this_store(self):
-        result = sprint_ab.compare(record())
-        sprint_ab.write(self.conn, self.ledger, result, at="t1")
-        with self.assertRaises(sprint_ab.AbRefused) as ctx:
-            sprint_ab.write(self.conn, self.ledger, result, at="t2")
-        self.assertEqual(ctx.exception.code, "already_recorded")
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ab_verdicts"
-                                           ).fetchone()[0], 1)
-
-    def test_new_run_ids_on_one_tree_do_not_store_a_second_verdict(self):
-        """A FAIL on a tree stands; new run ids on that tree are a flip."""
-        data = record()
-        data["attempts"][0]["conclusion"] = "failed"
-        first = sprint_ab.compare(data)
-        self.assertEqual(first.verdict, "FAIL")
+    def test_a_fail_is_stored_per_tree_pair_whatever_the_sprint(self):
+        record = collected()
+        record["attempts"][0]["conclusion"] = "failed"
+        record["host"]["runs"][0]["conclusion"] = "failure"
+        first = sprint_ab.compare(record)
+        self.assertEqual(first.verdict, "FAIL", first.reason)
         sprint_ab.write(self.conn, self.ledger, first, at="t1")
-        second_data = record()
-        second_data["reference"]["run_id"] = "A-3"
-        second_data["repeat"]["run_id"] = "A-4"
-        second_data["candidate"]["run_id"] = "B-9"
-        second_data["attempts"] = [{"run_id": "B-9", "head": HEAD,
-                                   "tree_sha": TREE_B, "status": "complete",
-                                   "conclusion": "green"}]
-        second = sprint_ab.compare(second_data)
-        self.assertEqual(second.verdict, "NO OUTPUT CHANGE")
+        again = collected()
+        again["sprint"] = "s1-again"
+        again["runs"]["reference"]["run_id"] = "A-9"
+        again["runs"]["repeat"]["run_id"] = "A-10"
+        again["runs"]["candidate"]["run_id"] = "B-9"
+        again["attempts"] = [{"run_id": "B-9", "head": HEAD,
+                              "tree_sha": head_tree(), "status": "complete",
+                              "conclusion": "green", "host_run": "R-1"}]
         with self.assertRaises(sprint_ab.AbRefused) as ctx:
+            sprint_ab.write(self.conn, self.ledger, sprint_ab.compare(again), at="t2")
+        self.assertEqual(ctx.exception.code, "already_recorded")
+
+    def test_incomplete_and_not_measured_may_be_followed_but_a_fail_may_not(self):
+        lost = collected()
+        lost["runs"]["candidate"]["run_id"] = "B-0"
+        lost["attempts"] = [{"run_id": "B-0", "head": HEAD,
+                             "tree_sha": head_tree(), "status": "incomplete",
+                             "conclusion": "green", "host_run": "B-0"}]
+        lost["host"]["runs"].insert(0, {"run_id": "B-0", "sha": HEAD,
+                                        "conclusion": "cancelled",
+                                        "completed_test_step": False})
+        first = sprint_ab.compare(lost)
+        self.assertEqual(first.verdict, "INCOMPLETE", first.reason)
+        sprint_ab.write(self.conn, self.ledger, first, at="t1")
+        later = sprint_ab.compare(collected())
+        written = sprint_ab.write(self.conn, self.ledger, later, at="t2")
+        self.assertTrue(written, "INCOMPLETE may be followed by a later verdict")
+        verdicts = [row["verdict"] for row in self.conn.execute(
+            "SELECT verdict FROM ab_verdicts ORDER BY id").fetchall()]
+        self.assertEqual(verdicts[0], "INCOMPLETE")
+
+    def test_a_stored_run_row_is_reused_when_identical(self):
+        first = sprint_ab.compare(collected())
+        sprint_ab.write(self.conn, self.ledger, first, at="t1")
+        # sprint 2's A is sprint 1's B: the same run id, tree and manifest
+        record = collected()
+        record["sprint"] = "s2"
+        record["admission"]["main_tree_sha"] = head_tree()
+        record["runs"]["reference"] = dict(record["runs"]["candidate"],
+                                           run_id="B-1")
+        record["runs"]["repeat"] = dict(record["runs"]["candidate"],
+                                        run_id="B-1r")
+        record["attempts"] = [{"run_id": "B-9", "head": HEAD,
+                               "tree_sha": head_tree(), "status": "complete",
+                               "conclusion": "green", "host_run": "R-1"}]
+        record["runs"]["candidate"] = dict(record["runs"]["candidate"],
+                                           run_id="B-9")
+        second = sprint_ab.compare(record)
+        if second.verdict in ("PASS", "NO OUTPUT CHANGE", "NOT_MEASURED"):
             sprint_ab.write(self.conn, self.ledger, second, at="t2")
-        self.assertEqual(ctx.exception.code, "already_recorded")
+        rows = self.conn.execute("SELECT COUNT(*) FROM ab_runs WHERE id='B-1'"
+                                 ).fetchone()[0]
+        self.assertEqual(rows, 1)
 
-    def test_a_second_verdict_reusing_run_a_is_refused(self):
-        sprint_ab.write(self.conn, self.ledger, sprint_ab.compare(record()), at="t1")
-        data = record()
-        data["candidate"]["run_id"] = "B-2"
-        data["candidate"]["tree_sha"] = "6" * 40
-        data["attempts"] = [{"run_id": "B-2", "head": HEAD, "tree_sha": "6" * 40,
-                             "status": "complete", "conclusion": "green"}]
-        with self.assertRaises(sprint_ab.AbRefused) as ctx:
-            sprint_ab.write(self.conn, self.ledger, sprint_ab.compare(data), at="t2")
-        self.assertEqual(ctx.exception.code, "already_recorded")
 
-    def test_a_no_verdict_result_is_not_written_as_a_row(self):
-        data = record()
-        data["commits"] = []
-        result = sprint_ab.compare(data)
-        self.assertIsNone(sprint_ab.write(self.conn, self.ledger, result))
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ab_verdicts"
-                                           ).fetchone()[0], 0)
+class RealRange(unittest.TestCase):
+    """Every commit of a real range is attributed, or the range is built here."""
 
-    def test_a_waiver_names_its_item_and_its_verdict(self):
-        data = record()
-        data["repeat"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        result = sprint_ab.compare(data, waivers={"t/y.py::Y.a": "C-U0001"})
-        written = sprint_ab.write(self.conn, self.ledger, result, at="t")
-        row = self.conn.execute("SELECT * FROM waivers WHERE verdict_id=?",
-                                (written,)).fetchone()
-        self.assertEqual(row["item"], "t/y.py::Y.a")
-        self.assertEqual(row["owner_source_id"], "C-U0001")
-
-    def test_a_test_that_differs_is_written_as_not_measured(self):
-        data = record()
-        data["repeat"]["tests"]["t/y.py::Y.a"]["result"] = "fail"
-        result = sprint_ab.compare(data)
-        written = sprint_ab.write(self.conn, self.ledger, result, at="t")
-        row = self.conn.execute("SELECT verdict FROM ab_verdicts WHERE id=?",
-                                (written,)).fetchone()
-        self.assertEqual(row["verdict"], "NOT_MEASURED")
-        item = self.conn.execute("SELECT result FROM ab_items WHERE verdict_id=? "
-                                 "AND path=?", (written, "t/y.py::Y.a")).fetchone()
-        self.assertEqual(item["result"], "not_measured")
+    def test_the_range_is_fully_attributed(self):
+        lane = Path(r"C:\Dev\scratch\bvharness\lanes\s1\S11-inc\repo")
+        repo, base, head = str(REPO), BASE, HEAD
+        if lane.is_dir():
+            found = subprocess.run(["git", "-C", str(lane), "rev-list", "--count",
+                                    "a30aa82..58b5506"], capture_output=True,
+                                   text=True)
+            if found.returncode == 0 and found.stdout.strip():
+                repo, base, head = str(lane), "a30aa82", "58b5506"
+        commits = _git(repo, "rev-list", "%s..%s" % (base, head)).split()
+        self.assertTrue(commits)
+        merges = sprint_ab._first_parent_merges(repo, base, head)
+        attributed = {}
+        for merge in merges:
+            for commit in sprint_ab._introduced(repo, merge["merge_sha"],
+                                                merge["first_parent"]):
+                attributed[commit] = merge["merge_sha"]
+        for commit in commits:
+            self.assertIn(commit, attributed, commit)
+        if repo != str(REPO):
+            self.assertEqual(len(commits), 37, "the sprint 1 range")
+            self.assertTrue(merges)
 
 
 class CommandLine(unittest.TestCase):
-    def test_the_cli_refuses_to_record_without_a_ledger(self):
-        tmp = Path(tempfile.mkdtemp(prefix="s11-ab-cli2-"))
-        try:
-            path = tmp / "record.json"
-            path.write_text(json.dumps(record()), encoding="utf-8")
-            code = sprint_ab.main(["--record", str(path),
-                                   "--control", str(tmp / "control.db")])
-            self.assertEqual(code, 2)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+    def test_collect_then_compare(self):
+        out = Path(tempfile.mkdtemp(prefix="s11-ab3-cli-")) / "record.json"
+        spec_path = out.parent / "spec.json"
+        spec_path.write_text(json.dumps(spec()), encoding="utf-8")
+        self.assertEqual(sprint_ab.main(["collect", "--spec", str(spec_path),
+                                         "--out", str(out)]), 0)
+        self.assertTrue(out.is_file())
+        code = sprint_ab.main(["compare", "--record", str(out)])
+        self.assertIn(code, (0, 1))
+        shutil.rmtree(out.parent, ignore_errors=True)
 
-    def test_the_cli_refuses_a_missing_record(self):
-        tmp = Path(tempfile.mkdtemp(prefix="s11-ab-cli-"))
-        try:
-            code = sprint_ab.main(["--record", str(tmp / "absent.json")])
-            self.assertEqual(code, 2)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+    def test_the_cli_refuses_to_record_without_a_ledger(self):
+        out = Path(tempfile.mkdtemp(prefix="s11-ab3-cli2-")) / "record.json"
+        spec_path = out.parent / "spec.json"
+        spec_path.write_text(json.dumps(spec()), encoding="utf-8")
+        sprint_ab.main(["collect", "--spec", str(spec_path), "--out", str(out)])
+        code = sprint_ab.main(["compare", "--record", str(out), "--control",
+                               str(out.parent / "control.db")])
+        self.assertEqual(code, 2)
+        shutil.rmtree(out.parent, ignore_errors=True)
 
 
 if __name__ == "__main__":

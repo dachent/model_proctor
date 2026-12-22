@@ -396,8 +396,8 @@
     {
       "ids": "R066",
       "kind": "at",
-      "at": "CTL-2, GOV-2 (S0 baseline, S7a)",
-      "about": "the existing coding path stays functional; its suite is in the CI baseline floor"
+      "at": "PLN-4 (S-PLN)",
+      "about": "the existing coding path stays functional: the plan's PLN-4 text names the unmanaged runner verbs"
     },
     {
       "ids": "R067",

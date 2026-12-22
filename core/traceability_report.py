@@ -53,7 +53,7 @@ AC_ID = re.compile(r"^AC\d{2}$")
 DEF = re.compile(r"^\s*(?:async )?def (\w+)\s*\(", re.M)
 CLASS = re.compile(r"^class (\w+)\b", re.M)
 
-COVERED, PENDING, GAP = "covered", "pending", "gap"
+COVERED, PARTLY, PENDING, GAP = "covered", "partly", "pending", "gap"
 
 
 class ReportRefused(RuntimeError):
@@ -83,6 +83,7 @@ class Report:
     gaps: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     covered: int = 0
+    partly: int = 0
     pending: int = 0
     pending_steps: Dict[str, int] = field(default_factory=dict)
 
@@ -95,11 +96,18 @@ class Report:
         return not self.gaps
 
     def summary(self) -> str:
+        if self.gap_count:
+            word = "GAPS"
+        elif self.pending or self.partly:
+            word = "NO GAPS, %d pending" % (self.pending + self.partly)
+        else:
+            word = "COMPLETE"
         head = ("%s: %d lesson row(s), %d row(s) of 5.1, %d extra row(s), %d "
-                "#121 id(s) -- covered now %d, pending on a step %d, gaps %d"
-                % ("COMPLETE" if self.ok else "GAPS", len(self.lessons),
-                   len(self.five_one), len(self.extra), len(self.issue121),
-                   self.covered, self.pending, self.gap_count))
+                "#121 id(s) -- covered now %d, partly covered %d, pending on a "
+                "step %d, gaps %d"
+                % (word, len(self.lessons), len(self.five_one), len(self.extra),
+                   len(self.issue121), self.covered, self.partly, self.pending,
+                   self.gap_count))
         lines = [head]
         if self.pending_steps:
             lines.append("  pending: " + ", ".join(
@@ -417,6 +425,18 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
     return row
 
 
+def _state_of(at_ids: Sequence[str], resolve) -> str:
+    """covered / partly / pending / gap for one row's AT ids."""
+    states = [resolve(at_id).state for at_id in at_ids]
+    if GAP in states:
+        return GAP
+    if COVERED in states and (PENDING in states or PARTLY in states):
+        return PARTLY
+    if PENDING in states or PARTLY in states:
+        return PENDING
+    return COVERED
+
+
 def check(*, plan, contract, registry, dispositions, root, id_index=None,
           trace_index=None) -> Report:
     """Build the report; every gap it names fails it."""
@@ -438,6 +458,10 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             if row["key"] not in lessons:
                 report.gaps.append("plan section 5 row #%s names no lesson of 1.1, "
                                    "1.2 or 1.4" % row["key"])
+            if row["key"] in numeric:
+                report.gaps.append("plan section 5 holds lesson #%s twice"
+                                   % row["key"])
+                continue
             numeric.setdefault(row["key"], row)
         else:
             extra_rows.append(row)
@@ -464,10 +488,11 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
         if not entry.at_ids:
             entry.state = GAP
             report.gaps.append("lesson #%s names no AT id" % lesson)
+        elif not entry.step.strip():
+            entry.state = GAP
+            report.gaps.append("lesson #%s names no step" % lesson)
         else:
-            states = [resolve(at_id).state for at_id in entry.at_ids]
-            entry.state = GAP if GAP in states else (
-                PENDING if PENDING in states else COVERED)
+            entry.state = _state_of(entry.at_ids, resolve)
         report.lessons.append(entry)
 
     for row in extra_rows:
@@ -476,10 +501,11 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
         if not entry.at_ids:
             entry.state = GAP
             report.gaps.append("section 5 row %s names no AT id" % key)
+        elif not entry.step.strip():
+            entry.state = GAP
+            report.gaps.append("section 5 row %s names no step" % key)
         else:
-            states = [resolve(at_id).state for at_id in entry.at_ids]
-            entry.state = GAP if GAP in states else (
-                PENDING if PENDING in states else COVERED)
+            entry.state = _state_of(entry.at_ids, resolve)
         report.extra.append(entry)
 
     for row in section51:
@@ -487,10 +513,11 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
         if not entry.at_ids:
             entry.state = GAP
             report.gaps.append("5.1 row %s names no AT id" % row["key"])
+        elif not entry.step.strip():
+            entry.state = GAP
+            report.gaps.append("5.1 row %s names no step" % row["key"])
         else:
-            states = [resolve(at_id).state for at_id in entry.at_ids]
-            entry.state = GAP if GAP in states else (
-                PENDING if PENDING in states else COVERED)
+            entry.state = _state_of(entry.at_ids, resolve)
         report.five_one.append(entry)
 
     # The plan's sets against the committed index: a removed lesson or row fails.
@@ -601,6 +628,7 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
              [row.state for row in report.five_one] + \
              [row.state for row in report.extra]
     report.covered = sum(1 for state in states if state == COVERED)
+    report.partly = sum(1 for state in states if state == PARTLY)
     report.pending = sum(1 for state in states if state == PENDING)
     return report
 

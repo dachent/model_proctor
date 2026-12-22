@@ -166,15 +166,32 @@ class Lessons(_Temp):
         self.assertEqual(by_key["2"].at_ids, ["CLO-1", "P0-c"])
         self.assertEqual(by_key["9"].step, "S6")
 
-    def test_the_summary_names_the_three_counts(self):
+    def test_the_summary_names_the_four_counts(self):
         report = self.report()
         line = report.summary().splitlines()[0]
         rows = len(report.lessons) + len(report.five_one) + len(report.extra)
-        self.assertEqual(report.covered + report.pending, rows)
+        self.assertEqual(report.covered + report.partly + report.pending, rows)
         self.assertIn("covered now %d" % report.covered, line)
+        self.assertIn("partly covered %d" % report.partly, line)
         self.assertIn("pending on a step %d" % report.pending, line)
         self.assertIn("gaps 0", line)
-        self.assertTrue(line.startswith("COMPLETE"), line)
+        self.assertTrue(line.startswith("NO GAPS"), line)
+
+    def test_complete_only_when_nothing_is_pending(self):
+        entries = dict(registry()["entries"])
+        for name in ("P0-c", "CLO-5", "CTL-5", "CTL-1", "COU-2", "SES-1",
+                     "LED-6"):
+            entries[name] = {"step": "S6", "status": "built",
+                             "tests": ["core/tests/test_paths.py"]}
+        report = self.report(registry=self.json("r-built.json", {"entries": entries}))
+        self.assertTrue(report.summary().startswith("COMPLETE"),
+                        report.summary())
+
+    def test_a_row_covered_in_part_is_partly_covered(self):
+        report = self.report()
+        by_key = {row.key: row for row in report.lessons}
+        self.assertEqual(by_key["2"].state, "partly",
+                         "CLO-1 is built, P0-c is pending")
 
     def test_a_lesson_absent_from_section_5_is_reported(self):
         plan_text = PLAN.replace("| 10 | CTL-5 | S4 | same-tree flip quarantined |\n", "")
@@ -221,6 +238,25 @@ class Lessons(_Temp):
         report = self.report(plan=self.write("plan-extra.md", plan_text),
                              trace_index=self.json("i4.json", self.index_for(plan_text)))
         self.assertTrue(any("row #77" in gap for gap in report.gaps), report.gaps)
+
+    def test_a_row_with_no_step_is_reported(self):
+        plan_text = PLAN.replace("| 10 | CTL-5 | S4 | same-tree flip quarantined |",
+                                 "| 10 | CTL-5 |  | same-tree flip quarantined |")
+        report = self.report(plan=self.write("plan-nostep.md", plan_text),
+                             trace_index=self.json("i10.json",
+                                                   self.index_for(plan_text)))
+        self.assertTrue(any("lesson #10 names no step" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_lesson_row_that_appears_twice_is_reported(self):
+        plan_text = PLAN.replace(
+            "### 5.1 Baseline traceability",
+            "| 10 | CTL-1 | S4 | a second row |\n\n### 5.1 Baseline traceability")
+        report = self.report(plan=self.write("plan-dup.md", plan_text),
+                             trace_index=self.json("i11.json",
+                                                   self.index_for(plan_text)))
+        self.assertTrue(any("holds lesson #10 twice" in gap
+                            for gap in report.gaps), report.gaps)
 
     def test_a_row_with_no_at_id_is_reported(self):
         plan_text = PLAN.replace(
@@ -325,6 +361,14 @@ class Registry(_Temp):
         report = self.report(registry=self.json("r8.json", {"entries": entries}))
         self.assertTrue(any("CLO-5 is pending but names no step" in gap
                             for gap in report.gaps))
+
+    def test_a_registry_status_that_is_not_a_known_one_is_reported(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "done",
+                            "tests": ["core/tests/test_paths.py"]}
+        report = self.report(registry=self.json("r12.json", {"entries": entries}))
+        self.assertTrue(any("CLO-1 has status 'done'" in gap
+                            for gap in report.gaps), report.gaps)
 
     def test_an_alias_points_at_an_entry_the_registry_holds(self):
         entries = dict(registry()["entries"])

@@ -83,6 +83,8 @@ class Report:
     unmatched_sessions: List[str] = field(default_factory=list)
     windows: List[Dict[str, Any]] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    recorded_uncovered: List[str] = field(default_factory=list)
+    attribution_source: str = "none"
 
     @property
     def unattributed_not_covered(self) -> List[Dict[str, Any]]:
@@ -121,7 +123,10 @@ class Report:
             lines.append("  no owner message in the log: an empty input is not a "
                          "complete pass")
         for item in self.uncovered:
-            lines.append("  uncovered: %s at %s" % (item["id"], item.get("at_ms")))
+            lines.append("  uncovered: %s at %s%s"
+                         % (item["id"], item.get("at_ms"),
+                            " (in the plan's recorded uncovered list)"
+                            if item.get("recorded") else ""))
         for item in self.not_captured:
             lines.append("  not captured: %s at %s" % (item["id"], item.get("at_ms")))
         for item in self.unread:
@@ -133,8 +138,11 @@ class Report:
                          % (item.get("id") or "(no id)", item.get("at_ms"),
                             item["reason"], state))
         for window in self.windows:
-            lines.append("  undumped window: %s -> %s (%d message(s))"
-                         % (window["start_ms"], window["end_ms"], window["count"]))
+            lines.append("  undumped window: %s (%d message(s), %d of them in "
+                         "the plan's recorded 44)"
+                         % (window.get("label", "%s -> %s" % (window["start_ms"],
+                                                              window["end_ms"])),
+                            window["count"], window.get("recorded", 0)))
         for msg_id in self.unknown_coverage:
             lines.append("  a lane input claims %s, which the log does not hold"
                          % msg_id)
@@ -150,7 +158,10 @@ class Report:
 
     def as_dict(self) -> Dict[str, Any]:
         return {"session": self.session, "log": self.log, "complete": self.complete,
-                "total": self.total, "uncovered": self.uncovered,
+                "coverage_complete": self.coverage_complete,
+                "attribution_source": self.attribution_source,
+                "recorded_uncovered": self.recorded_uncovered,
+                "uncovered": self.uncovered,
                 "not_captured": self.not_captured, "unread": self.unread,
                 "unknown_coverage": self.unknown_coverage,
                 "governor": self.governor, "unattributed": self.unattributed,
@@ -325,6 +336,18 @@ def _ids(session: Dict[str, Any], key: str) -> List[str]:
     return [str(item) for item in value]
 
 
+def _label(session: str, window: Dict[str, Any]) -> str:
+    """A window as the plan names one: session, date, start and end."""
+    def stamp(value):
+        if value is None:
+            return "?"
+        import datetime
+        return datetime.datetime.utcfromtimestamp(value / 1000).strftime(
+            "%Y-%m-%d %H:%M:%S")
+    start, end = stamp(window.get("start_ms")), stamp(window.get("end_ms"))
+    return "%s %s..%s (UTC)" % (session[:8], start, end)
+
+
 def _window_runs(ordered: List[Tuple[Dict[str, Any], bool]]) -> List[Dict[str, Any]]:
     """Runs of consecutive uncovered messages: a covered one breaks a run.
 
@@ -372,6 +395,13 @@ def check(spec: Dict[str, Any], record) -> Report:
         report.notes.append("no coverage entry for this session")
         return report
 
+    report.recorded_uncovered = [str(item) for item in
+                                 (data.get("recorded_uncovered") or [])]
+    second = data.get("second_source")
+    if isinstance(second, dict) and second.get("path"):
+        report.attribution_source = str(second["path"])
+    elif data.get("second_source") is not None:
+        report.attribution_source = "named but unreadable"
     governor = {}
     for prompt in data.get("governor_prompts") or []:
         if isinstance(prompt, dict) and prompt.get("id"):
@@ -417,7 +447,9 @@ def check(spec: Dict[str, Any], record) -> Report:
         if message.id not in captured:
             report.not_captured.append({"id": message.id, "at_ms": message.at_ms})
         if message.id not in covered and message.id not in unread:
-            report.uncovered.append({"id": message.id, "at_ms": message.at_ms})
+            report.uncovered.append({"id": message.id, "at_ms": message.at_ms,
+                                     "recorded": message.id in
+                                     set(report.recorded_uncovered)})
         if message.id in unread:
             report.unread.append({"id": message.id, "reason": unread[message.id]})
     for message in owner:
@@ -433,6 +465,18 @@ def check(spec: Dict[str, Any], record) -> Report:
     ordered = [({"id": message.id, "at_ms": message.at_ms},
                 message.id in uncovered_ids) for message in owner]
     report.windows = _window_runs(ordered)
+    for window in report.windows:
+        window["label"] = _label(report.session, window)
+        window["recorded"] = sum(1 for item in report.uncovered
+                                 if item.get("recorded")
+                                 and window["start_ms"] <= (item.get("at_ms") or 0)
+                                 <= window["end_ms"])
+    if report.unattributed and report.attribution_source == "none":
+        report.notes.append(
+            "attribution is not complete: no second source names the owner's "
+            "messages, so a user message with no recorded prompt id is listed as "
+            "unattributed (R21). S2/P09 brings the reconcile against the custody "
+            "copy of the host log, which is the second source this check needs")
     return report
 
 
