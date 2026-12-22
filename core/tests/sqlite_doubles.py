@@ -315,3 +315,482 @@ class SqliteLeaseStore:
         ).fetchall()
         return [self._slot(row["id"]) for row in rows
                 if lane is None or row["lane"] == lane]
+
+
+class SqliteReceiptStore:
+    """LED-3 on control.db: the evidence fields, the origin and the tree."""
+
+    def __init__(self):
+        self._conn = contract_suite.memory_connection()
+        contract_suite.seed(self._conn)
+
+    def connection(self):
+        return self._conn
+
+    def _row(self, receipt_id):
+        return self._conn.execute("SELECT * FROM receipts WHERE id=?",
+                                  (receipt_id,)).fetchone()
+
+    def _receipt(self, row):
+        return ifc.Receipt(
+            receipt_id=row["id"], ticket_key=row["ticket_key"],
+            acceptance_item=row["acceptance_item"],
+            assignment_id=row["assignment_id"],
+            provider_kind=row["provider_kind"], provider_id=row["provider_id"],
+            origin=row["origin"], input_hash=row["input_hash"],
+            artifact_hash=row["artifact_hash"], tree_hash=row["tree_hash"],
+            observed_tree_hash=row["observed_tree_hash"],
+            terminal_status=row["terminal_status"],
+            verified_tree=row["verified_tree"], usage_state=row["usage_state"],
+            usage_id=row["usage_id"], issued_by=row["issued_by"],
+            issued_at=row["issued_at"], evidence_hash=row["evidence_hash"])
+
+    def issue(self, receipt):
+        for field in ifc.Receipt.EVIDENCE_FIELDS:
+            if not getattr(receipt, field, None):
+                raise ifc.InterfaceRefused(
+                    "ReceiptStore", "issue", ifc.RECEIPT_INCOMPLETE,
+                    f"{field} is empty")
+        if receipt.origin == "spool":
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.RECEIPT_SPOOL_SUPPLIED)
+        if receipt.origin not in schema.RECEIPT_ORIGINS:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.RECEIPT_ORIGIN_UNKNOWN,
+                                        receipt.origin)
+        if receipt.provider_kind not in schema.PROVIDER_KINDS:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.RECEIPT_INCOMPLETE,
+                                        "provider_kind")
+        if receipt.tree_hash != receipt.observed_tree_hash:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.RECEIPT_TREE_MISMATCH,
+                                        "the observed tree is not the tree")
+        if (receipt.terminal_status == "passed"
+                and receipt.verified_tree != receipt.tree_hash):
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.RECEIPT_TREE_MISMATCH,
+                                        "a passed receipt verifies its own tree")
+        if not receipt.receipt_id:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.ARGUMENT_MISSING)
+        self._conn.execute(
+            "INSERT INTO receipts(id, ticket_key, run_id, acceptance_item, "
+            "assignment_id, provider_kind, provider_id, origin, input_hash, "
+            "artifact_hash, tree_hash, observed_tree_hash, terminal_status, "
+            "verified_tree, usage_id, usage_state, issued_by, issued_at, "
+            "evidence_hash) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "?, ?, ?, ?)",
+            (receipt.receipt_id, receipt.ticket_key, receipt.run_id,
+             receipt.acceptance_item, receipt.assignment_id,
+             receipt.provider_kind, receipt.provider_id, receipt.origin,
+             receipt.input_hash, receipt.artifact_hash, receipt.tree_hash,
+             receipt.observed_tree_hash, receipt.terminal_status,
+             receipt.verified_tree, receipt.usage_id, receipt.usage_state,
+             receipt.issued_by, receipt.issued_at, receipt.evidence_hash))
+        return self._receipt(self._row(receipt.receipt_id))
+
+    def read(self, receipt_id):
+        if not receipt_id:
+            raise ifc.InterfaceRefused("ReceiptStore", "read",
+                                        ifc.ARGUMENT_MISSING)
+        row = self._row(receipt_id)
+        if row is None:
+            raise ifc.InterfaceRefused("ReceiptStore", "read",
+                                        ifc.RECEIPT_INCOMPLETE, receipt_id)
+        return self._receipt(row)
+
+    def validate(self, receipt_id, tree_hash):
+        if not receipt_id:
+            raise ifc.InterfaceRefused("ReceiptStore", "validate",
+                                        ifc.ARGUMENT_MISSING)
+        receipt = self.read(receipt_id)
+        if receipt.tree_hash != tree_hash:
+            raise ifc.InterfaceRefused("ReceiptStore", "validate",
+                                        ifc.RECEIPT_TREE_MISMATCH, tree_hash)
+        return receipt
+
+
+class SqliteAuthorityRegister:
+    """AUT-1/AUT-2/AUT-7 on control.db: rulings, grants, holds, definitional."""
+
+    def __init__(self):
+        self._conn = contract_suite.memory_connection()
+        contract_suite.seed(self._conn)
+        self._count = 0
+
+    def connection(self):
+        return self._conn
+
+    def _id(self, prefix):
+        self._count += 1
+        return "%s-%d" % (prefix, self._count)
+
+    # -- revisions --------------------------------------------------------
+    def revision(self, ticket_key=None):
+        """The ticket's own revision plus the standing rules, from the ledger."""
+        row = self._conn.execute(
+            "SELECT COALESCE(MAX(revision_after), 0) FROM events "
+            "WHERE entity_type = 'ticket' AND entity_id = ?",
+            (ticket_key or "",)).fetchone()
+        return int(row[0]) if row[0] is not None else 0
+
+    # -- rulings, grants, relays ------------------------------------------
+    def record_ruling(self, ruling):
+        if not ruling.ruling_id:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
+                                        ifc.ARGUMENT_MISSING)
+        self._conn.execute(
+            "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
+            "author_kind, verbatim, manifest_id, created_at) VALUES(?, ?, ?, ?, "
+            "?, ?, ?, ?, ?)",
+            (ruling.ruling_id, ruling.kind, ruling.text, ruling.text_hash,
+             ruling.source_id, ruling.author_kind, int(bool(ruling.verbatim)),
+             ruling.manifest_id, ruling.created_at or NOW))
+        return ruling
+
+    def record_grant(self, grant):
+        if not grant.grant_id or not grant.scope:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
+                                        ifc.ARGUMENT_MISSING)
+        if grant.source_kind == "user_message":
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
+                                        ifc.TRANSCRIPT_NOT_APPROVAL)
+        if grant.source_kind == "relay" and grant.state == "active":
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
+                                        ifc.GRANT_RELAY_ACTIVE)
+        if grant.state not in schema.GRANT_STATES:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
+                                        ifc.ARGUMENT_MISSING, grant.state)
+        self._conn.execute(
+            "INSERT INTO grants(id, scope, state, source_id, source_kind, "
+            "relay_session, relay_seq, manifest_id, expires_at, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (grant.grant_id, grant.scope, grant.state, grant.source_id,
+             grant.source_kind, grant.relay_session, grant.relay_seq,
+             grant.manifest_id, grant.expires_at, NOW))
+        return grant
+
+    def record_relay(self, relay):
+        if not relay.relay_id:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_relay",
+                                        ifc.ARGUMENT_MISSING)
+        self._conn.execute(
+            "INSERT INTO relays(id, session_id, session_name, seq, "
+            "ruling_claimed, text, text_hash, created_at) VALUES(?, ?, ?, ?, ?, "
+            "?, ?, ?)",
+            (relay.relay_id, relay.session_id, relay.session_name, relay.seq,
+             relay.ruling_claimed, relay.text, relay.text_hash,
+             relay.created_at or NOW))
+        return relay
+
+    # -- grants -----------------------------------------------------------
+    def _grant(self, row):
+        return ifc.Grant(row["id"], row["scope"], row["state"],
+                          row["source_id"], row["source_kind"],
+                          row["expires_at"], row["relay_session"],
+                          row["relay_seq"], row["manifest_id"],
+                          row["consumed_at"], row["action_id"])
+
+    def _live(self, scope, at):
+        """Grants of the scope that could still authorise, newest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM grants WHERE scope=? ORDER BY created_at, id",
+            (scope,)).fetchall()
+        return [row for row in rows
+                if row["state"] in ("active", "OUTCOME_UNKNOWN")]
+
+    def grants(self, scope, at=None):
+        if not scope:
+            raise ifc.InterfaceRefused("AuthorityRegister", "grants",
+                                        ifc.ARGUMENT_MISSING)
+        when = at or NOW
+        out = []
+        for row in self._live(scope, when):
+            if row["consumed_at"]:
+                continue
+            if row["expires_at"] and row["expires_at"] <= when:
+                continue
+            out.append(self._grant(row))
+        return out
+
+    def require_grant(self, scope, at=None):
+        if not scope:
+            raise ifc.InterfaceRefused("AuthorityRegister", "require_grant",
+                                        ifc.ARGUMENT_MISSING)
+        when = at or NOW
+        rows = self._conn.execute(
+            "SELECT * FROM grants WHERE scope=? ORDER BY created_at, id",
+            (scope,)).fetchall()
+        if not rows:
+            raise ifc.InterfaceRefused("AuthorityRegister", "require_grant",
+                                        ifc.GRANT_MISSING, scope)
+        for row in rows:
+            if row["consumed_at"]:
+                raise ifc.InterfaceRefused("AuthorityRegister",
+                                            "require_grant",
+                                            ifc.GRANT_CONSUMED, row["id"])
+        for row in rows:
+            if row["expires_at"] and row["expires_at"] <= when:
+                raise ifc.InterfaceRefused("AuthorityRegister",
+                                            "require_grant",
+                                            ifc.GRANT_EXPIRED, row["id"])
+        live = self._live(scope, when)
+        if not live:
+            raise ifc.InterfaceRefused("AuthorityRegister", "require_grant",
+                                        ifc.GRANT_MISSING, scope)
+        return self._grant(live[0])
+
+    def consume_grant(self, grant_id, action_id, event_id):
+        if not grant_id:
+            raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
+                                        ifc.ARGUMENT_MISSING)
+        row = self._conn.execute("SELECT * FROM grants WHERE id=?",
+                                 (grant_id,)).fetchone()
+        if row is None:
+            raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
+                                        ifc.GRANT_MISSING, grant_id)
+        if row["consumed_at"]:
+            raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
+                                        ifc.GRANT_CONSUMED, grant_id)
+        if row["expires_at"] and row["expires_at"] <= NOW:
+            raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
+                                        ifc.GRANT_EXPIRED, grant_id)
+        self._conn.execute("UPDATE grants SET consumed_at=?, action_id=?, "
+                           "consumed_event_id=? WHERE id=?",
+                           (NOW, action_id, event_id, grant_id))
+        return self._grant(self._conn.execute(
+            "SELECT * FROM grants WHERE id=?", (grant_id,)).fetchone())
+
+    # -- holds ------------------------------------------------------------
+    def _hold(self, row):
+        predicates = tuple(
+            ifc.HoldPredicate(one["predicate_type"], one["ticket_key"],
+                               one["ticket_state"], one["repo"],
+                               one["pr_number"], one["at_id"],
+                               one["ruling_id"], one["due_at"])
+            for one in self._conn.execute(
+                "SELECT * FROM hold_predicates WHERE hold_id=? ORDER BY seq",
+                (row["id"],)).fetchall())
+        return ifc.Hold(row["id"], row["scope"], row["reason"],
+                         row["source_id"], row["state"], predicates,
+                         row["released_at"], row["release_reason"])
+
+    def place_hold(self, scope, reason, source_id, predicates):
+        if not scope or not reason or not source_id:
+            raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
+                                        ifc.ARGUMENT_MISSING)
+        if not predicates:
+            raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
+                                        ifc.HOLD_PREDICATE_REQUIRED)
+        for predicate in predicates:
+            if predicate.predicate_type not in schema.PREDICATE_TYPES:
+                raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
+                                            ifc.PREDICATE_EXPRESSION,
+                                            predicate.predicate_type)
+        hold_id = self._id("H")
+        self._conn.execute(
+            "INSERT INTO owner_holds(id, scope, reason, source_id, state, "
+            "created_at) VALUES(?, ?, ?, ?, 'held', ?)",
+            (hold_id, scope, reason, source_id, NOW))
+        for seq, predicate in enumerate(predicates, 1):
+            self._conn.execute(
+                "INSERT INTO hold_predicates(id, hold_id, seq, predicate_type, "
+                "ticket_key, ticket_state, repo, pr_number, at_id, ruling_id, "
+                "due_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (self._id("P"), hold_id, seq, predicate.predicate_type,
+                 predicate.ticket_key, predicate.ticket_state, predicate.repo,
+                 predicate.pr_number, predicate.at_id, predicate.ruling_id,
+                 predicate.due_at))
+        return self._hold(self._conn.execute(
+            "SELECT * FROM owner_holds WHERE id=?", (hold_id,)).fetchone())
+
+    def holds(self, scope=None):
+        rows = self._conn.execute(
+            "SELECT * FROM owner_holds ORDER BY created_at, id").fetchall()
+        return [self._hold(row) for row in rows
+                if scope is None or row["scope"] == scope]
+
+    def evaluate_hold(self, hold_id, facts):
+        if not hold_id:
+            raise ifc.InterfaceRefused("AuthorityRegister", "evaluate_hold",
+                                        ifc.ARGUMENT_MISSING)
+        row = self._conn.execute("SELECT * FROM owner_holds WHERE id=?",
+                                 (hold_id,)).fetchone()
+        if row is None:
+            raise ifc.InterfaceRefused("AuthorityRegister", "evaluate_hold",
+                                        ifc.ARGUMENT_MISSING, hold_id)
+        hold = self._hold(row)
+        if hold.state == "released":
+            return hold
+        facts = facts or {}
+        if all(_predicate_met(predicate, facts)
+               for predicate in hold.predicates):
+            self._conn.execute(
+                "UPDATE owner_holds SET state='released', released_at=?, "
+                "release_reason='every predicate met' WHERE id=?",
+                (NOW, hold_id))
+            return self._hold(self._conn.execute(
+                "SELECT * FROM owner_holds WHERE id=?", (hold_id,)).fetchone())
+        return hold
+
+    def release_hold(self, hold_id, reason, source_id):
+        if not hold_id or not reason or not source_id:
+            raise ifc.InterfaceRefused("AuthorityRegister", "release_hold",
+                                        ifc.ARGUMENT_MISSING)
+        row = self._conn.execute("SELECT * FROM owner_holds WHERE id=?",
+                                 (hold_id,)).fetchone()
+        if row is None:
+            raise ifc.InterfaceRefused("AuthorityRegister", "release_hold",
+                                        ifc.ARGUMENT_MISSING, hold_id)
+        self._conn.execute(
+            "UPDATE owner_holds SET state='released', released_at=?, "
+            "release_reason=?, released_by=? WHERE id=?",
+            (NOW, reason, source_id, hold_id))
+        return self._hold(self._conn.execute(
+            "SELECT * FROM owner_holds WHERE id=?", (hold_id,)).fetchone())
+
+    # -- definitional -----------------------------------------------------
+    def _ruling(self, row):
+        candidates = tuple(one["candidate_key"] for one in self._conn.execute(
+            "SELECT candidate_key FROM ruling_candidates WHERE definitional_id=? "
+            "ORDER BY candidate_key", (row["id"],)).fetchall())
+        return ifc.DefinitionalRuling(
+            row["id"], row["question"], row["owner_verbatim"], candidates,
+            row["condition_text"], row["condition_state"],
+            row["chosen_candidate"], row["measurement_script_path"],
+            row["measurement_script_sha256"],
+            row["measurement_script_commit"], row["condition_met_at"],
+            row["condition_evidence"])
+
+    def _ruling_row(self, ruling_id):
+        return self._conn.execute("SELECT * FROM definitional_rulings WHERE id=?",
+                                  (ruling_id,)).fetchone()
+
+    def record_definitional(self, ruling):
+        if not ruling.ruling_id:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "record_definitional",
+                                        ifc.ARGUMENT_MISSING)
+        registered = (ruling.measurement_script
+                      and ruling.measurement_script_sha256
+                      and ruling.measurement_script_commit)
+        if not ruling.candidates or not registered:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "record_definitional",
+                                        ifc.MEASUREMENT_UNREGISTERED)
+        self._conn.execute(
+            "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
+            "condition_text, condition_state, measurement_script_path, "
+            "measurement_script_sha256, measurement_script_commit, "
+            "condition_met_at, condition_evidence, created_at) VALUES(?, ?, ?, "
+            "?, 'OPEN', ?, ?, ?, ?, ?, ?)",
+            (ruling.ruling_id, ruling.question, ruling.owner_verbatim,
+             ruling.condition_text, ruling.measurement_script,
+             ruling.measurement_script_sha256,
+             ruling.measurement_script_commit, ruling.condition_met_at,
+             ruling.condition_evidence, NOW))
+        for index, candidate in enumerate(ruling.candidates, 1):
+            self._conn.execute(
+                "INSERT INTO ruling_candidates(id, definitional_id, "
+                "candidate_key, label) VALUES(?, ?, ?, ?)",
+                ("%s-C%d" % (ruling.ruling_id, index), ruling.ruling_id,
+                 candidate, candidate.upper()))
+        return self._ruling(self._ruling_row(ruling.ruling_id))
+
+    def record_measurement(self, measurement):
+        if not measurement.measurement_id or not measurement.definitional_id:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "record_measurement",
+                                        ifc.ARGUMENT_MISSING)
+        if measurement.ended_at is None or measurement.refused_reason:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "record_measurement",
+                                        ifc.MEASUREMENT_REFUSED,
+                                        measurement.refused_reason
+                                        or "never ended")
+        values = list((measurement.results or {}).values())
+        if len(set(map(str, values))) < 2 or measurement.discriminating is False:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "record_measurement",
+                                        ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                                        "one result for every candidate")
+        self._conn.execute(
+            "INSERT INTO measurements(id, definitional_id, attempt_no, "
+            "script_path, script_sha256, script_commit, run_by, started_at, "
+            "ended_at, results, discriminating) VALUES(?, ?, ?, ?, ?, ?, ?, ?, "
+            "?, ?, ?)",
+            (measurement.measurement_id, measurement.definitional_id,
+             measurement.attempt_no, measurement.script_path,
+             measurement.script_sha256, measurement.script_commit,
+             measurement.run_by, measurement.started_at, measurement.ended_at,
+             json.dumps(measurement.results or {}), 1))
+        return measurement
+
+    def record_condition_met(self, ruling_id, at, evidence):
+        row = self._ruling_row(ruling_id) if ruling_id else None
+        if row is None or not at or not evidence:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "record_condition_met",
+                                        ifc.ARGUMENT_MISSING)
+        self._conn.execute(
+            "UPDATE definitional_rulings SET condition_met_at=?, "
+            "condition_evidence=? WHERE id=?", (at, evidence, ruling_id))
+        return self._ruling(self._ruling_row(ruling_id))
+
+    def decide_definitional(self, ruling_id, candidate, source_id):
+        if not candidate or not source_id:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "decide_definitional",
+                                        ifc.ARGUMENT_MISSING)
+        row = self._ruling_row(ruling_id)
+        if row is None:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "decide_definitional",
+                                        ifc.ARGUMENT_MISSING, ruling_id)
+        if not row["condition_met_at"]:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "decide_definitional",
+                                        ifc.ADJUDICATION_OPEN,
+                                        "the condition is unmet")
+        candidate_row = self._conn.execute(
+            "SELECT id FROM ruling_candidates WHERE definitional_id=? AND "
+            "candidate_key=?", (ruling_id, candidate)).fetchone()
+        if candidate_row is None:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "decide_definitional",
+                                        ifc.ARGUMENT_MISSING,
+                                        "no such candidate")
+        measurement = self._conn.execute(
+            "SELECT id FROM measurements WHERE definitional_id=? AND "
+            "discriminating=1 ORDER BY attempt_no DESC LIMIT 1",
+            (ruling_id,)).fetchone()
+        if measurement is None:
+            raise ifc.InterfaceRefused("AuthorityRegister",
+                                        "decide_definitional",
+                                        ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                                        "no discriminating measurement")
+        self._conn.execute(
+            "UPDATE definitional_rulings SET condition_state='CLOSED', "
+            "chosen_candidate=?, measurement_id=?, closed_at=? WHERE id=?",
+            (candidate, measurement["id"], NOW, ruling_id))
+        return self._ruling(self._ruling_row(ruling_id))
+
+
+def _predicate_met(predicate, facts):
+    """A fact the mapping does not carry is unmet, never met."""
+    kind = predicate.predicate_type
+    if kind == "ticket_status":
+        return (facts.get("ticket_status", {}).get(predicate.ticket_key)
+                == predicate.ticket_state)
+    if kind == "pr_merged":
+        return bool(facts.get("pr_merged", {}).get(predicate.repo, {})
+                    .get(predicate.pr_number))
+    if kind == "at_green":
+        return bool(facts.get("at_green", {}).get(predicate.at_id))
+    if kind == "ruling_present":
+        return bool(facts.get("ruling_present", {}).get(predicate.ruling_id))
+    if kind == "time":
+        now = facts.get("now")
+        return bool(now) and now >= predicate.due_at
+    return False
