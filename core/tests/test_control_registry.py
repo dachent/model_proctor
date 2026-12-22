@@ -274,6 +274,32 @@ class Shape(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class MergeBase(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_base_that_predates_the_registry_is_an_empty_history(self):
+        mod = load()
+        tmp = Path(tempfile.mkdtemp(prefix="ctl1-base-"))
+        try:
+            (tmp / "docs" / "controls").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(tmp)], check=True,
+                           capture_output=True)
+            subprocess.run(["git", "-C", str(tmp), "-c", "user.name=t",
+                            "-c", "user.email=t@example.com", "add", "-A"],
+                           check=True, capture_output=True)
+            commit = subprocess.run(
+                ["git", "-C", str(tmp), "-c", "user.name=t", "-c",
+                 "user.email=t@example.com", "commit", "-qm", "no registry",
+                 "--allow-empty"], check=True, capture_output=True, text=True)
+            head = subprocess.run(["git", "-C", str(tmp), "rev-parse", "HEAD"],
+                                  capture_output=True, text=True).stdout.strip()
+            self.assertEqual(mod._base_ids(str(tmp), head), set())
+            with self.assertRaises(mod.RegistryRefused) as ctx:
+                mod._base_ids(str(tmp), "0" * 40)
+            self.assertEqual(ctx.exception.code, "base_unreadable")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class MissingFiles(unittest.TestCase):
     def test_a_missing_exempt_file_is_a_refusal_with_a_code(self):
         mod = load()

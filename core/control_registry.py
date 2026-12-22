@@ -510,6 +510,16 @@ def _base_ids(root, base):
     """The control ids of the merge base's registry, read from git."""
     if not base:
         return None
+    verify = None
+    try:
+        verify = subprocess.run(
+            ["git", "-C", repo_root(root), "rev-parse", "--verify", "--quiet",
+             base + "^{commit}"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RegistryRefused("base_unreadable", f"{type(exc).__name__}: {exc}")
+    if verify.returncode != 0:
+        raise RegistryRefused("base_unreadable",
+                              f"{base!r} is not a commit in this repository")
     try:
         run = subprocess.run(
             ["git", "-C", repo_root(root), "show",
@@ -518,8 +528,12 @@ def _base_ids(root, base):
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RegistryRefused("base_unreadable", f"{type(exc).__name__}: {exc}")
     if run.returncode != 0:
-        raise RegistryRefused("base_unreadable",
-                              (run.stderr or run.stdout).strip()[-300:])
+        detail = (run.stderr or run.stdout).strip()
+        # The base is a real commit (verified above); if it has no registry file,
+        # no control existed then, so there is nothing to retire.
+        if "does not exist" in detail or "exists on disk" in detail:
+            return set()
+        raise RegistryRefused("base_unreadable", detail[-300:])
     try:
         document = json.loads(run.stdout)
     except ValueError as exc:
