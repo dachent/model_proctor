@@ -213,6 +213,14 @@ class UpgradeCopyTest(_Base):
         self.addCleanup(conn.close)
         self.assertEqual(schema.version_of(self.db), 2)
 
+    def test_a_state_root_with_a_space_in_its_path_upgrades(self):
+        spaced = self.tmp / "with a space" / "control.db"
+        conn = schema.open_control(spaced, migrations=(self.m1,))
+        conn.close()
+        result = schema.upgrade_with_copy(spaced, migrations=(self.m1, self.m2))
+        self.assertEqual(result.version_to, 2)
+        self.assertEqual(schema.version_of(result.new_path), 2)
+
     def test_a_migration_list_with_no_version_zero_is_still_ordered(self):
         three = schema.Migration(3, "probe-three", (
             "CREATE TABLE probe_three (id TEXT PRIMARY KEY)",))

@@ -1174,7 +1174,9 @@ def upgrade_with_copy(path, migrations=None, suffix=None):
     target = max(m.version for m in migrations)
     if not path.exists():
         raise SchemaRefused("store_missing", path, "nothing to upgrade")
-    source = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    # A URI, not a bare path: a state root can hold a space, and the office
+    # folder this harness runs under does. `as_uri()` percent-encodes it.
+    source = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         version_from = _read_version(source)
         if version_from is None:
