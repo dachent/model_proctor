@@ -7,7 +7,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
 | packages/arguspilot/tests | 34 | 0 | 0 |
-| core/tests | 736 | 0 | 0 |
+| core/tests | 896 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
 | harnesses/kimi-code/delegate/tests | 252 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
@@ -15,10 +15,15 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-| **Total** | 1553 | **4** | **0** |
+| **Total** | 1713 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
+
+At S11-inc round 3 the tree carries the S2-IF-2 merge: `core/tests` is 736 on
+`integration/s1` and 896 here, the 160 being this step's own tests after the
+round-3 rewrite of the A/B suite (collect/compare) and the document's own name
+check.
 
 ## Skip reasons
 - `evals/tests`: machine-local delegate roster not present.
