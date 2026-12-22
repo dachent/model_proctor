@@ -1280,9 +1280,10 @@ class Survivors(LeaseCase):
         real_created = lease_store.ifc.process_creation_time
 
         def table():
-            built = dict(real_table() or {})
-            built[mine] = dead.pid
-            return built
+            # only this one child: on a loaded runner another real process can
+            # carry the dead pid as its parent, and its being alive would answer
+            # before the unreadable time is reached
+            return {mine: dead.pid}
 
         def running(pid):
             return None if pid == mine else real_running(pid)
@@ -1311,9 +1312,10 @@ class Survivors(LeaseCase):
         real_created = lease_store.ifc.process_creation_time
 
         def table():
-            built = dict(real_table() or {})
-            built[mine] = dead.pid
-            return built
+            # only this one child: on a loaded runner another real process can
+            # carry the dead pid as its parent, and its being alive would answer
+            # before the unreadable time is reached
+            return {mine: dead.pid}
 
         def created(pid):
             return None if pid == mine else real_created(pid)
