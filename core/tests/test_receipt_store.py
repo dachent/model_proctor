@@ -1266,14 +1266,14 @@ class LedgerCoupling(Base):
 
     def test_the_same_receipt_id_is_refused_twice(self):
         self.store.issue(self.receipt())
-        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.issue,
+        refused = self.assertRefused(ifc.RECEIPT_EXISTS, self.store.issue,
                                      self.receipt())
         self.assertIn("receipt_id", str(refused))
         self.assertEqual(self.counts(), (1, 1))
 
     def test_one_passed_receipt_per_tree_and_a_failed_one_blocks_nothing(self):
         self.store.issue(self.receipt(receipt_id="R-A"))
-        self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.issue,
+        self.assertRefused(ifc.RECEIPT_EXISTS, self.store.issue,
                            self.receipt(receipt_id="R-B"))
         # a failed receipt for the same item and tree blocks nothing
         failed = self.store.issue(self.receipt(

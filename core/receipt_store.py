@@ -67,8 +67,9 @@ Refusals
 ========
 Every `sqlite3` error becomes a documented refusal: `lock_held` for a busy or
 locked store, `schema_refused` for a store that cannot be written,
-`receipt_incomplete` for a constraint the arguments break. Success is reported
-only after `COMMIT` returned.
+`receipt_exists` for a receipt id already used or a second passed receipt for
+one ticket, item and tree, and `receipt_incomplete` for a constraint the
+arguments break. Success is reported only after `COMMIT` returned.
 
 Stdlib only, Python 3.10.
 """
@@ -445,7 +446,7 @@ def _store_refusal(call, error):
         for marker in ("unique", "primary key", "receipt_already_passed"):
             if marker in broken:
                 return ifc.InterfaceRefused(
-                    INTERFACE, call, ifc.RECEIPT_INCOMPLETE,
+                    INTERFACE, call, ifc.RECEIPT_EXISTS,
                     f"that receipt already exists: {error}")
         return ifc.InterfaceRefused(
             INTERFACE, call, ifc.RECEIPT_INCOMPLETE,
@@ -642,12 +643,12 @@ class ReceiptStore:
         conn = self._conn
         if conn.execute("SELECT 1 FROM receipts WHERE id=?",
                         (receipt.receipt_id,)).fetchone():
-            _refuse("issue", ifc.RECEIPT_INCOMPLETE,
+            _refuse("issue", ifc.RECEIPT_EXISTS,
                     f"receipt_id {receipt.receipt_id!r} is already used")
         if conn.execute("SELECT 1 FROM events WHERE entity_type='receipt' AND "
                         "entity_id=?",
                         (receipt.receipt_id,)).fetchone():
-            _refuse("issue", ifc.RECEIPT_INCOMPLETE,
+            _refuse("issue", ifc.RECEIPT_EXISTS,
                     f"receipt_id {receipt.receipt_id!r} already has a ledger "
                     f"event")
         if conn.execute("SELECT 1 FROM tickets WHERE key=?",
@@ -675,7 +676,7 @@ class ReceiptStore:
                             f"incident, and issue the receipt again. A second "
                             f"passed receipt for one tree is never written over "
                             f"one that does not verify.")
-                _refuse("issue", ifc.RECEIPT_INCOMPLETE,
+                _refuse("issue", ifc.RECEIPT_EXISTS,
                         f"one passed receipt per ticket, item and tree: "
                         f"{row[0]!r} already covers this one")
 
