@@ -350,9 +350,20 @@
       "step": "S11-inc, S11f",
       "status": "built",
       "tests": [
-        "core/tests/test_traceability_report.py",
-        "docs/traceability/issue121-dispositions.json"
+        "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once"
       ]
+    },
+    "PLN-2": {
+      "step": "S-PLN",
+      "status": "pending"
+    },
+    "PLN-4": {
+      "step": "S-PLN",
+      "status": "pending"
+    },
+    "PLN-5": {
+      "step": "S-PLN",
+      "status": "pending"
     }
   }
 }

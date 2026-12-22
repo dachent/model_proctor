@@ -131,6 +131,98 @@ class Records(_Temp):
         self.assertEqual(ctx.exception.code, "record_invalid")
 
 
+class ReviewCases(_Temp):
+    """The round-2 review's cases: each one must not read as clean."""
+
+    def source_json(self, data, name="s.json"):
+        path = self.tmp / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_a_claim_that_is_absent_or_null_is_refused(self):
+        src = self.source_json({"a": None})
+        for record in ({"id": "x", "kind": "run",
+                        "source": {"file": str(src), "json_path": "a"}},
+                       {"id": "x", "kind": "run", "claim": None,
+                        "source": {"file": str(src), "json_path": "a"}}):
+            with self.subTest(record=record):
+                path = self.records([record])
+                with self.assertRaises(retroactive_audit.AuditRefused) as ctx:
+                    retroactive_audit.audit(path)
+                self.assertEqual(ctx.exception.code, "record_invalid")
+
+    def test_a_pattern_that_matches_nothing_is_not_clean(self):
+        src = self.source("prs.txt", "nothing here\n")
+        path = self.records([{"id": "x", "kind": "merge",
+                              "source": {"file": str(src),
+                                         "regex": "merged at deadbeef"},
+                              "claim": 0}])
+        report = retroactive_audit.audit(path)
+        self.assertFalse(report.clean)
+        self.assertIn("matches nothing", report.outcomes[0].detail)
+
+    def test_a_claim_true_is_not_the_number_one(self):
+        src = self.source_json({"n": 1})
+        path = self.records([{"id": "x", "kind": "count", "claim": True,
+                              "source": {"file": str(src), "json_path": "n"}}])
+        report = retroactive_audit.audit(path)
+        self.assertFalse(report.clean)
+        self.assertEqual(report.outcomes[0].outcome, "mismatch")
+
+    def test_a_record_that_cites_itself_is_not_clean(self):
+        path = self.records([{"id": "x", "kind": "run", "claim": 1,
+                              "source": {"file": "records.json",
+                                         "json_path": "records.0.claim"}}])
+        report = retroactive_audit.audit(path)
+        self.assertFalse(report.clean)
+        self.assertEqual(report.outcomes[0].outcome, "refused")
+        self.assertIn("its own file", report.outcomes[0].detail)
+
+    def test_a_pattern_that_is_not_valid_refuses_the_record(self):
+        src = self.source("x.txt", "a\n")
+        path = self.records([{"id": "x", "kind": "run", "claim": 1,
+                              "source": {"file": str(src), "regex": "("}}])
+        with self.assertRaises(retroactive_audit.AuditRefused) as ctx:
+            retroactive_audit.audit(path)
+        self.assertEqual(ctx.exception.code, "record_invalid")
+
+    def test_an_id_used_twice_refuses_the_record(self):
+        src = self.source_json({"n": 1})
+        path = self.records([
+            {"id": "x", "kind": "run", "claim": 1,
+             "source": {"file": str(src), "json_path": "n"}}] * 2)
+        with self.assertRaises(retroactive_audit.AuditRefused) as ctx:
+            retroactive_audit.audit(path)
+        self.assertEqual(ctx.exception.code, "record_invalid")
+
+    def test_the_hash_is_of_the_raw_bytes(self):
+        import hashlib
+        path_crlf = self.tmp / "crlf.txt"
+        path_crlf.write_bytes(b"a\r\nb\r\n")
+        good = hashlib.sha256(b"a\r\nb\r\n").hexdigest()
+        not_the_lf = hashlib.sha256(b"a\nb\n").hexdigest()
+        for claim, clean in ((good, True), (not_the_lf, False)):
+            with self.subTest(claim=claim[:8]):
+                records = self.records([{"id": "x", "kind": "file", "claim": claim,
+                                         "source": {"file": str(path_crlf),
+                                                    "sha256": True}}])
+                self.assertEqual(retroactive_audit.audit(records).clean, clean)
+
+    def test_a_source_that_is_a_directory_is_unreadable(self):
+        path = self.records([{"id": "x", "kind": "run", "claim": 1,
+                              "source": {"file": str(self.tmp),
+                                         "json_path": "n"}}])
+        report = retroactive_audit.audit(path)
+        self.assertEqual(report.outcomes[0].outcome, "unreadable")
+
+    def test_a_truncated_record_set_refuses(self):
+        path = self.tmp / "truncated.json"
+        path.write_bytes(b'{"records":[{"id"')
+        with self.assertRaises(retroactive_audit.AuditRefused) as ctx:
+            retroactive_audit.audit(path)
+        self.assertEqual(ctx.exception.code, "records_unreadable")
+
+
 class Inputs(_Temp):
     def test_a_missing_records_file_refuses(self):
         with self.assertRaises(retroactive_audit.AuditRefused) as ctx:

@@ -159,3 +159,48 @@ its deletion, and not a change to another of its columns. That is a frozen schem
 definition (`table:ab_verdicts`, `table:ab_items`), so the exact definition, the
 reason and the smallest change are in the lane report under "Needs lead or owner"
 and not in this PR.
+
+## Round 2: the whole record is validated before it is judged
+
+The independent review of PR #152 reproduced false greens in three of the five
+tools. The rule that follows from them, and that the code now enforces, is the
+same in all five: **every fact a verdict needs is required, and absent, empty,
+unknown, contradictory or self-declared evidence never gives PASS, NO OUTPUT
+CHANGE, COMPLETE or CLEAN.** A record is validated against closed lists first; an
+unknown value is no verdict, not a finding.
+
+What changed, tool by tool:
+
+* `core/sprint_ab.py` judges B's **results**, not only presence: a fail, a skip,
+  an error or a null in B is a regression, listed by name; a declared added or
+  changed test must pass in B; a waiver covers only a not-measured item. Every
+  run, attempt, tree, head, commit, manifest, host run and pinned conclusion the
+  verdict needs is required, the counted attempt must be the candidate, any
+  disagreement between attempts on one tree is a flip, the planted difference is
+  **computed** from per-path `{base, planted, observed}` hashes, a regeneration
+  must reproduce the declared derived content, the brief's change list is a real
+  `git diff base..head`, and `write()` inserts every attempt (the failed and the
+  lost ones) and refuses a second verdict for the same A run, B run or tree pair.
+* `core/traceability_report.py` resolves every AT id (in a row and in a
+  disposition), requires a pending step to exist in plan 4.3, resolves a test
+  reference to a real `def`/`class`, checks the 14 `R9`/`OM1` rows of section 5,
+  compares the plan's sets with the committed `plan-trace-index.json` (with its
+  source revision and sha256), and reports **covered now / pending on a step /
+  gap** as three counts in the verdict line.
+* `core/owner_coverage.py` keeps every user message: a missing id, a missing or
+  unknown origin, an id with more than one text and a governor id with other text
+  are all *unattributed*, listed, and the pass is INCOMPLETE; a steer
+  (`prompt.steered`) is a message; a session the record names without a log is
+  reported; `coverage` and `attribution` are two separate verdicts.
+* `core/replay_suite.py` lists every case in the manifest, requires a clean twin
+  in the selection before it can pass, reports a deleted case, re-runs the
+  fixtures when `expectations.json` changes, finds a fixture in a subdirectory,
+  and names a detector that throws.
+* `core/retroactive_audit.py` refuses a record with no claim or a null one, a
+  pattern that matches nothing, a record that cites its own file, an id used
+  twice and an invalid pattern; the hash is of the raw bytes.
+
+The dispositions were re-read against the plan (R017, R032, R064, R066, R089,
+R092, R102, R008, R098, AC04, AC14, AC15, AC16, AC17); four ids the plan gives no
+AT (R089, R102, AC15, AC16) are recorded as `gap` and reported to the lead
+rather than given an invented one.

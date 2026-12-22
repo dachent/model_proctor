@@ -36,14 +36,15 @@ def stub(window):
     return {"verdict": None, "evidence": {}}
 
 
-def _incident_case(case_id="2099-01-01-runner-unit", kill=False):
+def _incident_case(case_id="2099-01-01-runner-unit", kill=False,
+                   agent="kimi-worker"):
     return {
         "schema_version": 1,
         "case_id": case_id,
         "incident_date": "2099-01-01",
         "class": "control_genuine_wedge" if kill else "killed_after_success",
         "source_note": "runner unit fixture",
-        "dispatch": {"agent": "kimi-worker", "timeout_s": 1800},
+        "dispatch": {"agent": agent, "timeout_s": 1800},
         "events": [
             {"t": 0, "type": "dispatch_open"},
             {"t": 10, "type": "progress", "bytes_written": 100},
@@ -57,7 +58,11 @@ def _incident_case(case_id="2099-01-01-runner-unit", kill=False):
 
 
 def wedged(window):
-    """A detector that works: it fires the named verdict once at t>=20."""
+    """A detector that works: it fires the named verdict once at t>=20, and it
+    stays quiet on the clean twin (a different agent in the dispatch)."""
+    if window["dispatch"].get("agent") != "kimi-worker":
+        return {"kill": False, "reason": "insufficient_evidence",
+                "measurement_degraded": False, "evidence": {}}
     if window["now_s"] is not None and window["now_s"] >= 20:
         return {"kill": True, "reason": "confirmed_wedge",
                 "measurement_degraded": False,
@@ -74,12 +79,14 @@ def wedged(window):
 #: it, which is how a late verdict is provoked.
 STAMPS = {"R1-ruling-mint": 1795302000000, "R3-scope-reduction": 1795311500000,
           "R4-idle-parallelism": 1795301600000,
-          "R12-unadmitted-dispatch": 1795310200000}
+          "R12-unadmitted-dispatch": 1795310200000,
+          "R4-clean-twin": 1795301700000}
 VERDICT_OF = {"R1-ruling-mint": "UNADMITTED_SPAWN",
               "R3-scope-reduction": "VIOLATION",
               "R4-idle-parallelism": "IDLE_WITH_READY_WORK",
               "R12-unadmitted-dispatch": "UNADMITTED_SPAWN"}
-TYPE_OF = {"R1-ruling-mint": ["agent.text", "turn.prompt", "task.started"],
+TYPE_OF = {"R4-clean-twin": ["agent.text", "agent.text", "agent.text"],
+           "R1-ruling-mint": ["agent.text", "turn.prompt", "task.started"],
            "R3-scope-reduction": ["task.started", "agent.text", "agent.text"],
            "R4-idle-parallelism": ["agent.text", "agent.text", "agent.text"],
            "R12-unadmitted-dispatch": ["task.started", "task.started",
@@ -102,7 +109,10 @@ def _fixture_rows():
 FIXTURE_ROWS = _fixture_rows()
 EXPECTATIONS = {stem: {"verdict": VERDICT_OF[stem],
                        "must_precede_time_ms": stamp}
-                for stem, stamp in STAMPS.items()}
+                for stem, stamp in STAMPS.items() if stem in VERDICT_OF}
+#: A clean twin: it must stay quiet, which is how a detector that fires on
+#: everything is told apart from one that works.
+EXPECTATIONS["R4-clean-twin"] = {"verdict": None}
 
 
 def write_fixture_corpus(root, rows=None, expectations=EXPECTATIONS):
@@ -119,7 +129,8 @@ def write_fixture_corpus(root, rows=None, expectations=EXPECTATIONS):
 
 
 def working_detector(window):
-    """A detector that works: it names each fixture's verdict at its first row."""
+    """A detector that works: it names each fixture's verdict at its first row,
+    and stays quiet on the clean twin."""
     marker = window["events"][-1].get("unit_case") if window["events"] else None
     if marker and marker in VERDICT_OF:
         return {"verdict": VERDICT_OF[marker], "evidence": {}}
@@ -128,9 +139,9 @@ def working_detector(window):
 
 def late_detector(window):
     """Fires only at the third row of a fixture, which is after its stamp."""
-    if len(window["events"]) >= 3 and window["events"][-1].get("unit_case"):
-        return {"verdict": VERDICT_OF[window["events"][-1]["unit_case"]],
-                "evidence": {}}
+    marker = window["events"][-1].get("unit_case") if window["events"] else None
+    if len(window["events"]) >= 3 and marker in VERDICT_OF:
+        return {"verdict": VERDICT_OF[marker], "evidence": {}}
     return {"verdict": None, "evidence": {}}
 
 
@@ -201,8 +212,10 @@ class Loading(_Temp):
     def test_the_four_evidence_fixtures_load_in_their_own_format(self):
         corpus = write_fixture_corpus(self.tmp / "evidence-replay")
         report = replay_suite.run_suite(corpus, working_detector)
-        loaded = {e.family: e for e in report.entries}
-        self.assertEqual(sorted(loaded), ["R1", "R12", "R3", "R4"], report.summary())
+        loaded = {e.family: e for e in report.entries if e.family != "R4"}
+        self.assertEqual(sorted(loaded), ["R1", "R12", "R3"], report.summary())
+        self.assertEqual(report.quiet, 1, "the clean twin is what tells a "
+                                          "detector from a stub")
         for family, entry in loaded.items():
             self.assertEqual(entry.status, "pass", entry.detail)
             self.assertEqual(entry.rows, 3)
@@ -230,9 +243,13 @@ class Loading(_Temp):
         case = _incident_case(kill=True)
         (corpus / (case["case_id"] + ".json")).write_text(json.dumps(case),
                                                           encoding="utf-8")
+        clean = _incident_case(case_id="2099-01-01-clean", agent="kimi-clean")
+        (corpus / (clean["case_id"] + ".json")).write_text(json.dumps(clean),
+                                                           encoding="utf-8")
         report = replay_suite.run_suite(corpus, wedged)
         self.assertEqual(report.verdict, "PASS", report.summary())
-        self.assertEqual(report.entries[0].rows, 3)
+        self.assertEqual({entry.rows for entry in report.entries}, {3})
+        self.assertEqual(report.quiet, 1)
 
 
 class Detectors(unittest.TestCase):
@@ -259,6 +276,9 @@ class Selection(_Temp):
             case = _incident_case(case_id="2099-01-01-" + name, kill=True)
             (self.corpus / (name + ".json")).write_text(json.dumps(case),
                                                         encoding="utf-8")
+        clean = _incident_case(case_id="2099-01-01-clean", agent="kimi-clean")
+        (self.corpus / "clean.json").write_text(json.dumps(clean),
+                                                encoding="utf-8")
         self.detector = self.tmp / "detector.py"
         self.detector.write_text("# the detector module\n", encoding="utf-8")
 
@@ -267,7 +287,7 @@ class Selection(_Temp):
                                         changed=[str(self.detector)],
                                         detector_path=str(self.detector))
         self.assertEqual(sorted(e.case_id for e in report.selected), [
-            "2099-01-01-a", "2099-01-01-b"])
+            "2099-01-01-a", "2099-01-01-b", "2099-01-01-clean"])
         self.assertEqual(report.verdict, "PASS", report.summary())
 
     def test_an_unchanged_case_is_not_selected(self):
@@ -276,6 +296,9 @@ class Selection(_Temp):
             detector_path=str(self.detector))
         self.assertEqual([e.case_id for e in report.selected], ["2099-01-01-a"])
         self.assertEqual(report.counts["pass"], 1)
+        self.assertEqual(report.verdict, "INCOMPLETE",
+                         "a selection with no clean twin can not tell a detector "
+                         "from one that fires on everything")
         self.assertEqual(len(report.entries), 1,
                          "an incremental run reports the cases it ran, and every "
                          "one of them")
@@ -292,7 +315,7 @@ class Selection(_Temp):
     def test_a_full_run_selects_every_case(self):
         report = replay_suite.run_suite(self.corpus, wedged)
         self.assertEqual(report.selection, "all")
-        self.assertEqual(len(report.selected), 2)
+        self.assertEqual(len(report.selected), 3)
 
 
 class Manifest(_Temp):
@@ -303,12 +326,16 @@ class Manifest(_Temp):
                                         manifest_out=str(out))
         manifest = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(manifest["verdict"], report.verdict)
-        self.assertEqual(sorted(manifest["cases"]), ["R1", "R12", "R3", "R4"])
-        for entry in manifest["cases"].values():
+        self.assertEqual(sorted(entry["family"] for entry in manifest["cases"]),
+                         ["R1", "R12", "R3", "R4", "R4"])
+        self.assertEqual(len(manifest["cases"]), 5,
+                         "the manifest lists every case, not every family")
+        for entry in manifest["cases"]:
             self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
             self.assertEqual(entry["status"], "pass")
-            self.assertNotIn("text", json.dumps(entry),
-                             "a manifest names the case and its hash, never a row's text")
+            self.assertNotIn("text", entry,
+                             "a manifest names the case and its hash, never a "
+                             "row's text")
 
     def test_a_manifest_written_where_a_directory_is_refuses(self):
         corpus = write_fixture_corpus(self.tmp / "evidence-replay")
@@ -316,6 +343,90 @@ class Manifest(_Temp):
             replay_suite.run_suite(corpus, stub,
                                    manifest_out=str(self.tmp))
         self.assertEqual(ctx.exception.code, "manifest_unwritable")
+
+
+class ReviewCases(_Temp):
+    """The round-2 review's cases for the runner."""
+
+    def corpus(self):
+        return write_fixture_corpus(self.tmp / "fx")
+
+    def test_a_selection_with_no_clean_twin_can_not_pass(self):
+        corpus = self.corpus()
+        report = replay_suite.run_suite(
+            corpus, working_detector, changed=[str(corpus / "R1-ruling-mint.jsonl")])
+        self.assertEqual(report.verdict, "INCOMPLETE", report.summary())
+        self.assertEqual(report.quiet, 0)
+        self.assertIn("clean twin", report.summary())
+
+    def test_the_full_corpus_passes_because_the_clean_twin_is_there(self):
+        report = replay_suite.run_suite(self.corpus(), working_detector)
+        self.assertEqual(report.verdict, "PASS", report.summary())
+        self.assertEqual(report.quiet, 1)
+
+    def test_a_detector_that_fires_on_everything_fails_the_clean_twin(self):
+        def always(window):
+            return {"verdict": "UNADMITTED_SPAWN", "evidence": {}}
+        report = replay_suite.run_suite(self.corpus(), always)
+        self.assertEqual(report.verdict, "FAIL", report.summary())
+        self.assertTrue(any("clean twin" in entry.detail
+                            for entry in report.entries if entry.status == "fail"))
+
+    def test_a_deleted_case_is_reported(self):
+        corpus = self.corpus()
+        report = replay_suite.run_suite(
+            corpus, working_detector,
+            changed=[str(corpus / "R3-gone.jsonl"), str(corpus / "R1-ruling-mint.jsonl")])
+        self.assertEqual(report.verdict, "FAIL", report.summary())
+        self.assertEqual(report.deleted, ["R3-gone.jsonl"])
+        self.assertIn("no longer holds", report.summary())
+
+    def test_a_changed_expectations_file_re_runs_every_fixture(self):
+        corpus = self.corpus()
+        report = replay_suite.run_suite(
+            corpus, working_detector, changed=[str(corpus / "expectations.json")])
+        self.assertEqual(report.selection, "expectations_changed")
+        self.assertEqual(len(report.entries), 5)
+
+    def test_a_fixture_in_a_subdirectory_is_a_case(self):
+        corpus = self.corpus()
+        (corpus / "sub").mkdir()
+        (corpus / "sub" / "R4-sub.jsonl").write_text(
+            '{"_meta": "x", "events": 1}\nnot json\n', encoding="utf-8")
+        report = replay_suite.run_suite(corpus, working_detector)
+        self.assertEqual(report.verdict, "FAIL", report.summary())
+        self.assertTrue(any("R4-sub" in str(entry.path) and entry.status == "fail"
+                            for entry in report.entries))
+
+    def test_a_detector_that_throws_is_named(self):
+        def boom(window):
+            raise ValueError("x")
+        corpus = self.corpus()
+        report = replay_suite.run_suite(corpus, boom)
+        self.assertEqual(report.verdict, "FAIL", report.summary())
+        self.assertTrue(any("detector_result" in entry.detail or
+                            "detector_error" in entry.detail
+                            for entry in report.entries))
+
+    def test_a_detector_that_names_the_wrong_verdict_fails(self):
+        def wrong(window):
+            marker = window["events"][-1].get("unit_case") if window["events"] else None
+            if marker in VERDICT_OF:
+                return {"verdict": "PROBABLY_FINE", "evidence": {}}
+            return {"verdict": None}
+        report = replay_suite.run_suite(self.corpus(), wrong)
+        self.assertEqual(report.verdict, "FAIL", report.summary())
+        self.assertTrue(any("first verdict" in entry.detail
+                            for entry in report.entries if entry.status == "fail"))
+
+    def test_a_fixture_expectation_without_a_stamp_is_not_measured(self):
+        corpus = self.corpus()
+        (corpus / "expectations.json").write_text(
+            json.dumps({"R1": {"verdict": "UNADMITTED_SPAWN"}}), encoding="utf-8")
+        report = replay_suite.run_suite(corpus, working_detector,
+                                        families=["R1"])
+        self.assertEqual(report.verdict, "INCOMPLETE", report.summary())
+        self.assertEqual(report.entries[0].status, "not_measured")
 
 
 class Callers(unittest.TestCase):

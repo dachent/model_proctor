@@ -147,7 +147,8 @@ def _walk(value: Any, dotted: str) -> Any:
     return current
 
 
-def _check(record: Dict[str, Any], base: Path) -> Outcome:
+def _check(record: Dict[str, Any], base: Path,
+           records_path: Optional[Path] = None) -> Outcome:
     record_id = str(record.get("id") or "")
     kind = str(record.get("kind") or "")
     source = record.get("source")
@@ -156,7 +157,15 @@ def _check(record: Dict[str, Any], base: Path) -> Outcome:
     path = Path(source["file"])
     if not path.is_absolute():
         path = base / path
-    claim = record.get("claim")
+    if records_path is not None and os.path.normcase(os.path.abspath(str(path)))             == os.path.normcase(os.path.abspath(str(records_path))):
+        return Outcome(record_id, kind, "refused",
+                       f"{path} is the record set itself: a claim can not cite "
+                       f"its own file", claim=record.get("claim"))
+    if "claim" not in record:
+        raise AuditRefused("record_invalid", f"{record_id}: no claim")
+    claim = record["claim"]
+    if claim is None:
+        raise AuditRefused("record_invalid", f"{record_id}: the claim is null")
     try:
         if source.get("json_path"):
             text = _read_text(path)
@@ -172,17 +181,27 @@ def _check(record: Dict[str, Any], base: Path) -> Outcome:
                                claim=claim)
         elif source.get("regex"):
             text = _read_text(path)
-            observed = len(re.findall(source["regex"], text, re.M))
+            found = re.findall(source["regex"], text, re.M)
+            observed = len(found)
+            if not observed:
+                return Outcome(record_id, kind, MISMATCH,
+                               f"{path}: the pattern {source['regex']!r} matches "
+                               f"nothing, so it confirms nothing", claim=claim,
+                               observed=observed)
         elif source.get("sha256"):
-            text = _read_text(path)
+            _read_text(path)                      # the refusals still apply
             import hashlib
-            observed = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            try:
+                observed = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise AuditRefused(UNREADABLE,
+                                   f"{path}: {type(exc).__name__}") from None
         else:
             raise AuditRefused("record_invalid",
                                f"{record_id}: no json_path, regex or sha256")
     except AuditRefused as exc:
         return Outcome(record_id, kind, exc.code, exc.detail, claim=claim)
-    if observed != claim:
+    if type(observed) is not type(claim) or observed != claim:
         return Outcome(record_id, kind, MISMATCH,
                        f"record says {claim!r}, the source says {observed!r}",
                        claim=claim, observed=observed)
@@ -207,11 +226,28 @@ def audit(source, base: Optional[str] = None) -> Report:
         raise AuditRefused("records_empty",
                            "an empty record set is not an audit")
     base_path = Path(base) if base else path.parent
+    seen_ids = set()
+    for record in data["records"]:
+        if not isinstance(record, dict):
+            raise AuditRefused("records_unreadable", "a record is not an object")
+        if record.get("id"):
+            if str(record["id"]) in seen_ids:
+                raise AuditRefused("record_invalid",
+                                   f"the id {record['id']!r} is used twice")
+            seen_ids.add(str(record["id"]))
+        source = record.get("source")
+        if isinstance(source, dict) and source.get("regex"):
+            try:
+                re.compile(source["regex"])
+            except re.error as exc:
+                raise AuditRefused("record_invalid",
+                                   f"{record.get('id')}: the pattern is not "
+                                   f"valid: {exc}") from None
     report = Report(records=str(path))
     for record in data["records"]:
         if not isinstance(record, dict):
             raise AuditRefused("records_unreadable", "a record is not an object")
-        report.outcomes.append(_check(record, base_path))
+        report.outcomes.append(_check(record, base_path, path))
     return report
 
 

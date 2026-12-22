@@ -1,27 +1,34 @@
 #!/usr/bin/env python3
 """The traceability report (plan 4.3 S11-inc R7/R11, plan 5 and 5.1).
 
-Three tables, one report:
+Four tables, one report, and three counts -- **covered now**, **pending on a
+step**, **gap** -- stated in the same line as the verdict:
 
 1. **Every in-scope lesson** of plan 1.1 and 1.2, with the AT ids section 5 gives
-   it and the step that owns them. A lesson without a row in section 5, and a
-   section-5 row that names no lesson, are both reported -- never skipped.
+   it and the step that owns them.
 2. **Every row of 5.1**, with its AT ids and step.
-3. **The per-id #121 table** (R001-R116, AC01-AC28 from the contract), each id
-   with one disposition: an AT and its step, a 3.8 deferral, a D-11 drop, or the
-   2026-12-04 supersession. An id with none fails the report; a disposition for
-   an id the contract does not have, and two dispositions for one id, are
-   refused.
+3. **The extra rows of section 5** (`R9`, `OM1-…`), which are rows like any other.
+4. **The per-id #121 table** (R001-R116, AC01-AC28), each id with one disposition:
+   an AT id, a 3.8 deferral, a D-11 drop, or the 2026-12-04 supersession.
 
-Each AT id is resolved through `docs/traceability/at-registry.json`: `built`
-must name a test this repository holds (a missing test is reported), `pending`
-must name the step that writes it, and `alias` must point at an id the registry
-holds. The registry is the repo's own data; the plan and the contract are read
-from the paths given on the command line, so their text never enters this tree.
+Every AT id -- in a row or in a disposition -- is **resolved** through
+`docs/traceability/at-registry.json`: a `built` entry must name a test this
+repository holds, as a real `def` or `class` (a word in a docstring is not a
+test); a `pending` entry must name a step that exists in plan 4.3; an `alias`
+must point at an id the registry holds. An id with no entry is a gap. A
+disposition of kind `at` whose ids do not resolve is a gap too, and so is a
+deferral, a drop or a supersession with no source named.
 
-The committed id index `docs/traceability/issue121-ids.json` is compared with the
-contract's own ids when `--contract` is given, so a new id cannot slip past the
-table unnoticed.
+The plan's sets are compared with the committed index
+`docs/traceability/plan-trace-index.json` (its `source_revision` names the plan
+revision and the sha256 of the document it was read from): a lesson or a row that
+the plan no longer holds -- or one it holds that the index does not -- is a gap,
+because the table must be re-read by a reviewed commit when the plan moves. The
+contract's ids are compared with `docs/traceability/issue121-ids.json` the same
+way.
+
+The plan and the contract are read from the paths given on the command line, so
+their text never enters this tree.
 
 Python 3.10, standard library only.
 """
@@ -33,15 +40,20 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
-REQ_ID = re.compile(r"\b([A-Z]{2,4}-\d[A-Za-z]?)\b")
+REQ_ID = re.compile(r"\b([A-Z][A-Z0-9]{1,4}-\d{1,2}[A-Za-z]?)\b")
 PLAN_ID = re.compile(r"\b(P0-[abc])\b")
 LESSON_ITEM = re.compile(r"^\d+\. \*\*#(\d+)\b")
 LESSON_ROW = re.compile(r"^\| (\d+) \|")
 OUT_OF_SCOPE = re.compile(r"^\| #(\d+)\b")
+STEP_ROW = re.compile(r"^\| \*{0,2}([A-Za-z0-9][A-Za-z0-9-]*)\*{0,2} \|")
 R_ID = re.compile(r"^R\d{3}$")
 AC_ID = re.compile(r"^AC\d{2}$")
+DEF = re.compile(r"^\s*(?:async )?def (\w+)\s*\(", re.M)
+CLASS = re.compile(r"^class (\w+)\b", re.M)
+
+COVERED, PENDING, GAP = "covered", "pending", "gap"
 
 
 class ReportRefused(RuntimeError):
@@ -58,7 +70,7 @@ class Row:
     key: str
     at_ids: List[str] = field(default_factory=list)
     step: str = ""
-    status: str = ""
+    state: str = ""
     detail: str = ""
 
 
@@ -66,38 +78,64 @@ class Row:
 class Report:
     lessons: List[Row] = field(default_factory=list)
     five_one: List[Row] = field(default_factory=list)
+    extra: List[Row] = field(default_factory=list)
     issue121: List[Row] = field(default_factory=list)
     gaps: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    covered: int = 0
+    pending: int = 0
+    pending_steps: Dict[str, int] = field(default_factory=dict)
+
+    @property
+    def gap_count(self) -> int:
+        return len(self.gaps)
 
     @property
     def ok(self) -> bool:
         return not self.gaps
 
     def summary(self) -> str:
-        head = ("%s: %d lesson(s), %d row(s) of 5.1, %d #121 id(s), %d gap(s)"
+        head = ("%s: %d lesson row(s), %d row(s) of 5.1, %d extra row(s), %d "
+                "#121 id(s) -- covered now %d, pending on a step %d, gaps %d"
                 % ("COMPLETE" if self.ok else "GAPS", len(self.lessons),
-                   len(self.five_one), len(self.issue121), len(self.gaps)))
-        lines = [head] + ["  %s" % gap for gap in self.gaps]
+                   len(self.five_one), len(self.extra), len(self.issue121),
+                   self.covered, self.pending, self.gap_count))
+        lines = [head]
+        if self.pending_steps:
+            lines.append("  pending: " + ", ".join(
+                "%s %d" % (step, count) for step, count in
+                sorted(self.pending_steps.items())))
+        for gap in self.gaps:
+            lines.append("  gap: %s" % gap)
         return "\n".join(lines)
 
     def brief(self) -> str:
-        lines = ["# Traceability report", "", "## Lessons (plan 1.1 and 1.2), with their AT",
-                 "", "| lesson | AT id(s) | step | state |", "|---|---|---|---|"]
+        lines = ["# Traceability report", "",
+                 "## Lessons (plan 1.1 and 1.2), with their AT", "",
+                 "| lesson | AT id(s) | step | state |", "|---|---|---|---|"]
         for row in self.lessons:
             lines.append("| #%s | %s | %s | %s |"
                          % (row.key, ", ".join(row.at_ids) or "**none**",
-                            row.step or "-", row.status or "-"))
+                            row.step or "-", row.state or "-"))
         lines += ["", "## Plan 5.1 rows", "", "| row | AT id(s) | step | state |",
                   "|---|---|---|---|"]
         for row in self.five_one:
             lines.append("| %s | %s | %s | %s |"
                          % (row.key, ", ".join(row.at_ids) or "**none**",
-                            row.step or "-", row.status or "-"))
+                            row.step or "-", row.state or "-"))
+        lines += ["", "## Extra rows of section 5", "", "| row | AT id(s) | step | state |",
+                  "|---|---|---|---|"]
+        for row in self.extra:
+            lines.append("| %s | %s | %s | %s |"
+                         % (row.key, ", ".join(row.at_ids) or "**none**",
+                            row.step or "-", row.state or "-"))
         lines += ["", "## Per-id #121 table (R001-R116, AC01-AC28)", "",
                   "| id | disposition | where |", "|---|---|---|"]
         for row in self.issue121:
-            lines.append("| %s | %s | %s |" % (row.key, row.status, row.detail))
+            lines.append("| %s | %s | %s |" % (row.key, row.state, row.detail))
+        lines += ["", "## Counts", "",
+                  "covered now **%d**, pending on a step **%d**, gaps **%d**"
+                  % (self.covered, self.pending, self.gap_count)]
         if self.gaps:
             lines += ["", "## Gaps (each one fails the report)"]
             lines += ["- %s" % gap for gap in self.gaps]
@@ -141,23 +179,35 @@ def _cells(line: str) -> List[str]:
 
 
 def _is_separator(cells: Sequence[str]) -> bool:
-    """`|---|---|` is a table rule, not a row."""
     return bool(cells) and all(set(cell) <= set("-: ") for cell in cells)
 
 
 def req_ids(text: str) -> List[str]:
     found = []
-    for match in REQ_ID.findall(text or ""):
-        if match not in found:
-            found.append(match)
-    for match in PLAN_ID.findall(text or ""):
+    for match in REQ_ID.findall(text or "") + PLAN_ID.findall(text or ""):
         if match not in found:
             found.append(match)
     return found
 
 
+def parse_steps(text: str) -> List[str]:
+    """The step ids of plan 4.3's table (the first column of its rows)."""
+    steps = []
+    for line in _section(text, r"^### 4\.3 Steps", r"^### 4\.3a"):
+        match = STEP_ROW.match(line)
+        if not match:
+            continue
+        step = match.group(1)
+        if step in ("Step", "S2-IF", "Step--"):
+            continue
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", step):
+            steps.append(step)
+    if not steps:
+        raise ReportRefused("plan_unreadable", "no step row of 4.3 was found")
+    return steps
+
+
 def parse_lessons(text: str) -> Dict[str, str]:
-    """Every in-scope lesson id, with the section it was listed in."""
     out: Dict[str, str] = {}
     for line in _section(text, r"^### 1\.1", r"^### 1\.2"):
         match = LESSON_ITEM.match(line)
@@ -168,8 +218,7 @@ def parse_lessons(text: str) -> Dict[str, str]:
         if match:
             out[match.group(1)] = "1.2"
     if not out:
-        raise ReportRefused("plan_unreadable",
-                            "no lesson of 1.1 or 1.2 was found")
+        raise ReportRefused("plan_unreadable", "no lesson of 1.1 or 1.2 was found")
     for line in _section(text, r"^### 1\.4", r"^## 2\."):
         match = OUT_OF_SCOPE.match(line)
         if match:
@@ -228,8 +277,7 @@ def parse_contract(text: str) -> Dict[str, List[str]]:
         elif in_ac and AC_ID.match(cells[0]):
             ac.append(cells[0])
     if not req or not ac:
-        raise ReportRefused("contract_unreadable",
-                            "no R0nn or ACnn row was found")
+        raise ReportRefused("contract_unreadable", "no R0nn or ACnn row was found")
     return {"req": req, "ac": ac}
 
 
@@ -263,9 +311,8 @@ def load_dispositions(path) -> Dict[str, Dict[str, Any]]:
         if not isinstance(row, dict) or not row.get("ids"):
             raise ReportRefused("dispositions_invalid", "a row has no ids")
         kind = row.get("kind")
-        if kind not in ("at", "deferral", "drop", "superseded"):
-            raise ReportRefused("dispositions_invalid",
-                                f"{row['ids']}: kind {kind!r}")
+        if kind not in ("at", "deferral", "drop", "superseded", "gap"):
+            raise ReportRefused("dispositions_invalid", f"{row['ids']}: kind {kind!r}")
         for key in row["ids"].split(","):
             for one in _expand(key):
                 if one in out:
@@ -282,131 +329,202 @@ def load_registry(path) -> Dict[str, Dict[str, Any]]:
 
 
 def _resolve_test(ref: str, root: Path) -> Optional[str]:
-    """None when the ref resolves, else why it does not."""
+    """None when the ref is a real test; else why it is not."""
     path_text, _, name = ref.partition("::")
     path = root / path_text
     if not path.is_file():
         return "%s: no such file" % path_text
-    if not name:
-        return None
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return "%s: unreadable" % path_text
+    if path.suffix != ".py":
+        return "%s: not a Python test file" % path_text
+    if not name:
+        if not re.search(r"^\s*def test_\w+\(", text, re.M):
+            return "%s: holds no test function" % path_text
+        return None
     parts = [part for part in name.split(".") if part]
-    for part in parts:
-        if not re.search(r"\b%s\b" % re.escape(part), text):
-            return "%s: %s is not in %s" % (ref, part, path_text)
+    if len(parts) == 1:
+        classes = dict((match.group(1), match.start()) for match in CLASS.finditer(text))
+        functions = [match.group(1) for match in DEF.finditer(text)]
+        if parts[0] not in classes and parts[0] not in functions:
+            return "%s: no class or function %s" % (path_text, parts[0])
+        return None
+    class_name, method = parts[0], parts[1]
+    match = re.search(r"^class %s\b" % re.escape(class_name), text, re.M)
+    if not match:
+        return "%s: no class %s" % (path_text, class_name)
+    body = text[match.end():]
+    following = re.search(r"^class \w+", body, re.M)
+    body = body[:following.start()] if following else body
+    if not re.search(r"^\s+(?:async )?def %s\s*\(" % re.escape(method), body, re.M):
+        return "%s: %s has no method %s" % (path_text, class_name, method)
     return None
 
 
-def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]],
-                  root: Path, gaps: List[str]) -> Row:
+def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
+                  steps: Sequence[str], gaps: List[str],
+                  pending_steps: Dict[str, int]) -> Row:
     entry = registry.get(at_id)
     row = Row(key=at_id, at_ids=[at_id])
     if entry is None:
-        row.status = "NO REGISTRY ENTRY"
+        row.state = GAP
         gaps.append("%s has no entry in the AT registry" % at_id)
         return row
     row.step = str(entry.get("step") or "")
     status = entry.get("status")
-    row.status = str(status)
     if status == "pending":
-        if not row.step:
+        row.state = PENDING
+        names = [part.strip() for part in row.step.split(",") if part.strip()]
+        if not names:
             gaps.append("%s is pending but names no step" % at_id)
+            row.state = GAP
+            return row
+        for name in names:
+            if name not in steps:
+                gaps.append("%s is pending on %r, which is not a step of plan 4.3"
+                            % (at_id, name))
+                row.state = GAP
+            else:
+                pending_steps[name] = pending_steps.get(name, 0) + 1
         return row
     if status == "alias":
         target = entry.get("of")
         if not target or target not in registry:
             gaps.append("%s is an alias of %r, which the registry does not hold"
                         % (at_id, target))
+            row.state = GAP
+        else:
+            row.state = COVERED
         return row
     if status != "built":
         gaps.append("%s has status %r" % (at_id, status))
+        row.state = GAP
         return row
     tests = entry.get("tests") or []
     if not tests:
         gaps.append("%s is built but names no test" % at_id)
-    for ref in tests:
-        problem = _resolve_test(ref, root)
-        if problem:
-            gaps.append("%s: %s" % (at_id, problem))
+        row.state = GAP
+        return row
+    problems = [_resolve_test(ref, root) for ref in tests]
+    problems = [problem for problem in problems if problem]
+    if problems:
+        gaps.extend("%s: %s" % (at_id, problem) for problem in problems)
+        row.state = GAP
+    else:
+        row.state = COVERED
     return row
 
 
-def check(*, plan, contract, registry, dispositions, root, id_index=None) -> Report:
+def check(*, plan, contract, registry, dispositions, root, id_index=None,
+          trace_index=None) -> Report:
     """Build the report; every gap it names fails it."""
     plan_text = _read(plan, "plan")
     registry_data = load_registry(registry)
     disposition_data = load_dispositions(dispositions)
     root_path = Path(root)
+    steps = parse_steps(plan_text)
 
     lessons = parse_lessons(plan_text)
     section5 = parse_section5(plan_text)
     section51 = parse_section51(plan_text)
     report = Report()
 
-    by_lesson: Dict[str, Dict[str, Any]] = {}
+    numeric: Dict[str, Dict[str, Any]] = {}
+    extra_rows: List[Dict[str, Any]] = []
     for row in section5:
-        key = row["key"]
-        if re.fullmatch(r"\d+", key):
-            if key not in lessons:
+        if re.fullmatch(r"\d+", row["key"]):
+            if row["key"] not in lessons:
                 report.gaps.append("plan section 5 row #%s names no lesson of 1.1, "
-                                   "1.2 or 1.4" % key)
-            by_lesson.setdefault(key, row)
+                                   "1.2 or 1.4" % row["key"])
+            numeric.setdefault(row["key"], row)
         else:
-            report.notes.append("extra section 5 row %s" % key)
-            by_lesson.setdefault("row:" + key, row)
+            extra_rows.append(row)
+
+    resolved: Dict[str, Row] = {}
+
+    def resolve(at_id: str) -> Row:
+        if at_id not in resolved:
+            resolved[at_id] = _registry_row(at_id, registry_data, root_path,
+                                            steps, report.gaps,
+                                            report.pending_steps)
+        return resolved[at_id]
 
     for lesson in sorted(lessons, key=int):
-        row = by_lesson.get(lesson)
+        row = numeric.get(lesson)
         entry = Row(key=lesson)
         if row is None:
-            entry.status = "NO AT"
+            entry.state = GAP
             report.gaps.append("lesson #%s has no row in section 5: a missing AT "
                                "is not skipped" % lesson)
             report.lessons.append(entry)
             continue
         entry.at_ids, entry.step = row["ids"], row["step"]
         if not entry.at_ids:
-            entry.status = "NO AT ID"
+            entry.state = GAP
             report.gaps.append("lesson #%s names no AT id" % lesson)
         else:
-            entry.status = "listed"
+            states = [resolve(at_id).state for at_id in entry.at_ids]
+            entry.state = GAP if GAP in states else (
+                PENDING if PENDING in states else COVERED)
         report.lessons.append(entry)
 
-    resolved: Dict[str, Row] = {}
-    for lesson_row in report.lessons:
-        for at_id in lesson_row.at_ids:
-            if at_id not in resolved:
-                resolved[at_id] = _registry_row(at_id, registry_data, root_path,
-                                                report.gaps)
+    for row in extra_rows:
+        key = row["key"]
+        entry = Row(key=key, at_ids=row["ids"], step=row["step"])
+        if not entry.at_ids:
+            entry.state = GAP
+            report.gaps.append("section 5 row %s names no AT id" % key)
+        else:
+            states = [resolve(at_id).state for at_id in entry.at_ids]
+            entry.state = GAP if GAP in states else (
+                PENDING if PENDING in states else COVERED)
+        report.extra.append(entry)
 
     for row in section51:
-        entry = Row(key=row["key"], at_ids=row["ids"], step=row["step"],
-                    status="listed")
+        entry = Row(key=row["key"], at_ids=row["ids"], step=row["step"])
         if not entry.at_ids:
-            entry.status = "NO AT ID"
+            entry.state = GAP
             report.gaps.append("5.1 row %s names no AT id" % row["key"])
+        else:
+            states = [resolve(at_id).state for at_id in entry.at_ids]
+            entry.state = GAP if GAP in states else (
+                PENDING if PENDING in states else COVERED)
         report.five_one.append(entry)
-        for at_id in entry.at_ids:
-            if at_id not in resolved:
-                resolved[at_id] = _registry_row(at_id, registry_data, root_path,
-                                                report.gaps)
 
-    for at_id in sorted(registry_data):
-        if at_id in resolved:
-            continue
-        entry = registry_data[at_id]
-        if entry.get("status") == "alias" and entry.get("of") in resolved:
-            resolved[at_id] = Row(key=at_id, at_ids=[at_id], status="alias")
-            continue
-        report.notes.append("the registry holds %s, which plan 5 and 5.1 do not "
-                            "name" % at_id)
+    # The plan's sets against the committed index: a removed lesson or row fails.
+    if trace_index is not None:
+        index = _load_json(trace_index, "trace_index")
+        expected_lessons = [str(item) for item in index.get("lessons") or []]
+        expected_extra = [str(item) for item in index.get("extra_rows") or []]
+        expected_51 = [str(item) for item in index.get("five_one") or []]
+        source = index.get("source_revision") or {}
+        if not source.get("plan_sha256") or not source.get("revision"):
+            report.gaps.append("the trace index names no source revision and plan "
+                               "sha256: a list without its source proves nothing")
+        for label, expected, actual in (
+                ("lesson", expected_lessons, sorted(lessons, key=int)),
+                ("section 5 extra row", expected_extra,
+                 sorted(row["key"] for row in extra_rows)),
+                ("5.1 row", expected_51, [row["key"] for row in section51])):
+            removed = sorted(set(expected) - set(actual))
+            added = sorted(set(actual) - set(expected))
+            for item in removed:
+                report.gaps.append("the plan no longer holds %s %s (the committed "
+                                   "index does): re-read the table" % (label, item))
+            for item in added:
+                report.gaps.append("the plan holds a new %s %s that the committed "
+                                   "index does not: re-read the table"
+                                   % (label, item))
+        import hashlib
+        digest = hashlib.sha256(plan_text.encode("utf-8")).hexdigest()
+        if source.get("plan_sha256") and digest != source["plan_sha256"]:
+            report.gaps.append("the plan's sha256 is %s, the index was read from %s"
+                               % (digest, source["plan_sha256"]))
 
     # The per-id table.
     contract_ids = parse_contract(_read(contract, "contract"))
-    index = None
     if id_index is not None:
         index = _load_json(id_index, "id_index")
         for key, ids in (("req", contract_ids["req"]), ("ac", contract_ids["ac"])):
@@ -420,25 +538,70 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None) -> Rep
         disposition = disposition_data.get(row_id)
         entry = Row(key=row_id)
         if disposition is None:
-            entry.status = "NO DISPOSITION"
+            entry.state = GAP
             report.gaps.append("%s has no disposition: an AT, a 3.8 deferral, a "
                                "D-11 drop or the 2026-12-04 supersession" % row_id)
         else:
-            entry.status = disposition["kind"]
+            entry.state = disposition["kind"]
             entry.detail = (disposition.get("at") or disposition.get("deferral")
                             or disposition.get("drop")
-                            or disposition.get("superseded") or "")
-            if disposition["kind"] == "at" and not disposition.get("at"):
-                report.gaps.append("%s is an AT disposition with no AT id" % row_id)
-            if disposition["kind"] == "deferral" and not disposition.get("deferral"):
-                report.gaps.append("%s is a deferral with no row or trigger" % row_id)
-            if disposition["kind"] == "drop" and not disposition.get("drop"):
-                report.gaps.append("%s is a drop with no ruling" % row_id)
+                            or disposition.get("superseded")
+                            or disposition.get("about") or "")
+            if disposition["kind"] == "at":
+                at_ids = req_ids(disposition.get("at") or "")
+                if not at_ids:
+                    entry.state = GAP
+                    report.gaps.append("%s is an AT disposition with no AT id"
+                                       % row_id)
+                else:
+                    for at_id in at_ids:
+                        row = resolve(at_id)
+                        if row.state == GAP:
+                            report.gaps.append("%s names the AT %s, which does not "
+                                               "resolve" % (row_id, at_id))
+                            entry.state = GAP
+            elif disposition["kind"] == "deferral":
+                if not (disposition.get("deferral")
+                        and disposition.get("trigger")):
+                    entry.state = GAP
+                    report.gaps.append("%s is a deferral with no row or trigger"
+                                       % row_id)
+            elif disposition["kind"] == "drop":
+                if not disposition.get("drop"):
+                    entry.state = GAP
+                    report.gaps.append("%s is a drop with no ruling" % row_id)
+            elif disposition["kind"] == "superseded":
+                if not disposition.get("superseded"):
+                    entry.state = GAP
+                    report.gaps.append("%s is a supersession with no ruling"
+                                       % row_id)
+            elif disposition["kind"] == "gap":
+                entry.state = GAP
+                report.gaps.append("%s: the table records that the plan gives it "
+                                   "no AT -- %s" % (row_id,
+                                                    disposition.get("about")
+                                                    or "no reason given"))
         report.issue121.append(entry)
     known = set(every_id)
     for row_id in sorted(disposition_data):
         if row_id not in known:
             raise ReportRefused("disposition_unknown_id", row_id)
+
+    # The registry must not be wider than the plan: an entry nothing names is a
+    # note (a successor id may be named by a disposition only).
+    named = set(resolved)
+    for row_id, disposition in disposition_data.items():
+        named |= set(req_ids(disposition.get("at") or ""))
+    for at_id in sorted(registry_data):
+        if at_id not in named:
+            report.notes.append("the registry holds %s, which no row or "
+                                "disposition names" % at_id)
+
+    states = [row.state for row in report.lessons] + \
+             [row.state for row in report.five_one] + \
+             [row.state for row in report.extra]
+    report.covered = sum(1 for state in states if state == COVERED)
+    report.pending = sum(1 for state in states if state == PENDING)
     return report
 
 
@@ -447,18 +610,20 @@ def main(argv=None) -> int:
     parser.add_argument("--plan", required=True, help="design/HARNESS_V3_PLAN.md")
     parser.add_argument("--contract", required=True,
                         help="evidence/00-issue121-contract.md")
-    parser.add_argument("--registry",
-                        default="docs/traceability/at-registry.json")
+    parser.add_argument("--registry", default="docs/traceability/at-registry.json")
     parser.add_argument("--dispositions",
                         default="docs/traceability/issue121-dispositions.json")
     parser.add_argument("--id-index", default="docs/traceability/issue121-ids.json")
+    parser.add_argument("--trace-index",
+                        default="docs/traceability/plan-trace-index.json")
     parser.add_argument("--root", default=".")
     parser.add_argument("--out", help="write the report markdown here")
     args = parser.parse_args(argv)
     try:
         report = check(plan=args.plan, contract=args.contract,
                        registry=args.registry, dispositions=args.dispositions,
-                       root=args.root, id_index=args.id_index)
+                       root=args.root, id_index=args.id_index,
+                       trace_index=args.trace_index)
     except ReportRefused as exc:
         print(f"{exc.code}: {exc.detail}", file=sys.stderr)
         return 2

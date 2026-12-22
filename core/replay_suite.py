@@ -69,6 +69,7 @@ class Entry:
     rows: int = 0
     sha256: str = ""
     owner_step: Optional[str] = None
+    quiet: bool = False
 
 
 @dataclass
@@ -78,6 +79,8 @@ class Report:
     selection: str
     entries: List[Entry] = field(default_factory=list)
     changed: Sequence[str] = ()
+    quiet: int = 0                 # cases that must stay quiet (clean twins)
+    deleted: List[str] = field(default_factory=list)
 
     @property
     def selected(self) -> List[Entry]:
@@ -93,11 +96,11 @@ class Report:
     @property
     def verdict(self) -> str:
         counts = self.counts
-        if counts[FAIL]:
+        if counts[FAIL] or self.deleted:
             return "FAIL"
         if counts[NOT_MEASURED] or self.selection == "no_cases_selected":
             return "INCOMPLETE"
-        if not self.entries:
+        if not self.entries or not self.quiet:
             return "INCOMPLETE"
         return "PASS"
 
@@ -109,6 +112,12 @@ class Report:
         if self.selection == "no_cases_selected":
             head += "\nno case was selected by the changed paths: a run that ran " \
                     "nothing is not a pass"
+        if self.entries and not self.quiet:
+            head += ("\nno clean twin in this selection: a detector that fires "
+                     "on everything can not be told from one that works")
+        for path in self.deleted:
+            head += ("\nthe changed set names %s, which the corpus no longer "
+                     "holds: a deleted case is not silently dropped" % path)
         lines = [head]
         for entry in self.entries:
             if entry.status != PASS:
@@ -126,15 +135,19 @@ class Report:
             "changed": list(self.changed),
             "verdict": self.verdict,
             "counts": self.counts,
-            "cases": {entry.family or entry.case_id: {
+            "quiet_cases": self.quiet,
+            "deleted_cases": list(self.deleted),
+            "cases": [{
                 "case_id": entry.case_id,
-                "path": entry.path.name,
+                "family": entry.family,
+                "path": str(entry.path.relative_to(self.corpus_root))
+                if self.corpus_root in entry.path.parents else entry.path.name,
                 "status": entry.status,
                 "rows": entry.rows,
                 "sha256": entry.sha256,
                 "owner_step": entry.owner_step,
                 "detail": entry.detail,
-            } for entry in self.entries},
+            } for entry in self.entries],
         }
 
 
@@ -191,10 +204,10 @@ def _normalise(paths: Iterable[str], base: Optional[str]) -> set:
 
 
 def discover(root: Path) -> List[Path]:
-    """Every corpus file under `root`, in name order; the sidecar excluded."""
+    """Every corpus file under `root` (subdirectories included), in name order."""
     files = []
-    for path in sorted(root.iterdir()):
-        if path.is_dir() or path.name in SKIP_NAMES or path.name.startswith("."):
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.name in SKIP_NAMES or path.name.startswith("."):
             continue
         if path.suffix.lower() in (".json", ".jsonl"):
             files.append(path)
@@ -220,9 +233,9 @@ def load_expectations(source) -> Dict[str, Dict[str, Any]]:
         raise ReplaySuiteRefused("expectations_unreadable", "not an object")
     out = {}
     for key, value in data.items():
-        if not isinstance(value, dict) or not value.get("verdict"):
+        if not isinstance(value, dict) or "verdict" not in value:
             raise ReplaySuiteRefused("expectations_invalid",
-                                     f"{key}: needs a verdict")
+                                     f"{key}: needs a verdict (null for a clean "                                     f"twin)")
         stamp = value.get("must_precede_time_ms")
         if stamp is not None and (isinstance(stamp, bool)
                                   or not isinstance(stamp, (int, float))):
@@ -367,10 +380,15 @@ def run_suite(root, decide: Callable, *, changed: Optional[Sequence[str]] = None
     wanted = _normalise(changed, base_dir) if changed is not None else None
     detector_norm = (os.path.normcase(os.path.abspath(detector_path))
                      if detector_path else None)
+    sidecar = root / "expectations.json"
+    sidecar_norm = os.path.normcase(os.path.abspath(str(sidecar)))
     selection = "all" if wanted is None else "changed"
     if detector_norm and wanted and detector_norm in wanted:
         wanted = None  # the detector moved: every case it judges runs again
         selection = "detector_changed"
+    elif wanted and sidecar_norm in wanted:
+        wanted = None  # the expectations moved: every fixture is judged again
+        selection = "expectations_changed"
 
     report = Report(corpus_root=root, detector=detector_label,
                     selection=selection, changed=list(changed or ()))
@@ -385,8 +403,21 @@ def run_suite(root, decide: Callable, *, changed: Optional[Sequence[str]] = None
         report.entries.append(
             _run_one(path, family, decide, replay_driver, expectations))
 
+    report.quiet = sum(1 for entry in report.entries if entry.quiet)
     if selection != "all" and not report.entries:
         report.selection = "no_cases_selected"
+    if changed is not None:
+        root_norm = os.path.normcase(os.path.abspath(str(root)))
+        for raw in changed:
+            text = str(raw)
+            if base_dir and not os.path.isabs(text):
+                text = os.path.join(base_dir, text)
+            name = os.path.basename(text)
+            absolute = os.path.normcase(os.path.abspath(text))
+            if not absolute.startswith(root_norm) or name == "expectations.json":
+                continue
+            if name.endswith((".json", ".jsonl")) and not os.path.exists(text):
+                report.deleted.append(name)
 
     if manifest_out is not None:
         target = Path(manifest_out)
@@ -427,6 +458,40 @@ def _run_one(path: Path, family: str, decide: Callable, replay_driver,
                          detail=f"{exc.code}: {exc.detail}", sha256=sha,
                          owner_step=OWNER_STEPS.get(family))
         expectation = _fixture_expectation(path.stem, family, expectations)
+        if expectation is not None and expectation.get("verdict") is None:
+            try:
+                _, first = _run_fixture(rows, decide)
+            except ReplaySuiteRefused as exc:
+                return Entry(case_id=path.stem, path=path,
+                             family=family or path.stem, status=FAIL,
+                             detail=f"{exc.code}: {exc.detail}", rows=count,
+                             sha256=sha, owner_step=OWNER_STEPS.get(family),
+                             quiet=True)
+            except Exception as exc:  # noqa: BLE001 - a detector's own failure
+                return Entry(case_id=path.stem, path=path,
+                             family=family or path.stem, status=FAIL,
+                             detail=f"detector_error: {type(exc).__name__}: {exc}",
+                             rows=count, sha256=sha,
+                             owner_step=OWNER_STEPS.get(family), quiet=True)
+            if first is not None:
+                return Entry(case_id=path.stem, path=path,
+                             family=family or path.stem, status=FAIL,
+                             detail="a clean twin raised %r at %s"
+                                    % (first[0], first[1]), rows=count,
+                             sha256=sha, owner_step=OWNER_STEPS.get(family),
+                             quiet=True)
+            return Entry(case_id=path.stem, path=path,
+                         family=family or path.stem, status=PASS, rows=count,
+                         sha256=sha, owner_step=OWNER_STEPS.get(family),
+                         quiet=True)
+        if expectation is not None and expectation.get("must_precede_time_ms") is None:
+            return Entry(case_id=path.stem, path=path,
+                         family=family or path.stem, status=NOT_MEASURED,
+                         detail="the fixture's expectation names no stamp to "
+                                "precede: the verdict's place in time is not "
+                                "measured",
+                         rows=count, sha256=sha,
+                         owner_step=OWNER_STEPS.get(family))
         if expectation is None:
             return Entry(case_id=path.stem, path=path,
                          family=family or path.stem, status=NOT_MEASURED,
@@ -442,10 +507,18 @@ def _run_one(path: Path, family: str, decide: Callable, replay_driver,
                          family=family or path.stem, status=FAIL,
                          detail=f"{exc.code}: {exc.detail}", rows=count,
                          sha256=sha, owner_step=OWNER_STEPS.get(family))
+        except Exception as exc:  # noqa: BLE001 - a detector's own failure
+            return Entry(case_id=path.stem, path=path,
+                         family=family or path.stem, status=FAIL,
+                         detail=f"detector_error: {type(exc).__name__}: {exc}",
+                         rows=count, sha256=sha, owner_step=OWNER_STEPS.get(family))
         return _judge_fixture(path, family, count, sha, first, expectation)
 
     try:
         case = _load_case(path, replay_driver)
+        expect = case.get("expect") or {}
+        quiet = (expect.get("verdict") is None if case.get("class") ==
+                 "harness_session_behaviour" else expect.get("kill") is False)
     except Exception as exc:  # noqa: BLE001 - a schema error is a named failure
         return _entry_from_error(path, family,
                                  "case_schema" if hasattr(exc, "field")
@@ -457,7 +530,7 @@ def _run_one(path: Path, family: str, decide: Callable, replay_driver,
     except replay_driver.ExpectationFailure as exc:
         return Entry(case_id=case["case_id"], path=path, family=family or case["class"],
                      status=FAIL, detail=str(exc), rows=len(case["events"]),
-                     sha256=sha)
+                     sha256=sha, quiet=quiet)
     except ReplaySuiteRefused as exc:
         return Entry(case_id=case["case_id"], path=path, family=family or case["class"],
                      status=FAIL, detail=f"{exc.code}: {exc.detail}",
@@ -468,7 +541,7 @@ def _run_one(path: Path, family: str, decide: Callable, replay_driver,
                      rows=0, sha256=sha)
     return Entry(case_id=case["case_id"], path=path,
                  family=family or case["class"], status=PASS,
-                 rows=len(case["events"]), sha256=sha)
+                 rows=len(case["events"]), sha256=sha, quiet=quiet)
 
 
 def _judge_fixture(path: Path, family: str, count: int, sha: str,

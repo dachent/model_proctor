@@ -1,23 +1,13 @@
 #!/usr/bin/env python3
 """The LED-6 owner-message coverage check (plan 4.3 S11-inc R8).
 
-The count oracle is the host log itself, not the capture parser: a record whose
-message role is `user` and whose origin is the owner (not an injection, not a
-task notification), deduplicated by message id across `turn.prompt` and
-`context.append_message`. A governor prompt carries a prompt id the governor
-recorded; a message with that id and the recorded text hash is the governor's,
-the same id with other text is unattributed, and a user message whose id matches
-nothing recorded is reported as unattributed (another holder of the token can
-send one) -- never counted as the owner's without a second source.
-
-The pass is complete only when every owner message of the log is captured, is in
-at least one lane input, or is listed as unread with a reason. Everything else
-is reported: the uncovered messages, the stretches with no lane input at all
-(the undumped window), the messages the capture missed, and the unattributed
-ones. A missing, empty or unreadable log or record refuses.
+Every case the round-2 review reproduced is a test here: the same id with other
+text, no id, no origin, an unknown origin, a governor id with other text, a
+session in the record with no log, a truncated or non-UTF-8 log, a lane input
+that claims an id the log does not hold. The pass is INCOMPLETE while any user
+message is unattributed, uncovered or uncaptured.
 """
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -31,21 +21,28 @@ sys.path.insert(0, str(_ROOT / "core"))
 
 import owner_coverage  # noqa: E402
 
-SESSION = "a56c0d95-f7bf-4c67-b00e-b09385f4f878"
+SESSION = "00000000-1111-2222-3333-444444444444"
 
 
 def message(msg_id, text="do the thing", origin="user", role="user", at=1000):
-    return {"type": "context.append_message", "agentId": "main",
-            "message": {"role": role, "content": [{"type": "text", "text": text}],
-                        "id": msg_id, "origin": {"kind": origin}},
-            "time": at}
+    record = {"type": "context.append_message", "agentId": "main",
+              "message": {"role": role, "content": [{"type": "text", "text": text}],
+                          "id": msg_id},
+              "time": at}
+    if origin is not None:
+        record["message"]["origin"] = {"kind": origin}
+    if msg_id is None:
+        record["message"].pop("id")
+    return record
 
 
 def prompt(msg_id, text="do the thing", origin="user", at=1000):
-    return {"type": "turn.prompt", "agentId": "main",
-            "input": [{"type": "text", "text": text}],
-            "origin": {"kind": origin}, "promptId": msg_id, "turnId": 0,
-            "time": at}
+    record = {"type": "turn.prompt", "agentId": "main",
+              "input": [{"type": "text", "text": text}], "origin": {"kind": origin},
+              "turnId": 0, "time": at}
+    if msg_id is not None:
+        record["promptId"] = msg_id
+    return record
 
 
 def injection(msg_id, at=1000):
@@ -53,9 +50,9 @@ def injection(msg_id, at=1000):
                    origin="injection", at=at)
 
 
-def write_log(path, records):
+def write_log(path, records, encoding="utf-8"):
     path.write_text("\n".join(json.dumps(r) for r in records) + "\n",
-                    encoding="utf-8")
+                    encoding=encoding)
     return path
 
 
@@ -79,130 +76,183 @@ class _Temp(unittest.TestCase):
         return {"schema_version": 1, "sessions": [session],
                 "governor_prompts": governor}
 
+    def check(self, records, record=None, **overrides):
+        return owner_coverage.check(
+            {"log": str(self.log(records)), "session": SESSION},
+            record or self.record(**overrides))
+
 
 class Count(_Temp):
     def test_the_count_is_the_logs_own_role_count(self):
-        log = self.log([prompt("msg_1"), message("msg_1"),
-                        injection("msg_x"), message("msg_2", at=2000)])
-        report = owner_coverage.check({"log": str(log), "session": SESSION},
-                                      self.record())
+        report = self.check([prompt("msg_1"), message("msg_1"),
+                             injection("msg_x"), message("msg_2", at=2000)])
         self.assertEqual(report.total, 2)
-        self.assertEqual(sorted(report.owner_ids), ["msg_1", "msg_2"])
+        self.assertEqual(report.owner_ids, ["msg_1", "msg_2"])
 
     def test_a_prompt_and_its_appended_message_count_once(self):
-        log = self.log([prompt("msg_1"), message("msg_1")])
-        report = owner_coverage.check({"log": str(log), "session": SESSION},
-                                      self.record(captured_ids=["msg_1"],
-                                                  covered_ids=["msg_1"]))
+        report = self.check([prompt("msg_1"), message("msg_1")],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"])
         self.assertEqual(report.total, 1)
-        self.assertTrue(report.complete, report.summary())
+        self.assertTrue(report.coverage_complete, report.summary())
+        self.assertEqual(len(report.unattributed), 1, "R21: not the owner's by id")
+        self.assertFalse(report.complete)
 
-    def test_a_governor_prompt_is_not_owner_input(self):
-        log = self.log([prompt("msg_1"), message("msg_1"),
-                        prompt("msg_g", text="lane, continue", origin="user")])
-        import hashlib
-        digest = hashlib.sha256(b"lane, continue").hexdigest()
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1"], covered_ids=["msg_1"],
-                        governor_prompts=[{"id": "msg_g",
-                                           "text_sha256": digest}]))
+    def test_a_host_injection_is_not_owner_input(self):
+        report = self.check([injection("msg_x"), prompt("msg_1")],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"])
         self.assertEqual(report.total, 1)
-        self.assertEqual(report.governor, ["msg_g"])
-        self.assertTrue(report.complete, report.summary())
+        self.assertEqual(report.owner_ids, ["msg_1"])
+        self.assertEqual([item["id"] for item in report.unattributed], ["msg_1"],
+                         "the injection is absent; the owner message is listed")
 
-    def test_a_copied_prompt_id_with_other_text_is_unattributed(self):
-        log = self.log([prompt("msg_1"), message("msg_1"),
-                        prompt("msg_g", text="something else")])
-        import hashlib
-        digest = hashlib.sha256(b"lane, continue").hexdigest()
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1"], covered_ids=["msg_1"],
-                        governor_prompts=[{"id": "msg_g",
-                                           "text_sha256": digest}]))
-        self.assertEqual(report.unattributed, ["msg_g"])
+    def test_the_same_id_with_other_text_is_unattributed(self):
+        report = self.check([prompt("msg_1", text="first", at=1),
+                             prompt("msg_1", text="SECOND other", at=5)],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"])
+        self.assertEqual(report.total, 0)
+        self.assertTrue(report.unattributed)
+        self.assertIn("more than one text", report.unattributed[0]["reason"])
         self.assertFalse(report.complete)
         self.assertIn("unattributed", report.summary())
+
+    def test_a_user_message_with_no_id_is_unattributed(self):
+        report = self.check([prompt("msg_1"), prompt(None, text="steer", at=5)],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"])
+        self.assertIn("no id", " ".join(item["reason"]
+                                        for item in report.unattributed))
+        self.assertFalse(report.complete)
+
+    def test_a_user_message_with_no_origin_is_unattributed(self):
+        report = self.check([prompt("msg_1"),
+                             message("msg_2", text="steer", origin=None, at=5)],
+                            captured_ids=["msg_1", "msg_2"],
+                            covered_ids=["msg_1", "msg_2"])
+        self.assertIn("no origin", " ".join(item["reason"]
+                                            for item in report.unattributed))
+        self.assertFalse(report.complete)
+
+    def test_a_user_message_with_an_unknown_origin_is_unattributed(self):
+        report = self.check([prompt("msg_1"),
+                             message("msg_2", origin="alias", at=5)],
+                            captured_ids=["msg_1", "msg_2"],
+                            covered_ids=["msg_1", "msg_2"])
+        self.assertIn("unknown origin", " ".join(item["reason"]
+                                                 for item in report.unattributed))
+
+    def test_a_governor_prompt_is_not_owner_input(self):
+        import hashlib
+        digest = hashlib.sha256(b"lane, continue").hexdigest()
+        report = self.check([prompt("msg_1"), prompt("msg_g", text="lane, continue")],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"],
+                            governor_prompts=[{"id": "msg_g",
+                                               "text_sha256": digest}])
+        self.assertEqual(report.total, 1)
+        self.assertEqual(report.governor, ["msg_g"])
+        self.assertTrue(report.coverage_complete, report.summary())
+        self.assertFalse(report.complete, "the owner message has no recorded id")
+
+    def test_a_copied_prompt_id_with_other_text_is_unattributed(self):
+        import hashlib
+        digest = hashlib.sha256(b"lane, continue").hexdigest()
+        report = self.check([prompt("msg_1"), prompt("msg_g", text="something else")],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"],
+                            governor_prompts=[{"id": "msg_g",
+                                               "text_sha256": digest}])
+        self.assertIn("recorded prompt id with other text",
+                      " ".join(item["reason"] for item in report.unattributed))
+        self.assertFalse(report.complete)
+
+    def test_a_governor_prompt_with_no_recorded_hash_is_unattributed(self):
+        report = self.check([prompt("msg_1"), prompt("msg_g")],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"],
+                            governor_prompts=[{"id": "msg_g"}])
+        self.assertTrue(report.unattributed)
+        self.assertFalse(report.complete)
 
 
 class Coverage(_Temp):
     def test_every_uncovered_message_is_listed(self):
-        log = self.log([prompt("msg_1"), prompt("msg_2", at=2000)])
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1", "msg_2"],
-                        covered_ids=["msg_1"]))
+        report = self.check([prompt("msg_1"), prompt("msg_2", at=2000)],
+                            captured_ids=["msg_1", "msg_2"],
+                            covered_ids=["msg_1"])
         self.assertEqual([m["id"] for m in report.uncovered], ["msg_2"])
         self.assertFalse(report.complete)
-        self.assertIn("msg_2", report.summary())
+        self.assertFalse(report.coverage_complete)
 
-    def test_a_message_the_capture_missed_is_reported(self):
-        log = self.log([prompt("msg_1"), prompt("msg_2", at=2000)])
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1"], covered_ids=["msg_1"]))
+    def test_a_message_the_capture_missed_is_reported_and_blocks_the_pass(self):
+        report = self.check([prompt("msg_1"), prompt("msg_2", at=2000)],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"])
         self.assertEqual([m["id"] for m in report.not_captured], ["msg_2"])
-        self.assertFalse(report.complete)
+        self.assertFalse(report.coverage_complete)
 
     def test_an_undumped_window_is_reported(self):
         events = [prompt("msg_1", at=1000), prompt("msg_2", at=2000)]
         events += [prompt("msg_%d" % n, at=10_000 + n) for n in range(3, 8)]
-        log = self.log(events)
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1", "msg_2"],
-                        covered_ids=["msg_1", "msg_2"]))
+        report = self.check(events, captured_ids=["msg_1", "msg_2"],
+                            covered_ids=["msg_1", "msg_2"])
         self.assertEqual(len(report.windows), 1)
         window = report.windows[0]
         self.assertEqual(window["count"], 5)
-        self.assertEqual((window["start_ms"], window["end_ms"]),
-                         (10_003, 10_007))
-        self.assertIn("undumped window", report.summary())
+        self.assertEqual((window["start_ms"], window["end_ms"]), (10_003, 10_007))
+
+    def test_an_isolated_uncovered_message_is_still_reported(self):
+        report = self.check([prompt("m%d" % n, at=n) for n in range(5)],
+                            captured_ids=["m%d" % n for n in range(5)],
+                            covered_ids=["m1", "m2", "m3"])
+        self.assertEqual([window["count"] for window in report.windows], [1, 1])
+
+    def test_a_covered_session_is_still_not_attributed(self):
+        report = self.check([prompt("msg_1")], captured_ids=["msg_1"],
+                            covered_ids=["msg_1"])
+        self.assertTrue(report.coverage_complete)
+        self.assertFalse(report.complete)
+        self.assertIn("no recorded prompt id", report.unattributed[0]["reason"])
+        self.assertIn("attribution unattributed", report.summary())
 
     def test_an_unread_message_with_a_reason_is_listed_not_uncovered(self):
-        log = self.log([prompt("msg_1"), prompt("msg_2", at=2000)])
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1", "msg_2"],
-                        covered_ids=["msg_1"],
-                        unread=[{"id": "msg_2", "reason": "out of scope"}]))
+        report = self.check([prompt("msg_1"), prompt("msg_2", at=2000)],
+                            captured_ids=["msg_1", "msg_2"], covered_ids=["msg_1"],
+                            unread=[{"id": "msg_2", "reason": "out of scope"}])
         self.assertEqual(report.uncovered, [])
         self.assertEqual([m["id"] for m in report.unread], ["msg_2"])
-        self.assertTrue(report.complete, report.summary())
-        self.assertIn("out of scope", report.summary())
+        self.assertTrue(report.coverage_complete, report.summary())
 
     def test_an_unread_entry_without_a_reason_is_not_complete(self):
-        log = self.log([prompt("msg_1")])
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1"], covered_ids=[],
-                        unread=[{"id": "msg_1", "reason": ""}]))
+        report = self.check([prompt("msg_1")], captured_ids=["msg_1"],
+                            covered_ids=[], unread=[{"id": "msg_1", "reason": ""}])
         self.assertFalse(report.complete)
 
     def test_a_covered_id_the_log_does_not_hold_is_reported(self):
-        log = self.log([prompt("msg_1")])
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1"], covered_ids=["msg_1", "msg_x"]))
+        report = self.check([prompt("msg_1")], captured_ids=["msg_1"],
+                            covered_ids=["msg_1", "msg_x"])
         self.assertEqual(report.unknown_coverage, ["msg_x"])
 
     def test_a_record_for_another_session_is_reported(self):
-        log = self.log([prompt("msg_1")])
-        report = owner_coverage.check({"log": str(log), "session": SESSION},
-                                      {"schema_version": 1, "sessions": [
-                                          {"session": "another",
-                                           "captured_ids": [], "covered_ids": [],
-                                           "unread": []}]})
+        report = owner_coverage.check(
+            {"log": str(self.log([prompt("msg_1")])), "session": SESSION},
+            {"schema_version": 1, "sessions": [{"session": "another",
+                                                "captured_ids": [],
+                                                "covered_ids": [], "unread": []}]})
         self.assertIn("another", report.missing_sessions)
         self.assertFalse(report.complete)
+        self.assertFalse(report.coverage_complete)
 
-    def test_every_captured_message_must_be_covered_or_unread(self):
-        log = self.log([prompt("msg_1"), prompt("msg_2", at=2000)])
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=["msg_1", "msg_2"], covered_ids=["msg_1"]))
-        self.assertEqual([m["id"] for m in report.not_covered], ["msg_2"])
+    def test_a_session_in_the_record_with_no_log_is_incomplete(self):
+        record = self.record()
+        record["sessions"].append({"session": "T", "captured_ids": [],
+                                   "covered_ids": [], "unread": []})
+        result = owner_coverage.check_all(
+            [{"log": str(self.log([prompt("msg_1")])), "session": SESSION}],
+            record)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["unmatched_sessions"], ["T"])
+
+    def test_a_record_with_two_entries_for_one_session_refuses(self):
+        record = self.record()
+        record["sessions"].append(dict(record["sessions"][0]))
+        with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
+            self.check([prompt("msg_1")], record=record)
+        self.assertEqual(ctx.exception.code, "record_invalid")
 
 
 class Inputs(_Temp):
@@ -213,43 +263,78 @@ class Inputs(_Temp):
         self.assertEqual(ctx.exception.code, "log_missing")
 
     def test_an_empty_log_refuses(self):
-        log = self.log([])
         with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
-            owner_coverage.check({"log": str(log), "session": SESSION},
+            owner_coverage.check({"log": str(self.log([])), "session": SESSION},
                                  self.record())
         self.assertEqual(ctx.exception.code, "log_empty")
 
     def test_a_log_with_no_owner_message_is_incomplete_not_a_pass(self):
-        log = self.log([injection("msg_x")])
-        report = owner_coverage.check({"log": str(log), "session": SESSION},
-                                      self.record())
+        report = self.check([injection("msg_x")])
         self.assertEqual(report.total, 0)
         self.assertFalse(report.complete)
-        self.assertIn("no owner message", report.summary())
 
     def test_an_unreadable_record_refuses(self):
-        log = self.log([prompt("msg_1")])
         bad = self.tmp / "record.json"
         bad.write_text("{not json", encoding="utf-8")
         with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
-            owner_coverage.check({"log": str(log), "session": SESSION},
-                                 str(bad))
+            owner_coverage.check({"log": str(self.log([prompt("msg_1")])),
+                                  "session": SESSION}, str(bad))
         self.assertEqual(ctx.exception.code, "record_unreadable")
 
     def test_a_record_of_the_wrong_shape_refuses(self):
-        log = self.log([prompt("msg_1")])
         with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
-            owner_coverage.check({"log": str(log), "session": SESSION},
-                                 {"sessions": "not a list"})
+            owner_coverage.check({"log": str(self.log([prompt("msg_1")])),
+                                  "session": SESSION}, {"sessions": "not a list"})
         self.assertEqual(ctx.exception.code, "record_invalid")
 
     def test_a_log_line_that_is_not_json_refuses(self):
-        log = self.tmp / "bad.jsonl"
-        log.write_text('{"type": "metadata"}\nnot json\n', encoding="utf-8")
+        path = self.tmp / "bad.jsonl"
+        path.write_text('{"type": "metadata"}\nnot json\n', encoding="utf-8")
         with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
-            owner_coverage.check({"log": str(log), "session": SESSION},
+            owner_coverage.check({"log": str(path), "session": SESSION},
                                  self.record())
         self.assertEqual(ctx.exception.code, "log_unreadable")
+
+    def test_a_truncated_last_line_refuses(self):
+        path = self.tmp / "truncated.jsonl"
+        path.write_bytes((json.dumps(message("m1")) + "\n" +
+                          json.dumps(message("m2"))[:40]).encode())
+        with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
+            owner_coverage.check({"log": str(path), "session": SESSION},
+                                 self.record())
+        self.assertEqual(ctx.exception.code, "log_unreadable")
+
+    def test_a_line_that_is_not_an_object_refuses(self):
+        path = self.tmp / "array.jsonl"
+        path.write_text("[1]\n" + json.dumps(message("m1")) + "\n",
+                        encoding="utf-8")
+        with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
+            owner_coverage.check({"log": str(path), "session": SESSION},
+                                 self.record())
+        self.assertEqual(ctx.exception.code, "log_unreadable")
+
+    def test_invalid_utf8_refuses(self):
+        path = self.tmp / "enc.jsonl"
+        path.write_bytes(b"\xff\xfe\x00")
+        with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
+            owner_coverage.check({"log": str(path), "session": SESSION},
+                                 self.record())
+        self.assertEqual(ctx.exception.code, "log_unreadable")
+
+    def test_crlf_and_non_ascii_lines_are_read(self):
+        path = self.tmp / "crlf.jsonl"
+        path.write_bytes((json.dumps(message("m1", "zażółć"), ensure_ascii=False)
+                          + "\r\n").encode("utf-8"))
+        report = owner_coverage.check({"log": str(path), "session": SESSION},
+                                      self.record(captured_ids=["m1"],
+                                                  covered_ids=["m1"]))
+        self.assertEqual(report.total, 1)
+        self.assertTrue(report.coverage_complete, report.summary())
+
+    def test_a_time_that_is_not_a_number_is_kept_and_named(self):
+        report = self.check([prompt("msg_1", at="2026"), prompt("msg_2", at=5)],
+                            captured_ids=["msg_1", "msg_2"], covered_ids=[])
+        self.assertEqual(len(report.uncovered), 2)
 
 
 class Reparse(_Temp):
@@ -269,22 +354,17 @@ class Reparse(_Temp):
 
 
 class Om1Reproduction(_Temp):
-    """The shape of the OM1 pass: a long covered run, a 5.5 h window with no lane
-    input at all, and a capture that missed a handful of mid-turn messages."""
+    """The OM1 shape: a covered run, a long window with no lane input, and a
+    handful of messages the extract could not account for."""
 
     def test_the_om1_shape_reproduces(self):
-        events = [prompt("msg_%03d" % n, at=n * 1000) for n in range(1, 41)]
-        events += [prompt("msg_%03d" % n, at=100_000 + n * 1000)
-                   for n in range(41, 69)]
-        log = self.log(events)
-        covered = ["msg_%03d" % n for n in range(1, 41)]
-        captured = covered + ["msg_041", "msg_042"]
-        report = owner_coverage.check(
-            {"log": str(log), "session": SESSION},
-            self.record(captured_ids=captured, covered_ids=covered))
+        events = [prompt("m%03d" % n, at=n * 1000) for n in range(1, 41)]
+        events += [prompt("m%03d" % n, at=100_000 + n * 1000) for n in range(41, 69)]
+        report = self.check(events,
+                            captured_ids=["m%03d" % n for n in range(1, 69)],
+                            covered_ids=["m%03d" % n for n in range(1, 41)])
         self.assertEqual(report.total, 68)
         self.assertEqual(len(report.uncovered), 28)
-        self.assertEqual(len(report.not_captured), 26)
         self.assertEqual(len(report.windows), 1)
         self.assertEqual(report.windows[0]["count"], 28)
         self.assertFalse(report.complete)

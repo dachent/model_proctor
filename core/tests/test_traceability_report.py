@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """The traceability report (plan 4.3 S11-inc R7/R11; plan 5 and 5.1).
 
-Two kinds of test here. The rules are exercised on small synthetic plan and
-contract documents, so the suite holds no design text. The data files this repo
-commits -- the AT registry, the #121 dispositions and the id index -- are held to
-each other and to the repository's own tests, which is the half CI can check
+The rules are exercised on small synthetic plan and contract documents, with a
+committed trace index built in the test. The data files this repo commits -- the
+AT registry, the #121 dispositions, the id index and the trace index -- are held
+to each other and to the repository's own tests, which is the half CI can check
 without the plan and the contract; their join to those two documents is the
 recorded run of `core/traceability_report.py` in the lane report.
 """
+import hashlib
 import json
 import shutil
 import sys
@@ -41,7 +42,21 @@ Nothing here.
 
 ## 2. Requirements by component
 
-### 5.0 nothing
+## 4. Build plan
+
+### 4.3 Steps (hours, t = 0 at end of G0)
+| Step | Deliverable | Depends | Tier |
+|---|---|---|---|
+| S0 | the baseline | G0 | T2 |
+| S-IMP | the port | S0 | T3 |
+| S1a | the resolver | S0 | T3 |
+| S2 | the store | S1a | T3 |
+| S4 | the registry | S2 | T3 |
+| S6 | the closure | S2 | T3 |
+| S7a | the governor | S2 | T3 |
+| S8 | the council | S2 | T3 |
+
+### 4.3a Interfaces fixed at S2-IF
 
 ## 5. Traceability (lesson -> requirement -> step -> acceptance test)
 | # | Req | Step | AT |
@@ -50,7 +65,8 @@ Nothing here.
 | 9 | CLO-5 | S6 | healed without a re-run refused |
 | 10 | CTL-5 | S4 | same-tree flip quarantined |
 | 14 | CTL-1 | S4 | broken seed not live |
-| R9 | STO-1 | S1a | probe recorded |
+| R9 | STO-1 | S-IMP | probe recorded |
+| OM1-01 | LED-6 | S2 | mid-turn input captured |
 
 ### 5.1 Baseline traceability
 | Source | Req | Step | AT |
@@ -76,32 +92,42 @@ CONTRACT = """# Contract
 | AC02 | 105 | missing plan published |
 """
 
-REGISTRY = {"entries": {
-    "CLO-1": {"step": "S6", "status": "built",
-              "tests": ["core/tests/test_state_schema.py::VersionTest"]},
-    "P0-c": {"step": "S0", "status": "pending"},
-    "CLO-5": {"step": "S6", "status": "pending"},
-    "CTL-5": {"step": "S4", "status": "pending"},
-    "CTL-1": {"step": "S4", "status": "pending"},
-    "STO-1": {"step": "S1a", "status": "built",
-              "tests": ["core/tests/test_paths.py"]},
-    "COU-2": {"step": "S8", "status": "pending"},
-    "SES-1": {"step": "S7a", "status": "pending"},
-}}
+
+def registry(**overrides):
+    entries = {
+        "CLO-1": {"step": "S6", "status": "built",
+                  "tests": ["core/tests/test_state_schema.py::VersionTest"]},
+        "P0-c": {"step": "S0", "status": "pending"},
+        "CLO-5": {"step": "S6", "status": "pending"},
+        "CTL-5": {"step": "S4", "status": "pending"},
+        "CTL-1": {"step": "S4", "status": "pending"},
+        "STO-1": {"step": "S-IMP", "status": "built",
+                  "tests": ["core/tests/test_paths.py"]},
+        "LED-6": {"step": "S2", "status": "pending"},
+        "COU-2": {"step": "S8", "status": "pending"},
+        "SES-1": {"step": "S7a", "status": "pending"},
+        "CFG-1": {"step": "S2", "status": "pending"},
+        "PLN-2": {"step": "S2", "status": "pending"},
+    }
+    entries.update(overrides)
+    return {"entries": entries}
+
 
 DISPOSITIONS = {"dispositions": [
-    {"ids": "R001-R003", "kind": "at", "at": "CFG-1 (S-PLN)", "about": "x"},
-    {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2 (S-PLN)", "about": "y"},
+    {"ids": "R001-R003", "kind": "at", "at": "CFG-1 (S2)", "about": "x"},
+    {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2 (S2)", "about": "y"},
 ]}
 
 
 class _Temp(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="s11-trace-"))
+        self.plan_text = PLAN
         self.plan = self.write("plan.md", PLAN)
         self.contract = self.write("contract.md", CONTRACT)
-        self.registry = self.json("registry.json", REGISTRY)
+        self.registry = self.json("registry.json", registry())
         self.dispositions = self.json("dispositions.json", DISPOSITIONS)
+        self.index = self.json("index.json", self.index_for(PLAN))
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -114,10 +140,19 @@ class _Temp(unittest.TestCase):
     def json(self, name, data):
         return self.write(name, json.dumps(data))
 
+    def index_for(self, plan_text):
+        return {"schema_version": 1,
+                "source_revision": {"revision": "test", "plan_sha256":
+                                    hashlib.sha256(plan_text.encode()).hexdigest()},
+                "lessons": sorted(tr.parse_lessons(plan_text), key=int),
+                "extra_rows": [row["key"] for row in tr.parse_section5(plan_text)
+                               if not row["key"].isdigit()],
+                "five_one": [row["key"] for row in tr.parse_section51(plan_text)]}
+
     def report(self, **overrides):
         kwargs = dict(plan=self.plan, contract=self.contract,
                       registry=self.registry, dispositions=self.dispositions,
-                      root=_ROOT)
+                      root=_ROOT, trace_index=self.index)
         kwargs.update(overrides)
         return tr.check(**kwargs)
 
@@ -129,100 +164,184 @@ class Lessons(_Temp):
         by_key = {row.key: row for row in report.lessons}
         self.assertEqual(sorted(by_key, key=int), ["2", "9", "10", "14"])
         self.assertEqual(by_key["2"].at_ids, ["CLO-1", "P0-c"])
-        self.assertEqual(by_key["9"].at_ids, ["CLO-5"])
         self.assertEqual(by_key["9"].step, "S6")
 
+    def test_the_summary_names_the_three_counts(self):
+        report = self.report()
+        line = report.summary().splitlines()[0]
+        rows = len(report.lessons) + len(report.five_one) + len(report.extra)
+        self.assertEqual(report.covered + report.pending, rows)
+        self.assertIn("covered now %d" % report.covered, line)
+        self.assertIn("pending on a step %d" % report.pending, line)
+        self.assertIn("gaps 0", line)
+        self.assertTrue(line.startswith("COMPLETE"), line)
+
     def test_a_lesson_absent_from_section_5_is_reported(self):
-        plan = self.write("plan-gap.md", PLAN.replace(
-            "| 10 | CTL-5 | S4 | same-tree flip quarantined |\n", ""))
-        report = self.report(plan=plan)
+        plan_text = PLAN.replace("| 10 | CTL-5 | S4 | same-tree flip quarantined |\n", "")
+        report = self.report(plan=self.write("plan-gap.md", plan_text),
+                             trace_index=self.json("i2.json", self.index_for(plan_text)))
         self.assertFalse(report.ok)
-        self.assertTrue(any("lesson #10" in gap for gap in report.gaps),
-                        report.gaps)
-        self.assertIn("NO AT", [row.status for row in report.lessons
-                                if row.key == "10"])
+        self.assertTrue(any("lesson #10" in gap for gap in report.gaps), report.gaps)
+
+    def test_a_removed_lesson_fails_against_the_committed_index(self):
+        plan_text = PLAN.replace("| 9 | Green declared before a terminal result | S3 |\n", "")
+        report = self.report(plan=self.write("plan-rm.md", plan_text),
+                             trace_index=self.index)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("no longer holds lesson 9" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_row_removed_from_5_1_fails_against_the_index(self):
+        plan_text = PLAN.replace(
+            "| Sprint 2026-12 (R23) | COU-2 | S8 | cap replay |\n", "")
+        report = self.report(plan=self.write("plan-rm2.md", plan_text),
+                             trace_index=self.index)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("no longer holds 5.1 row" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_the_index_needs_its_source_revision(self):
+        index = self.index_for(PLAN)
+        index["source_revision"] = {}
+        report = self.report(trace_index=self.json("i3.json", index))
+        self.assertTrue(any("no source revision" in gap for gap in report.gaps))
+
+    def test_a_changed_plan_fails_until_the_index_is_re_read(self):
+        report = self.report(plan=self.write("plan-tweak.md", PLAN + "\n"))
+        self.assertTrue(any("sha256" in gap for gap in report.gaps), report.gaps)
 
     def test_an_out_of_scope_lesson_is_not_required(self):
         report = self.report()
         self.assertFalse(any("#32" in gap for gap in report.gaps), report.gaps)
-        self.assertNotIn("32", [row.key for row in report.lessons])
 
     def test_a_section_5_row_for_no_lesson_is_reported(self):
-        plan = self.write("plan-extra.md", PLAN.replace(
+        plan_text = PLAN.replace(
             "### 5.1 Baseline traceability",
-            "| 77 | OPS-1 | S9 | one action |\n\n### 5.1 Baseline traceability"))
-        report = self.report(plan=plan)
-        self.assertFalse(report.ok)
+            "| 77 | OPS-1 | S9 | one action |\n\n### 5.1 Baseline traceability")
+        report = self.report(plan=self.write("plan-extra.md", plan_text),
+                             trace_index=self.json("i4.json", self.index_for(plan_text)))
         self.assertTrue(any("row #77" in gap for gap in report.gaps), report.gaps)
 
     def test_a_row_with_no_at_id_is_reported(self):
-        plan = self.write("plan-empty.md", PLAN.replace(
+        plan_text = PLAN.replace(
             "| 10 | CTL-5 | S4 | same-tree flip quarantined |",
-            "| 10 |  | S4 | nothing |"))
-        report = self.report(plan=plan)
+            "| 10 |  | S4 | nothing |")
+        report = self.report(plan=self.write("plan-empty.md", plan_text),
+                             trace_index=self.json("i5.json", self.index_for(plan_text)))
         self.assertTrue(any("lesson #10 names no AT id" in gap
                             for gap in report.gaps), report.gaps)
+
+
+class ExtraRows(_Temp):
+    def test_every_r9_and_om1_row_is_checked(self):
+        report = self.report()
+        self.assertEqual(len(report.extra), 2)
+        self.assertEqual([row.key for row in report.extra], ["R9", "OM1-01"])
+
+    def test_an_extra_row_with_an_unknown_at_is_a_gap(self):
+        plan_text = PLAN.replace("| OM1-01 | LED-6 | S2 | mid-turn input captured |",
+                                 "| OM1-01 | ZZZ-9 | S2 | x |")
+        report = self.report(plan=self.write("plan-z.md", plan_text),
+                             trace_index=self.json("i6.json", self.index_for(plan_text)))
+        self.assertTrue(any("ZZZ-9 has no entry" in gap for gap in report.gaps),
+                        report.gaps)
+
+    def test_an_extra_row_with_an_empty_at_is_a_gap(self):
+        plan_text = PLAN.replace("| R9 | STO-1 | S-IMP | probe recorded |",
+                                 "| R9 |  | S-IMP | x |")
+        report = self.report(plan=self.write("plan-e.md", plan_text),
+                             trace_index=self.json("i7.json", self.index_for(plan_text)))
+        self.assertTrue(any("row R9 names no AT id" in gap for gap in report.gaps))
 
 
 class FiveOne(_Temp):
     def test_every_row_is_listed_with_its_at(self):
         report = self.report()
         self.assertEqual(len(report.five_one), 2)
-        first = report.five_one[0]
-        self.assertIn("Sprint 2026-12", first.key)
-        self.assertEqual(first.at_ids, ["COU-2"])
-        self.assertEqual(first.step, "S8")
+        self.assertEqual(report.five_one[0].at_ids, ["COU-2"])
         self.assertEqual(report.five_one[1].at_ids, ["SES-1"])
 
 
 class Registry(_Temp):
     def test_an_at_with_no_registry_entry_fails_the_report(self):
-        registry = self.json("registry-gap.json", {"entries": {
-            key: value for key, value in REGISTRY["entries"].items()
-            if key != "CLO-5"}})
-        report = self.report(registry=registry)
+        entries = dict(registry()["entries"])
+        entries.pop("CLO-5")
+        report = self.report(registry=self.json("r1.json", {"entries": entries}))
         self.assertFalse(report.ok)
-        self.assertTrue(any("CLO-5 has no entry" in gap for gap in report.gaps),
-                        report.gaps)
+        self.assertTrue(any("CLO-5 has no entry" in gap for gap in report.gaps))
 
-    def test_a_registry_test_the_repo_does_not_hold_is_reported(self):
-        entries = dict(REGISTRY["entries"])
+    def test_a_built_test_the_repo_does_not_hold_is_reported(self):
+        entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built",
                             "tests": ["core/tests/test_not_here.py"]}
         report = self.report(registry=self.json("r2.json", {"entries": entries}))
-        self.assertFalse(report.ok)
         self.assertTrue(any("test_not_here.py: no such file" in gap
                             for gap in report.gaps), report.gaps)
 
-    def test_a_registry_test_name_the_file_does_not_hold_is_reported(self):
-        entries = dict(REGISTRY["entries"])
+    def test_a_word_from_a_docstring_is_not_a_test(self):
+        entries = dict(registry()["entries"])
         entries["CLO-1"] = {"step": "S6", "status": "built",
-                            "tests": ["core/tests/test_paths.py::NoSuchClass"]}
+                            "tests": ["core/tests/test_sprint_ab.py::brief.warranty"]}
         report = self.report(registry=self.json("r3.json", {"entries": entries}))
-        self.assertTrue(any("NoSuchClass" in gap for gap in report.gaps),
+        self.assertTrue(any("no class brief" in gap for gap in report.gaps),
                         report.gaps)
 
-    def test_a_pending_entry_without_a_step_is_reported(self):
-        entries = dict(REGISTRY["entries"])
-        entries["CLO-5"] = {"status": "pending"}
-        report = self.report(registry=self.json("r4.json", {"entries": entries}))
-        self.assertTrue(any("CLO-5 is pending but names no step" in gap
+    def test_a_single_name_that_is_not_a_test_or_class_is_reported(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built",
+                            "tests": ["core/tests/test_sprint_ab.py::not_a_name"]}
+        report = self.report(registry=self.json("r11.json", {"entries": entries}))
+        self.assertTrue(any("no class or function not_a_name" in gap
                             for gap in report.gaps), report.gaps)
 
+    def test_a_method_outside_its_class_is_not_a_test(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built",
+                            "tests": ["core/tests/test_sprint_ab.py::Verdicts.weakened"]}
+        report = self.report(registry=self.json("r4.json", {"entries": entries}))
+        self.assertTrue(any("has no method weakened" in gap for gap in report.gaps),
+                        report.gaps)
+
+    def test_a_file_with_no_test_function_is_not_a_test(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-1"] = {"step": "S6", "status": "built", "tests": ["README.md"]}
+        report = self.report(registry=self.json("r5.json", {"entries": entries}))
+        self.assertTrue(any("not a Python test file" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_pending_entry_counts_and_needs_a_step_of_the_plan(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-5"] = {"status": "pending", "step": "S6"}
+        report = self.report(registry=self.json("r6.json", {"entries": entries}))
+        self.assertTrue(report.ok, report.summary())
+        self.assertGreaterEqual(report.pending_steps["S6"], 1)
+        entries["CLO-5"] = {"status": "pending", "step": "nowhere"}
+        report = self.report(registry=self.json("r7.json", {"entries": entries}))
+        self.assertTrue(any("not a step of plan 4.3" in gap for gap in report.gaps))
+
+    def test_a_pending_entry_without_a_step_is_reported(self):
+        entries = dict(registry()["entries"])
+        entries["CLO-5"] = {"status": "pending"}
+        report = self.report(registry=self.json("r8.json", {"entries": entries}))
+        self.assertTrue(any("CLO-5 is pending but names no step" in gap
+                            for gap in report.gaps))
+
     def test_an_alias_points_at_an_entry_the_registry_holds(self):
-        entries = dict(REGISTRY["entries"])
+        entries = dict(registry()["entries"])
         entries["STO-9"] = {"status": "alias", "of": "STO-1"}
-        plan = self.write("plan-alias.md", PLAN.replace(
-            "| 14 | CTL-1 | S4 | broken seed not live |",
-            "| 14 | STO-9 | S1a | old name |"))
-        report = self.report(registry=self.json("r5.json", {"entries": entries}),
-                             plan=plan)
+        plan_text = PLAN.replace("| 14 | CTL-1 | S4 | broken seed not live |",
+                                 "| 14 | STO-9 | S-IMP | old name |")
+        report = self.report(registry=self.json("r9.json", {"entries": entries}),
+                             plan=self.write("plan-alias.md", plan_text),
+                             trace_index=self.json("i8.json",
+                                                   self.index_for(plan_text)))
         self.assertTrue(report.ok, report.summary())
         entries["STO-9"] = {"status": "alias", "of": "NOPE-1"}
-        report = self.report(registry=self.json("r6.json", {"entries": entries}),
-                             plan=plan)
-        self.assertTrue(any("alias of 'NOPE-1'" in gap for gap in report.gaps),
-                        report.gaps)
+        report = self.report(registry=self.json("r10.json", {"entries": entries}),
+                             plan=self.write("plan-alias2.md", plan_text),
+                             trace_index=self.json("i9.json",
+                                                   self.index_for(plan_text)))
+        self.assertTrue(any("alias of 'NOPE-1'" in gap for gap in report.gaps))
 
 
 class Issue121(_Temp):
@@ -230,19 +349,64 @@ class Issue121(_Temp):
         report = self.report()
         self.assertEqual([row.key for row in report.issue121],
                          ["R001", "R002", "R003", "AC01", "AC02"])
-        self.assertTrue(all(row.status == "at" for row in report.issue121))
 
-    def test_an_id_with_no_disposition_is_reported_and_fails(self):
-        dispositions = self.json("d-gap.json", {"dispositions": [
-            {"ids": "R001-R002", "kind": "at", "at": "CFG-1", "about": "x"},
-            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2", "about": "y"}]})
+    def test_a_disposition_at_id_that_does_not_resolve_is_a_gap(self):
+        dispositions = self.json("d1.json", {"dispositions": [
+            {"ids": "R001", "kind": "at", "at": "NOPE-99 (S-nowhere)"},
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
         report = self.report(dispositions=dispositions)
         self.assertFalse(report.ok)
-        self.assertTrue(any("R003 has no disposition" in gap
+        self.assertTrue(any("R001 names the AT NOPE-99" in gap
                             for gap in report.gaps), report.gaps)
 
+    def test_a_disposition_that_is_not_an_at_id_is_a_gap(self):
+        dispositions = self.json("d2.json", {"dispositions": [
+            {"ids": "R001", "kind": "at", "at": "the per-step rows"},
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
+        report = self.report(dispositions=dispositions)
+        self.assertTrue(any("R001 is an AT disposition with no AT id" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_a_gap_disposition_is_reported_and_fails(self):
+        dispositions = self.json("d3.json", {"dispositions": [
+            {"ids": "R001", "kind": "gap", "about": "the plan gives it no AT"},
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
+        report = self.report(dispositions=dispositions)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("R001: the table records that the plan gives it no AT"
+                            in gap for gap in report.gaps), report.gaps)
+
+    def test_a_deferral_drop_or_supersession_needs_its_source(self):
+        dispositions = self.json("d4.json", {"dispositions": [
+            {"ids": "R001", "kind": "deferral", "deferral": "3.8: row", "trigger": "t"},
+            {"ids": "R002", "kind": "drop", "drop": "D-11"},
+            {"ids": "R003", "kind": "superseded", "superseded": "2026-12-04"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
+        report = self.report(dispositions=dispositions)
+        self.assertTrue(report.ok, report.summary())
+        statuses = {row.key: row.state for row in report.issue121}
+        self.assertEqual(statuses["R001"], "deferral")
+        dispositions = self.json("d5.json", {"dispositions": [
+            {"ids": "R001", "kind": "deferral", "deferral": "because"},
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
+        report = self.report(dispositions=dispositions)
+        self.assertTrue(any("deferral with no row or trigger" in gap
+                            for gap in report.gaps), report.gaps)
+
+    def test_an_id_with_no_disposition_is_reported_and_fails(self):
+        dispositions = self.json("d6.json", {"dispositions": [
+            {"ids": "R001-R002", "kind": "at", "at": "CFG-1"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
+        report = self.report(dispositions=dispositions)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("R003 has no disposition" in gap for gap in report.gaps))
+
     def test_a_disposition_for_an_unknown_id_is_refused(self):
-        dispositions = self.json("d-unknown.json", {"dispositions": [
+        dispositions = self.json("d7.json", {"dispositions": [
             {"ids": "R001-R003", "kind": "at", "at": "CFG-1"},
             {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"},
             {"ids": "R999", "kind": "at", "at": "CFG-1"}]})
@@ -251,7 +415,7 @@ class Issue121(_Temp):
         self.assertEqual(ctx.exception.code, "disposition_unknown_id")
 
     def test_a_duplicate_disposition_is_refused(self):
-        dispositions = self.json("d-dup.json", {"dispositions": [
+        dispositions = self.json("d8.json", {"dispositions": [
             {"ids": "R001", "kind": "at", "at": "CFG-1"},
             {"ids": "R001-R002", "kind": "at", "at": "CFG-1"},
             {"ids": "R003", "kind": "at", "at": "CFG-1"},
@@ -259,27 +423,6 @@ class Issue121(_Temp):
         with self.assertRaises(tr.ReportRefused) as ctx:
             self.report(dispositions=dispositions)
         self.assertEqual(ctx.exception.code, "disposition_duplicate")
-
-    def test_a_deferral_or_a_drop_carries_its_source(self):
-        dispositions = self.json("d-kind.json", {"dispositions": [
-            {"ids": "R001", "kind": "deferral", "deferral": "3.8: row", "trigger": "t"},
-            {"ids": "R002", "kind": "drop", "drop": "D-11"},
-            {"ids": "R003", "kind": "superseded", "superseded": "2026-12-04"},
-            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
-        report = self.report(dispositions=dispositions)
-        self.assertTrue(report.ok, report.summary())
-        statuses = {row.key: row.status for row in report.issue121}
-        self.assertEqual(statuses["R001"], "deferral")
-        self.assertEqual(statuses["R002"], "drop")
-        self.assertEqual(statuses["R003"], "superseded")
-
-    def test_an_at_disposition_without_an_at_is_a_gap(self):
-        dispositions = self.json("d-noat.json", {"dispositions": [
-            {"ids": "R001-R003", "kind": "at", "about": "x"},
-            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2"}]})
-        report = self.report(dispositions=dispositions)
-        self.assertTrue(any("R001 is an AT disposition with no AT id" in gap
-                            for gap in report.gaps), report.gaps)
 
 
 class Inputs(_Temp):
@@ -317,20 +460,40 @@ class CommittedData(unittest.TestCase):
         self.assertEqual(len(index["req"]), 116)
         self.assertEqual(len(index["ac"]), 28)
 
-    def test_every_committed_registry_entry_resolves(self):
+    def test_every_committed_registry_entry_resolves_or_is_pending(self):
         entries = tr.load_registry(_ROOT / "docs/traceability/at-registry.json")
-        gaps = []
+        steps = ["S0", "S-IMP", "V1", "S3", "FS", "S-FX", "S1a", "S1b", "S2",
+                 "S2-IF", "S4", "S5", "S6", "S7a", "S7b", "S8", "S9", "S10",
+                 "S-PLN", "S-E2Ea", "S-E2Eb", "S11-inc", "S11f"]
+        gaps, pending = [], {}
         for at_id in entries:
-            tr._registry_row(at_id, entries, _ROOT, gaps)
+            tr._registry_row(at_id, entries, _ROOT, steps, gaps, pending)
         self.assertEqual(gaps, [])
+
+    def test_every_at_id_the_dispositions_use_is_in_the_registry(self):
+        entries = tr.load_registry(_ROOT / "docs/traceability/at-registry.json")
+        rows = tr.load_dispositions(
+            _ROOT / "docs/traceability/issue121-dispositions.json")
+        used = set()
+        for row in rows.values():
+            used |= set(tr.req_ids(row.get("at") or ""))
+        self.assertEqual(sorted(used - set(entries)), [])
 
     def test_the_registry_aliases_point_at_ids_it_holds(self):
         entries = tr.load_registry(_ROOT / "docs/traceability/at-registry.json")
         aliases = {key: value for key, value in entries.items()
                    if value.get("status") == "alias"}
-        self.assertEqual(sorted(aliases), ["RUN-5", "STO-5"])
         for key, value in aliases.items():
             self.assertIn(value["of"], entries, key)
+
+    def test_the_trace_index_carries_its_source_revision(self):
+        index = json.loads((_ROOT / "docs/traceability/plan-trace-index.json")
+                           .read_text(encoding="utf-8"))
+        self.assertEqual(index["source_revision"]["revision"], "Rev 24 (2026-12-05)")
+        self.assertRegex(index["source_revision"]["plan_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(len(index["lessons"]), 63)
+        self.assertEqual(len(index["extra_rows"]), 14)
+        self.assertEqual(len(index["five_one"]), 37)
 
 
 if __name__ == "__main__":
