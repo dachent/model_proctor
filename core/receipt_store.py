@@ -10,9 +10,11 @@ used by both readers:
 
   * `read()` and `validate()` recompute the row's `evidence_hash` from the row
     and require it to equal the stored one **and** the one in the receipt's
-    ledger event; the event must be of kind `receipt`, for this id, the last
-    event for it, and its payload must agree with the row on tree, terminal
-    status, ticket, acceptance item and origin. A row altered behind the
+    ledger event; the receipt must have exactly one event of kind `receipt`, and
+    that one is its record — a later event of another kind on the same entity
+    (an anchor note, a refusal logged under it) is not part of it. Its payload
+    must agree with the row on tree, observed tree, verified tree, terminal
+    status, ticket, acceptance item, origin, assignment and artifact. A row altered behind the
     guards, an event of another kind, a second receipt event, an event that
     disagrees — each is refused and named. None of them reads as absent, and
     none of them reads as valid.
@@ -73,9 +75,12 @@ Stdlib only, Python 3.10.
 import hashlib
 import json
 import os
+import pathlib
 import re
+import shutil
 import sqlite3
 import subprocess
+import tempfile
 
 import interfaces as ifc
 import ledger as ledger_mod
@@ -204,68 +209,171 @@ def file_hash(path):
     return exact_hash(data)
 
 
-def _git(call, repo, *args, text=True):
-    """Run one git command; `None` when git refuses it, a refusal when it cannot run."""
+def _git(where, *args, env=None, data=None, text=True):
+    """The one way every git call is made (LED-3 R23).
+
+    No `GIT_*` variable the caller happens to have set (a `GIT_DIR`, a
+    `GIT_WORK_TREE`, a `GIT_INDEX_FILE` left over from another repository), no
+    replace refs (`--no-replace-objects`), and `-C <where>`: the caller passes
+    the work tree's top level, so a subdirectory cannot be a different tree.
+    Returns `None` when git refuses the command; a refusal when it cannot run.
+    """
+    base = {key: value for key, value in os.environ.items()
+            if not key.startswith("GIT_")}
+    base.update(env or {})
     try:
-        result = subprocess.run(["git", "-C", repo] + list(args),
-                                capture_output=True, text=text, timeout=120)
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(where)]
+            + [str(argument) for argument in args],
+            input=data, capture_output=True, env=base, text=text, timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
-        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+        _refuse("git", ifc.RECEIPT_INCOMPLETE,
                 f"git could not be run: {type(exc).__name__}: {exc}")
     if result.returncode != 0:
         return None
     return result.stdout
 
 
-def tree_id(repo, revision="HEAD"):
-    """git's own tree id of `revision` in a clean, readable checkout (R23).
+def _top_level(call, text):
+    """The work tree's top level for `text`, refusing anything but that top."""
+    answer = _git(text, "rev-parse", "--show-toplevel",
+                  "--is-inside-work-tree")
+    if answer is None:
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"not a readable git checkout: {text}")
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    if len(lines) != 2 or lines[1] != "true":
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"{text} is not the top level of a work tree")
+    here = pathlib.Path(lines[0])
+    wanted = pathlib.Path(text)
+    try:
+        same = (os.path.normcase(os.path.realpath(here))
+                == os.path.normcase(os.path.realpath(wanted)))
+    except OSError:
+        same = False
+    if not same:
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"{text} is not the top level of its work tree ({here} is); a "
+                f"subdirectory or a .git directory is not a checkout")
+    return lines[0]
 
-    The tree is what the commit holds: the blob of every tracked file, its mode
-    and its exact name. A checkout with anything modified or untracked is
-    refused, because the tree that was verified has to be the tree that was
-    checked out; an unreadable checkout and an unknown revision are refused too.
+
+def _submodule_entry(call, top):
+    """The first submodule entry of HEAD's tree, or None; refused by name."""
+    listing = _git(top, "ls-tree", "-r", "HEAD")
+    if listing is None:
+        _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                f"HEAD's tree cannot be listed in {top}")
+    for line in listing.splitlines():
+        fields = line.split(None, 3)
+        if fields and fields[0] == "160000":
+            _refuse(call, ifc.RECEIPT_INCOMPLETE,
+                    f"the tree holds a submodule entry ({fields[3] if len(fields) > 3 else '?'}): "
+                    f"a submodule is another repository, so its content is not "
+                    f"this tree")
+    return None
+
+
+def tree_id(repo):
+    """git's own tree id of the commit a clean checkout holds (LED-3 R23).
+
+    It does not ask git whether the checkout is clean: `git status` honours
+    `assume-unchanged`, `skip-worktree`, an inherited `GIT_DIR`/`GIT_WORK_TREE`
+    and `--show-untracked-files=no`. It compares **what is on disk**: with a new
+    temporary index and a temporary object folder that borrows the repository's
+    objects, it reads `HEAD` into the index, adds every file on disk and writes
+    the tree; that tree must equal `HEAD^{tree}`. A fresh index knows no flags,
+    so a hidden edit is seen, and the repository's own index and objects are not
+    touched.
+
+    The tree of another commit is `commit_tree()`, which proves nothing about a
+    checkout. Two limits are the caller's: an ignored file (`.gitignore`,
+    `.git/info/exclude`) and a clean filter can hide a file from `add -A`, so the
+    issuer must hand over a fresh checkout; and a `.gitattributes` filter is the
+    repository's own claim about its content.
     """
     text = _check_path("tree_id", repo)
-    _check_text("tree_id", "revision", revision, required=True)
-    # one call: is this a work tree, and what is the revision's tree. A bare
-    # repository has no work tree, so it has nothing that could be dirty.
-    answer = _git("tree_id", text, "rev-parse", "--is-inside-work-tree",
-                  "%s^{tree}" % revision)
+    top = _top_level("tree_id", text)
+    # a gitlink is another repository: refused by name, before the disk is read
+    _submodule_entry("tree_id", top)
+    answer = _git(top, "rev-parse", "HEAD^{tree}", "--git-path", "objects")
     if answer is None:
-        if _git("tree_id", text, "rev-parse", "--git-dir") is None:
-            _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
-                    f"not a readable git checkout: {text}")
         _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
-                f"no commit {revision!r} in {text}")
+                f"no commit HEAD in {top}")
     lines = [line.strip() for line in answer.splitlines() if line.strip()]
-    if (len(lines) != 2 or lines[0] not in ("true", "false")
-            or not TREE_ID.fullmatch(lines[1])):
+    if len(lines) != 2 or not TREE_ID.fullmatch(lines[0]):
         _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
                 f"git answered {lines!r}, which is not a tree id")
-    if lines[0] == "true":
-        status = _git("tree_id", text, "status", "--porcelain",
-                      "--untracked-files=normal")
-        if status is None:
+    head, objects = lines[0], pathlib.Path(lines[1])
+    if not objects.is_absolute():
+        objects = pathlib.Path(top) / objects
+    temporary = pathlib.Path(tempfile.mkdtemp(prefix="bvh-tree-"))
+    try:
+        borrowed = temporary / "objects"
+        borrowed.mkdir()
+        env = {"GIT_INDEX_FILE": str(temporary / "index"),
+               "GIT_OBJECT_DIRECTORY": str(borrowed),
+               "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
+        # `read-tree` seeds the fresh index from HEAD, which is what carries a
+        # file mode on a filesystem that has none (Windows: core.fileMode=false);
+        # `add -A` then takes every path's content from the disk, so a flag the
+        # repository set is not honoured and a deleted file is gone. The written
+        # tree is therefore "the disk, with HEAD's modes".
+        for argument in (("read-tree", "HEAD"), ("add", "-A", ".")):
+            if _git(top, *argument, env=env) is None:
+                _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
+                        f"git {argument[0]} failed in {top}")
+        written = _git(top, "write-tree", env=env)
+        if written is None:
             _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
-                    f"the checkout's status cannot be read: {text}")
-        if status.strip():
-            _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
-                    f"the checkout is dirty, so its tree is not the commit's: "
-                    f"{status.strip().splitlines()[0]}")
-    return lines[1]
+                    f"git write-tree failed in {top}")
+        written = written.strip()
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+    if written != head:
+        _refuse("tree_id", ifc.RECEIPT_INCOMPLETE,
+                f"the checkout is dirty: what is on disk ({written}) is not "
+                f"HEAD's tree ({head}); a receipt is for the tree that was "
+                f"checked out")
+    return head
+
+
+def commit_tree(repo, revision):
+    """The tree of one commit, whoever made it.
+
+    This **proves nothing about a checkout**: it is the tree git records for
+    `revision`, which may be any commit in the repository, and no file on disk is
+    read. Callers that need "the tree that is checked out" use `tree_id()`.
+    """
+    text = _check_path("commit_tree", repo)
+    _check_text("commit_tree", "revision", revision, required=True)
+    top = _top_level("commit_tree", text)
+    value = _git(top, "rev-parse", "--verify", "%s^{tree}" % revision)
+    if value is None:
+        _refuse("commit_tree", ifc.RECEIPT_INCOMPLETE,
+                f"no commit {revision!r} in {top}")
+    value = value.strip()
+    if not TREE_ID.fullmatch(value):
+        _refuse("commit_tree", ifc.RECEIPT_INCOMPLETE,
+                f"git answered {value!r}, which is not a tree id")
+    return value
 
 
 def tracked_file_hash(repo, revision, path):
     """The sha256 of the committed blob git holds for one tracked path (R23).
 
     A CRLF checkout and an LF one give one hash, because the blob is what was
-    committed, not what the checkout did to it.
+    committed, not what the checkout did to it. Like `commit_tree()`, this reads
+    the repository, not the disk: the caller that needs the checkout uses
+    `tree_id()`.
     """
     text = _check_path("tracked_file_hash", repo)
     _check_text("tracked_file_hash", "revision", revision, required=True)
     name = _check_path("tracked_file_hash", path)
-    data = _git("tracked_file_hash", text, "cat-file", "blob",
-                "%s:%s" % (revision, name), text=False)
+    top = _top_level("tracked_file_hash", text)
+    data = _git(top, "cat-file", "blob", "%s:%s" % (revision, name),
+                text=False)
     if data is None:
         _refuse("tracked_file_hash", ifc.RECEIPT_INCOMPLETE,
                 f"no tracked file {name!r} at {revision!r}")
@@ -603,14 +711,11 @@ class ReceiptStore:
             _refuse(call, ifc.RECEIPT_INCOMPLETE,
                     f"receipt {receipt_id!r} has {len(events)} receipt events; "
                     f"one receipt is one event")
-        event = events[0]
-        latest = self._conn.execute(
-            "SELECT id FROM events WHERE entity_type='receipt' AND entity_id=? "
-            "ORDER BY seq DESC LIMIT 1", (receipt_id,)).fetchone()
-        if latest is None or latest[0] != event["id"]:
-            _refuse(call, ifc.RECEIPT_INCOMPLETE,
-                    f"an event of another kind follows the receipt event of "
-                    f"{receipt_id!r}")
+        # `events` holds the receipt's own kind only, in seq order, so this is
+        # the last receipt event for this id. An event of another kind on the
+        # same entity (an anchor note, a refusal logged under it) is not part of
+        # this record and does not make the receipt unreadable.
+        event = events[-1]
         if event["evidence_hash"] != row["tree_hash"]:
             _refuse(call, ifc.RECEIPT_INCOMPLETE,
                     f"the ledger event of {receipt_id!r} holds another tree")

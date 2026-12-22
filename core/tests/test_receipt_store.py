@@ -453,49 +453,15 @@ class Origin(Base):
                     receipt_id="R-" + issuer, acceptance_item="row " + issuer,
                     issued_by=issuer))
                 self.assertEqual(stored.issued_by, issuer)
-
-
 # ---------------------------------------------------------------------------
-# 5.1 RUN-2/LED-3: git's tree id across checkouts; a change gives another.
+# 5.1 RUN-2/LED-3: the tree is what is on disk; git's id is what covers it.
 #
-# Real repositories, built once per class (a git process costs about a third of
-# a second here, so the fixtures are class-level and the assertions are the
-# cheap part). No global or system git config: an empty HOME, so a checkout's
-# line endings are what the test asked for and nothing else.
-# ---------------------------------------------------------------------------
-# 5.1 RUN-2/LED-3: git's tree id across checkouts; a change gives another.
-#
-# One repository, built once per process: on this machine a `git init` costs
-# seconds and every git call about a third of one, so the fixtures are built
-# once and the assertions are the cheap part. No global or system git config
-# (an empty HOME), so a checkout's line endings are what the test asked for.
-# ---------------------------------------------------------------------------
-# 5.1 RUN-2/LED-3: git's tree id across checkouts; a change gives another.
-#
-# One repository, built once per process. Every git process costs about half a
-# second on this workstation and creating a repository several seconds, so the
-# legs below share one repo and one build; the assertions are the cheap part.
-# `tree_id()` is shown once to return exactly `git rev-parse HEAD^{tree}` and to
-# refuse a dirty or unknown checkout, and the legs then compare git's own ids —
-# which is what the store stores (LED-3 R23: the tree is git's, not ours).
-# ---------------------------------------------------------------------------
-# 5.1 RUN-2/LED-3: git's tree id across checkouts; a change gives another.
-#
-# One repository, built once per process. Every git process costs about half a
-# second on this workstation and creating a repository several seconds, so the
-# legs below share one repo and one build; the assertions are the cheap part.
-# `tree_id()` is shown once to return exactly `git rev-parse HEAD^{tree}` and to
-# refuse a dirty or unknown checkout, and the legs then compare git's own ids —
-# which is what the store stores (LED-3 R23: the tree is git's, not ours).
-# ---------------------------------------------------------------------------
-# 5.1 RUN-2/LED-3: git's tree id across checkouts; a change gives another.
-#
-# One repository, built once per process. Every git process costs about half a
-# second on this workstation and creating a repository several seconds, so the
-# legs below share one repo and one build; the assertions are the cheap part.
-# `tree_id()` is shown once to return exactly `git rev-parse HEAD^{tree}` and to
-# refuse a dirty or unknown checkout, and the legs then compare git's own ids —
-# which is what the store stores (LED-3 R23: the tree is git's, not ours).
+# One repository, built once per process: on this workstation a git process
+# costs about half a second and creating a repository several seconds, so the
+# legs share one repo and one build and the assertions are the cheap part. No
+# global or system git config (an empty HOME), so a checkout's line endings are
+# what the test asked for. `tree_id()` compares a fresh index against HEAD and
+# the legs then compare git's own ids, which is what the store stores (R23).
 # ---------------------------------------------------------------------------
 
 def make_git_env(home):
@@ -574,8 +540,7 @@ class _World:
                          "byte", tracked=True)
         cls.blob_byte = receipt_store.tracked_file_hash(cls.repo, "HEAD",
                                                         "keep.txt")
-        # the store's own id moves for that byte
-        cls.t_byte = receipt_store.tree_id(cls.repo)
+        # the store's own id for that byte is taken from the batch below
         # one renamed file: the bytes are the same, the tree is not
         run_git(cls.repo, ["mv", "keep.txt", "kept.txt"], cls.env)
         run_git(cls.repo, ["commit", "-q", "-am", "rename"], cls.env)
@@ -594,8 +559,7 @@ class _World:
                                   "HEAD~2^{tree}", "HEAD~3^{tree}",
                                   "HEAD~4^{tree}", "HEAD~5^{tree}"],
                        cls.env).split()
-        cls.t_cr, cls.t_png, cls.t_mode, cls.t_rename, _byte, git_base = legs
-        assert _byte == cls.t_byte
+        cls.t_cr, cls.t_png, cls.t_mode, cls.t_rename, cls.t_byte, git_base = legs
         cls.git_base = git_base
         # a path with a newline in it: two trees a newline-joined list confuses
         blob = run_git(cls.repo, ["hash-object", "-w", "--stdin"], cls.env,
@@ -652,14 +616,11 @@ class Hash(Base):
             self.assertIn("dirty", str(refused))
         finally:
             readme.write_bytes(original)
-        self.assertEqual(
-            run_git(world.repo, ["rev-parse", "HEAD^{tree}"],
-                    world.env).strip(), world.t_cr)
         # a directory that is not a repository at all, and a revision it lacks
         plain = world.root / "plain"
         plain.mkdir(exist_ok=True)
         self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_id, plain)
-        self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_id,
+        self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.commit_tree,
                            world.repo, "no-such-revision")
 
     def test_a_generated_file_is_its_exact_bytes(self):
@@ -736,6 +697,144 @@ class TreeHistory(Base):
 
 
 # ---------------------------------------------------------------------------
+# Round 3: the tree is what is on disk, not what git says about it.
+#
+# `tree_id()` compares a fresh index against HEAD, so the ways a checkout can
+# lie to `git status` are refused: an `assume-unchanged` or `skip-worktree`
+# flag hiding an edit, an inherited `GIT_*` variable pointing git at another
+# repository, a `.git` directory or a subdirectory handed in as the checkout,
+# and a tree that holds a submodule.
+# ---------------------------------------------------------------------------
+
+class TreeIdentity(Base):
+    """The ways a checkout can lie to `git status`, on the one built world.
+
+    Each test restores what it changes, so the world is clean for the next one
+    (this class sorts after every other git class in this file).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.world = _World.build()
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.world.repo
+        self.env = self.world.env
+        self.head_tree = run_git(self.repo, ["rev-parse", "HEAD^{tree}"],
+                                 self.env).strip()
+
+    def with_env(self, **values):
+        saved = {key: os.environ.get(key) for key in values}
+        os.environ.update(values)
+
+        def restore():
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.addCleanup(restore)
+        return restore
+
+    def edit(self, name="a.py", data=b"EVIL\n"):
+        """Change one tracked file, and put it back when the test ends."""
+        path = self.repo / name
+        original = path.read_bytes()
+        self.addCleanup(path.write_bytes, original)
+        path.write_bytes(data)
+        return path
+
+    def test_an_edit_hidden_by_a_flag_is_still_refused(self):
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                run_git(self.repo, ["update-index", flag, "kept.txt"],
+                        self.env)
+                self.addCleanup(run_git, self.repo,
+                                ["update-index", flag.replace("--", "--no-"),
+                                 "kept.txt"], self.env)
+                self.edit("kept.txt", b"EVIL\n")
+                refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                             receipt_store.tree_id, self.repo)
+                self.assertIn("dirty", str(refused))
+
+    def test_an_inherited_git_variable_cannot_point_at_another_repository(self):
+        self.edit("a.py")
+        for name, value in (
+                ("GIT_DIR", str((self.repo / ".git"))),
+                ("GIT_WORK_TREE", str(self.dir))):
+            with self.subTest(variable=name):
+                restore = self.with_env(**{name: value})
+                refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                             receipt_store.tree_id, self.repo)
+                self.assertIn("dirty", str(refused))
+                restore()
+
+    def test_a_git_directory_or_a_subdirectory_is_not_a_checkout(self):
+        self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_id,
+                           self.repo / ".git")
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "b.txt").write_bytes(b"b")
+        self.addCleanup(shutil.rmtree, sub, ignore_errors=True)
+        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                     receipt_store.tree_id, sub)
+        self.assertIn("top level", str(refused))
+
+    def test_the_repositorys_own_index_and_objects_are_not_touched(self):
+        index = (self.repo / ".git") / "index"
+        before_index = index.read_bytes()
+        objects = (self.repo / ".git") / "objects"
+
+        def inventory():
+            return sorted((str(entry.relative_to(objects)),
+                           entry.stat().st_size)
+                          for entry in objects.rglob("*") if entry.is_file())
+
+        before_objects = inventory()
+        self.assertEqual(receipt_store.tree_id(self.repo), self.head_tree)
+        self.assertEqual(index.read_bytes(), before_index)
+        self.assertEqual(inventory(), before_objects)
+
+    def test_an_untracked_file_is_seen(self):
+        stray = self.repo / "stray.txt"
+        stray.write_bytes(b"x")
+        self.addCleanup(stray.unlink)
+        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                     receipt_store.tree_id, self.repo)
+        self.assertIn("dirty", str(refused))
+
+    def test_the_tree_of_another_commit_is_not_a_claim_about_the_checkout(self):
+        """`commit_tree` reads the repository; `tree_id` reads the disk."""
+        earlier = run_git(self.repo, ["rev-parse", "HEAD~1^{tree}"],
+                          self.env).strip()
+        self.assertNotEqual(earlier, self.head_tree)
+        self.assertEqual(receipt_store.commit_tree(self.repo, "HEAD~1"),
+                         earlier)
+        self.edit("a.py")
+        self.assertRefused(ifc.RECEIPT_INCOMPLETE, receipt_store.tree_id,
+                           self.repo)
+        self.assertEqual(receipt_store.commit_tree(self.repo, "HEAD"),
+                         self.head_tree)
+
+    def test_a_tree_with_a_submodule_is_refused_by_name(self):
+        """A gitlink in HEAD's tree: the entry is another repository."""
+        conn_top = run_git(self.repo, ["rev-parse", "HEAD"], self.env).strip()
+        commit = run_git(self.repo, ["rev-parse", "HEAD~1"], self.env).strip()
+        run_git(self.repo, ["update-index", "--add", "--cacheinfo",
+                            "160000,%s,sm" % commit], self.env)
+        run_git(self.repo, ["commit", "-q", "-m", "gitlink"], self.env)
+        try:
+            refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE,
+                                         receipt_store.tree_id, self.repo)
+            self.assertIn("submodule", str(refused))
+        finally:
+            run_git(self.repo, ["update-index", "--force-remove", "sm"],
+                    self.env)
+            run_git(self.repo, ["reset", "-q", "--hard", conn_top], self.env)
+
+
+# ---------------------------------------------------------------------------
 # One record: the row and its event, checked as one thing.
 # ---------------------------------------------------------------------------
 
@@ -796,17 +895,9 @@ class Coupling(Base):
                                      self.store.read, "R-K")
         self.assertIn("no ledger event of kind 'receipt'", str(refused))
 
-    def test_a_second_receipt_event_or_a_later_foreign_one_is_refused(self):
+    def test_a_second_receipt_event_is_refused(self):
+        """One receipt is one event of its kind."""
         conn = self.ledger.connection()
-        # a later event of another kind for one receipt
-        self.store.issue(self.receipt(receipt_id="R-D"))
-        self.write_event_directly("R-D", kind="refusal",
-                                  payload={"why": "x"})
-        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.read,
-                                     "R-D")
-        self.assertIn("another kind follows", str(refused))
-
-        # a second receipt event for another receipt
         self.store.issue(self.receipt(receipt_id="R-E", acceptance_item="row 5"))
         values = dict(conn.execute("SELECT * FROM receipts WHERE id='R-E'")
                       .fetchone())
@@ -816,6 +907,17 @@ class Coupling(Base):
         refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.read,
                                      "R-E")
         self.assertIn("receipt events", str(refused))
+
+    def test_a_later_event_of_another_kind_does_not_break_the_receipt(self):
+        """Only events of the receipt's own kind are its record (round 3)."""
+        self.store.issue(self.receipt(receipt_id="R-D"))
+        for kind in ("refusal", "anchor", "write", "note"):
+            with self.subTest(kind=kind):
+                self.write_event_directly("R-D", kind=kind,
+                                          payload={"why": "x"})
+                self.assertEqual(self.store.read("R-D").receipt_id, "R-D")
+                self.assertEqual(self.store.validate("R-D", "tree").receipt_id,
+                                 "R-D")
 
     def test_an_event_that_disagrees_on_one_field_is_refused(self):
         for index, (name, column) in enumerate(receipt_store.PAYLOAD_FIELDS):
@@ -869,6 +971,17 @@ class Coupling(Base):
         self.assertEqual(self.counts(), (1, 1))
         # and the altered row cannot be repaired through the store's verbs
         self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.read, "R-BAD")
+
+    def test_an_altered_usage_id_is_refused(self):
+        """The hash covers the usage columns too, not only the evidence list."""
+        self.store.issue(self.receipt(receipt_id="R-U", usage_state="reported",
+                                      usage_id="U-1",
+                                      terminal_status="failed"))
+        self.ledger.connection().execute(
+            "UPDATE receipts SET usage_id='U-2' WHERE id='R-U'")
+        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.read,
+                                     "R-U")
+        self.assertIn("does not describe itself", str(refused))
 
     def test_the_store_computes_the_evidence_hash_and_it_covers_the_row(self):
         """A caller's evidence hash is a claim; the store hashes what it writes."""
@@ -995,6 +1108,19 @@ class Runtime(Base):
             "SELECT COUNT(*) FROM receipts").fetchone()[0], 1)
         conn.execute("ROLLBACK")
         self.assertEqual(self.counts(), (0, 0))
+
+    def test_a_failed_release_is_refused(self):
+        """Inside a caller's transaction the unit ends with RELEASE, and a
+        RELEASE that fails is a refusal like a failed COMMIT."""
+        conn = self.ledger.connection()
+        conn.execute("BEGIN IMMEDIATE")
+        self.addCleanup(conn.execute, "ROLLBACK")
+        proxy = Recording(conn, fail={"RELEASE": sqlite3.OperationalError(
+            "database is locked")})
+        store = receipt_store.ReceiptStore(TeeLedger(self.ledger, proxy))
+        self.assertRefused(ifc.LOCK_HELD, store.issue, self.receipt())
+        self.assertEqual(conn.execute(
+            "SELECT COUNT(*) FROM receipts").fetchone()[0], 0)
 
     def test_a_success_inside_a_callers_transaction_is_provisional(self):
         conn = self.ledger.connection()
