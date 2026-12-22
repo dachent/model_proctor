@@ -216,6 +216,34 @@ class Readings(MeterCase):
             meter.request_slot("lane-a", "sess-a", "agent", 30)
         self.assertEqual(caught.exception.code, "cap_exceeded")
 
+    def test_a_reading_written_during_the_decision_is_reobserved(self):
+        """The reading is re-read inside the write's transaction, not before it.
+
+        The meter's observer is made to answer with the **older** reading once,
+        which is exactly what a writer landing between the observation and the
+        insert leaves behind; the decision must name the newer reading, not the
+        one the observer handed it.
+        """
+        meter = self.meter()
+        first = meter.record_reading(reading(ram_bytes=1 * GB))
+        stale = meter._latest()
+        second = meter.record_reading(reading(ram_bytes=3 * GB))
+        real = meter._latest
+        seen = {"calls": 0}
+
+        def observed_once_then_real():
+            seen["calls"] += 1
+            if seen["calls"] == 1:
+                self.assertEqual(stale[2]["id"], first)
+                return stale
+            return real()
+
+        meter._latest = observed_once_then_real
+        decision = meter.decide()
+        self.assertEqual(decision.reading_id, second)
+        self.assertEqual(decision.cap, 3)
+        self.assertEqual(self._decisions()[-1]["reading_id"], second)
+
     def test_a_stale_reading_never_raises_the_cap(self):
         meter = self.meter()
         meter.record_reading(reading(ram_bytes=3 * GB))
