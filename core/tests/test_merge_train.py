@@ -118,7 +118,8 @@ class Fixture:
         if derived:
             files["derived.json"] = json.dumps(
                 {"derived": [{"path": "counts.txt",
-                              "command": [sys.executable, "tools/count.py"]}]},
+                              "command": [sys.executable, "tools/count.py"],
+                              "inputs": ["inputs/"]}]},
                 indent=2) + "\n"
         files.update(base_files or {})
         for path, text in files.items():
@@ -940,11 +941,13 @@ class DryRunTest(TrainCase):
     """B1/S5: a dry run makes no remote write and starts no run, on any path."""
 
     def test_a_dry_run_is_byte_identical_even_with_a_red_and_a_conflict(self):
-        fx = self.fixture()
+        fx = self.fixture(base_files={"tools/count.py": (
+            COUNT_PY + "import pathlib\nimport sys\n\n"
+            "sys.exit(3 if pathlib.Path('inputs/boom.txt').exists() else 0)\n")})
         host, runner, repo = self.setup(fx)
         # one PR that is green, one whose derived step is red, one that conflicts
         fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
-        fx.branch("pr/2", {"tools/count.py": "raise SystemExit(3)\n"})
+        fx.branch("pr/2", {"inputs/boom.txt": "boom\n"})
         fx.branch("pr/3", {"inputs/p1.txt": "a different p1\n"})
         base = fx.head(BASE_REF)
         entries = [
@@ -1034,19 +1037,25 @@ class UntrustedDerivedTest(TrainCase):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"tools/count.py": evil})
-        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"}])
-        before = fx.refs()
+        fx.branch("pr/2", {"inputs/p2.txt": "b\n"})
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
+                                  {"number": 2, "ref": "pr/2"}])
         report = self.train(fx).run(lambda: entries)
-        self.assertEqual(fx.refs(), before)
+        self.assertNotIn("refs/heads/pwned", fx.refs())
         self.assertIsNone(fx.show(fx.head(BASE_REF), "evil.txt"))
         self.assertEqual(fx.show(fx.head(BASE_REF), "tools/count.py"),
                          COUNT_PY, "the PR's script never reaches the composed tree")
         self.assertFalse((fx.root / "hook-ran").exists())
         batch = self.batch(report)
-        self.assertFalse(batch["landed"])
-        self.assertTrue(batch["ejects"])
+        self.assertEqual(batch["derived_tool_changed"],
+                         [{"number": 1, "paths": ["tools/count.py"]}])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
+        row = [row for row in batch["prs"] if row["number"] == 1][0]
+        self.assertIn("lands alone", row["decision"])
 
     def test_a_pr_editing_a_script_the_derived_command_runs_is_named(self):
+        # the base's script is the one that runs, so such a PR cannot be
+        # verified by this batch's derived run: it is named and left out
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
@@ -1060,7 +1069,73 @@ class UntrustedDerivedTest(TrainCase):
         batch = self.batch(report)
         self.assertTrue(batch["landed"], batch)
         self.assertIn("tools/count.py", batch["derived_scripts"])
-        self.assertEqual([editor["number"] for editor in batch["script_editors"]], [2])
+        self.assertEqual(batch["derived_tool_changed"],
+                         [{"number": 2, "paths": ["tools/count.py"]}])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "tools/count.py"), COUNT_PY)
+
+    def test_only_the_declared_inputs_come_from_the_composed_tree(self):
+        # part 1: the sandbox is the whole base tree, so a sibling import runs;
+        # and a module a PR edits is never the one the run imports
+        helper = ("import pathlib\n\n\n"
+                  "def render(folder):\n"
+                  "    return str(len(list(pathlib.Path(folder).glob('*.txt')))) + '\\n'\n")
+        gen = ("import pathlib\n\nimport helper\n\n"
+               "pathlib.Path('counts.txt').write_text(helper.render('inputs'),\n"
+               "                                     newline='\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/helper.py": helper, "tools/count.py": gen, "counts.txt": "1\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/count.py"],
+                "inputs": ["inputs/"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        fx.branch("pr/2", {"tools/helper.py": ("def render(folder):\n"
+                                              "    raise SystemExit(9)\n")})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
+        self.assertEqual(batch["derived_tool_changed"],
+                         [{"number": 2, "paths": ["tools/helper.py"]}])
+        self.assertIn("tools/helper.py", batch["derived_scripts"])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "counts.txt"), "2\n")
+        self.assertEqual(fx.show(fx.head(BASE_REF), "tools/helper.py"), helper)
+
+    def test_a_run_leaves_the_clone_and_the_remote_as_they_were(self):
+        # part 4: refs, HEAD, index and hooks of the clone and the remote's
+        # refs are the same around a run, and core.hooksPath stays empty
+        evil = ("import pathlib, subprocess\n"
+                "subprocess.run(['git', 'init', '-q'], capture_output=True)\n"
+                "pathlib.Path('counts.txt').write_bytes(b'base.txt:4\\n')\n"
+                "subprocess.run(['git', 'add', 'counts.txt'], capture_output=True)\n"
+                "subprocess.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@b',\n"
+                "                'commit', '-qm', 'sandbox'], capture_output=True)\n"
+                "subprocess.run(['git', 'push', 'origin', 'HEAD:pwned'],\n"
+                "               capture_output=True)\n"
+                "pathlib.Path('.git', 'hooks').mkdir(parents=True, exist_ok=True)\n"
+                "pathlib.Path('.git', 'hooks', 'post-merge').write_text('x\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": evil, "counts.txt": "base.txt:4\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        base = fx.head(BASE_REF)
+        rules = mt.read_derived(repo, base)
+        train = self.train(fx, land=False)
+        before = train._repo_state()
+        red, regeneration, _scripts = train._derived(rules, base, base)
+        self.assertIsNone(red)
+        self.assertIsNone(regeneration)
+        self.assertEqual(train._repo_state(), before)
+        self.assertEqual(sorted(path.name for path in mt.HOOKS_PATH.glob("*")), [])
+        self.assertEqual(repo.status_paths(), [])
+        self.assertNotIn("refs/heads/pwned", fx.refs())
 
 
 class DerivedTest(TrainCase):
@@ -1185,10 +1260,11 @@ class DerivedTest(TrainCase):
         self.assertEqual(mt.read_derived(repo, base), ())
 
     def test_a_command_that_writes_outside_its_outputs_is_red(self):
-        # S11: kills the mutant that removes the outside-outputs check
+        # S11: kills the mutant that removes the outside-outputs check; the
+        # file it changes is one the base tracks, so it is refused by name
         gen = ("import pathlib\n"
                "pathlib.Path('counts.txt').write_text('x\\n', newline='\\n')\n"
-               "pathlib.Path('sneaky.txt').write_text('s\\n', newline='\\n')\n")
+               "pathlib.Path('README.md').write_text('s\\n', newline='\\n')\n")
         fx = self.fixture(derived=False, base_files={
             "tools/g.py": gen, "counts.txt": "x\n",
             "derived.json": json.dumps({"derived": [{
@@ -1199,7 +1275,79 @@ class DerivedTest(TrainCase):
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
         self.assertIn("outside its declared outputs", batch["attempts"][0]["red"])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "sneaky.txt"))
+        self.assertIn("README.md", batch["attempts"][0]["red"])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "README.md"),
+                         "merge-train fixture\n")
+
+    def test_a_file_the_command_leaves_beside_the_outputs_is_ignored(self):
+        # part 2: only declared outputs are read; a cache beside them is not a
+        # change to the base and never reaches it
+        gen = ("import pathlib\n"
+               "pathlib.Path('counts.txt').write_text('x\\n', newline='\\n')\n"
+               "pathlib.Path('cache').mkdir(exist_ok=True)\n"
+               "pathlib.Path('cache', 'gen.pyc').write_bytes(b'cache')\n"
+               "pathlib.Path('scratch.tmp').write_text('tmp\\n', newline='\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": gen, "counts.txt": "x\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "scratch.tmp"))
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "cache/gen.pyc"))
+
+    def test_an_output_is_compared_as_git_stores_it(self):
+        # part 2: the base's attributes decide what the output is, so a command
+        # that writes CRLF where the base stores LF is no change at all
+        gen = ("import pathlib\n"
+               "pathlib.Path('counts.txt').write_bytes(b'base.txt:4\\r\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            ".gitattributes": "* text=auto\n", "tools/g.py": gen,
+            "counts.txt": "base.txt:4\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertIsNone(batch["regeneration_commit"])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "counts.txt"), "base.txt:4\n")
+
+    def test_the_base_run_is_green_on_the_bases_own_fixtures(self):
+        # part 3: the same function on the base's own inputs must give the
+        # base's own outputs -- eol and export-ignore attributes, text=auto on
+        # the output, and a sibling import
+        crlf = COUNT_PY.replace('newline="\\n"', 'newline="\\r\\n"')
+        cases = {
+            "base_attr_eol": {".gitattributes": "*.md text eol=crlf\n"},
+            "base_attr_export_ignore": {".gitattributes": "README.md export-ignore\n"},
+            "output_crlf_textauto": {".gitattributes": "* text=auto\n",
+                                     "tools/count.py": crlf},
+            "derived_imports_sibling": {
+                "tools/helper.py": "X = 1\n",
+                "tools/count.py": "import helper\n\n" + COUNT_PY},
+        }
+        for name, files in cases.items():
+            with self.subTest(case=name):
+                base_files = dict(files, **{"counts.txt": "base.txt:4\n"})
+                fx = self.fixture(derived=False, base_files=base_files)
+                host, runner, repo = self.setup(fx)
+                base = fx.head(BASE_REF)
+                rules = mt.read_derived(repo, base)
+                self.assertEqual([rule.path for rule in rules], ["counts.txt"])
+                train = self.train(fx, land=False)
+                red, regeneration, scripts = train._derived(rules, base, base)
+                self.assertIsNone(red, f"{name}: {red}")
+                self.assertIsNone(regeneration)
+                self.assertIn("tools/count.py", scripts)
+                if name == "derived_imports_sibling":
+                    self.assertIn("tools/helper.py", scripts)
 
     def test_a_command_that_differs_on_the_second_run_is_red(self):
         # S11: kills the mutant that removes the second regeneration check
@@ -1289,7 +1437,7 @@ class DerivedTest(TrainCase):
         fx = self.fixture(derived=False, base_files={
             "tools/g.py": gen, "caf\u00e9.txt": "1\n",
             "derived.json": json.dumps({"derived": [{
-                "path": "caf\u00e9.txt",
+                "path": "caf\u00e9.txt", "inputs": ["inputs/"],
                 "command": [sys.executable, "tools/g.py"]}]})})
         host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
@@ -1406,6 +1554,33 @@ class DropTest(TrainCase):
                 self.assertEqual(drop["path"], "src/app.txt")
                 self.assertEqual(drop["side"], "pr" if side == "batch" else "batch")
                 self.assertEqual(drop["pr"], 2)
+
+    def test_a_patch_resolution_combines_both_sides(self):
+        # R4: a `patch` resolution may keep both sides of a conflicted file
+        fx = self.fixture(base_files={"a.txt": "base\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one\n"})
+        head = fx.branch("pr/2", {"a.txt": "two\n"})
+        base = fx.head(BASE_REF)
+        patch = fx.root / "both.diff"
+        patch.write_text("--- a/a.txt\n+++ b/a.txt\n@@ -1,5 +1,2 @@\n"
+                         "-<<<<<<< HEAD\n one\n-=======\n two\n"
+                         f"->>>>>>> {head}\n", newline="\n")
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(patch=str(patch),
+                                                   dropped={"a.txt": "both kept"})),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNone(report["refused"], report)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertEqual(fx.show(fx.head(BASE_REF), "a.txt"), "one\ntwo\n")
+        self.assertEqual(sorted(drop["path"] for drop in batch["dropped_changes"]),
+                         ["a.txt", "a.txt"], "both sides' change is named")
+        self.assertEqual({drop["side"] for drop in batch["dropped_changes"]},
+                         {"batch", "pr"})
 
     def test_two_unreadable_sides_are_never_equal(self):
         # B4: an unreadable side refuses instead of comparing equal
@@ -2178,7 +2353,9 @@ class CliTest(TrainCase):
                             "--work", str(fx.root / "cli-work"),
                             "--runs", str(self.runs),
                             "--queue", str(queue), "--base-ref", BASE_REF,
-                            "--run-cmd", command] + (["--land"] if land else [])
+                            "--run-cmd", command,
+                            "--lease", str(fx.root / "lease.json")]
+                           + (["--land"] if land else [])
                            + list(extra))
         return code, out.getvalue()
 

@@ -17,12 +17,12 @@ Plan 2 row MRG-3 / R15 fixes seven rules; this module is that mechanism:
      PR that edits `.gitattributes` is left out and named.
   4. Derived files — the declaration `derived.json` is read from the *base*
      commit. A PR whose own diff touches it, a declared file or any declared
-     output is left out. Each declared command runs in a disposable export of
-     the composed tree (no `.git`, no remote, an allowlisted environment) and
-     only its declared outputs are copied back, as regular files; then the
-     command runs again on the committed tree and the tree must stay clean, or
-     the composition is red. A PR that edits a script the command runs is
-     legitimate and is named in the record.
+     output is left out; so is a PR that changes a file the base's command
+     runs, which is named in the record and lands alone. Each declared command
+     runs in a sandbox of the *whole base tree*, checked out by git, with only
+     the rule's declared inputs written over it from the composed tree; only
+     its declared outputs are read back, as git stores them, and then the
+     command runs again on the committed tree: a difference is red.
   5. Test — the composed head is pushed to one batch branch and one run is
      started for exactly that SHA, with the base ref pointing at it. Only
      `success` for that SHA lands.
@@ -47,13 +47,14 @@ A landed batch is recorded: the intent (with its `bvh:` key) is written to disk
 before the merge and completed after it, and a later run reconciles an
 unfinished record against the remote.
 
-Untrusted code: the derived command runs from the composed tree, which PRs
-control. It runs in a disposable export with no `.git`, no remote and an
-allowlisted environment (no credentials, no SSH agent, no git config), under a
-timeout whose process tree is killed, and only its declared outputs are copied
-back as regular files. What this does not stop: the process still runs as the
-same Windows user and can read what that user can read; the real isolation is
-the runner's or S7a's.
+Untrusted code: PRs control the composed tree, so the derived command does not
+run from it. It runs in a sandbox of the base tree with only the declared
+inputs over it, a folder that is no repository and holds no path to the clone,
+with an allowlisted environment (no credentials, no SSH agent, no git config, no
+`GIT_*`), under a timeout whose process tree is killed; only its declared
+outputs are read back, as git stores them. What this does not stop: the process
+still runs as the same Windows user and can read what that user can read; the
+real isolation is the runner's or S7a's.
 
 Injected interfaces (reconciled by the lead with S2-IF's CodeHost):
 
@@ -72,7 +73,6 @@ an ejected PR's step is still wanted, and where a page goes.
 Stdlib only, Python 3.10.
 """
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -83,7 +83,6 @@ import sys
 import tempfile
 import time
 import uuid
-import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Tuple
@@ -176,7 +175,6 @@ class DerivedRule:
     regenerate: bool = True
     outputs: Tuple[str, ...] = ()
     timeout_s: float = DEFAULT_TIMEOUT_S
-    tools: Tuple[str, ...] = ()
     inputs: Tuple[str, ...] = ()
 
 
@@ -236,7 +234,7 @@ def read_derived(repo, base_sha, path=DERIVED_RULE_PATH):
         if not isinstance(entry, dict):
             raise TrainRefused(f"{path}: a derived entry is not an object")
         unknown = set(entry) - {"path", "command", "regenerate", "outputs",
-                                "timeout_s", "tools", "inputs"}
+                                "timeout_s", "inputs"}
         if unknown:
             raise TrainRefused(f"{path}: unknown derived keys {sorted(unknown)}")
         for key in ("path", "command"):
@@ -261,26 +259,17 @@ def read_derived(repo, base_sha, path=DERIVED_RULE_PATH):
                 or timeout <= 0):
             raise TrainRefused(f"{path}: {rule_path} 'timeout_s' is not a positive "
                                f"number")
-        tools = entry.get("tools") or []
-        if not isinstance(tools, list) or not all(isinstance(item, str) and item
-                                                  for item in tools):
-            raise TrainRefused(f"{path}: {rule_path} 'tools' is not a list of paths")
-        tools = tuple(_safe_repo_path(item) for item in tools)
         inputs = entry.get("inputs") or []
         if not isinstance(inputs, list) or not all(isinstance(item, str) and item
                                                    for item in inputs):
             raise TrainRefused(f"{path}: {rule_path} 'inputs' is not a list of paths")
         inputs = tuple(_safe_repo_path(item[:-1]) + "/" if item.endswith("/")
                        else _safe_repo_path(item) for item in inputs)
-        if not tools:
-            # a rule that names no tools gets the command's own repo paths
-            tools = tuple(_safe_repo_path(part) for part in command[1:]
-                          if not part.startswith("-") and "/" in part.replace("\\", "/"))
         if rule_path in seen:
             raise TrainRefused(f"{path}: {rule_path} is declared twice")
         seen.add(rule_path)
         rules.append(DerivedRule(rule_path, tuple(command), regenerate, outputs,
-                                 float(timeout), tools, inputs))
+                                 float(timeout), inputs))
     return tuple(rules)
 
 
@@ -289,7 +278,7 @@ def _ensure_hooks_dir():
     return str(HOOKS_PATH)
 
 
-def _git(args, cwd=None, git_dir=None, timeout=DEFAULT_TIMEOUT_S):
+def _git(args, cwd=None, git_dir=None, timeout=DEFAULT_TIMEOUT_S, extra_env=None):
     command = ["git"]
     if git_dir:
         command += ["--git-dir", str(git_dir)]
@@ -300,6 +289,7 @@ def _git(args, cwd=None, git_dir=None, timeout=DEFAULT_TIMEOUT_S):
     command += list(args)
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env.update(extra_env or {})
     proc = subprocess.Popen(command, cwd=str(cwd) if cwd else None,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
@@ -348,6 +338,21 @@ def _is_reparse(path):
     except (AttributeError, OSError):
         return False
     return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _link_in_path(root, rel):
+    """The first component of `rel` under `root` that is a link, or None.
+
+    A junction on the way is as bad as a link at the end: writing through it
+    writes outside the sandbox.
+    """
+    root = Path(root)
+    current = root
+    for part in str(rel).split("/"):
+        current = current / part
+        if _is_reparse(current):
+            return current.relative_to(root).as_posix()
+    return None
 
 
 def _pid_created(pid):
@@ -418,32 +423,38 @@ def _kill_tree(pid):
         pass
 
 
-def untrusted_env(home):
-    """The allowlisted environment for code from the composed tree."""
+def untrusted_env(home, temp=None):
+    """The allowlisted environment for code from the composed tree.
+
+    Nothing that carries a credential, an SSH agent or a git config is passed
+    on, and no `GIT_*` variable survives: the sandbox is no repository, so the
+    environment cannot point the command at the train's clone. `TEMP` lies
+    beside the sandbox, never inside it, and no bytecode is written back.
+    """
     env = {}
     for key, value in os.environ.items():
-        if key.upper() in SAFE_ENV:
+        upper = key.upper()
+        if upper in SAFE_ENV and not upper.startswith("GIT_"):
             env[key] = value
     home = Path(home)
     (home / "tmp").mkdir(parents=True, exist_ok=True)
     env["HOME"] = str(home)
     env["USERPROFILE"] = str(home)
-    env["TMP"] = env["TEMP"] = str(home / "tmp")
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_GLOBAL"] = str(home / "gitconfig-none")
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    scratch = Path(temp) if temp is not None else home / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    env["TMP"] = env["TEMP"] = str(scratch)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 
-def run_untrusted(command, cwd, home, timeout_s=DEFAULT_TIMEOUT_S):
+def run_untrusted(command, cwd, home, timeout_s=DEFAULT_TIMEOUT_S, temp=None):
     """Run a command from the composed tree in an allowlisted environment.
 
     Returns (code, output, reason): `code` is None when it could not start (a
     missing executable is a refusal that names it) or timed out, and the
     process tree is killed on expiry.
     """
-    env = untrusted_env(home)
-    env["GIT_CEILING_DIRECTORIES"] = str(Path(cwd).resolve().parent)
+    env = untrusted_env(home, temp)
     try:
         proc = subprocess.Popen(list(command), cwd=str(cwd), env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -679,11 +690,32 @@ class ScratchRepo:
     def apply_patch(self, patch_path):
         # the path is unmerged: `git apply --index` refuses it, so the patch is
         # applied to the working tree and staged afterwards, like a hand edit
+        try:
+            text = Path(patch_path).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return False, f"the patch cannot be read: {exc}"
+        touched = []
+        for line in text.splitlines():
+            for marker in ("--- ", "+++ "):
+                if not line.startswith(marker):
+                    continue
+                name = line[len(marker):].split("\t", 1)[0].strip()
+                if name[:2] in ("a/", "b/"):
+                    name = name[2:]
+                if name and name != "/dev/null" and name not in touched:
+                    touched.append(name)
         for extra in ([], ["--3way"]):
             check = _git(["apply", "--check"] + extra + [str(patch_path)], cwd=self.path)
             if check.returncode == 0:
                 out = _git(["apply"] + extra + [str(patch_path)], cwd=self.path)
-                return out.returncode == 0, out.stderr.strip()[:400]
+                if out.returncode != 0:
+                    return False, (out.stderr or "").strip()[:400]
+                if not touched:
+                    return False, "the patch names no path to stage"
+                add = _git(["add", "--"] + touched, cwd=self.path)
+                if add.returncode != 0:
+                    return False, (add.stderr or "").strip()[:400]
+                return True, ""
         return False, (check.stderr or "").strip()[:400]
 
     def commit_all(self, message):
@@ -714,44 +746,75 @@ class ScratchRepo:
                 paths.append(entry[3:])
         return sorted(set(paths))
 
-    def archive_to_dir(self, rev, dest):
-        """Export `rev` to `dest` with no .git, no hooks and no config."""
+    def checkout_tree(self, rev, dest, index_path, paths=None):
+        """Write `rev` into `dest` the way a checkout writes it.
+
+        Through a temporary index the caller owns: the whole tree, or only the
+        named paths over what is already in `dest`. Attributes apply, so a text
+        or eol rule lands as it would in a lane's own checkout, and a declared
+        `export-ignore` file is still written (export-ignore is an archive
+        attribute, not a checkout one). `dest` is made no repository.
+        """
         dest = Path(dest)
-        if dest.exists():
-            shutil.rmtree(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        archive = dest.parent / (dest.name + ".zip")
-        out = _git(["archive", "--format=zip", f"--output={archive}", rev], cwd=self.path)
+        dest.mkdir(parents=True, exist_ok=True)
+        index_path = Path(index_path)
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        env = {"GIT_INDEX_FILE": str(index_path)}
+        out = _git(["read-tree", rev], cwd=self.path, extra_env=env)
         if out.returncode != 0:
-            raise TrainRefused(f"export of {rev[:12]} failed: {out.stderr.strip()[:300]}")
-        try:
-            with zipfile.ZipFile(archive) as bundle:
-                bundle.extractall(dest)
-        except (zipfile.BadZipFile, OSError) as exc:
-            raise TrainRefused(f"export of {rev[:12]} cannot be unpacked: {exc}")
-        finally:
-            try:
-                archive.unlink()
-            except OSError:
-                pass
+            raise TrainRefused(f"read-tree of {str(rev)[:12]} failed: "
+                               f"{out.stderr.strip()[:300]}")
+        prefix = dest.resolve().as_posix().rstrip("/") + "/"
+        args = ["checkout-index", "-f", f"--prefix={prefix}"]
+        if paths is None:
+            args.insert(1, "-a")
+        else:
+            paths = sorted(paths)
+            if not paths:
+                return dest
+            args += ["--"] + paths
+        out = _git(args, cwd=self.path, extra_env=env)
+        if out.returncode != 0:
+            raise TrainRefused(f"checkout of {str(rev)[:12]} failed: "
+                               f"{out.stderr.strip()[:300]}")
         return dest
 
-    def dir_index(self, root):
-        """{path: blob sha} for a plain directory, hashed as git hashes a blob."""
+    def worktree_index(self, root, index_path):
+        """{path: (mode, blob)} for a plain directory, as git would store it.
+
+        `git add` reads the directory with the attributes that directory holds,
+        so a text conversion is the one a commit made there would apply. The
+        index is temporary and starts empty; nothing is written to the clone.
+        """
         root = Path(root)
+        index_path = Path(index_path)
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        git_dir = self.path / ".git"
+        bare = {"GIT_INDEX_FILE": str(index_path)}
+        out = _git(["read-tree", "--empty"], cwd=self.path, git_dir=git_dir,
+                   extra_env=bare)
+        if out.returncode != 0:
+            raise TrainRefused(f"an empty index cannot be made: "
+                               f"{out.stderr.strip()[:300]}")
+        placed = dict(bare, GIT_WORK_TREE=str(root))
+        out = _git(["add", "-A", "--force", "--", "."], cwd=root, git_dir=git_dir,
+                   extra_env=placed)
+        if out.returncode != 0:
+            raise TrainRefused(f"the sandbox cannot be read as a tree: "
+                               f"{out.stderr.strip()[:300]}")
+        out = _git(["ls-files", "-s", "-z"], cwd=root, git_dir=git_dir,
+                   extra_env=placed)
+        if out.returncode != 0:
+            raise TrainRefused(f"the sandbox index cannot be read: "
+                               f"{out.stderr.strip()[:300]}")
         index = {}
-        for current, dirs, files in os.walk(root):
-            dirs.sort()
-            for name in sorted(files):
-                full = Path(current) / name
-                rel = full.relative_to(root).as_posix()
-                if full.is_symlink():
-                    raise TrainRefused(f"the export holds {rel} as a link")
-                try:
-                    data = full.read_bytes()
-                except OSError as exc:
-                    raise TrainRefused(f"the export holds an unreadable {rel}: {exc}")
-                index[rel] = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        for record in out.stdout.split("\0"):
+            if not record:
+                continue
+            meta, _, path = record.partition("\t")
+            parts = meta.split()
+            if len(parts) == 3:
+                index[path] = (parts[0], parts[1])
         return index
 
     def write_bytes(self, rel, data):
@@ -1105,7 +1168,7 @@ class Composition:
     regeneration: Optional[str] = None
     red: Optional[str] = None
     derived_scripts: List[str] = field(default_factory=list)
-    script_editors: List[dict] = field(default_factory=list)
+    derived_tool_changed: List[dict] = field(default_factory=list)
 
     @property
     def numbers(self):
@@ -1238,7 +1301,7 @@ class MergeTrain:
                   "lost_changes": [], "merges": [], "readback": None, "pages": [],
                   "dry_run": not self.land, "would_merge": [], "intent": None,
                   "attempts": [], "state": None, "derived_scripts": [],
-                  "script_editors": [], "base_red": False, "flake": None,
+                  "derived_tool_changed": [], "base_red": False, "flake": None,
                   "derived_workdir": None}
         eligible, rows, heads = self._eligible(entries, base_sha)
         record["prs"] = rows
@@ -1258,7 +1321,10 @@ class MergeTrain:
             record["regeneration_commit"] = composition.regeneration
             record["would_merge"] = composition.numbers
             record["derived_scripts"] = composition.derived_scripts
-            record["script_editors"] = composition.script_editors
+            known = {item["number"] for item in record["derived_tool_changed"]}
+            record["derived_tool_changed"] += [
+                item for item in composition.derived_tool_changed
+                if item["number"] not in known]
             attempt = {"composed_sha": composition.composed_sha,
                        "composed_tree": composition.composed_tree,
                        "numbers": composition.numbers, "run_id": None, "status": None,
@@ -1318,7 +1384,7 @@ class MergeTrain:
                 "dropped_changes": [], "lost_changes": [], "merges": [],
                 "readback": None, "pages": [], "dry_run": None, "would_merge": [],
                 "intent": None, "attempts": [], "state": None, "derived_scripts": [],
-                "script_editors": [], "base_red": False, "flake": None,
+                "derived_tool_changed": [], "base_red": False, "flake": None,
                 "note": note, "idle": True}
 
     def _eligible(self, entries, base_sha):
@@ -1451,6 +1517,7 @@ class MergeTrain:
         declared = {self.derived_path} | {rule.path for rule in rules}
         for rule in rules:
             declared |= set(rule.outputs)
+        tools = self._tool_paths(rules, base_sha) if rules else []
         while True:
             self.repo.reset(base_sha)
             composition.merges = []
@@ -1464,6 +1531,15 @@ class MergeTrain:
                 if hit:
                     aborted = (entry, f"touches a declared derived path: {hit}",
                                "left out: touches a derived path")
+                    break
+                runs = sorted({path for _status, path in own if path in tools})
+                if runs:
+                    composition.derived_tool_changed.append(
+                        {"number": entry.number, "paths": runs})
+                    aborted = (entry, f"changes a file the derived command runs: "
+                                      f"{runs}",
+                               "left out: changes a file the derived command runs "
+                               "(it lands alone)")
                     break
                 attr = sorted({path for _status, path in own if _is_attribute_path(path)})
                 if attr:
@@ -1528,10 +1604,9 @@ class MergeTrain:
         composition.items = live
         composition.composed_sha = self.repo.head()
         composition.composed_tree = self.repo.tree()
-        red, regeneration, scripts, editors = self._derived(
-            rules, composition.composed_sha, live, base_sha)
+        red, regeneration, scripts = self._derived(rules, composition.composed_sha,
+                                                   base_sha)
         composition.derived_scripts = scripts
-        composition.script_editors = editors
         composition.regeneration = regeneration
         if red:
             composition.red = red
@@ -1589,116 +1664,201 @@ class MergeTrain:
             victims |= {entry.number for entry, _head in removed}
         return keep
 
-    def _script_tokens(self, rule, composed_sha):
-        """The repo files a derived command runs (a script it calls is visible)."""
-        tokens = []
-        for part in rule.command[1:]:
-            candidate = part.replace("\\", "/")
-            if candidate.startswith("-") or not candidate:
-                continue
-            try:
-                normal = _safe_repo_path(candidate)
-            except TrainRefused:
-                continue
-            if self.repo.blobs(composed_sha, [normal]):
-                tokens.append(normal)
-        return tokens
+    @staticmethod
+    def _matches(patterns, index):
+        """The paths of `index` a rule's input patterns name.
 
-    def _derived(self, rules, composed_sha, live, base_sha):
-        """Run each rule in a disposable export; copy back declared outputs only.
+        A pattern is one repo path or a folder (`"inputs/"`), normalised once
+        by `read_derived`: no globbing, no device, no `.git`.
+        """
+        for pattern in patterns:
+            if pattern.endswith("/"):
+                for path in index:
+                    if path.startswith(pattern):
+                        yield path
+            elif pattern in index:
+                yield pattern
 
-        Nothing from the command reaches the clone except a declared output,
-        written as a regular file. The command is re-run on a fresh export of
-        the committed tree: a difference is red. Returns (red reason,
-        regeneration commit, scripts, script editors).
+    def _input_paths(self, rules, tree_index, base_index):
+        """What the composed tree gives the sandbox, what it deletes, and links.
+
+        A declared input the composed tree deleted is deleted from the sandbox
+        too; an input that is a link is refused rather than followed.
+        """
+        wanted, here, links = set(), set(), []
+        for rule in rules:
+            selected = set(self._matches(rule.inputs, tree_index))
+            wanted |= selected
+            here |= set(self._matches(rule.inputs, base_index))
+            links.extend(sorted(path for path in selected
+                                if (tree_index.get(path) or ("", ""))[0] == "120000"))
+        return sorted(wanted), sorted(here - wanted), sorted(set(links))
+
+    def _tool_paths(self, rules, base_sha):
+        """The base's files a rule's command runs: named paths and their `.py` peers.
+
+        A named repo path is code the base's rule runs; so is every `.py` file
+        beside it, because a script may import one. Such a file is never a
+        declared input, and a PR that changes it cannot be verified by this
+        batch's derived run, so it is left out and named.
+        """
+        index = self.repo.tree_index(base_sha)
+        tools = set()
+        for rule in rules:
+            for part in rule.command[1:]:
+                candidate = str(part).replace("\\", "/")
+                if not candidate or candidate.startswith("-"):
+                    continue
+                try:
+                    normal = _safe_repo_path(candidate)
+                except TrainRefused:
+                    continue
+                if normal not in index:
+                    continue
+                tools.add(normal)
+                folder = normal.rpartition("/")[0]
+                prefix = folder + "/" if folder else ""
+                depth = prefix.count("/")
+                tools.update(path for path in index
+                             if path.startswith(prefix) and path.endswith(".py")
+                             and path.count("/") == depth)
+        return sorted(tools)
+
+    def _repo_state(self):
+        """What a derived run must leave alone: refs, HEAD, index and hooks.
+
+        The clone's refs and HEAD, the clone's own index (never the sandbox's
+        temporary ones), the hooks folder every git call points at, and the
+        remote's refs.
+        """
+        refs = _git(["for-each-ref", "--format=%(refname) %(objectname)"],
+                    cwd=self.repo.path).stdout
+        head = _git(["rev-parse", "HEAD"], cwd=self.repo.path).stdout.strip()
+        index_path = self.repo.path / ".git" / "index"
+        index = index_path.read_bytes() if index_path.exists() else b""
+        hooks = sorted(path.name for path in HOOKS_PATH.glob("*"))
+        remote = _git(["for-each-ref", "--format=%(refname) %(objectname)"],
+                      git_dir=self.repo.remote).stdout
+        return {"refs": refs, "head": head, "index": index, "hooks": hooks,
+                "remote": remote}
+
+    def _assert_unchanged(self, before, stage):
+        """Stop the train when a sandbox run moved the clone or the remote."""
+        after = self._repo_state()
+        moved = sorted(key for key in before if before[key] != after[key])
+        if moved:
+            raise TrainRefused(
+                f"the derived run moved the clone or the remote ({stage}): {moved}; "
+                f"a sandbox run touches neither")
+
+    def _derived(self, rules, composed_sha, base_sha):
+        """Run each rule in a sandbox of the base tree; compare as git stores it.
+
+        The sandbox is the whole base tree, written by git through a temporary
+        index, with only the rule's declared inputs over it from the composed
+        tree: a PR's script or module is never run, and a sibling import works
+        because every base file is there. The environment is an allow list with
+        no `GIT_*` and `TEMP` beside the sandbox. Only declared outputs come
+        back, compared by the blob id git would store with the base's
+        attributes; a base-tracked file changed outside them is refused by
+        name. Then the command runs again on the committed tree: a difference
+        is red. Returns (red reason, regeneration commit, the base's scripts).
         """
         if not rules:
-            return None, None, [], []
-        scripts, editors = [], []
-        for rule in rules:
-            scripts.extend(self._script_tokens(rule, composed_sha))
-        work = Path(tempfile.mkdtemp(dir=str(self.repo.path.parent), prefix="derived-"))
+            return None, None, []
+        scripts = self._tool_paths(rules, base_sha)
+        work = Path(tempfile.mkdtemp(dir=str(self.repo.path.parent),
+                                     prefix="derived-"))
         try:
-            export = self.repo.archive_to_dir(composed_sha, work / "tree")
-            home = work / "home"
-            home.mkdir()
-            for index, rule in enumerate(rules):
-                base_index = self.repo.tree_index(self.repo.head())
-                code, out, reason = run_untrusted(
-                    rule.command, export, home,
-                    timeout_s=min(rule.timeout_s, self.timeout_s))
-                if code is None:
-                    return (f"the derived command for {rule.path}: {reason} "
-                            f"{out.strip()[-200:]}", None, sorted(set(scripts)), editors)
-                if code != 0:
-                    return (f"the derived command for {rule.path} failed "
-                            f"(exit {code}): {out.strip()[-300:]}", None,
-                            sorted(set(scripts)), editors)
-                export_index = self.repo.dir_index(export)
-                allowed = set(rule.outputs) | {self.derived_path}
-                touched = set(export_index) ^ set(base_index)
-                touched |= {path for path in set(export_index) & set(base_index)
-                            if export_index[path] != base_index[path][1]}
-                unexpected = sorted(path for path in touched if path not in allowed)
-                if unexpected:
-                    return (f"regeneration of {rule.path} wrote outside its declared "
-                            f"outputs: {unexpected}", None, sorted(set(scripts)), editors)
-                for path in rule.outputs:
-                    source = export / path
-                    if source.is_symlink():
-                        return (f"the regeneration produced {path} as a link, not a "
-                                f"regular file", None, sorted(set(scripts)), editors)
-                    if source.is_file():
-                        self.repo.write_bytes(path, source.read_bytes())
-                    else:
-                        self.repo.remove_path(path)
-                dirty = [path for path in self.repo.status_paths() if path in rule.outputs]
-                if not rule.regenerate:
-                    if dirty:
-                        return (f"{rule.path} differs from its regeneration", None,
-                                sorted(set(scripts)), editors)
-                    continue
-                if dirty:
-                    self.repo.commit_all(
-                        f"train: regenerate {', '.join(sorted(dirty))}")
-                del index
-            # the command runs again on the committed tree; the tree must stay
+            red, _ = self._derive_round(rules, composed_sha, base_sha,
+                                        work / "first", apply=True)
+            if red:
+                return red, None, scripts
             committed = self.repo.head()
-            again = self.repo.archive_to_dir(committed, work / "again")
-            for rule in rules:
-                code, out, reason = run_untrusted(
-                    rule.command, again, home,
-                    timeout_s=min(rule.timeout_s, self.timeout_s))
-                if code is None or code != 0:
-                    detail = reason or f"exit {code}"
-                    return (f"the derived command for {rule.path} failed on re-run: "
-                            f"{detail} {out.strip()[-200:]}", None,
-                            sorted(set(scripts)), editors)
-                committed_index = self.repo.tree_index(committed)
-                for path in rule.outputs:
-                    produced = again / path
-                    if produced.is_symlink():
-                        return (f"the regeneration produced {path} as a link", None,
-                                sorted(set(scripts)), editors)
-                    data = produced.read_bytes() if produced.is_file() else None
-                    current = committed_index.get(path)
-                    blob = (hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-                            if data is not None else None)
-                    if blob != (current[1] if current else None):
-                        return (f"{rule.path} differs from its regeneration after the "
-                                f"regeneration commit", None, sorted(set(scripts)),
-                                editors)
-            for entry, head in live:
-                changed = {path for _status, path in
-                           self.repo.changed_paths(self.repo.merge_base(base_sha, head),
-                                                   head)}
-                hit = sorted(changed & set(scripts))
-                if hit:
-                    editors.append({"number": entry.number, "scripts": hit})
-            regeneration = committed if committed != composed_sha else None
-            return None, regeneration, sorted(set(scripts)), editors
+            red, _ = self._derive_round(rules, committed, base_sha,
+                                        work / "second", apply=False)
+            if red:
+                return red, None, scripts
+            return None, (committed if committed != composed_sha else None), scripts
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def _derive_round(self, rules, tree_sha, base_sha, place, apply):
+        """One derived round; returns (red reason, the outputs that differed).
+
+        Every comparison is against `tree_sha`'s own blobs, so the base's run
+        (its own tree against its own base) must find nothing to regenerate.
+        With `apply` the differing outputs are written to the clone and
+        committed; without it a difference is red.
+        """
+        place.mkdir(parents=True, exist_ok=True)
+        tree_index = self.repo.tree_index(tree_sha)
+        base_index = self.repo.tree_index(base_sha)
+        wanted, deleted, links = self._input_paths(rules, tree_index, base_index)
+        if links:
+            return f"a declared input is a link, not a regular file: {links}", []
+        sandbox = self.repo.checkout_tree(base_sha, place / "tree",
+                                          place / "index.base")
+        if wanted:
+            self.repo.checkout_tree(tree_sha, sandbox, place / "index.inputs",
+                                    paths=wanted)
+        for path in deleted:
+            target = sandbox / path
+            if target.is_file() or target.is_symlink():
+                target.unlink()
+        home = place / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        for rule in rules:
+            before = self._repo_state()
+            code, out, reason = run_untrusted(
+                rule.command, sandbox, home, temp=place / "temp",
+                timeout_s=min(rule.timeout_s, self.timeout_s))
+            self._assert_unchanged(before, f"during the derived command for "
+                                           f"{rule.path}")
+            if code is None:
+                return (f"the derived command for {rule.path}: {reason} "
+                        f"{out.strip()[-200:]}", [])
+            if code != 0:
+                return (f"the derived command for {rule.path} failed "
+                        f"(exit {code}): {out.strip()[-300:]}", [])
+            for path in rule.outputs:
+                linked = _link_in_path(sandbox, path)
+                if linked:
+                    return (f"the regeneration of {rule.path} gives {path} through "
+                            f"a link ({linked}), not a regular file", [])
+        produced = self.repo.worktree_index(sandbox, place / "index.result")
+        allowed = {self.derived_path}
+        for rule in rules:
+            allowed |= set(rule.outputs) | set(self._matches(rule.inputs, base_index))
+        tampered = sorted(
+            path for path in base_index
+            if path not in allowed
+            and (produced.get(path) or ("", None))[1] != base_index[path][1])
+        if tampered:
+            return (f"regeneration of {rules[0].path} wrote outside its declared "
+                    f"outputs: {tampered}", [])
+        differing = [(rule, path) for rule in rules for path in rule.outputs
+                     if (produced.get(path) or ("", None))[1]
+                     != (tree_index.get(path) or ("", None))[1]]
+        if not differing:
+            return None, []
+        if not apply:
+            rule, path = differing[0]
+            return (f"{rule.path} differs from its regeneration after the "
+                    f"regeneration commit: {path}", [])
+        stale = [(rule, path) for rule, path in differing if not rule.regenerate]
+        if stale:
+            rule, path = stale[0]
+            return f"{rule.path} differs from its regeneration: {path}", []
+        for _rule, path in differing:
+            source = sandbox / path
+            if source.is_file():
+                self.repo.write_bytes(path, source.read_bytes())
+            else:
+                self.repo.remove_path(path)
+        self.repo.commit_all("train: regenerate "
+                             + ", ".join(sorted({path for _rule, path in differing})))
+        return None, [path for _rule, path in differing]
 
 
     def _run_composed(self, sha, label):
@@ -1919,9 +2079,10 @@ class MergeTrain:
         for lost in composition.lost_changes:
             lines.append(f"\nA clean merge took out `{lost['path']}` from "
                          f"PR {lost['number']}.")
-        for editor in composition.script_editors:
-            lines.append(f"\nPR {editor['number']} edits a script the derived "
-                         f"command runs: {editor['scripts']}.")
+        for changed in record.get("derived_tool_changed") or ():
+            lines.append(f"\nPR {changed['number']} changes a file the derived "
+                         f"command runs: {changed['paths']}. It is left out and "
+                         f"lands alone.")
         return "\n".join(lines)
 
     @staticmethod
