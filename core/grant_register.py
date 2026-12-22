@@ -840,6 +840,7 @@ class AuthorityRegister:
                         f"({row['relay_a']!r}, {row['relay_b']!r})")
             source = canonical_source(conn, "owner_comment", source_id,
                                       call="resolve_conflict")
+            _check_owner_channel(conn, source, "resolve_conflict")
             conn.execute(
                 "UPDATE relay_conflicts SET state='resolved', resolved_at=?, "
                 "resolution_source_id=? WHERE id=? AND state='open'",
@@ -1147,6 +1148,7 @@ class AuthorityRegister:
                 _refuse("revoke_grant", ifc.GRANT_MISSING, grant_id)
             source = canonical_source(conn, "owner_comment", source_id,
                                       call="revoke_grant")
+            _check_owner_channel(conn, source, "revoke_grant")
             if row["state"] == "revoked":
                 _refuse("revoke_grant", ifc.ILLEGAL_TRANSITION,
                         f"{grant_id} is already revoked")
