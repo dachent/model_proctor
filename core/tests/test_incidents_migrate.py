@@ -63,7 +63,10 @@ def _is_reparse(path):
 
 class _Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-incident-migrate-"))
+        # resolved: an 8.3 TEMP (BORISV~1) makes every path in this file short,
+        # and a junction's target would then never equal the path compared
+        self.tmp = Path(tempfile.mkdtemp(
+            prefix="bvh-incident-migrate-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.db = self.tmp / "state" / "control.db"
         self.conn = store.open_store(self.db, create=True)

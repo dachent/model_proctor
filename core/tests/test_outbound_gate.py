@@ -1301,23 +1301,81 @@ class StoreCostTest(_WriteCase):
             tracker.comment("PROJ-1", "body", "bvh:2")
         self.assertEqual(caught.exception.code, "lane_blocked")
 
-    def test_the_cost_of_a_write_does_not_follow_the_store_size(self):
+    def count_work(self):
+        """SQLite VM steps (one tick per 100) on every handle the gate opens.
+
+        A wall clock measures the machine, not the code: it said 1.0-3.4 s for
+        the same work on the same store, and this counts the work itself.
+        """
+        import incidents_store as incident_store
+        counter = {"n": 0}
+        watchers = []
+
+        def watch(conn):
+            conn.set_progress_handler(
+                lambda: counter.__setitem__("n", counter["n"] + 1), 100)
+            watchers.append(conn)
+
+        real_open = incident_store.open_store
+        real_read = gate_mod.OutboundGate._open_read
+
+        def counted_open(*args, **kwargs):
+            conn = real_open(*args, **kwargs)
+            watch(conn)
+            return conn
+
+        def counted_read(self_, *args, **kwargs):
+            conn = real_read(self_, *args, **kwargs)
+            watch(conn)
+            return conn
+
+        incident_store.open_store = counted_open
+        gate_mod.OutboundGate._open_read = counted_read
+
+        def restore():
+            incident_store.open_store = real_open
+            gate_mod.OutboundGate._open_read = real_read
+            for conn in watchers:
+                try:
+                    conn.set_progress_handler(None, 0)
+                except Exception:
+                    pass
+
+        self.addCleanup(restore)
+        return counter
+
+    def test_the_work_of_a_write_does_not_follow_the_store_size(self):
+        counter = self.count_work()
         small_gate = self.fresh_gate()
         small = small_gate.gated_tracker(RecordingTracker())
-        started = time.perf_counter()
+        counter["n"] = 0
         small.comment("PROJ-1", "body", "bvh:small")
-        small_seconds = time.perf_counter() - started
+        small_first = counter["n"]
 
         big_conn = self.big_store(40000)
         big_gate = gate_mod.OutboundGate(conn=big_conn, lane="s1/a",
                                          policy=FAIL_CLOSED)
         big = big_gate.gated_tracker(RecordingTracker())
-        started = time.perf_counter()
+        counter["n"] = 0
         big.comment("PROJ-1", "body", "bvh:big")
-        big_seconds = time.perf_counter() - started
-        self.assertLess(big_seconds, 1.0,
-                        f"one write on a big store took {big_seconds:.2f}s")
-        self.assertLess(big_seconds, small_seconds * 20 + 0.5)
+        big_first = counter["n"]
+        counter["n"] = 0
+        big.comment("PROJ-1", "body", "bvh:big2")
+        big_second = counter["n"]
+
+        self.assertGreater(small_first, 0, "the counter saw no work at all")
+        self.assertLessEqual(
+            big_first, small_first * 2 + 10,
+            f"the first write on 40000 rows did {big_first} steps against "
+            f"{small_first} on an empty one")
+        self.assertLessEqual(
+            big_second, big_first,
+            f"a later write ({big_second}) costs more than the first "
+            f"({big_first})")
+        self.assertLessEqual(
+            big_second, small_first,
+            f"a later write on a big store ({big_second}) works harder than a "
+            f"write on a small one ({small_first})")
 
     def test_no_fresh_handle_is_left_behind(self):
         if os.name != "nt":
