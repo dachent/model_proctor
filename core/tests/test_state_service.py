@@ -160,6 +160,98 @@ class EnvelopeTest(_Base):
         self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
 
 
+class IdentifierTest(_Base):
+    """B3: one strict shape, checked on write and on read."""
+
+    def test_a_trailing_dot_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused):
+            svc.write_request(self.spool, self.request(sid="a."))
+
+    def test_dot_and_dotdot_are_refused(self):
+        for sid in (".", "..", "...", "-lead"):
+            with self.subTest(sid=sid):
+                with self.assertRaises(ifc.InterfaceRefused):
+                    svc.write_request(self.spool, self.request(sid=sid))
+
+    def test_device_names_are_refused(self):
+        for sid in ("CON", "nul", "COM1", "LPT9", "aux.txt"):
+            with self.subTest(sid=sid):
+                with self.assertRaises(ifc.InterfaceRefused):
+                    svc.write_request(self.spool, self.request(sid=sid))
+
+    def test_reserved_characters_are_refused(self):
+        for sid in ("a?", "a*", "a b", "a\tb", "a:b"):
+            with self.subTest(sid=sid):
+                with self.assertRaises(ifc.InterfaceRefused):
+                    svc.write_request(self.spool, self.request(sid=sid))
+
+    def test_a_case_only_collision_is_refused(self):
+        svc.write_request(self.spool, self.request(sid="Lane"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.write_request(self.spool, self.request(sid="lane"))
+        self.assertEqual(caught.exception.code, ifc.CASE_COLLISION)
+
+    def test_a_reused_request_id_refuses_instead_of_overwriting(self):
+        svc.write_request(self.spool, self.request(verb="first"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.write_request(self.spool, self.request(verb="second"))
+        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
+        self.assertEqual(svc.read_request(
+            svc.request_path(self.spool, "sid-1", "REQ-1")).verb, "first")
+
+    def test_a_body_must_be_the_request_its_path_names(self):
+        directory = self.spool / "sid-1"
+        directory.mkdir(parents=True)
+        for name, body in (
+                ("req-REQ-1.json", {"request_id": "other", "sid": "sid-1",
+                                    "verb": "v", "register_revision": 1}),
+                ("req-REQ-2.json", {"request_id": "REQ-2", "sid": "sid-9",
+                                    "verb": "v", "register_revision": 1})):
+            with self.subTest(name=name):
+                (directory / name).write_text(json.dumps(body), encoding="utf-8")
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    svc.read_request(directory / name)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_NOT_BOUND)
+
+    def test_a_revision_that_is_not_a_number_is_refused(self):
+        directory = self.spool / "sid-1"
+        directory.mkdir(parents=True)
+        path = directory / "req-REQ-3.json"
+        path.write_text(json.dumps({"request_id": "REQ-3", "sid": "sid-1",
+                                    "verb": "v", "register_revision": "abc"}),
+                        encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused):
+            svc.read_request(path)
+
+    def test_an_answer_goes_only_to_the_session_that_asked(self):
+        svc.write_request(self.spool, self.request(request_id="same", sid="a"))
+        svc.write_request(self.spool, self.request(request_id="same", sid="b"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.write_answer(self.spool, ifc.StateAnswer("same", True,
+                                                         answered_at="t"))
+        self.assertEqual(caught.exception.code, ifc.ANSWER_NOT_BOUND)
+        path = svc.write_answer(self.spool, ifc.StateAnswer(
+            "same", True, answered_at="t", payload={"sid": "b"}))
+        self.assertEqual(path.parent.name, "b")
+        with self.assertRaises(svc.AnswerPending):
+            svc.read_answer(self.spool, "a", "same")
+
+    def test_ok_is_a_json_boolean(self):
+        directory = self.spool / "sid-1"
+        directory.mkdir(parents=True)
+        (directory / "ans-REQ-4.json").write_text(
+            json.dumps({"request_id": "REQ-4", "ok": "false"}), encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.read_answer(self.spool, "sid-1", "REQ-4")
+        self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+
+    def test_a_refused_answer_carries_its_code(self):
+        svc.write_request(self.spool, self.request())
+        with self.assertRaises(ifc.InterfaceRefused):
+            svc.write_answer(self.spool, ifc.StateAnswer("REQ-1", False,
+                                                         answered_at="t"))
+
+
 class SnapshotTest(_Base):
     def write(self, at="2026-12-21T00:00:00", tick=7, payload=None):
         return svc.write_snapshot(self.state, payload or {"tickets": 2},
@@ -218,6 +310,33 @@ class SnapshotTest(_Base):
         self.assertEqual(len(written), 1)
         self.assertIn(".tmp-", written[0])
 
+    def test_a_future_dated_snapshot_is_stale(self):
+        """B2: a clock that ran ahead is not a fresh board."""
+        self.write(at="2099-01-01T00:00:00")
+        snap = svc.read_snapshot(self.state, now="2026-12-21T00:00:00")
+        self.assertTrue(snap.stale)
+        self.assertEqual(snap.reason, "snapshot_future")
+
+    def test_a_snapshot_without_a_payload_is_stale(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "snapshot.json").write_text(
+            json.dumps({"tick": 1, "tick_at": "2026-12-21T00:00:00",
+                        "payload": None}), encoding="utf-8")
+        snap = svc.read_snapshot(self.state, now="2026-12-21T00:00:00")
+        self.assertTrue(snap.stale)
+        self.assertEqual(snap.reason, "snapshot_no_payload")
+
+    def test_a_zero_byte_snapshot_is_stale(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "snapshot.json").write_bytes(b"")
+        snap = svc.read_snapshot(self.state, now="2026-12-21T00:00:00")
+        self.assertTrue(snap.stale)
+        self.assertEqual(snap.reason, "snapshot_unreadable")
+
+    def test_a_writer_may_not_write_a_payload_less_snapshot(self):
+        with self.assertRaises(ifc.InterfaceRefused):
+            svc.write_snapshot(self.state, None, 1)
+
     def test_two_snapshots_do_not_leave_a_temp_file(self):
         self.write(tick=1)
         self.write(tick=2)
@@ -273,6 +392,36 @@ class InitLockTest(_Base):
         self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
         self.assertIn("lead", caught.exception.detail)
         self.assertIn("remove", caught.exception.detail.lower())
+
+    def test_a_corrupt_snapshot_never_lets_init_take_the_lock(self):
+        """B1: an unreadable snapshot means whether a governor runs is unknown."""
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "snapshot.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            with svc.init_lock(self.state, "lead"):
+                pass
+        self.assertEqual(caught.exception.code, ifc.SNAPSHOT_UNREADABLE)
+        self.assertIn("by hand", caught.exception.detail)
+        self.assertFalse(svc.lock_path(self.state).exists())
+
+    def test_a_zero_byte_snapshot_never_lets_init_take_the_lock(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "snapshot.json").write_bytes(b"")
+        with self.assertRaises(ifc.InterfaceRefused):
+            with svc.init_lock(self.state, "lead"):
+                pass
+
+    def test_a_lock_of_the_wrong_shape_names_the_manual_step(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        for body in ("[]", "", '"text"', '{"holder": 5}'):
+            with self.subTest(body=body):
+                svc.lock_path(self.state).write_text(body, encoding="utf-8")
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    with svc.init_lock(self.state, "lead"):
+                        pass
+                self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+                self.assertIn("remove", caught.exception.detail.lower())
+        svc.lock_path(self.state).unlink()
 
     def test_a_corrupt_lock_file_is_refused(self):
         svc.lock_path(self.state).write_text("not json", encoding="utf-8")

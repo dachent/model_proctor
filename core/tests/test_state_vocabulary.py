@@ -72,6 +72,22 @@ class VocabularyShapeTest(unittest.TestCase):
         self.assertTrue(plan_states, "no PLAN_* state")
         self.assertEqual(set(schema.TICKET_TERMINAL), {"DONE"})
 
+    def test_the_plan_names_no_cancelled_ticket_state(self):
+        """4.3 names PLAN_*, CODING, VERIFY, REVIEW, INTEGRATE, DONE — and no
+        cancelled or dropped state; S2.md says so, and DONE is the one exit."""
+        self.assertNotIn("CANCELLED", schema.TICKET_STATES)
+        self.assertNotIn("DROPPED", schema.TICKET_STATES)
+        self.assertEqual(schema.TRANSITIONS["ticket"]["DONE"], ())
+
+    def test_a_draft_plan_cannot_skip_the_published_state(self):
+        """PLN-3: never code an unpublished plan, so no draft-to-verified edge."""
+        self.assertFalse(schema.transition_allowed("ticket", "PLAN_DRAFT",
+                                                   "PLAN_VERIFIED"))
+        self.assertTrue(schema.transition_allowed("ticket", "PLAN_DRAFT",
+                                                  "PLAN_PUBLISHED"))
+        self.assertTrue(schema.transition_allowed("ticket", "PLAN_PUBLISHED",
+                                                  "PLAN_VERIFIED"))
+
 
 class TransitionRefusalTest(unittest.TestCase):
     def test_a_listed_transition_is_allowed(self):
@@ -141,7 +157,33 @@ class CasRuleTest(unittest.TestCase):
                 self.assertTrue(kind in schema.CAS_KINDS
                                 or kind in schema.GUARDED_WITHOUT_CAS,
                                 f"{kind} has neither a CAS nor a named guard")
-        self.assertEqual(set(schema.GUARDED_WITHOUT_CAS), {"remote_write"})
+        self.assertEqual(set(schema.GUARDED_WITHOUT_CAS),
+                         {"remote_write", "lease", "grant", "hold", "plan"})
+
+    def test_the_lease_grant_hold_and_plan_tables_are_closed(self):
+        for kind in ("lease", "grant", "hold", "plan"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, schema.TRANSITION_KINDS)
+                self.assertEqual(set(schema.TRANSITIONS[kind]),
+                                 set(schema.VOCABULARIES[kind]))
+
+    def test_an_expired_lease_keeps_its_scope_until_reclaimed(self):
+        self.assertTrue(schema.transition_allowed("lease", "held", "expired"))
+        self.assertTrue(schema.transition_allowed("lease", "expired",
+                                                  "reclaimed"))
+        self.assertFalse(schema.transition_allowed("lease", "reclaimed", "held"))
+
+    def test_a_relay_grant_is_never_active_in_the_vocabulary(self):
+        """The state list holds them apart; the schema's CHECK enforces it."""
+        self.assertIn("active", schema.GRANT_STATES)
+        self.assertIn("OUTCOME_UNKNOWN", schema.GRANT_STATES)
+        self.assertTrue(schema.transition_allowed("grant", "active",
+                                                  "OUTCOME_UNKNOWN"))
+
+    def test_every_remote_write_kind_the_plan_names_is_listed(self):
+        for kind in ("comment", "plan_publish", "pr_open", "pr_merge", "prompt",
+                     "approval", "push", "page"):
+            self.assertIn(kind, schema.REMOTE_WRITE_KINDS)
 
     def test_remote_write_lifecycle_is_closed(self):
         """LED-4: an intent, a write, a result — and no path out of it."""

@@ -31,6 +31,7 @@ class DocumentationTest(unittest.TestCase):
             "LeaseStore": ifc.LeaseStore,
             "ReceiptStore": ifc.ReceiptStore,
             "AuthorityRegister": ifc.AuthorityRegister,
+            "Ledger": ifc.Ledger,
             "TrackerAdapter": ifc.TrackerAdapter,
             "CodeHost": ifc.CodeHost,
         }
@@ -47,6 +48,7 @@ class DocumentationTest(unittest.TestCase):
             "LeaseStore": ifc.LeaseStore,
             "ReceiptStore": ifc.ReceiptStore,
             "AuthorityRegister": ifc.AuthorityRegister,
+            "Ledger": ifc.Ledger,
             "TrackerAdapter": ifc.TrackerAdapter,
             "CodeHost": ifc.CodeHost,
         }
@@ -72,8 +74,8 @@ class DocumentationTest(unittest.TestCase):
                               f"{name}.{call} does not admit not_implemented")
 
     def test_the_stub_owners_are_packages_of_this_build(self):
-        known = {"P01", "P02", "P04", "P05", "P07", "P09", "P11", "P12",
-                 "S-PLN", "S5", "S7a", "S9"}
+        known = {"P01", "P02", "P03", "P04", "P05", "P07", "P08", "P09", "P11",
+                 "P12", "S-PLN", "S4", "S5", "S7a", "S9", "S11-inc"}
         for name, owner in ifc.STUB_OWNERS.items():
             with self.subTest(interface=name):
                 self.assertIn(owner, known)
@@ -87,51 +89,37 @@ class StubRefusalTest(unittest.TestCase):
     """An unimplemented call refuses loudly and returns nothing, ever."""
 
     def calls(self):
-        yield "StateService", "submit", (object(),), {}
-        yield "StateService", "snapshot", (), {}
-        yield "LeaseStore", "acquire", (), {}
-        yield "LeaseStore", "release", (), {}
-        yield "LeaseStore", "held", (), {}
-        yield "LeaseStore", "reclaim", (), {}
-        yield "ReceiptStore", "issue", (), {}
-        yield "ReceiptStore", "read", (), {}
-        yield "ReceiptStore", "validate", (), {}
-        yield "AuthorityRegister", "revision", (), {}
-        yield "AuthorityRegister", "grants", (), {}
-        yield "AuthorityRegister", "require_grant", (), {}
-        yield "AuthorityRegister", "place_hold", (), {}
-        yield "AuthorityRegister", "evaluate_hold", (), {}
-        yield "AuthorityRegister", "record_definitional", (), {}
-        yield "AuthorityRegister", "decide_definitional", (), {}
-        yield "TrackerAdapter", "read_ticket", (), {}
-        yield "TrackerAdapter", "list_ready", (), {}
-        yield "TrackerAdapter", "comment", (), {}
-        yield "TrackerAdapter", "transition", (), {}
-        yield "TrackerAdapter", "validate_delivery", (), {}
-        yield "CodeHost", "pr_state", (), {}
-        yield "CodeHost", "runs_for_commit", (), {}
-        yield "CodeHost", "merge_state", (), {}
-        yield "CodeHost", "validate_delivery", (), {}
+        """Every documented call of every interface, with plausible arguments."""
+        extra = {("StateService", "submit"): (ifc.StateRequest("REQ-1", "sid-1",
+                                                               "status", 1),)}
+        for interface in ifc.STUBS:
+            for method in ifc.INTERFACE_METHODS[interface]:
+                args = extra.get((interface, method), ())
+                yield interface, method, args
 
     def test_every_call_of_every_stub_refuses_with_the_typed_code(self):
-        for interface, call, args, kwargs in self.calls():
+        seen = 0
+        for interface, call, args in self.calls():
+            seen += 1
             with self.subTest(interface=interface, call=call):
                 impl = ifc.stub(interface)
                 with self.assertRaises(ifc.NotImplementedRefusal) as caught:
-                    getattr(impl, call)(*args, **kwargs)
+                    getattr(impl, call)(*args)
                 refusal = caught.exception
                 self.assertEqual(refusal.code, ifc.NOT_IMPLEMENTED)
                 self.assertEqual(refusal.interface, interface)
                 self.assertEqual(refusal.call, call)
                 self.assertEqual(refusal.owner, ifc.STUB_OWNERS[interface])
+        self.assertEqual(seen, sum(len(methods) for methods in
+                                   ifc.INTERFACE_METHODS.values()))
 
     def test_a_stub_never_returns_a_value(self):
         """The one failure a stub must not have: answering with nothing."""
-        for interface, call, args, kwargs in self.calls():
+        for interface, call, args in self.calls():
             with self.subTest(interface=interface, call=call):
                 impl = ifc.stub(interface)
                 try:
-                    value = getattr(impl, call)(*args, **kwargs)
+                    value = getattr(impl, call)(*args)
                 except ifc.InterfaceRefused:
                     continue
                 self.fail(f"{interface}.{call} returned {value!r} instead of refusing")
@@ -220,9 +208,9 @@ class VocabularyBindingTest(unittest.TestCase):
         self.assertEqual(ifc.TICKET_STATES, schema.TICKET_STATES)
 
     def test_the_lease_kinds_are_from_the_schema(self):
-        for kind in schema.LEASE_KINDS:
-            self.assertIn(kind, schema.LEASE_KINDS)
-        self.assertEqual(set(schema.LEASE_KINDS), {"suite", "ab", "session"})
+        self.assertEqual(set(schema.LEASE_KINDS),
+                         {"worktree", "suite", "ab", "session", "ci",
+                          "remote_write"})
 
     def test_a_process_identity_is_a_pid_plus_a_creation_time(self):
         import dataclasses
@@ -251,9 +239,21 @@ class VocabularyBindingTest(unittest.TestCase):
                              "the creation time is not stable across reads")
 
     def test_a_receipt_declares_its_evidence_fields(self):
-        for name in ("assignment_id", "provider_id", "input_hash", "artifact_hash",
-                     "tree_hash", "terminal_status", "verified_tree"):
+        for name in ("assignment_id", "provider_id", "origin", "input_hash",
+                     "artifact_hash", "tree_hash", "terminal_status",
+                     "verified_tree"):
             self.assertIn(name, ifc.Receipt.EVIDENCE_FIELDS)
+
+    def test_every_interface_from_the_step_row_exists(self):
+        """TRK-2, LED-3, STO-2, AUT-1 and the ledger have an interface here."""
+        for name in ("StateService", "LeaseStore", "ReceiptStore",
+                     "AuthorityRegister", "Ledger", "TrackerAdapter", "CodeHost"):
+            self.assertIn(name, ifc.STUBS)
+
+    def test_the_adapter_transport_codes_are_implicit(self):
+        for name in ("TrackerAdapter", "CodeHost"):
+            self.assertEqual(set(ifc.IMPLICIT_REFUSALS[name]),
+                             {ifc.ADAPTER_UNKNOWN, ifc.ADAPTER_REFUSED})
 
 
 if __name__ == "__main__":

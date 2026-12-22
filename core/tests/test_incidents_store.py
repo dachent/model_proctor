@@ -128,6 +128,73 @@ class MigratedTest(_Base):
         self.assertTrue(store.lane_blocked_path(self.db, "s1/a"))
 
 
+class ImportTransactionTest(_Base):
+    """A2: the rows, the record and the marker land together, or not at all."""
+
+    def row(self, incident_id="INC-9", lane="s1/a", target="art.txt"):
+        return {"id": incident_id, "lane": lane, "target": target,
+                "rules": "[]", "status": "open",
+                "opened_at": "2026-12-21T00:00:00"}
+
+    def test_the_rows_the_record_and_the_marker_land_together(self):
+        rows = [self.row("INC-1", "s1/a", "shared.txt"),
+                self.row("INC-2", "s1/b", "shared.txt")]
+        store.mark_imported(self.conn, len(rows), "incidents.json", rows=rows)
+        self.assertEqual(store.source(self.conn), "control.db")
+        self.assertEqual(len(store.open_incidents(self.conn)), 2)
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+        self.assertTrue(store.lane_blocked(self.conn, "s1/b"))
+
+    def test_a_claim_that_does_not_match_refuses_and_nothing_lands(self):
+        rows = [self.row("INC-1")]
+        with self.assertRaises(store.ImportRefused) as caught:
+            store.mark_imported(self.conn, 5, "incidents.json", rows=rows)
+        self.assertEqual(caught.exception.code, "import_rows_mismatch")
+        self.assertEqual(store.source(self.conn), "unmigrated")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incidents"
+                                           ).fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incident_imports"
+                                           ).fetchone()[0], 0)
+        self.assertTrue(store.lane_blocked(self.conn, "s1/a"))
+
+    def test_a_count_that_is_not_a_number_refuses(self):
+        for value in (None, "2", -1, True):
+            with self.subTest(value=value):
+                with self.assertRaises(store.ImportRefused):
+                    store.mark_imported(self.conn, value, "incidents.json")
+                self.assertEqual(store.source(self.conn), "unmigrated")
+
+    def test_a_failed_import_can_be_retried(self):
+        with self.assertRaises(store.ImportRefused):
+            store.mark_imported(self.conn, 1, "incidents.json")
+        rows = [self.row()]
+        store.mark_imported(self.conn, 1, "incidents.json", rows=rows)
+        self.assertEqual(store.source(self.conn), "control.db")
+
+
+class ErrorIsBlockedTest(_Base):
+    """B4: any error refuses or reads as blocked, never as not blocked."""
+
+    def test_a_closed_connection_is_blocked(self):
+        conn = store.open_store(self.db, create=True)
+        conn.close()
+        self.assertTrue(store.lane_blocked(conn, "s1/a"))
+        with self.assertRaises(store.incidents.LaneBlocked):
+            store.require_lane(conn, "s1/a")
+
+    def test_a_store_without_the_incident_tables_is_blocked(self):
+        conn = self.conn
+        conn.execute("DROP TABLE incidents")
+        self.assertTrue(store.lane_blocked(conn, "s1/a"))
+        with self.assertRaises(store.incidents.LaneBlocked):
+            store.require_lane(conn, "s1/a")
+
+    def test_a_corrupt_file_is_blocked(self):
+        self.conn.close()
+        self.db.write_bytes(b"not a database" * 40)
+        self.assertTrue(store.lane_blocked_path(self.db, "s1/a"))
+
+
 class SchemaRefusalTest(unittest.TestCase):
     def test_a_connection_without_the_incident_tables_refuses(self):
         tmp = Path(tempfile.mkdtemp(prefix="bvh-incidents-"))

@@ -7,13 +7,20 @@ the difference matters: deleting a JSON file would otherwise release every
 blocked lane. So:
 
   * a new store records `incidents_source = unmigrated`, and every read refuses
-    with `IncidentsUnmigrated` until P11 has imported the file;
+    with `IncidentsUnmigrated` until the import has run;
+  * **the import is one transaction**: the incident rows, the import record and
+    the source marker land together or not at all, and the number claimed must
+    equal the number of rows actually present, or nothing lands and the store
+    stays `unmigrated`;
   * a migrated store with no open rows is "no incidents" — the legitimate empty
     answer;
-  * a store that cannot be read keeps the lane blocked (S1b's `StoreUnreadable`
-    rule, now on the database);
-  * the import happens once; a second one is refused, and the record carries
-    what was imported and skipped.
+  * any error reading the store refuses (a typed error) and `lane_blocked`
+    answers blocked: a closed connection, a corrupt file or a missing table is
+    never "no incident".
+
+S1b's store holds the same target for two lanes; both import, and both lanes
+stay blocked, because an open incident is unique on (lane, target) and not on
+the target alone.
 
 The exceptions are S1b's own (`incidents.LaneBlocked`, `CustodyRefused`) so a
 caller that switches from the JSON store changes one import and nothing else.
@@ -25,6 +32,7 @@ faithful, the migration has not run.
 Stdlib only, Python 3.10.
 """
 import os
+import sqlite3
 import sys
 import time
 import uuid
@@ -47,6 +55,23 @@ class ImportAlreadyDone(RuntimeError):
                          f"{self.path}; a second import is refused")
 
 
+class ImportRefused(ValueError):
+    """An import whose claim does not match what is present; nothing landed."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(f"{code}: {detail or ''}".strip())
+
+
+class StoreUnreadable(RuntimeError):
+    """The incident store could not be read. Never "no incident"."""
+
+    def __init__(self, detail=None):
+        self.detail = detail
+        super().__init__(f"incidents_store_unreadable: {detail or ''}".strip())
+
+
 def open_store(path, create=False):
     """Open the control store for incident reads; refuse anything unreadable."""
     return schema.open_control(path, create=create)
@@ -54,36 +79,83 @@ def open_store(path, create=False):
 
 def source(conn):
     """The recorded incident source; an unknown value refuses."""
-    return schema.incidents_source(conn)
+    try:
+        return schema.incidents_source(conn)
+    except sqlite3.Error as exc:
+        raise StoreUnreadable(f"{type(exc).__name__}: {exc}") from None
 
 
 def _require_tables(conn):
-    schema.require_tables(conn, schema.REQUIRED_TABLES["sto-4"])
+    try:
+        schema.require_tables(conn, schema.REQUIRED_TABLES["sto-4"])
+    except sqlite3.Error as exc:
+        raise StoreUnreadable(f"{type(exc).__name__}: {exc}") from None
 
 
-def mark_imported(conn, imported, path, skipped=0, sha256=None, at=None):
-    """Record that the JSON store has been imported; idempotent only by refusal."""
-    _require_tables(conn)
-    current = schema.incidents_source(conn)
-    if current == "control.db":
-        raise ImportAlreadyDone(path)
-    schema.set_incidents_source(conn, "control.db")
+def _insert_incident(conn, row):
     conn.execute(
-        "INSERT INTO incident_imports(id, at, source, path, sha256, imported, "
-        "skipped, note) VALUES(?, ?, 'json', ?, ?, ?, ?, NULL)",
-        ("IMP-" + uuid.uuid4().hex[:12],
-         at or time.strftime("%Y-%m-%dT%H:%M:%S"), str(path), sha256,
-         int(imported), int(skipped)))
+        "INSERT INTO incidents(id, lane, session, target, rules, status, "
+        "opened_at, opened_by, closed_at, close_record, close_source_id, "
+        "close_channel) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (row["id"], row["lane"], row.get("session"), row["target"],
+         row.get("rules") or "[]", row.get("status") or "open",
+         row["opened_at"], row.get("opened_by"), row.get("closed_at"),
+         row.get("close_record"), row.get("close_source_id"),
+         row.get("close_channel")))
+
+
+def mark_imported(conn, imported, path, rows=None, skipped=0, sha256=None,
+                  at=None):
+    """Import the JSON rows, the import record and the marker in one transaction.
+
+    `imported` is the number claimed. When `rows` is given they are inserted
+    first; either way the number of incident rows present must equal the claim,
+    or the whole thing rolls back and the source stays `unmigrated`.
+    """
+    _require_tables(conn)
+    if source(conn) == "control.db":
+        raise ImportAlreadyDone(path)
+    if (not isinstance(imported, int) or isinstance(imported, bool)
+            or imported < 0):
+        raise ImportRefused("import_count_invalid",
+                            f"{imported!r} is not a count")
+    if not isinstance(skipped, int) or isinstance(skipped, bool) or skipped < 0:
+        raise ImportRefused("import_count_invalid", f"skipped {skipped!r}")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for row in rows or ():
+            _insert_incident(conn, row)
+        present = conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
+        if present != imported:
+            raise ImportRefused(
+                "import_rows_mismatch",
+                f"claimed {imported}, present {present}; the import landed "
+                "nothing")
+        conn.execute(
+            "INSERT INTO incident_imports(id, at, source, path, sha256, "
+            "imported, skipped, note) VALUES(?, ?, 'json', ?, ?, ?, ?, NULL)",
+            ("IMP-" + uuid.uuid4().hex[:12],
+             at or time.strftime("%Y-%m-%dT%H:%M:%S"), str(path), sha256,
+             imported, skipped))
+        schema.set_incidents_source(conn, "control.db")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
     return source(conn)
 
 
 def open_incidents(conn, lane=None):
-    """Every open incident, or a refusal when the store is not in force."""
+    """Every open incident, or a typed refusal when the store is not in force."""
     _require_tables(conn)
     schema.require_incidents_source(conn)
-    rows = conn.execute(
-        "SELECT id, lane, session, target, rules, status, opened_at "
-        "FROM incidents WHERE status='open' ORDER BY opened_at, id").fetchall()
+    try:
+        rows = conn.execute(
+            "SELECT id, lane, session, target, rules, status, opened_at "
+            "FROM incidents WHERE status='open' ORDER BY opened_at, id"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        raise StoreUnreadable(f"{type(exc).__name__}: {exc}") from None
     found = [dict(row) for row in rows]
     if lane is not None:
         found = [row for row in found if row["lane"] == str(lane)]
@@ -91,10 +163,11 @@ def open_incidents(conn, lane=None):
 
 
 def lane_blocked(conn, lane):
-    """True when the lane is blocked — an unmigrated or unreadable store blocks too."""
+    """True when the lane is blocked — any error blocks, none reads as clear."""
     try:
         return bool(open_incidents(conn, lane=lane))
-    except (schema.IncidentsUnmigrated, schema.SchemaRefused):
+    except (schema.IncidentsUnmigrated, schema.SchemaRefused, StoreUnreadable,
+            sqlite3.Error):
         return True
 
 
@@ -102,7 +175,7 @@ def lane_blocked_path(path, lane):
     """The same question against a store path; a store that will not open blocks."""
     try:
         conn = open_store(path)
-    except schema.SchemaRefused:
+    except (schema.SchemaRefused, sqlite3.Error):
         return True
     try:
         return lane_blocked(conn, lane)
@@ -114,7 +187,8 @@ def require_lane(conn, lane):
     """Refuse a lane with an open incident, or an incident store not in force."""
     try:
         blocked = open_incidents(conn, lane=lane)
-    except (schema.IncidentsUnmigrated, schema.SchemaRefused) as exc:
+    except (schema.IncidentsUnmigrated, schema.SchemaRefused, StoreUnreadable,
+            sqlite3.Error) as exc:
         raise incidents.LaneBlocked(lane, [], reason=str(exc)) from None
     if blocked:
         raise incidents.LaneBlocked(lane, [row["id"] for row in blocked])
@@ -133,7 +207,8 @@ def require_custody(conn, lane=None, target=None):
         wanted = os.path.normcase(os.path.abspath(str(target)))
         try:
             rows = open_incidents(conn)
-        except (schema.IncidentsUnmigrated, schema.SchemaRefused) as exc:
+        except (schema.IncidentsUnmigrated, schema.SchemaRefused,
+                StoreUnreadable, sqlite3.Error) as exc:
             raise incidents.CustodyRefused(lane, target, str(exc)) from None
         for row in rows:
             held = row.get("target")
