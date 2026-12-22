@@ -33,7 +33,8 @@ def git(*args, cwd=None):
     return subprocess.run(
         [GIT or "git", "-c", "user.name=t", "-c", "user.email=t@t",
          "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false",
-         "-c", "core.autocrlf=false", *args],
+         "-c", "core.autocrlf=false", "-c", "protocol.file.allow=always",
+         *args],
         cwd=str(cwd) if cwd else None, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=180)
 
@@ -43,31 +44,47 @@ def junction(link, target):
     _winapi.CreateJunction(str(target), str(link))
 
 
-class CloseCase(base.LeaseCase):
-    """One template repository per class; a copy per test."""
+_TEMPLATE = {}
 
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
+
+def template():
+    """One prepared repository for the whole file; a copy per test.
+
+    A copy is far cheaper than a clone, and one template for every class keeps
+    the file short on a loaded machine.
+    """
+    if not _TEMPLATE:
         if GIT is None:
             raise unittest.SkipTest("git is not on PATH")
-        cls.shared = Path(tempfile.mkdtemp(prefix="close-template-"))
-        cls.bare = cls.shared / "bare.git"
-        git("init", "-q", "--bare", "-b", "main", str(cls.bare), cwd=cls.shared)
-        seed = cls.shared / "seed"
-        git("clone", "-q", str(cls.bare), str(seed), cwd=cls.shared)
+        shared = Path(tempfile.mkdtemp(prefix="close-template-"))
+        bare = shared / "bare.git"
+        git("init", "-q", "--bare", "-b", "main", str(bare), cwd=shared)
+        seed = shared / "seed"
+        git("clone", "-q", str(bare), str(seed), cwd=shared)
         (seed / "f.txt").write_text("one", encoding="utf-8")
-        (seed / ".gitignore").write_text("ign/\n.env\nbuild/\n", encoding="utf-8")
+        (seed / ".gitignore").write_text("ign/\n.env\nbuild/\n",
+                                         encoding="utf-8")
         git("checkout", "-qb", "main", cwd=seed)
         git("add", ".", cwd=seed)
         git("commit", "-qm", "one", cwd=seed)
         git("push", "-q", "-u", "origin", "main", cwd=seed)
-        cls.seed = seed
+        _TEMPLATE.update(shared=shared, bare=bare, seed=seed)
+    return _TEMPLATE
+
+
+def tearDownModule():
+    shutil.rmtree(str(_TEMPLATE.get("shared", "")), ignore_errors=True)
+
+
+class CloseCase(base.LeaseCase):
+    """A copy of the shared template per test."""
 
     @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.shared), ignore_errors=True)
-        super().tearDownClass()
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.shared = template()["shared"]
+        cls.bare = template()["bare"]
+        cls.seed = template()["seed"]
 
     def setUp(self):
         super().setUp()
@@ -79,6 +96,12 @@ class CloseCase(base.LeaseCase):
         path = (parent or self.wt) / (name or "lane%d" % self.n)
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(str(self.seed), str(path))
+        return path
+
+    def empty(self, name):
+        """A folder a close passes with no git work at all (C1)."""
+        path = self.wt / name
+        path.mkdir(parents=True, exist_ok=True)
         return path
 
     def commit(self, repo, text="c", name="f.txt"):
@@ -127,7 +150,7 @@ class Shapes(CloseCase):
     def test_a_bare_repository_inside_refuses(self):
         tree = self.wt / "lanebare"
         tree.mkdir()
-        git("clone", "-q", "--bare", str(self.bare), str(tree / "x.git"))
+        shutil.copytree(str(self.bare), str(tree / "x.git"))
         error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
         self.assertIn("bare", error.detail)
 
@@ -168,7 +191,7 @@ class Shapes(CloseCase):
         tree = self.wt / "loose"
         tree.mkdir()
         (tree / "notes.md").write_text("PRECIOUS", encoding="utf-8")
-        git("clone", "-q", str(self.bare), str(tree / "repo"))
+        shutil.copytree(str(self.seed), str(tree / "repo"))
         error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
         self.assertIn("belongs to no repository", error.detail)
         self.assertTrue((tree / "notes.md").is_file())
@@ -187,10 +210,12 @@ class Shapes(CloseCase):
         tree = self.clone("corrupt")
         (tree / ".git" / "HEAD").write_text("", encoding="utf-8")
         (tree / "n.txt").write_text("x", encoding="utf-8")
-        self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        closed = self.close_of(tree, name="corrupt2",
-                               reason="the fixture is rebuilt",
-                               discard_unsaved=True)
+        lease = self.lease(tree)
+        self.refuse(ifc.LEASE_UNSAVED, self.store.close_worktree,
+                    lease.lease_id, "A")
+        closed = self.store.close_worktree(lease.lease_id, "A",
+                                           reason="the fixture is rebuilt",
+                                           discard_unsaved=True)
         self.assertEqual(closed.state, "released")
         self.assertIn("discarded unsaved work", closed.release_reason)
         self.assertFalse(tree.exists())
@@ -271,7 +296,7 @@ class Execution(CloseCase):
 
     def test_a_linked_worktree_is_not_a_known_shape(self):
         main = self.tmp / "main"
-        git("clone", "-q", str(self.bare), str(main))
+        shutil.copytree(str(self.seed), str(main))
         tree = self.wt / "linked"
         git("worktree", "add", "-q", "-b", "lk", str(tree), cwd=main)
         error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
@@ -279,17 +304,8 @@ class Execution(CloseCase):
         self.assertTrue((tree / "f.txt").is_file())
 
     def test_a_gitlink_refuses(self):
-        sub = self.tmp / "sub.git"
-        git("init", "-q", "--bare", "-b", "main", str(sub))
-        seed = self.tmp / "subseed"
-        git("clone", "-q", str(sub), str(seed))
-        git("checkout", "-qb", "main", cwd=seed)
-        (seed / "s.txt").write_text("s", encoding="utf-8")
-        git("add", "-A", cwd=seed)
-        git("commit", "-qm", "s", cwd=seed)
-        git("push", "-q", "-u", "origin", "main", cwd=seed)
         tree = self.clone("super")
-        git("submodule", "add", "-q", str(sub), "m", cwd=tree)
+        git("submodule", "add", "-q", str(self.bare), "m", cwd=tree)
         git("commit", "-qm", "sub", cwd=tree)
         error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
         self.assertIn("submodule", error.detail.lower())
@@ -306,7 +322,7 @@ class Trash(CloseCase):
     """A and B: the close never deletes; the sweep deletes after the limit."""
 
     def test_a_close_moves_and_records_a_json_note(self):
-        tree = self.clone("json")
+        tree = self.empty("json")
         closed = self.close_of(tree)
         note = __import__("json").loads(closed.note)
         self.assertIn("closing", note)
@@ -323,7 +339,7 @@ class Trash(CloseCase):
                 self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
 
     def test_a_young_entry_is_kept(self):
-        tree = self.clone("young")
+        tree = self.empty("young")
         closed = self.close_of(tree)
         entry = Path(__import__("json").loads(closed.note)["closing"]["trash"])
         report = self.store.sweep_trash(older_than_days=14)
@@ -333,7 +349,7 @@ class Trash(CloseCase):
         self.assertTrue(entry.is_dir())
 
     def test_an_old_entry_of_a_released_lease_is_removed(self):
-        tree = self.clone("old")
+        tree = self.empty("old")
         closed = self.close_of(tree)
         entry = Path(__import__("json").loads(closed.note)["closing"]["trash"])
         old = time.time() - 15 * 86400
@@ -380,17 +396,21 @@ class Trash(CloseCase):
         self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
 
     def test_a_lease_reclaimed_while_closing_is_still_swept(self):
-        tree = self.clone("reclaimed")
+        tree = self.empty("lead")
         lease = self.lease(tree, ttl=0)
-        closed = self.store.close_worktree(lease.lease_id, "A")
-        self.assertEqual(closed.state, "released")
-        self.store.release_overdue(lease.lease_id, "lead-1", "x", ()) \
-            if self.store.held("lane") else None
-        entry = Path(__import__("json").loads(closed.note)["closing"]["trash"])
+        entry = self.wt / ".trash" / (lease.lease_id + "-y")
+        entry.parent.mkdir(parents=True)
+        shutil.move(str(tree), str(entry))
+        self.store._conn.execute(
+            "UPDATE leases SET note=? WHERE id=?",
+            (__import__("json").dumps({"closing": {"trash": str(entry)}}),
+             lease.lease_id))
+        self.store.reclaim(lease.lease_id, ())
         old = time.time() - 15 * 86400
         os.utime(sweeper.extended_path(entry), (old, old))
         report = {row["path"]: row for row in self.store.sweep_trash()}
         self.assertEqual(report[str(entry)]["action"], "removed")
+        self.assertFalse(entry.exists())
 
 
 class Stop(BaseException):
@@ -401,7 +421,7 @@ class Kill(CloseCase):
     """Kill points: before the rename, between rename and commit, after commit."""
 
     def test_a_stop_before_the_rename_leaves_everything(self):
-        tree = self.clone("k1")
+        tree = self.empty("k1")
         lease = self.lease(tree)
         real = lease_store.os.rename
 
@@ -415,12 +435,13 @@ class Kill(CloseCase):
         finally:
             lease_store.os.rename = real
         self.assertTrue(tree.exists())
-        self.assertEqual(self.store.held("lane"), [lease.lease_id])
+        self.assertEqual([one.lease_id for one in self.store.held("lane")],
+                         [lease.lease_id])
         self.assertEqual(self.store.close_worktree(lease.lease_id,
                                                    "A").state, "released")
 
-    def test_a_stop_between_rename_and_commit_is_repeatable(self):
-        tree = self.clone("k2")
+    def test_a_failed_commit_moves_the_folder_back(self):
+        tree = self.empty("k2")
         lease = self.lease(tree)
         real = lease_store.LeaseStore._note_json
 
@@ -433,15 +454,18 @@ class Kill(CloseCase):
                 self.store.close_worktree(lease.lease_id, "A")
         finally:
             lease_store.LeaseStore._note_json = staticmethod(real)
-        self.assertEqual(self.store.held("lane"), [lease.lease_id],
-                         "the lease is still held")
-        self.assertFalse(tree.exists(), "the folder moved")
+        self.assertTrue(tree.exists(), "the folder was moved back")
+        self.assertEqual([one.lease_id for one in self.store.held("lane")],
+                         [lease.lease_id], "the lease is still held")
         closed = self.store.close_worktree(lease.lease_id, "A")
         self.assertEqual(closed.state, "released")
         self.assertIsNotNone(lease_store.LeaseStore._closing_of(closed.note))
+        self.assertEqual(os.listdir(str(self.wt / ".trash")),
+                         [Path(lease_store.LeaseStore._closing_of(
+                             closed.note)).name])
 
     def test_a_real_kill_between_rename_and_commit_is_repeatable(self):
-        tree = self.clone("k3")
+        tree = self.empty("k3")
         lease = self.lease(tree)
         script = self.tmp / "stopper.py"
         script.write_text(
@@ -465,7 +489,8 @@ class Kill(CloseCase):
         child.wait(timeout=120)
         child.stdout.close()
         self.assertFalse(tree.exists())
-        self.assertEqual(self.store.held("lane"), [lease.lease_id])
+        self.assertEqual([one.lease_id for one in self.store.held("lane")],
+                         [lease.lease_id])
         closed = self.store.close_worktree(lease.lease_id, "A")
         self.assertEqual(closed.state, "released")
 

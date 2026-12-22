@@ -331,6 +331,14 @@ def _entries(folder):
     return found
 
 
+def _ignored_fact(facts):
+    """The ignored count an entry records, always in one shape (C6)."""
+    if isinstance(facts, dict) and isinstance(facts.get("count"), int):
+        names = [str(one) for one in facts.get("named") or []]
+        return {"count": facts["count"], "named": names[:20]}
+    return {"count": 0, "named": []}
+
+
 class _Unlisted(Exception):
     """A folder that cannot be listed is refused, never read as empty."""
 
@@ -366,12 +374,16 @@ def _shape_of(repo, leased):
     if not os.path.isabs(target):
         target = os.path.join(str(repo), target)
     target = Path(os.path.abspath(target))
+    if "modules" in [part.lower() for part in target.parts]:
+        return None, (f"{repo}: a gitlink (submodule) whose git dir is "
+                      f"{target}; not a known shape in this version")
     if "worktrees" in [part.lower() for part in target.parts]:
         return None, (f"{repo}: a linked worktree (.git points into "
                       f"{target.parent.parent.name}/worktrees); not a known "
                       f"shape in this version")
-    leased_key = os.path.normcase(os.path.abspath(str(leased)))
-    if os.path.normcase(str(target)).startswith(leased_key + os.sep):
+    leased_key = os.path.normcase(os.path.realpath(str(leased)))
+    if os.path.normcase(os.path.realpath(str(target))).startswith(
+            leased_key + os.sep):
         return None, f"{repo}: a .git file pointing inside the leased folder"
     if "gitdirs" not in [part.lower() for part in target.parts]:
         return None, (f"{repo}: a .git file pointing outside the leased folder "
@@ -384,34 +396,51 @@ def _shape_of(repo, leased):
         return None, f"{repo}: its git config holds {_config_shape(config)}"
     worktree = re.search(r"(?im)^\s*worktree\s*=\s*(.+)$", config)
     if worktree is None or os.path.normcase(
-            os.path.abspath(worktree.group(1).strip())) != leased_key:
+            os.path.realpath(worktree.group(1).strip())) != leased_key:
         return None, (f"{repo}: core.worktree is not this folder; the git data "
                       f"does not describe it")
     return ("outside", target), None
 
 
-def _tree_matches_head(exe, repo, env, temp):
-    """True when what is on disk equals HEAD, through a temporary index (C4)."""
+def _tree_matches_head(exe, repo, env, temp, gitdir=None, head=None):
+    """True when what is on disk equals HEAD, through a temporary index (C4).
+
+    A fresh index drops the assume-unchanged and skip-worktree bits, so a change
+    hidden by either is seen. `head` may carry an answer already given.
+    """
     objects = temp / "objects"
     objects.mkdir(exist_ok=True)
     index = temp / "index"
-    scratch = dict(env, GIT_DIR=str(repo / ".git"), GIT_WORK_TREE=str(repo),
+    gitdir = Path(gitdir) if gitdir is not None else (repo / ".git")
+    objects_dir = gitdir / "objects"
+    scratch = dict(env, GIT_DIR=str(gitdir), GIT_WORK_TREE=str(repo),
                    GIT_INDEX_FILE=str(index),
                    GIT_OBJECT_DIRECTORY=str(objects),
-                   GIT_ALTERNATE_OBJECT_DIRECTORIES=str(repo / ".git" / "objects"))
-    head = _git(exe, repo, "rev-parse", "--verify", "--quiet", "HEAD^{tree}",
-                env=scratch)
+                   GIT_ALTERNATE_OBJECT_DIRECTORIES=str(objects_dir))
+    if head is None:
+        head = _git(exe, repo, "rev-parse", "--verify", "--quiet",
+                    "HEAD^{tree}", env=scratch)
     if head is None or head.returncode != 0 or not head.stdout.strip():
+        try:
+            text = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not text.startswith("ref: ") and not (
+                len(text) >= 40 and all(ch in "0123456789abcdef"
+                                        for ch in text[:40].lower())):
+            return None
+        if not text.startswith("ref: "):
+            return None
         listed = _git(exe, repo, "ls-files", env=scratch)
         return listed is not None and not listed.stdout.strip()
-    for args in (("read-tree", "HEAD"), ("add", "-A")):
-        answer = _git(exe, repo, *args, env=scratch)
-        if answer is None or answer.returncode != 0:
-            return None
-    written = _git(exe, repo, "write-tree", env=scratch)
-    if written is None or written.returncode != 0:
+    answer = _git(exe, repo, "read-tree", "HEAD", env=scratch)
+    if answer is None or answer.returncode != 0:
         return None
-    return written.stdout.strip() == head.stdout.strip()
+    dirty = _git(exe, repo, "status", "--porcelain", "-uall", "--ignored=no",
+                 env=scratch)
+    if dirty is None or dirty.returncode != 0:
+        return None
+    return not dirty.stdout.strip()
 
 
 def _unpushed(exe, repo, env, inside):
@@ -459,6 +488,7 @@ def _ruling(folder, exe=None):
     exe = exe or _git_exe()
     if exe is None:
         return ("unknown", "git is not on PATH, so the folder cannot be read", {})
+    _machine_autocrlf()  # once, before any parallel git call reads it
     try:
         entries = _entries(folder)
     except _Unlisted as exc:
@@ -503,9 +533,10 @@ def _ruling(folder, exe=None):
                 except OSError:
                     content = []
                 if content:
+                    named = ("a gitlink (submodule)" if folder_name == "modules"
+                             else f"{folder_name}/ with content")
                     return ("unsaved",
-                            f"shape not known: {repo} holds {folder_name}/ with "
-                            f"content", ignored)
+                            f"shape not known: {repo} holds {named}", ignored)
             if os.path.lexists(sweeper.extended_path(
                     gitdir / "objects" / "info" / "alternates")):
                 return ("unsaved", f"shape not known: {repo} uses "
@@ -517,18 +548,22 @@ def _ruling(folder, exe=None):
             if blame:
                 return ("unsaved", f"shape not known: {repo} holds {blame}",
                         ignored)
-            submodules = _git(exe, repo, "ls-files", "--stage", env=env)
-            if submodules is None or submodules.returncode != 0:
+            staged = _git(exe, repo, "ls-files", "--stage", env=env)
+            sampled = _ignored(exe, repo, env)
+            head = _git(exe, repo, "rev-parse", "--verify", "--quiet",
+                        "HEAD^{tree}", env=env)
+            loss = _unpushed(exe, repo, env, inside)
+            if staged is None or staged.returncode != 0:
                 return ("unsaved", f"{repo}: git did not answer", ignored)
-            if any(line.startswith("160000") for line in submodules.stdout.splitlines()):
+            if any(line.startswith("160000")
+                   for line in staged.stdout.splitlines()):
                 return ("unsaved", f"shape not known: {repo} has a gitlink "
                                    f"(submodule)", ignored)
-            sampled = _ignored(exe, repo, env)
             if sampled is None:
                 return ("unsaved", f"{repo}: git did not answer", ignored)
             ignored = {"count": ignored["count"] + sampled["count"],
                        "named": (ignored["named"] + sampled["named"])[:20]}
-            same = _tree_matches_head(exe, repo, env, temp)
+            same = _tree_matches_head(exe, repo, env, temp, shape[1], head=head)
             if same is None:
                 return ("unsaved", f"{repo}: git could not compare the folder "
                                    f"with HEAD", ignored)
@@ -536,7 +571,6 @@ def _ruling(folder, exe=None):
                 return ("unsaved", f"{repo}: what is on disk is not what HEAD "
                                    f"holds (a change, or assume-unchanged / "
                                    f"skip-worktree)", ignored)
-            loss = _unpushed(exe, repo, env, inside)
             if loss is not None:
                 return ("unsaved", f"{repo}: {loss}", ignored)
     finally:
@@ -1595,7 +1629,6 @@ class LeaseStore:
             notes.append(f"leftover at release: {leftover}")
         if unusable:
             notes.append("unreadable at release: " + ", ".join(unusable[:5]))
-        note = "; ".join(notes) if notes else None
         with self._writing("release_overdue") as conn:
             fresh = conn.execute("SELECT * FROM leases WHERE id=?",
                                  (lease_id,)).fetchone()
@@ -1605,13 +1638,15 @@ class LeaseStore:
                     INTERFACE, "release_overdue", ifc.LEASE_NOT_HELD,
                     "the lease changed while it was checked")
             if self._leftover(fresh) is not None:
-                note = "; ".join(
-                    [part for part in (note, f"leftover at release: "
-                                              f"{fresh['tmp_dir']}") if part])
+                notes.append(f"leftover at release: {fresh['tmp_dir']}")
             listed = "; ".join(entry.as_dict().__repr__() for entry in usable)
             if listed:
-                note = "; ".join([part for part in (
-                    note, f"lead's list: {listed}") if part])
+                notes.append(f"lead's list: {listed}")
+            note = None
+            if notes:
+                note = self._note_json(fresh["note"],
+                                       overdue={"at": now,
+                                                "text": "; ".join(notes)})
             cursor = conn.execute(
                 "UPDATE leases SET state='released', released_at=?, "
                 "release_owner_id=?, release_reason=?, note=COALESCE(?, note) "
@@ -1888,7 +1923,10 @@ class LeaseStore:
                             INTERFACE, "close_worktree", ifc.LEASE_UNSAVED,
                             f"{detail}. The lead may discard it with an explicit "
                             f"reason")
-                self._move_aside(lease_id, owner_id, row, root, source, facts)
+                said = (f"discarded unsaved work: {reason}"
+                        if discard_unsaved else reason)
+                self._move_aside(lease_id, owner_id, row, root, source, facts,
+                                 said)
             else:
                 entries = self._trash_entries(root, lease_id)
                 if entries:
@@ -1896,7 +1934,8 @@ class LeaseStore:
         return self._finish_close(lease_id, owner_id, reason, facts,
                                   discarded=bool(discard_unsaved))
 
-    def _move_aside(self, lease_id, owner_id, row, root, source, facts):
+    def _move_aside(self, lease_id, owner_id, row, root, source, facts,
+                    said=None):
         """The rename and the release in one short transaction (A)."""
         trash = self._trash_root(root)
         try:
@@ -1940,13 +1979,13 @@ class LeaseStore:
                 note = self._note_json(
                     again["note"],
                     closing={"trash": str(target), "at": now},
-                    ignored=facts.get("ignored", {"count": 0, "named": []}))
+                    ignored=_ignored_fact(facts))
                 cursor = conn.execute(
                     "UPDATE leases SET state='released', released_at=?, "
                     "release_owner_id=?, release_reason=?, note=? "
                     "WHERE id=? AND state='held'",
-                    (now, owner_id, "worktree moved to the trash", note,
-                     lease_id))
+                    (now, owner_id, said or "worktree moved to the trash",
+                     note, lease_id))
                 if cursor.rowcount != 1:
                     raise ifc.InterfaceRefused(
                         INTERFACE, "close_worktree", ifc.LEASE_NOT_HELD,
@@ -1972,7 +2011,7 @@ class LeaseStore:
                 return
             note = self._note_json(
                 again["note"], closing={"trash": str(entry), "at": now},
-                ignored=facts.get("ignored", {"count": 0, "named": []}))
+                ignored=_ignored_fact(facts))
             conn.execute(
                 "UPDATE leases SET state='released', released_at=?, "
                 "release_owner_id=?, release_reason=?, note=? "
@@ -2002,8 +2041,9 @@ class LeaseStore:
         """Delete what only a close's trash holds, after the limit (B).
 
         An entry directly under `.trash` is deleted only when its **name and
-        recorded path** belong to a released lease of this store, it is a real
-        folder (no link, no junction, not `.trash` itself) and it is older than
+        recorded path** belong to a released or reclaimed lease of this store
+        (a close, or the lead ending a stale close), it is a real folder (no
+        link, no junction, not `.trash` itself) and it is older than
         `older_than_days` (at least one). Everything else is kept and reported.
         `lease_invalid` for a limit below one day.
         """
@@ -2039,7 +2079,7 @@ class LeaseStore:
                 outcome["detail"] = "the trash folder itself is never removed"
             elif sweeper.is_reparse_point(entry):
                 outcome["detail"] = "a link or junction is never followed"
-            elif row is None or row["state"] != "released":
+            elif row is None or row["state"] not in ("released", "reclaimed"):
                 outcome["detail"] = ("no released lease of this store recorded "
                                      "this entry")
             elif not entry.is_dir():
