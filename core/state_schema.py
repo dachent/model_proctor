@@ -1587,11 +1587,34 @@ GUARDS = {
 }
 
 
-def _unique_keys(statements, mem=None):
-    """{table: [(index name, [columns], index WHERE)]} from the DDL itself.
+def _table_columns(mem, table):
+    return [row[1] for row in mem.execute("PRAGMA table_info(%r)" % table
+                                          ).fetchall()]
 
-    An expression index reports no column name; it is listed with `None` in its
-    column list so a caller can see that it cannot build a NEW row from it.
+
+def _new_qualified(where, columns):
+    """A partial index's WHERE, evaluated against the NEW row.
+
+    A unique index with a WHERE holds only the rows the predicate admits, so a
+    conflict exists only when **both** rows are admitted. The predicate is
+    text over column names, and every column is prefixed with `NEW.` here (the
+    columns come from the table, so a name inside a quoted literal is not
+    touched: it does not equal a column name).
+    """
+    text = where
+    for column in sorted(columns, key=len, reverse=True):
+        text = re.sub(r"(?<![A-Za-z0-9_.])%s(?![A-Za-z0-9_])"
+                      % re.escape(column), "NEW." + column, text)
+    return text
+
+
+def _unique_keys(statements, mem=None):
+    """{table: [(index name, [columns], index WHERE, NEW-side WHERE)]}.
+
+    The fourth element is the index's partial predicate written against NEW
+    (`_new_qualified`); it is empty for a full unique index. An expression index
+    reports no column name; it is listed with `None` in its column list so a
+    caller can see that it cannot build a NEW row from it.
     """
     own = mem is None
     if own:
@@ -1605,6 +1628,7 @@ def _unique_keys(statements, mem=None):
             "AND name NOT LIKE 'sqlite_%'")]
         out = {}
         for table in tables:
+            columns_of_table = _table_columns(mem, table)
             keys = []
             for index in mem.execute("PRAGMA index_list(%r)" % table).fetchall():
                 if not index[2]:
@@ -1619,7 +1643,9 @@ def _unique_keys(statements, mem=None):
                     match = re.search(r"\bWHERE\b(.+)$", sql[0], re.S | re.I)
                     if match:
                         where = match.group(1).strip()
-                keys.append((name, columns, where))
+                keys.append((name, columns, where,
+                             _new_qualified(where, columns_of_table) if where
+                             else ""))
             out[table] = keys
         return out
     finally:
@@ -1659,7 +1685,8 @@ def _guard_statements(statements):
                 continue
             code = policy.get(path + "_code") or policy["code"]
             if path == "insert":
-                for number, (_name, columns, where) in enumerate(keys[table], 1):
+                for number, (_name, columns, where, new_where) in enumerate(
+                        keys[table], 1):
                     if not columns or any(column is None for column in columns):
                         # an expression index: guarded by a hand-written
                         # trigger (leases' one holder per scope is the only one)
@@ -1672,12 +1699,16 @@ def _guard_statements(statements):
                     # lets a DELETE take, not only one the INSERT guard names
                     matches.append("((%s) OR (%s))"
                                    % (predicate, _key_predicate(policy)))
+                    # and the NEW row must be one the partial index holds, or
+                    # there is no conflict at all (a closed incident beside an
+                    # open one, a failed receipt beside a passed one)
                     out.append("""CREATE TRIGGER %s_guard_ins_%d
         BEFORE INSERT ON %s
-        WHEN EXISTS (SELECT 1 FROM %s WHERE %s)
+        WHEN %sEXISTS (SELECT 1 FROM %s WHERE %s)
         BEGIN SELECT RAISE(ABORT, '%s'); END"""
-                               % (table, number, table, table,
-                                  " AND ".join(matches), code))
+                               % (table, number, table,
+                                  "(%s) AND " % new_where if new_where else "",
+                                  table, " AND ".join(matches), code))
             else:
                 event = "UPDATE" if path == "update" else "DELETE"
                 out.append("""CREATE TRIGGER %s_guard_%s
@@ -1691,7 +1722,8 @@ def _guard_statements(statements):
         # DELETE does not fire, so each key also refuses an UPDATE that would
         # land on a guarded row.
         if policy.get("insert"):
-            for number, (_name, columns, where) in enumerate(keys[table], 1):
+            for number, (_name, columns, where, new_where) in enumerate(
+                    keys[table], 1):
                 if not columns or any(column is None for column in columns):
                     continue
                 matches = ["%s = NEW.%s" % (column, column)
@@ -1700,12 +1732,17 @@ def _guard_statements(statements):
                     matches.append("(%s)" % where)
                 matches.append("rowid <> OLD.rowid")
                 matches.append("(%s)" % _key_predicate(policy))
+                # the same cause as above, on the UPDATE side: a row that
+                # leaves the partial index (a pending sibling revoked, an
+                # aborted receipt re-marked) does not collide with it
                 out.append("""CREATE TRIGGER %s_guard_upd_key_%d
         BEFORE UPDATE ON %s
-        WHEN EXISTS (SELECT 1 FROM %s WHERE %s)
+        WHEN %sEXISTS (SELECT 1 FROM %s WHERE %s)
         BEGIN SELECT RAISE(ABORT, '%s'); END"""
-                           % (table, number, table, table,
-                              " AND ".join(matches), policy["update_code"]
+                           % (table, number, table,
+                              "(%s) AND " % new_where if new_where else "",
+                              table, " AND ".join(matches),
+                              policy["update_code"]
                               if policy.get("update_code") else code))
     return out
 

@@ -694,9 +694,10 @@ class Rows(Base):
         row = conn.execute("SELECT verdict, reviewer_count, artifact_hash FROM "
                            "plan_rounds WHERE id='RND-1'").fetchone()
         self.assertEqual(tuple(row), ("PASS", 2, "f" * 64))
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
             store.record_plan_round(conn, "RND-2", "PLAN-1", 1, "f" * 64,
                                     "FAIL", 2, at=NOW)
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
         with self.assertRaises(ifc.InterfaceRefused):
             store.record_plan_round(conn, "RND-3", "PLAN-1", 2, "f" * 64,
                                     "PASSED", 2, at=NOW)

@@ -1,7 +1,11 @@
 {
   "core/tests": {
     "failed": 0,
+<<<<<<< HEAD
     "ran": 885,
+=======
+    "ran": 859,
+>>>>>>> step/S2-P02
     "skipped": 0
   },
   "evals/tests": {
