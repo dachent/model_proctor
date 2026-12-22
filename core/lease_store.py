@@ -187,9 +187,13 @@ def _looks_like_path(text):
 
 
 def _casefold(text):
-    """The one case rule: Windows compares names case-insensitively, Unicode
-    included, so `E-acute` and `e-acute` are one name (B3)."""
-    return os.path.normcase(text).casefold()
+    """The one comparison rule: `lower()`, as Windows folds names.
+
+    Not `casefold()`: the sharp s is a letter of its own on this file system, so
+    `strasse` and `stra\u00dfe` are two folders (round 5, C2). Only the
+    *comparison* key is folded; the stored spelling keeps the caller's case.
+    """
+    return os.path.normcase(text).lower()
 
 
 def _path_key(value, call="acquire", paths_ok=True):
@@ -227,6 +231,47 @@ def _path_key(value, call="acquire", paths_ok=True):
             f"{value!r} is not an absolute path; a worktree is one")
     text = os.path.normpath(text)
     return _casefold(_longest_existing(text)).rstrip("\\")
+
+
+def _display_path(value, call="acquire"):
+    """The spelling the store keeps: the caller's case, resolved out of 8.3 and
+    links, exactly as `_path_key` resolves it (round 5, C2).
+
+    A verbatim name (`\\\\?\\...`) whose component ends with a dot or a space is
+    refused: on the file system it names a different object from the folded
+    spelling, and folding it would merge two folders.
+    """
+    raw = _text(value, call, "a path", paths_ok=True).strip()
+    if raw.startswith("\\\\?\\"):
+        body = raw[4:]
+        if body[:4].upper() == "UNC\\":
+            body = "\\\\" + body[4:]
+        for part in body.replace("/", "\\").split("\\")[1:]:
+            if part != part.rstrip(". "):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, call, ifc.LEASE_INVALID,
+                    f"{value!r} is a verbatim name whose component "
+                    f"{part!r} ends with a dot or a space; it names a different "
+                    f"folder from the folded spelling and is refused")
+    return _longest_existing(os.path.normpath(raw.replace("/", "\\")))
+
+
+def _same_path(one, other, call="acquire"):
+    """True when the two spellings name one folder, by key and by identity.
+
+    An **alias** — a link, a junction or a substituted drive — reaches one
+    folder by another name; a path that is given as a scope goes through exactly
+    the check a `tmp_dir` does, and an alias is refused (round 5, B2).
+    """
+    key = _path_key(one, call)
+    if key != _path_key(other, call):
+        return False
+    try:
+        here = os.path.normcase(os.path.realpath(str(one)))
+        there = os.path.normcase(os.path.realpath(str(other)))
+    except OSError:
+        return True
+    return here == there
 
 
 def _within_key(child, root):
@@ -409,15 +454,7 @@ def _descendants(pids, created, depth_cap=32):
     found = []
     unreadable = []
     seen = set(int(one) for one in pids)
-    queue = []
-    for one in pids:
-        pid = int(one)
-        recorded = created.get(pid)
-        running = _running(pid)
-        current = ifc.process_creation_time(pid) if running else None
-        if running is True and recorded and _creation_shape(recorded)                 and current is not None and current != recorded:
-            continue                    # the number belongs to another process
-        queue.append((pid, recorded))
+    queue = [(int(one), created.get(int(one))) for one in pids]
     depth = 0
     while queue and depth < depth_cap:
         later = []
@@ -428,21 +465,15 @@ def _descendants(pids, created, depth_cap=32):
                 seen.add(child)
                 running = _running(child)
                 child_created = ifc.process_creation_time(child)
-                reused = (running is True and child_created is not None
-                          and parent_created and _creation_shape(parent_created)
-                          and child_created <= parent_created)
                 if running is None or (running is True and child_created is None):
                     unreadable.append(child)
                 elif running is False:
                     pass                      # exited: not a hold, but walk on
-                elif reused:
-                    pass                      # older than its "parent": a reuse
                 else:
+                    # in doubt the lease is held: a number that looks reused is
+                    # still treated as the recorded process's child (round 5,
+                    # B1); the lead's release_overdue is the way out
                     found.append(child)
-                if reused:
-                    # its children belong to the process that took the number
-                    # (should-fix 2); an exited middle process is walked (B2)
-                    continue
                 later.append((child, child_created))
         queue = later
         depth += 1
@@ -657,11 +688,22 @@ class LeaseStore:
                     "WHERE lease_id=? AND pid=?", (role, lease_id, pid))
             return
         known = ifc.ProcessIdentity(pid, observed)
-        if self._state_of(known) == "alive":
+        state = self._state_of(known)
+        if state == "alive":
             raise ifc.InterfaceRefused(
                 INTERFACE, call, ifc.LEASE_INVALID,
                 f"pid {pid} is alive as {known.as_dict()}; a live process is "
                 f"not re-identified")
+        if observed in (None, "") and process.created_at is not None:
+            # a row without a time is corrected only with the time the running
+            # process really has (round 5, C3)
+            if _running(pid) is True and \
+                    ifc.process_creation_time(pid) != process.created_at:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, call, ifc.LEASE_INVALID,
+                    f"pid {pid} runs as "
+                    f"{ifc.ProcessIdentity(pid, ifc.process_creation_time(pid)).as_dict()}"
+                    f", not {process.created_at!r}; a wrong time is not stored")
         cursor = conn.execute(
             "UPDATE lease_processes SET created_at=?, role=COALESCE(?, role) "
             "WHERE lease_id=? AND pid=? AND created_at IS ?",
@@ -706,6 +748,10 @@ class LeaseStore:
         Read-only and public: `GOV-6` counts a slot by the liveness of the
         processes it recorded, and must not reach into a private helper.
         `lease_invalid` for an identity that cannot name a process.
+
+        **It answers for this one identity and does not look at descendants**:
+        a dead parent with a living child is `dead` here. `reclaim` and
+        `reclaim_slot` walk the tree; this call does not.
         """
         self._require_open("liveness")
         self._identity(process, "liveness")
@@ -789,8 +835,8 @@ class LeaseStore:
             return "run"
         return row["kind"]
 
-    def _other_folders(self, key, scope=None, kind=None, exclude=None,
-                       conn=None):
+    def _other_folders(self, key, scope=None, kind=None, owner=None,
+                       exclude=None, conn=None):
         """Held or expired leases that overlap `key` or repeat its scope.
 
         Called with the writing transaction's connection, so the answer is the
@@ -809,8 +855,13 @@ class LeaseStore:
                 continue
             other = self._folder_of(row)
             if key is not None and other is not None and _under(key, other):
-                clashes.append((row["id"], row["tmp_dir"] or row["scope"]))
-                continue
+                # two leases of one kind never overlap; two of different kinds
+                # may share a folder only under one owner — a lane's suite run,
+                # session or temp folder inside its own worktree (round 5, C1)
+                if self._group_of(row) == self._group_of({"kind": kind}) \
+                        or row["owner_id"] != owner:
+                    clashes.append((row["id"], row["tmp_dir"] or row["scope"]))
+                    continue
             if (scope is not None and kind is not None
                     and self._group_of(row) == self._group_of({"kind": kind})
                     and _casefold(row["scope"]) == _casefold(scope)):
@@ -908,10 +959,29 @@ class LeaseStore:
         folder = None
         if tmp_dir is not None:
             folder = _path_key(tmp_dir, "acquire")
+        scope_path = scope if _looks_like_path(scope) else None
         scope = self._scope_of(kind, scope, folder, "acquire")
         folder_key = folder
-        if folder_key is None and _looks_like_path(scope):
-            folder_key = scope            # the scope itself is a folder key
+        if folder_key is None and scope_path is not None:
+            folder_key = scope             # the scope itself is a folder key
+        # a path given as a scope goes through the tmp_dir checks (round 5, B2):
+        # a verbatim trailing-dot name and an alias are refused, an alias in a
+        # `tmp_dir` already is
+        display = None
+        for given in (tmp_dir, scope_path):
+            if given is None:
+                continue
+            _display_path(given, "acquire")
+            alias = _same_path(given, os.path.realpath(str(given)) and str(given),
+                               "acquire")
+            resolved = str(_display_path(given, "acquire"))
+            if os.path.lexists(resolved) and os.path.normcase(
+                    os.path.realpath(resolved)) != os.path.normcase(resolved):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "acquire", ifc.LEASE_INVALID,
+                    f"{given!r} is an alias of another folder (a link or a "
+                    f"substituted drive); a path reached through one is not "
+                    f"leased")
         if kind == "worktree" and folder is not None:
             root = self._root("acquire")
             root_key = _path_key(root, "acquire")
@@ -935,7 +1005,7 @@ class LeaseStore:
             # became a link, and a folder or scope another writer took (N1, B3,
             # should-fix 4)
             clashes = self._other_folders(folder_key, scope=scope, kind=kind,
-                                          conn=conn)
+                                          owner=owner_id, conn=conn)
             if clashes:
                 raise ifc.InterfaceRefused(
                     INTERFACE, "acquire", ifc.LEASE_HELD,
@@ -953,8 +1023,9 @@ class LeaseStore:
                     "INSERT INTO leases(id, kind, scope, owner_id, tmp_dir, "
                     "granted_at, ends_at, state) VALUES(?, ?, ?, ?, ?, ?, ?, "
                     "'held')",
-                    (lease_id, kind, scope, owner_id, folder, now,
-                     self._ends_at(now, ttl, "acquire")))
+                    (lease_id, kind, scope, owner_id,
+                     _display_path(tmp_dir, "acquire") if tmp_dir is not None
+                     else None, now, self._ends_at(now, ttl, "acquire")))
             except sqlite3.IntegrityError as exc:
                 raise (self._conflict("acquire", exc) or exc) from None
             for process in processes or ():
@@ -1057,12 +1128,12 @@ class LeaseStore:
     def release_overdue(self, lease_id, lead_id, reason, process_list):
         """The lead's release of a lease past its end, always possible.
 
-        The recorded processes are kept and the supplied ones added, as
-        evidence; a worktree folder that is still on disk is *recorded* in the
-        note, and is not deleted (B4). An entry in the lead's list that cannot
-        be read as a process is **recorded in the note** as an observation and
-        the lease is still freed (should-fix 11): nothing the lead passes can
-        stop a stuck lease from being released.
+        The recorded rows stay exactly as they are, and the lead's list goes
+        into the note as evidence (round 5, C4); a worktree folder that is
+        still on disk is *recorded* in the note too, and is not deleted (B4).
+        Nothing the lead passes can stop a stuck lease from being released: a
+        list that names an alive pid, a wrong identity or junk is recorded, not
+        refused (should-fix 11).
         `lease_not_held` (no such held lease), `lease_not_expired`,
         `argument_missing`, `lock_held`.
         """
@@ -1111,9 +1182,10 @@ class LeaseStore:
                 note = "; ".join(
                     [part for part in (note, f"leftover at release: "
                                               f"{fresh['tmp_dir']}") if part])
-            for entry in usable:
-                self._record_process(conn, lease_id, entry, None,
-                                     "release_overdue")
+            listed = "; ".join(entry.as_dict().__repr__() for entry in usable)
+            if listed:
+                note = "; ".join([part for part in (
+                    note, f"lead's list: {listed}") if part])
             cursor = conn.execute(
                 "UPDATE leases SET state='released', released_at=?, "
                 "release_owner_id=?, release_reason=?, note=COALESCE(?, note) "
@@ -1320,25 +1392,32 @@ class LeaseStore:
     def _session_evidence(self, conn, slot):
         """The processes of the session a slot belongs to, as the store has them.
 
-        The session lease is the **newest held** `session` lease for the slot's
-        session id (a session that lives under a newer lease holds its slot,
-        should-fix 5), else the lease the slot links. A session lease with no
-        process row is no evidence that its session is gone: it reads as
-        `None`, and the caller refuses.
+        The evidence is the process rows of **every** held `session` lease for
+        the slot's session id (newest first) **and** of the lease the slot
+        names: a slot whose named link is alive is held, whatever the session's
+        own lease says (round 5, C5). No row at all is no evidence that a
+        session is gone: it reads as `None`, and the caller refuses.
         """
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT id FROM leases WHERE kind='session' AND state='held' "
             "AND lower(scope)=lower(?) ORDER BY granted_at DESC, id DESC",
-            (slot["session_id"],)).fetchone()
-        lease_id = row["id"] if row else slot["lease_id"]
-        if not lease_id:
+            (slot["session_id"],)).fetchall()
+        ids = [one["id"] for one in rows]
+        if slot["lease_id"] and slot["lease_id"] not in ids:
+            ids.append(slot["lease_id"])      # the named link is evidence too
+        if not ids:
             return None, None
-        rows = conn.execute(
-            "SELECT pid, created_at FROM lease_processes WHERE lease_id=? "
-            "ORDER BY pid", (lease_id,)).fetchall()
-        if not rows:
-            return lease_id, None
-        return lease_id, [(one["pid"], one["created_at"]) for one in rows]
+        seen = []
+        for lease_id in ids:
+            for one in conn.execute(
+                    "SELECT pid, created_at FROM lease_processes WHERE lease_id=? "
+                    "ORDER BY pid", (lease_id,)).fetchall():
+                row = (one["pid"], one["created_at"])
+                if row not in seen:
+                    seen.append(row)
+        if not seen:
+            return ids[0], None
+        return ids[0], seen
 
     def reclaim_slot(self, slot_id, live=()):
         """Free an ended slot whose session is gone (GOV-6).
