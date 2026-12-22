@@ -179,6 +179,69 @@ class Refused(UsageCase):
             self.log.record("turn", input_tokens=1)
         self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
 
+    def test_a_number_above_sixty_three_bits_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.record("turn", input_tokens=2 ** 63)
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM usage").fetchone()[0], 0)
+
+    def test_a_corrupt_store_refuses(self):
+        broken = self.tmp / "broken.db"
+        broken.write_bytes(b"this is not a database" * 64)
+        with self.assertRaises(state_schema.SchemaRefused):
+            usage_log.UsageLog(broken, clock=self.clock)
+
+    def test_a_failed_commit_rolls_back_and_the_next_write_works(self):
+        real = self.log._conn
+
+        class CommitFails:
+            failures = 1
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def execute(self, statement, *args):
+                if statement == "COMMIT" and CommitFails.failures:
+                    CommitFails.failures -= 1
+                    raise __import__("sqlite3").OperationalError(
+                        "database is locked")
+                return real.execute(statement, *args)
+
+        self.log._conn = CommitFails()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.record("turn", input_tokens=1)
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.log.record("turn", input_tokens=2)
+        self.assertEqual(real.execute(
+            "SELECT COUNT(*) FROM usage").fetchone()[0], 1)
+
+
+class Key(UsageCase):
+    def test_a_report_key_is_refused_and_the_missing_columns_are_named(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.record("turn", input_tokens=1, report_key="sess-1/turn-4")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        for name in usage_log.MISSING_KEY_COLUMNS:
+            self.assertIn(name, caught.exception.detail)
+        with self.assertRaises(ifc.InterfaceRefused):
+            self.log.record("turn", input_tokens=1, corrects="usage-other")
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM usage").fetchone()[0], 0)
+
+    def test_a_total_excludes_and_counts_the_unknown_rows(self):
+        self.log.record("turn", input_tokens=10, output_tokens=2)
+        self.log.record_missing("turn", "the host reported nothing")
+        self.log.record("turn", input_tokens=5)
+        total = self.log.total("turn")
+        self.assertEqual(total.input_tokens, 15)
+        self.assertEqual(total.output_tokens, 2)
+        self.assertEqual(total.rows, 3)
+        self.assertEqual(total.reported_rows, 2)
+        self.assertEqual(total.unknown_rows, 1)
+        self.assertEqual(total.keyed_rows, 0)
+        self.assertEqual(total.as_dict()["unknown_rows"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,13 @@ or a time, and a `reported` row carries at least one number and its time.
     non-negative decimal, a time that is not the one UTC shape, and a scope that
     is empty are refused (`request_invalid` / `argument_missing`). `"unknown"` in
     a numeric field is refused: it would read as a value.
+  * **A report key cannot be stored.** The frozen `usage` table has no column
+    for the host's report key (session, turn or request id) and none for "this
+    row corrects that one", so `record(report_key=...)` refuses and names the
+    missing columns (the wish is in the lane report). Until a later migration
+    adds them, the same report can be written twice and a caller's sum can count
+    it twice; `total(scope)` says how many rows it summed and how many are
+    UNKNOWN, so a reader is never given a silent zero.
   * Reading a row that does not exist is `usage_unknown`, not an empty answer.
   * The store is `state_schema.open_control`'s; `usage` is required at
     construction, so a store of another shape refuses rather than reading as "no
@@ -47,6 +54,23 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 TIME_EXAMPLE = "2030-01-01T00:00:00Z"
 
 UNKNOWN_SOURCE = "no reading was reported"
+MAX_INT = 2 ** 63 - 1
+
+# The columns the frozen table would need for the report-key rule.
+MISSING_KEY_COLUMNS = ("report_key", "corrects_usage_id")
+
+
+class UsageTotal(NamedTuple):
+    scope: str
+    input_tokens: int
+    output_tokens: int
+    rows: int
+    reported_rows: int
+    unknown_rows: int
+    keyed_rows: int
+
+    def as_dict(self):
+        return self._asdict()
 
 _COLUMNS = ("id", "scope", "session_id", "lane", "model", "route",
             "input_tokens", "output_tokens", "credit_remaining", "usage_state",
@@ -87,6 +111,10 @@ def _number(value, call, what):
     if value < 0:
         raise ifc.InterfaceRefused(INTERFACE, call, ifc.REQUEST_INVALID,
                                    f"{what} is not negative ({value})")
+    if value > MAX_INT:
+        raise ifc.InterfaceRefused(
+            INTERFACE, call, ifc.REQUEST_INVALID,
+            f"{what} is at most {MAX_INT}, not {value}")
     return value
 
 
@@ -213,13 +241,22 @@ class UsageLog:
     # -- writing ----------------------------------------------------------
     def record(self, scope, session_id=None, lane=None, model=None, route=None,
                input_tokens=None, output_tokens=None, credit_remaining=None,
-               reported_at=None, source=None):
+               reported_at=None, source=None, report_key=None, corrects=None):
         """Store one usage row: reported when a number is given, else UNKNOWN.
 
         A call with no number and no credit writes the same row
         `record_missing` writes, with `source or "no reading was reported"`.
+        `report_key` and `corrects` name the rule the table cannot store yet:
+        there is no column for them, so they are refused rather than dropped
+        (see the module docstring).
         """
         self._require_open("record")
+        if report_key is not None or corrects is not None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "record", ifc.REQUEST_INVALID,
+                f"the frozen usage table has no column for {list(MISSING_KEY_COLUMNS)}"
+                f"; a keyed report cannot be deduplicated and is refused, not "
+                f"stored without its key")
         scope = _text(scope, "record", "a scope", required=True)
         session_id = _text(session_id, "record", "a session")
         lane = _text(lane, "record", "a lane")
@@ -301,3 +338,19 @@ class UsageLog:
                             row["credit_remaining"], row["usage_state"],
                             row["reported_at"], row["source"], row["observed"])
                 for row in rows]
+
+    def total(self, scope):
+        """The scope's numbers, with the rows that carry none counted.
+
+        UNKNOWN rows are excluded from the sums and counted in `unknown_rows`;
+        `keyed_rows` is 0 because the table has no key column, so the same
+        report can be in the sum twice (documented, not hidden).
+        """
+        rows = self.for_scope(scope)
+        tokens_in = sum(row.input_tokens or 0 for row in rows
+                        if row.usage_state == "reported")
+        tokens_out = sum(row.output_tokens or 0 for row in rows
+                         if row.usage_state == "reported")
+        reported = [row for row in rows if row.usage_state == "reported"]
+        return UsageTotal(scope, tokens_in, tokens_out, len(rows), len(reported),
+                          len(rows) - len(reported), 0)

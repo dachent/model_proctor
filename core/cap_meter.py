@@ -3,72 +3,86 @@
 
 The governor dispatches against this meter: one decision per tick, computed from
 an **injected** reading and the configuration, stored in `cap_decisions`; and
-one request path that refuses a slot above the cap it computed. The slot rows
-themselves belong to `core/lease_store.py` (`slot_leases`), and every slot is
-taken, counted and freed through that store's public calls — this module never
-writes a slot row.
+one request path that refuses a start above what the reading allows. The slot
+rows belong to `core/lease_store.py` (`slot_leases`); every slot is taken, freed
+and reclaimed through that store's public calls.
 
-The plan's GOV-6 terms (4.3 S2), each a number of slots:
+**The formula (the ruling on GOV-6).** Every term of the plan's formula is
+capacity that is **left**, measured with the running agents already in it, and
+`0` means "no new starts":
 
-  ram        free RAM          / lane peak (measured at S0, configuration here)
-  disk       (free - 50 GB)    / 1.5 GB worktree lease; at or below the floor 0
-  wt_class   (30 GB - used)    / 1.5 GB (the caps are `core/quota.py`'s)
-  provider   min(max_in_flight - in_flight,
-                 (max_input_tokens - input_tokens) / tokens_per_lane);
-             a reported credit of 0 is exhausted (0 slots); an unreported
-             credit holds nothing (4.3a item 5)
+    ram        free RAM            / lane peak (measured at S0, configuration)
+    disk       (free - 50 GB)      / 1.5 GB worktree lease
+    wt_class   (30 GB - used)      / 1.5 GB          (the caps are quota.py's)
+    provider   min(max_in_flight - in_flight,
+                   (max_input_tokens - in_tokens) / tokens_per_lane)
 
-`cap = min(terms)`. `quota.decide_tick` runs every tick (the S1b carried item)
-and its reasons are recorded under `terms["quota"]`; ending an over-quota
-class's lease is the governor's act (S7a), not this module's.
+`new_starts = min(terms)` is the number of **new starts** this reading allows. It
+is never compared with all held slots: those are already inside the reading, and
+comparing would count running agents twice. Instead:
 
-Rules this module fixes:
+  * `pending` = held slots taken after `reading_at - settle_seconds` (default
+    300): an agent that may not show in the reading yet. A slot whose `taken_at`
+    is missing, unreadable or in the future counts as pending.
+  * `used` = the pending slots taken before the reading **plus** every slot row
+    taken after it, whatever its state. A request is granted only while
+    `used < new_starts`; a slot freed since the reading therefore gives nothing
+    back until the next reading, and between two readings no more than
+    `new_starts` starts can happen.
+  * `cap` (stored in `cap_decisions`) = held slots that are not pending +
+    `new_starts`, and 0 when paused. Falling capacity never takes a slot away;
+    it only stops new starts.
 
-  * **Nothing missing, unreadable or stale raises the cap.** No reading, a
-    reading whose `at` cannot be parsed, one older than
-    `max_reading_age_seconds` (default 60 s, two 30 s ticks), one stamped in the
-    future, one flagged `incomplete`, a missing per-term reading and a missing
-    configuration key each give `cap = 0`, `paused = 1` and a reason naming the
-    term. An absent input never reads as "unlimited", and a configuration key
-    this meter does not read is refused (a typo must not read as a setting).
-  * **A fact a write depends on is read again inside the write's transaction.**
-    `decide` re-reads the newest reading inside the `BEGIN IMMEDIATE` that
-    inserts the decision and compares it with the one it used; a different row
-    restarts the observation (three attempts), the rule the lease store uses.
-  * **A slot is freed only through `LeaseStore.reclaim_slot`.** That call owns
-    the process rows, the descendant walk and the pid-plus-creation-time match;
-    `liveness(process)` alone would free the slot of a session whose child still
-    runs. A living, unreadable or unparseable slot stays **held** and is
-    reported.
-  * **Two requests at once get one slot.** The meter serialises its own slot
-    work with an OS file lock beside the store (`<store>.cap-lock`): a mutex,
-    not a lease and not a second store — it holds nothing, survives nothing,
-    and the OS releases it when the process dies. Behind it the held slots are
-    counted before the insert, and the count is repeated after it: a request
-    that finds the store above the cap (a writer that does not use the meter,
-    or a cap that shrank) releases its own slot again and refuses. Under the
-    mutex two meter requests cannot both pass the count, so exactly one keeps
-    the last slot.
-  * **A store that exists but cannot be read refuses.** The connection is
-    `state_schema.open_control`'s, the tables are required at construction, and
-    a busy store is `lock_held` (retryable), never a raw sqlite3 error.
+**Freeing a slot.** The sweep calls `LeaseStore.reclaim_slot`, which owns the
+process rows, the descendant walk and the pid-plus-creation-time match.
+`liveness(process)` alone would free the slot of a session whose child still
+runs. A slot whose session lease the store shows as **reclaimed** (its death was
+proven when the lease was reclaimed) and with no held lease is released with
+that reason; a slot with **no** session lease at all (the governor died between
+slot and session) stays held and is reported `unresolved` — the governor looks
+the session up in the host, then releases it with `release_slot`. A living or
+unreadable tree, a slot with no end time and a slot row whose end time cannot be
+parsed each stay **held** and are reported.
 
-Times are the one UTC shape the lease store writes (`YYYY-MM-DDTHH:MM:SSZ`), so
-one clock drives the meter and the slots it takes.
+**What the walk cannot see** (accepted, plan STO-2/GOV-6 and S7a's): a
+grandchild whose root and parent both exited before the walk is invisible (the
+Windows snapshot keeps a child's parent id but not a dead middle process). Every
+launch must record its children in the lease; the walk is the second line.
 
-`cap_exceeded` is this module's own refusal code: `interfaces.CODES` is frozen
-and has no cap code, and a code cannot be added without changing that file.
+**Other rules.** Nothing missing, unreadable or stale raises the cap (no
+reading, a bad `at`, older than `max_reading_age_seconds`, in the future,
+flagged incomplete, a missing term, a missing configuration key). The reading is
+re-read **inside** the transaction that writes the decision. A slot request
+requires a positive TTL (0, negative, NaN and a missing value are refused by
+name). Two requests at once are serialised by the meter's own OS lock beside the
+store (`<store>.cap-lock`: a mutex, not a lease and not a second store — one
+byte, no state, released by the OS when the process dies); a failed lock-file
+open or lock waits inside `lock_timeout_seconds`, then refuses `lock_held`. A
+back-out that cannot release its own slot retries for a bounded time and then
+says that the slot is still held and gives its id. No raw `sqlite3` error
+escapes: a busy store is `lock_held`, an unwritable or full store is
+`schema_refused` (the frozen `CODES` has no storage code; a wish is in the
+report), a number above 2**63-1 is a refused argument.
+
+**Credit:** a negative credit counts as exhausted (0 new starts); a credit that
+cannot be parsed (`"nan"` included) closes the provider term; an unreported
+credit (NULL) holds nothing.
+
+Times are UTC with `Z` (the lease store's), so one clock drives the meter and
+the slots it takes. `cap_exceeded` is this module's own refusal code:
+`interfaces.CODES` is frozen and has no cap code.
 
 Stdlib only, Python 3.10.
 """
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -77,37 +91,42 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import interfaces as ifc  # noqa: E402
-import lease_store  # noqa: E402
 import quota  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 INTERFACE = "CapMeter"
 
-TIME_FORMAT = lease_store.TIME_FORMAT
-TIME_EXAMPLE = lease_store.TIME_EXAMPLE
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+TIME_EXAMPLE = "2030-01-01T00:00:00Z"
 
-# This module's own refusal code; see the module docstring.
 CAP_EXCEEDED = "cap_exceeded"
 
-# 4.3a item 5: the provider terms come from configuration.
 REQUIRED_CONFIG = ("lane_peak_bytes", "provider_max_in_flight",
                    "provider_max_input_tokens", "tokens_per_lane")
-OPTIONAL_CONFIG = ("max_reading_age_seconds", "lock_timeout_seconds",
-                   "busy_timeout_ms")
+OPTIONAL_CONFIG = ("max_reading_age_seconds", "settle_seconds",
+                   "lock_timeout_seconds", "busy_timeout_ms")
 
 DEFAULT_MAX_READING_AGE_SECONDS = 60     # two 30 s ticks
+DEFAULT_SETTLE_SECONDS = 300             # the ruling's default
 DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
+MAX_INT = 2 ** 63 - 1
 
-# The reading columns, and the order they are inserted in.
 READING_COLUMNS = ("free_bytes", "ram_bytes", "wt_bytes", "cache_bytes",
                    "session_bytes", "provider_in_flight",
                    "provider_input_tokens", "provider_credit",
                    "provider_source")
 
-# The newest row **as inserted** (rowid), not by its `at` text: a clock in a
-# reading cannot reorder readings, and a corrupt `at` cannot hide a newer row.
+_DECIMAL = re.compile(r"^-?[0-9]+(\.[0-9]+)?$")
+
+# The newest reading **as inserted** (rowid), so a clock in a reading cannot
+# reorder readings and a corrupt `at` cannot hide a newer row.
 _LATEST = ("SELECT rowid AS seq, * FROM cap_readings "
            "ORDER BY seq DESC LIMIT 1")
+# The rows no public LeaseStore call returns: ended slot rows (the no-give-back
+# rule counts them) and a session's lease history (held, reclaimed, released).
+_SLOT_ROWS = "SELECT id, lane, session_id, taken_at, state FROM slot_leases"
+_SESSION_LEASES = ("SELECT id, state, granted_at FROM leases WHERE "
+                   "kind='session' AND lower(scope)=lower(?)")
 
 
 class CapRefused(RuntimeError):
@@ -126,27 +145,34 @@ class Decision(NamedTuple):
     decision_id: str
     at: str
     reading_id: Optional[str]
+    reading_at: Optional[str]
     cap: int
+    new_starts: int
     paused: bool
     reasons: tuple
     terms: dict
 
     def as_dict(self):
         return {"decision_id": self.decision_id, "at": self.at,
-                "reading_id": self.reading_id, "cap": self.cap,
+                "reading_id": self.reading_id, "reading_at": self.reading_at,
+                "cap": self.cap, "new_starts": self.new_starts,
                 "paused": self.paused, "reasons": list(self.reasons),
                 "terms": dict(self.terms)}
 
 
 class Tick(NamedTuple):
     decision: Decision
-    reclaimed: tuple
-    held: tuple
+    reclaimed: tuple       # slot ids freed by reclaim_slot
+    released: tuple        # rows freed because the session lease was reclaimed
+    held: tuple            # rows still held, with the refusal code
+    unresolved: tuple      # slots with no session evidence, for a host look-up
 
     def as_dict(self):
         return {"decision": self.decision.as_dict(),
                 "reclaimed": list(self.reclaimed),
-                "held": [dict(row) for row in self.held]}
+                "released": [dict(row) for row in self.released],
+                "held": [dict(row) for row in self.held],
+                "unresolved": [dict(row) for row in self.unresolved]}
 
 
 def wall_clock():
@@ -165,7 +191,7 @@ def _parse_time(value, call):
 
 
 def _number(value, call, what):
-    """A whole, non-negative number; `None` only where the column allows it."""
+    """A whole, non-negative number that SQLite can hold, or None."""
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int):
@@ -175,6 +201,10 @@ def _number(value, call, what):
     if value < 0:
         raise ifc.InterfaceRefused(INTERFACE, call, ifc.REQUEST_INVALID,
                                    f"{what} is not negative ({value})")
+    if value > MAX_INT:
+        raise ifc.InterfaceRefused(
+            INTERFACE, call, ifc.REQUEST_INVALID,
+            f"{what} is at most {MAX_INT}, not {value}")
     return value
 
 
@@ -188,11 +218,12 @@ def _text(value, call, what):
     return value
 
 
-def _credit(value, call):
-    """A reported credit as text: non-negative decimal, or None (unreported).
+def _credit_text(value, call):
+    """A credit as text: an optional minus and a decimal, or None (unreported).
 
-    `"unknown"` is refused here: in a numeric field it would read as a value,
-    and an unreported credit is None (4.3a item 5).
+    A negative credit is accepted and means exhausted at decision time; text
+    that is not a decimal (`"nan"`, `"unknown"`) is refused here, and a row that
+    holds such text anyway closes the provider term at decision time.
     """
     if value is None:
         return None
@@ -200,19 +231,21 @@ def _credit(value, call):
         raise ifc.InterfaceRefused(INTERFACE, call, ifc.REQUEST_INVALID,
                                    "a credit is text, not a bool")
     text = str(value).strip()
-    if not text:
-        raise ifc.InterfaceRefused(INTERFACE, call, ifc.REQUEST_INVALID,
-                                   "a credit is not empty text")
-    for character in text:
-        if character not in "0123456789.":
-            raise ifc.InterfaceRefused(
-                INTERFACE, call, ifc.REQUEST_INVALID,
-                f"the credit {value!r} is not a non-negative decimal; an "
-                f"unreported credit is None, not text")
-    if text.count(".") > 1 or text in (".",):
-        raise ifc.InterfaceRefused(INTERFACE, call, ifc.REQUEST_INVALID,
-                                   f"the credit {value!r} is not a decimal")
+    if not _DECIMAL.match(text):
+        raise ifc.InterfaceRefused(
+            INTERFACE, call, ifc.REQUEST_INVALID,
+            f"the credit {value!r} is not a decimal; an unreported credit is "
+            f"None, not text")
     return text
+
+
+def _credit_left(text):
+    """True when the credit allows starts; False when exhausted/unreadable."""
+    if text is None:
+        return True                       # unreported: holds nothing
+    if not _DECIMAL.match(str(text)):
+        return False                      # unparsable closes the term
+    return float(text) > 0
 
 
 class CapMeter:
@@ -248,7 +281,8 @@ class CapMeter:
             raise ifc.InterfaceRefused(INTERFACE, "open", ifc.REQUEST_INVALID,
                                        "the meter's configuration is a mapping")
         table = dict(config)
-        unknown = sorted(set(table) - set(REQUIRED_CONFIG) - set(OPTIONAL_CONFIG))
+        unknown = sorted(set(table) - set(REQUIRED_CONFIG)
+                         - set(OPTIONAL_CONFIG))
         if unknown:
             raise ifc.InterfaceRefused(
                 INTERFACE, "open", ifc.REQUEST_INVALID,
@@ -268,18 +302,39 @@ class CapMeter:
                     f"{key} is a positive whole number, not {value!r}")
         table.setdefault("max_reading_age_seconds",
                          DEFAULT_MAX_READING_AGE_SECONDS)
+        table.setdefault("settle_seconds", DEFAULT_SETTLE_SECONDS)
         table.setdefault("lock_timeout_seconds", DEFAULT_LOCK_TIMEOUT_SECONDS)
         age = table["max_reading_age_seconds"]
         if isinstance(age, bool) or not isinstance(age, int) or age <= 0:
             raise ifc.InterfaceRefused(
                 INTERFACE, "open", ifc.REQUEST_INVALID,
-                f"max_reading_age_seconds is a positive whole number")
-        wait = table["lock_timeout_seconds"]
-        if isinstance(wait, bool) or not isinstance(wait, (int, float)) \
-                or wait < 0:
+                "max_reading_age_seconds is a positive whole number")
+        settle = table["settle_seconds"]
+        if isinstance(settle, bool) or isinstance(settle, float) \
+                and (settle != settle or settle in (float("inf"),
+                                                    float("-inf"))) \
+                or not isinstance(settle, (int, float)):
             raise ifc.InterfaceRefused(
                 INTERFACE, "open", ifc.REQUEST_INVALID,
-                "lock_timeout_seconds is a non-negative number of seconds")
+                f"settle_seconds is a number of seconds, not {settle!r}")
+        if float(settle) < 0:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "open", ifc.REQUEST_INVALID,
+                f"settle_seconds is not negative ({settle!r})")
+        table["settle_seconds"] = int(settle)
+        wait = table["lock_timeout_seconds"]
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) \
+                or (isinstance(wait, float) and (wait != wait
+                                                 or wait in (float("inf"),
+                                                             float("-inf")))):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "open", ifc.REQUEST_INVALID,
+                f"lock_timeout_seconds is a finite number of seconds, not "
+                f"{wait!r}")
+        if wait < 0:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "open", ifc.REQUEST_INVALID,
+                "lock_timeout_seconds is non-negative")
         timeout = table.get("busy_timeout_ms")
         if timeout is not None and (isinstance(timeout, bool)
                                     or not isinstance(timeout, int)
@@ -309,12 +364,18 @@ class CapMeter:
 
     @staticmethod
     def _operational(call, exc):
+        """A sqlite3 failure becomes a documented refusal, never a raw error."""
         text = str(exc).lower()
         if "locked" in text or "busy" in text:
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.LOCK_HELD,
                 "the store is busy; the call changed nothing and can be "
                 f"retried ({exc})")
+        if "full" in text or "readonly" in text or "read-only" in text \
+                or "disk i/o" in text:
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.SCHEMA_REFUSED,
+                f"the store cannot be written ({exc}); nothing was changed")
         return None
 
     @contextmanager
@@ -347,27 +408,34 @@ class CapMeter:
     def _exclusive(self, call):
         """The meter's own mutex (an OS file lock, not a lease).
 
-        A second meter on the same store waits for it; after
-        `lock_timeout_seconds` the call refuses `lock_held` and writes nothing.
-        A lock that cannot be taken at all (an unopenable path, a directory in
-        its place) refuses the same way: the meter never runs unlocked. The one
-        byte carries no state; a lock file another process deletes is a
-        same-login limit (plan 3.1), not detected here.
+        Opening the lock file is part of the wait: several processes creating it
+        at once, or a transient sharing error, retry until
+        `lock_timeout_seconds` and only then refuse `lock_held`. A lock that
+        cannot be taken at all refuses the same way — the meter never runs
+        unlocked. The one byte carries no state; a lock file another process
+        deletes is a same-login limit (plan 3.1), not detected here.
         """
         self._require_open(call)
-        if self._lock_fd is None:
+        deadline = time.monotonic() + float(self.config["lock_timeout_seconds"])
+        while self._lock_fd is None:
             try:
                 fd = os.open(str(self.path) + ".cap-lock",
                              os.O_RDWR | os.O_CREAT, 0o600)
-                if os.fstat(fd).st_size == 0:
-                    os.write(fd, b"\0")
+                try:
+                    if os.fstat(fd).st_size == 0:
+                        os.write(fd, b"\0")
+                except OSError:
+                    os.close(fd)
+                    raise
+                self._lock_fd = fd
             except OSError as exc:
-                raise ifc.InterfaceRefused(
-                    INTERFACE, call, ifc.LOCK_HELD,
-                    f"the meter's lock file cannot be opened ({exc}); nothing "
-                    f"was written and the meter will not run unlocked") from None
-            self._lock_fd = fd
-        deadline = time.monotonic() + float(self.config["lock_timeout_seconds"])
+                if time.monotonic() >= deadline:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, call, ifc.LOCK_HELD,
+                        f"the meter's lock file cannot be opened ({exc}); "
+                        f"nothing was written and the meter will not run "
+                        f"unlocked") from None
+                time.sleep(0.01)
         while True:
             try:
                 os.lseek(self._lock_fd, 0, os.SEEK_SET)
@@ -407,13 +475,7 @@ class CapMeter:
         return value
 
     def record_reading(self, reading, at=None):
-        """Store one injected reading; returns its id.
-
-        Every numeric column is a whole, non-negative number or None;
-        `provider_credit` is a non-negative decimal text or None. A reading
-        with any numeric field missing is stored with `incomplete = 1`, and a
-        decision never raises the cap on one.
-        """
+        """Store one injected reading; returns its id."""
         self._require_open("record_reading")
         if not isinstance(reading, dict):
             raise ifc.InterfaceRefused(INTERFACE, "record_reading",
@@ -427,10 +489,10 @@ class CapMeter:
         values = {}
         for column in READING_COLUMNS:
             value = reading.get(column)
-            if column in ("provider_credit", "provider_source"):
-                values[column] = _credit(value, "record_reading") \
-                    if column == "provider_credit" \
-                    else _text(value, "record_reading", column)
+            if column == "provider_credit":
+                values[column] = _credit_text(value, "record_reading")
+            elif column == "provider_source":
+                values[column] = _text(value, "record_reading", column)
             else:
                 values[column] = _number(value, "record_reading", column)
         stamp = self._now(at, "record_reading")
@@ -470,7 +532,8 @@ class CapMeter:
         at = self._now(now, "decide")
         for _attempt in range(3):
             observed = self._latest()
-            cap, paused, reasons, terms = self._compute(observed, at)
+            cap, new_starts, paused, reasons, terms, reading_at = \
+                self._compute(observed, at)
             decision_id = "decision-" + uuid.uuid4().hex
             reading_id = None if observed is None else observed[2]["id"]
             written = False
@@ -488,41 +551,50 @@ class CapMeter:
                          json.dumps(reasons, sort_keys=True, default=str)))
                     written = True
             if written:
-                return Decision(decision_id, at, reading_id, cap, bool(paused),
-                                tuple(reasons), terms)
+                return Decision(decision_id, at, reading_id, reading_at, cap,
+                                new_starts, bool(paused), tuple(reasons),
+                                terms)
         raise ifc.InterfaceRefused(
             INTERFACE, "decide", ifc.LOCK_HELD,
             "the newest reading kept changing while the decision was written; "
             "nothing was stored and the call can be retried")
 
     def _compute(self, observed, at):
-        """(cap, paused, reasons, terms) from the observed reading row."""
+        """(cap, new_starts, paused, reasons, terms, reading_at)."""
         config = self.config
         if observed is None:
-            return self._closed([_reason("reading", "reading_missing",
-                                         "no reading was recorded")])
+            return (0, 0, True,
+                    [_reason("reading", "reading_missing",
+                             "no reading was recorded")],
+                    {"cap": 0, "new_starts": 0}, None)
         row = observed[2]
+        reading_at = row["at"]
         try:
-            then = _parse_time(row["at"], "decide")
+            then = _parse_time(reading_at, "decide")
         except ifc.InterfaceRefused:
-            return self._closed(
-                [_reason("reading", "reading_unreadable",
-                         f"the reading's at {row['at']!r} is not a time")])
+            return (0, 0, True,
+                    [_reason("reading", "reading_unreadable",
+                             f"the reading's at {reading_at!r} is not a time")],
+                    {"cap": 0, "new_starts": 0}, None)
         current = _parse_time(at, "decide")
         age = (current - then).total_seconds()
         if age > config["max_reading_age_seconds"]:
-            return self._closed(
-                [_reason("reading", "reading_stale",
-                         f"the reading is {int(age)} s old; the limit is "
-                         f"{config['max_reading_age_seconds']} s")])
+            return (0, 0, True,
+                    [_reason("reading", "reading_stale",
+                             f"the reading is {int(age)} s old; the limit is "
+                             f"{config['max_reading_age_seconds']} s")],
+                    {"cap": 0, "new_starts": 0}, None)
         if age < 0:
-            return self._closed(
-                [_reason("reading", "reading_from_the_future",
-                         f"the reading is {-int(age)} s ahead of the clock")])
+            return (0, 0, True,
+                    [_reason("reading", "reading_from_the_future",
+                             f"the reading is {-int(age)} s ahead of the "
+                             f"clock")],
+                    {"cap": 0, "new_starts": 0}, None)
         if row["incomplete"]:
-            return self._closed(
-                [_reason("reading", "reading_incomplete",
-                         "the reading is flagged incomplete")])
+            return (0, 0, True,
+                    [_reason("reading", "reading_incomplete",
+                             "the reading is flagged incomplete")],
+                    {"cap": 0, "new_starts": 0}, None)
 
         reasons = []
         terms = {}
@@ -568,9 +640,10 @@ class CapMeter:
         if in_flight is None or tokens is None:
             reasons.append(_reason("provider", "provider_reading_missing"))
             provider["slots"] = 0
-        elif credit is not None and float(credit) == 0:
+        elif not _credit_left(credit):
             reasons.append(_reason("provider", "provider_exhausted",
-                                   "the reported credit is 0"))
+                                   f"the reported credit {credit!r} allows no "
+                                   f"start"))
             provider["slots"] = 0
         else:
             requests = max(0, config["provider_max_in_flight"] - in_flight)
@@ -585,23 +658,60 @@ class CapMeter:
                    "session": row["session_bytes"]},
             free_bytes=free, at=at)
         terms["quota"] = tick.as_dict()
-        for entry in tick.reasons:
-            reasons.append({"term": "quota", "reason": entry.get("term"),
-                            "detail": {key: value for key, value in
-                                       entry.items() if key != "term"}})
+        quota_reasons = [{"term": "quota", "reason": entry.get("term"),
+                          "detail": {key: value for key, value in
+                                     entry.items() if key != "term"}}
+                         for entry in tick.reasons]
 
-        cap = min(terms[term]["slots"] for term in
-                  ("ram", "disk", "wt_class", "provider"))
-        paused = bool(reasons) or tick.paused or cap == 0
-        if cap == 0 and not reasons:
+        new_starts = min(terms[term]["slots"] for term in
+                         ("ram", "disk", "wt_class", "provider"))
+        counts = self._slot_counts(reading_at)
+        counts["settle_seconds"] = config["settle_seconds"]
+        counts["reading_at"] = reading_at
+        terms["slots"] = counts
+        paused = bool(reasons) or tick.paused
+        reasons.extend(quota_reasons)
+        cap = 0 if paused else counts["held_not_pending"] + new_starts
+        if new_starts == 0 and not reasons:
             reasons.append(_reason("cap", "cap_zero",
                                    "every term allows no new slot"))
+        terms["new_starts"] = new_starts
         terms["cap"] = cap
-        return cap, paused, reasons, terms
+        return cap, new_starts, paused, reasons, terms, reading_at
 
-    @staticmethod
-    def _closed(reasons):
-        return 0, True, reasons, {"cap": 0}
+    def _slot_counts(self, reading_at):
+        """The counts the grant rule needs, from the slot rows themselves.
+
+        No public `LeaseStore` call returns ended slot rows, and the no-give-back
+        rule counts them; this one read is the meter's only direct look at
+        `slot_leases` (the store remains the only writer).
+        """
+        reading = _parse_time(reading_at, "count")
+        threshold = reading - timedelta(
+            seconds=self.config["settle_seconds"])
+        held_not_pending = 0
+        pending_old = 0
+        held_after = 0
+        starts = 0
+        for row in self._conn.execute(_SLOT_ROWS).fetchall():
+            try:
+                taken = _parse_time(row["taken_at"], "count")
+            except ifc.InterfaceRefused:
+                if row["state"] == "held":
+                    pending_old += 1          # unreadable: counts as pending
+                continue
+            if taken >= reading:
+                starts += 1                   # a start since the reading
+                if row["state"] == "held":
+                    held_after += 1
+            elif row["state"] == "held" and taken > threshold:
+                pending_old += 1
+            elif row["state"] == "held":
+                held_not_pending += 1
+        return {"held_not_pending": held_not_pending,
+                "pending": pending_old + held_after,
+                "starts_since_reading": starts,
+                "used": pending_old + starts}
 
     # -- slots ------------------------------------------------------------
     def slots(self):
@@ -609,68 +719,152 @@ class CapMeter:
         self._require_open("slots")
         return self._leases.held_slots()
 
-    def sweep(self, now=None):
-        """Try to free every held slot through the lease store's own walk.
+    def _session_rows(self, session_id):
+        return self._conn.execute(_SESSION_LEASES, (session_id,)).fetchall()
 
-        Returns (reclaimed slot ids, held rows with the refusal code). A busy
-        store is `lock_held` (retryable); every other refusal means the slot is
-        **held** and is reported, never freed.
+    def sweep(self, now=None):
+        """Try to free every held slot; report what stays and what is unknown.
+
+        * a held session lease: `reclaim_slot` (expiry, liveness, descendants);
+        * no held lease but a **reclaimed** one: the death was proven, so the
+          slot is released with that reason;
+        * no held lease, no reclaimed one: the slot stays held and is
+          `unresolved` — the governor looks the session up in the host, then
+          releases it with `release_slot`.
         """
         self._require_open("sweep")
+        at = self._now(now, "sweep")
         reclaimed = []
+        released = []
         held = []
+        unresolved = []
         for slot in self._leases.held_slots():
+            rows = self._session_rows(slot.session_id)
+            states = {row["state"] for row in rows}
+            if "held" in states:
+                try:
+                    self._leases.reclaim_slot(slot.slot_id)
+                except ifc.InterfaceRefused as exc:
+                    if exc.code == ifc.LOCK_HELD:
+                        raise
+                    held.append({"slot_id": slot.slot_id, "reason": exc.code,
+                                 "detail": exc.detail})
+                else:
+                    reclaimed.append(slot.slot_id)
+                continue
+            if "reclaimed" in states:
+                try:
+                    self._leases.release_slot(slot.slot_id, slot.session_id)
+                except ifc.InterfaceRefused as exc:
+                    if exc.code == ifc.LOCK_HELD:
+                        raise
+                    held.append({"slot_id": slot.slot_id, "reason": exc.code,
+                                 "detail": exc.detail})
+                else:
+                    released.append({"slot_id": slot.slot_id,
+                                     "session_id": slot.session_id,
+                                     "reason": "session_reclaimed"})
+                continue
             try:
-                self._leases.reclaim_slot(slot.slot_id)
-            except ifc.InterfaceRefused as exc:
-                if exc.code == ifc.LOCK_HELD:
-                    raise
-                held.append({"slot_id": slot.slot_id, "reason": exc.code,
-                             "detail": exc.detail})
-            else:
-                reclaimed.append(slot.slot_id)
-        return reclaimed, held
+                age = int((_parse_time(at, "sweep")
+                           - _parse_time(slot.taken_at, "sweep")
+                           ).total_seconds())
+            except ifc.InterfaceRefused:
+                age = None
+            unresolved.append({
+                "slot_id": slot.slot_id, "lane": slot.lane,
+                "session_id": slot.session_id, "age_seconds": age,
+                "reason": "session_lease_released" if states else
+                          "no_session_lease"})
+        return reclaimed, released, held, unresolved
 
     def tick(self, now=None):
-        """One tick: free what is gone, then decide the cap."""
+        """One tick: free what is proven gone, then decide the cap."""
         with self._exclusive("tick"):
-            reclaimed, held = self.sweep(now)
+            reclaimed, released, held, unresolved = self.sweep(now)
             decision = self.decide(now)
-        return Tick(decision, tuple(reclaimed), tuple(held))
+        return Tick(decision, tuple(reclaimed), tuple(released), tuple(held),
+                    tuple(unresolved))
 
-    def request_slot(self, lane, session_id, agent=None, ttl_seconds=0,
+    def _ttl(self, value, call):
+        """A slot's TTL: required, a finite number of seconds, positive."""
+        if value is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                "ttl_seconds is required: a slot without an end time can never "
+                "be reclaimed")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                f"ttl_seconds is a number of seconds, not {type(value).__name__}")
+        number = float(value)
+        if number != number or number in (float("inf"), float("-inf")):
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                f"ttl_seconds is a finite number, not {value!r}")
+        if number <= 0:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                f"ttl_seconds is positive, not {value!r}")
+        return int(number)
+
+    def _back_out(self, slot, session_id):
+        """Release our own slot after a lost race; bounded retries.
+
+        Returns None when it was released, or raises the refusal that says the
+        slot is still held and gives its id — never "nothing changed".
+        """
+        last = None
+        for _attempt in range(3):
+            try:
+                self._leases.release_slot(slot.slot_id, session_id)
+                return None
+            except ifc.InterfaceRefused as exc:
+                last = exc
+                time.sleep(0.05)
+        raise CapRefused(
+            CAP_EXCEEDED,
+            f"the slot {slot.slot_id} is still held: release_slot refused "
+            f"({getattr(last, 'code', type(last).__name__)}); the next tick "
+            f"reports it and the governor frees it")
+
+    def request_slot(self, lane, session_id, agent=None, ttl_seconds=None,
                      now=None):
-        """Take one slot if the cap allows it; `cap_exceeded` otherwise.
+        """Take one slot if the reading allows a new start.
 
-        The decision is written first (so a refusal names the reading and the
-        terms it used), then the held slots are counted and the slot is taken
-        through `LeaseStore.acquire_slot`. The count is repeated after the
-        insert: a slot that is not among the first `cap` is released again and
-        refused, so two requests cannot both keep the last slot.
+        The decision is written first, so a refusal names the reading and the
+        terms it used; then `used` is counted against `new_starts`, the slot is
+        taken through `LeaseStore.acquire_slot`, and the count is repeated after
+        the insert: a request that leaves more starts than the reading allows
+        backs out and is refused.
         """
         self._require_open("request_slot")
+        ttl = self._ttl(ttl_seconds, "request_slot")
+        if not lane or not session_id:
+            raise ifc.InterfaceRefused(INTERFACE, "request_slot",
+                                       ifc.ARGUMENT_MISSING,
+                                       "a slot names its lane and its session")
         with self._exclusive("request_slot"):
             decision = self.decide(now)
-            if decision.paused or decision.cap <= 0:
+            if decision.paused or decision.new_starts <= 0:
                 raise CapRefused(
                     CAP_EXCEEDED,
-                    "the cap is " + str(decision.cap) + " and paused="
-                    + str(int(decision.paused)) + ": "
+                    "the reading allows no new start: "
                     + json.dumps(list(decision.reasons), sort_keys=True))
-            held = self._leases.held_slots()
-            if len(held) >= decision.cap:
+            counts = self._slot_counts(decision.reading_at)
+            if counts["used"] >= decision.new_starts:
                 raise CapRefused(
                     CAP_EXCEEDED,
-                    f"{len(held)} of {decision.cap} slots are held")
-            slot = self._leases.acquire_slot(lane, session_id, agent,
-                                             ttl_seconds)
-            fresh = self._leases.held_slots()
-            if len(fresh) > decision.cap:
-                self._leases.release_slot(slot.slot_id, session_id)
+                    f"{counts['used']} start(s) of {decision.new_starts} are "
+                    f"already used by this reading")
+            slot = self._leases.acquire_slot(lane, session_id, agent, ttl)
+            fresh = self._slot_counts(decision.reading_at)
+            if fresh["used"] > decision.new_starts:
+                self._back_out(slot, session_id)
                 raise CapRefused(
                     CAP_EXCEEDED,
-                    f"{len(fresh)} slots are held for a cap of "
-                    f"{decision.cap}; this request released its own again")
+                    f"{fresh['used']} starts of {decision.new_starts} after "
+                    f"the insert; this request released its own slot again")
             return slot
 
 
