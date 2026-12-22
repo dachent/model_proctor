@@ -52,12 +52,16 @@ a single lane, and the split below is its work packages in order, not parallel l
    `session-child-a`, …); the id → archive path map lives in the custody manifest, so no
    workstation path (and no archive root) enters the public tree. Documented in
    `behaviour/README.md`.
-9. **One class for every fixture**: `harness_session_behaviour`, with `event_key` naming the
-   failure shape (the plan 5 convention). The event key names the lesson family, not a ticket.
-10. **Run-failure rows are recorded; run-failure verdicts are not invented.** Every case is
+9. **Two source families, one row schema.** Claude transcripts and Kimi wire
+   sessions are projected by two adapters (`behaviour_projection.py`,
+   `kimi_wire_projection.py`) into the same neutral rows; every source file is
+   checked against `SHA256SUMS` before extraction and verification.
+10. **One class for every fixture**: `harness_session_behaviour`, with `event_shape` naming the
+   failure shape (the plan 5 convention). The event shape names the lesson family, not a ticket.
+11. **Run-failure rows are recorded; run-failure verdicts are not invented.** Every case is
     anchored on a recorded harness-session span (`seed: "recorded"`); the extractor supports
     `seed: "synthetic"` and the test builds one, but no case needed it.
-11. **R24.** No owner confirmation of fidelity is requested. Events this lane cannot decide are
+12. **R24.** No owner confirmation of fidelity is requested. Events this lane cannot decide are
     marked `"undecided": [...]` in the case file (and repeated in the lane report); the lead runs
     the other-family fidelity review.
 
@@ -65,7 +69,7 @@ a single lane, and the split below is its work packages in order, not parallel l
 
 | Acceptance item (plan 4.3 S-FX row) | Test |
 |---|---|
-| replay fixtures of harness-session behaviour | `test_behaviour_corpus.test_corpus_size_and_family_spread` (7 cases — the count the archive supports with a justified decisive label after two fidelity reviews; the lane report names the classes lost) |
+| replay fixtures of harness-session behaviour | `test_behaviour_corpus.test_corpus_size_and_family_spread` (16 cases across two source families — 8 positive, 8 clean; the lane reports name the classes lost) |
 | extracted by script, the script is in the PR | `test_behaviour_provenance.test_generator_is_deterministic` (byte-identical twice, on a synthetic archive) + `test_case_with_a_wrong_expectation_is_refused` |
 | each row with source file, byte offset and sha256 of the source span | `test_behaviour_corpus.test_every_row_carries_provenance` + `test_behaviour_schema.TestRefusals` |
 | no target-project run data | `test_behaviour_corpus.test_no_target_project_run_data` (no ticket/project/repo/run-id keys; `seed` enum) |

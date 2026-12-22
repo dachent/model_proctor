@@ -5,14 +5,14 @@
     "agent": "lane-a",
     "timeout_s": 1800
   },
-  "event_key": "AUT6-status-without-read",
+  "event_shape": "AUT6-status-without-read",
   "events": [
     {
       "repeat_of_previous": false,
       "role": "agent",
       "same_target_as_previous": false,
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 2531,
         "offset": 1606864,
         "sha256": "c8dd5522c6bf368feb0621ea2fc71e9b6d7694f4d7f79d2ae3f0966eafea5cf9"
@@ -27,7 +27,7 @@
       "reason": null,
       "role": "user",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 1855,
         "offset": 1610546,
         "sha256": "5bb5c400c8871b824bf7c43676eec56cfaabf4194f1db01134788502c1963bca"
@@ -42,7 +42,7 @@
       "question": false,
       "role": "agent",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 4976,
         "offset": 1618032,
         "sha256": "d760fff0cc71810d6230bf0b92c96569368b650b3dfefa78ad1d1ac28995ee7e"
@@ -56,7 +56,7 @@
       "prevented": false,
       "role": "host",
       "source": {
-        "file": "session-main",
+        "file": "old-main",
         "length": 736,
         "offset": 1623008,
         "sha256": "20b8f1e0761c9bd22e2c6b94332ab80326b9cc7f136662ca1c1428562ab13fa5"

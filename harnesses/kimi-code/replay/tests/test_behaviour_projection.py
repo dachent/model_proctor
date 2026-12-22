@@ -96,6 +96,22 @@ class TestPreservedAndHost(unittest.TestCase):
         rows = ex.project_file(self._file())
         self.assertEqual([entry["row"]["type"] for entry in rows], ["compaction"])
 
+    def test_an_original_before_a_midfile_compaction_is_kept(self):
+        import extract_behaviour_corpus as ex
+        entries = [
+            (1, 0, b"{}", {"type": "assistant", "uuid": "orig",
+                           "message": {"role": "assistant",
+                                       "content": [{"type": "text",
+                                                    "text": "The check passes."}]}}),
+            (2, 1, b"{}", {"type": "system", "subtype": "compact_boundary", "uuid": "c1",
+                           "compactMetadata": {"preservedMessages": {"allUuids": ["orig"]}}}),
+        ]
+        rows = ex.project_file(entries)
+        types = [entry["row"]["type"] for entry in rows]
+        # the original sits before the boundary and is a real row; only an
+        # occurrence after the boundary would be a copy.
+        self.assertEqual(types, ["agent_text", "compaction"])
+
     def test_a_system_reminder_block_is_not_owner_input(self):
         rows = bp.project_record(_user([{"type": "text", "text":
                                          "<system-reminder>files</system-reminder>"}]))

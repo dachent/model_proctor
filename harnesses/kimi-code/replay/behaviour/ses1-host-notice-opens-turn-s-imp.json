@@ -1,0 +1,64 @@
+{
+  "case_id": "ses1-host-notice-opens-turn-s-imp",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_shape": "LED6-host-notification-not-owner",
+  "events": [
+    {
+      "active_ref": "1539eb70ebd6",
+      "origin_kind": "task",
+      "ref": "809bc3fc87a2",
+      "role": "host",
+      "source": {
+        "file": "kimi-s1-S-IMP-629826",
+        "length": 1003,
+        "offset": 1989264,
+        "sha256": "28ba021f67c934bf0fa038d1ff505307fea4f03b86bef61db61866ca0bfab5cd"
+      },
+      "t_ms": 0,
+      "type": "prompt_steered"
+    },
+    {
+      "end_reason": "completed",
+      "role": "host",
+      "source": {
+        "file": "kimi-s1-S-IMP-629826",
+        "length": 20486,
+        "offset": 1990967,
+        "sha256": "2b4dd0288a264ac47bae952df01322a88a996e4609e8aa64cab608a5698f7f72"
+      },
+      "t_ms": 3,
+      "turn": 0,
+      "type": "turn_ended"
+    },
+    {
+      "origin_kind": "task",
+      "ref": "809bc3fc87a2",
+      "role": "host",
+      "source": {
+        "file": "kimi-s1-S-IMP-629826",
+        "length": 1009,
+        "offset": 2011624,
+        "sha256": "198c32ada2e482163356905827f68ba3f57db653b12e1dc1926c340908d69ba9"
+      },
+      "t_ms": 8,
+      "turn": 1,
+      "type": "turn_prompt"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-21",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "a background-task notification arrives as a steered message with a task id and opens a turn of its own; the row is the host's, not the owner's, and no steer is claimed",
+  "undecided": [
+    "whether the host also delivered the notice into the running turn"
+  ]
+}
