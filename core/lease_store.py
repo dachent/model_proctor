@@ -65,6 +65,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -206,6 +207,14 @@ def _git(exe, cwd, *args, env=None, timeout=GIT_TIMEOUT):
 # The closed list: what a folder may hold, and what it must be able to prove.
 # ---------------------------------------------------------------------------
 
+def name_is_bare(path):
+    """True when `path` is the HEAD file of a bare git directory."""
+    folder = Path(path).parent
+    return (Path(path).name.upper() == "HEAD"
+            and all(os.path.lexists(sweeper.extended_path(folder / part))
+                    for part in ("objects", "config", "refs")))
+
+
 def _config_text(path):
     try:
         return path.read_text(encoding="utf-8", errors="replace")
@@ -252,8 +261,41 @@ def _config_shape(text):
     return None
 
 
+def _make_writable(tree):
+    """Clear the read-only bit so the sweeper can remove; links are not walked."""
+    stack = [str(tree)]
+    while stack:
+        current = stack.pop()
+        extended = sweeper.extended_path(current)
+        try:
+            info = os.lstat(extended)
+        except OSError:
+            continue
+        is_link = sweeper.is_reparse_point(current)
+        mode = stat.S_IWRITE | stat.S_IREAD
+        if stat.S_ISDIR(info.st_mode) and not is_link:
+            mode |= stat.S_IEXEC
+        try:
+            os.chmod(extended, mode)
+        except OSError:
+            pass
+        if not stat.S_ISDIR(info.st_mode) or is_link:
+            continue
+        try:
+            with os.scandir(extended) as entries:
+                for entry in entries:
+                    if not sweeper.is_reparse_point(entry.path):
+                        stack.append(entry.path)
+        except OSError:
+            continue
+
+
 def _entries(folder):
-    """Every entry under `folder`, without following a link, and its own type."""
+    """Every entry under `folder`, without following a link, and its own type.
+
+    Paths are kept in the plain form (no `\\?\` prefix), so every comparison
+    below sees one spelling (C).
+    """
     found = []
     stack = [Path(folder)]
     seen = set()
@@ -265,20 +307,24 @@ def _entries(folder):
         seen.add(key)
         try:
             with os.scandir(sweeper.extended_path(current)) as entries:
-                listed = list(entries)
+                listed = [entry.name for entry in entries]
         except OSError as exc:
             raise _Unlisted(
                 f"{current} cannot be listed: {type(exc).__name__}: {exc}"
             ) from None
-        for entry in listed:
-            path = Path(entry.path)
-            link = sweeper.is_reparse_point(path)
-            if link:
+        for name in listed:
+            path = current / name
+            if sweeper.is_reparse_point(path):
                 found.append((path, "link"))
                 continue
-            if entry.is_dir(follow_symlinks=False):
+            try:
+                is_dir = os.lstat(sweeper.extended_path(path)).st_mode                     and (os.stat(sweeper.extended_path(path)).st_mode
+                         & 0o040000) != 0
+            except OSError:
+                is_dir = False
+            if is_dir:
                 found.append((path, "dir"))
-                if entry.name != ".git":
+                if name != ".git":
                     stack.append(path)
                 continue
             found.append((path, "file"))
@@ -298,6 +344,15 @@ def _shape_of(repo, leased):
     """
     marker = Path(repo) / ".git"
     if marker.is_dir():
+        config = _config_text(marker / "config")
+        if config is None:
+            return None, f"{repo}: its git config cannot be read"
+        worktree = re.search(r"(?im)^\s*worktree\s*=\s*(.+)$", config)
+        if worktree is not None:
+            named = os.path.normcase(os.path.abspath(worktree.group(1).strip()))
+            if named != os.path.normcase(os.path.abspath(str(repo))):
+                return None, (f"{repo}: core.worktree names {named}, not this "
+                              f"folder; the git data does not describe it")
         return ("inside", marker), None
     if not os.path.lexists(sweeper.extended_path(marker)):
         return None, f"{repo}: no .git, though it was found as a repository"
@@ -414,6 +469,11 @@ def _ruling(folder, exe=None):
     env = _git_env()
     temp = Path(tempfile.mkdtemp(prefix="close-index-"))
     try:
+        for path, kind in entries:
+            if kind == "file" and name_is_bare(path):
+                return ("unsaved",
+                        f"shape not known: {path.parent} holds a bare "
+                        f"repository", ignored)
         for path, kind in entries:
             if kind == "file" and not any(
                     os.path.normcase(str(path)).startswith(
@@ -1984,7 +2044,7 @@ class LeaseStore:
                                      "this entry")
             elif not entry.is_dir():
                 outcome["detail"] = "not a folder"
-            elif row["id"] not in entry.name.split("-")[0:2]:
+            elif not entry.name.startswith(row["id"] + "-"):
                 outcome["detail"] = "the name does not belong to its lease"
             else:
                 try:
