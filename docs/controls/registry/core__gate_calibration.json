@@ -1,0 +1,213 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/gate_calibration.py",
+  "controls": [
+    {
+      "id": "ctl-6-uncalibrated-gate",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"samples\": []\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "gate_uncalibrated"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Blocking::test_a_gate_with_no_record_is_refused",
+      "note": "only a calibrated blocking gate may block"
+    },
+    {
+      "id": "ctl-6-local-passes-platform-rejected",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "calibration_missed_rejection"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Samples::test_a_local_check_that_passes_a_platform_rejected_sample_is_not_calibrated",
+      "note": "a local validator that passes a platform-rejected fixture is not calibrated"
+    },
+    {
+      "id": "ctl-6-no-agreed-sample",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "calibration_false_positive"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Samples::test_a_check_that_rejects_an_accepted_sample_is_not_calibrated",
+      "note": "a check that rejects what the platform accepted is not calibrated"
+    },
+    {
+      "id": "ctl-6-no-rejected-sample",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "calibration_no_rejected_sample"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Samples::test_a_record_without_a_platform_rejection_is_not_calibrated",
+      "note": "both sample classes are required: a check never shown able to refuse is not calibrated"
+    },
+    {
+      "id": "ctl-6-claim-without-evidence",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"calibrated\": true,\n    \"samples\": []\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "calibration_claim_without_evidence"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Blocking::test_a_record_that_claims_calibration_without_samples_is_refused",
+      "note": "a claim of calibration with no samples is refused"
+    },
+    {
+      "id": "ctl-6-gate-changed",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "gate_changed_since_calibration"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Binding::test_a_changed_gate_is_no_longer_calibrated",
+      "note": "the record names the digest of the gate it calibrated"
+    },
+    {
+      "id": "ctl-6-records-none",
+      "requirement": "CTL-6",
+      "owner_step": "S4",
+      "module": "core/gate_calibration.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_calibration.py",
+        "--record",
+        "{tree}/calibration.json"
+      ],
+      "seed": {
+        "files": {
+          "calibration.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "records_none"
+      },
+      "twin": {
+        "files": {
+          "calibration.json": "[\n  {\n    \"gate\": \"manifest-shape\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"832af4d8772b4ffbba5f3375709ad80b2b68bd61d62cc66ceb6727e87263ed50\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a-good\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"platform run 1\"\n      },\n      {\n        \"artifact_id\": \"a-bad\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"platform run 1\"\n      }\n    ]\n  }\n]",
+          "gate.txt": "the gate\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Binding::test_an_empty_calibration_file_is_refused",
+      "note": "an empty calibration file proves nothing"
+    }
+  ]
+}
