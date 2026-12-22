@@ -25,25 +25,35 @@ jobs:
       - name: Suite matrix
         shell: pwsh
         run: |
-          # Every suite this job ran before, in parallel parts inside this one
-          # job: each part is its own process with its own TEMP/TMP, and its
-          # output is printed grouped by suite, never interleaved. The strictness
-          # is the same as the sequential loop's: every part must print one
-          # "Ran N tests" line, run at least one test and exit 0 or 1; a part's
-          # failures and errors are summed into its suite; a split suite's
-          # modules must be partitioned exactly (a module in no part, or in two,
-          # fails); and any failure exits 1. scripts/check_baseline.py still
-          # reads current-counts.json, unchanged.
-          python scripts/run_suites.py --counts current-counts.json --jobs 4 `
-            --suite "packages/arguspilot/tests" `
-            --suite "harnesses/kimi-code/delegate/tests" --alone "harnesses/kimi-code/delegate/tests" `
-            --suite "harnesses/kimi-code/runner/tests" `
-            --suite "harnesses/kimi-code/replay/tests" `
-            --suite "harnesses/kimi-code/wirewatch/tests" `
-            --suite "harnesses/kimi-code/loop/tests" `
-            --suite "core/tests" --split "core/tests=6" `
-            --suite "scripts/tests" `
-            --suite "evals/tests"
+          $suites = @(
+            "packages/arguspilot/tests",
+            "harnesses/kimi-code/delegate/tests",
+            "harnesses/kimi-code/runner/tests",
+            "harnesses/kimi-code/replay/tests",
+            "harnesses/kimi-code/wirewatch/tests",
+            "harnesses/kimi-code/loop/tests",
+            "core/tests",
+            "scripts/tests",
+            "evals/tests"
+          )
+          # The array above is the only list of suites. run_suites.py runs them
+          # as parallel parts inside this one job: each part is its own process
+          # with its own TEMP/TMP, its output printed grouped by suite, never
+          # interleaved. core/tests is split over as many parts as its files
+          # call for (five modules a part, computed, never listed here); the
+          # delegate suite runs first with nothing beside it because its tests
+          # are timing-sensitive. The strictness is the sequential loop's and
+          # stricter: a part must print one "Ran N tests" line, run at least one
+          # test and exit 0 or 1 (a crash, a timeout or an unreadable part
+          # fails); failures and errors are summed per suite; a split suite's
+          # modules must be partitioned exactly, so a module in no part or in
+          # two fails; and any failure exits 1. current-counts.json keeps its
+          # shape and scripts/check_baseline.py is untouched.
+          $argv = @("scripts/run_suites.py", "--counts", "current-counts.json", "--jobs", "4")
+          foreach ($s in $suites) { $argv += @("--suite", $s) }
+          $argv += @("--split", "core/tests")
+          $argv += @("--alone", "harnesses/kimi-code/delegate/tests")
+          python @argv
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Test counts must not fall below the committed baseline
         shell: pwsh

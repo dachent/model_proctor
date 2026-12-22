@@ -47,6 +47,15 @@ import os
 os._exit(3)
 """
 
+SLOW = """import time
+import unittest
+
+class Slow(unittest.TestCase):
+    def test_sleeps(self):
+        time.sleep(15)
+        self.assertTrue(True)
+"""
+
 TEMP_WRITER = """\
 import os
 import pathlib
@@ -116,12 +125,34 @@ class PartitionTest(unittest.TestCase):
             self.assertEqual(sorted(seen), [f"test_m{index}" for index in range(7)])
             self.assertEqual(len(parts), 3)
 
+    def test_the_split_count_comes_from_the_files_found(self):
+        self.assertEqual(run_suites.parts_for(1), 1)
+        self.assertEqual(run_suites.parts_for(2), 2)
+        self.assertEqual(run_suites.parts_for(11), 3)
+        self.assertEqual(run_suites.parts_for(26), 6)
+        self.assertEqual(run_suites.parts_for(100), run_suites.MAX_PARTS)
+
+    def test_a_computed_split_covers_every_module(self):
+        with Tree(self) as tree:
+            tree.suite("s/tests", {f"test_m{index}": PASSING for index in range(11)})
+            parts = run_suites.plan(["s/tests"], {"s/tests": None}, ".")
+            seen = [module for part in parts for module in (part.modules or [])]
+            self.assertEqual(len(parts), 3)
+            self.assertEqual(sorted(seen), sorted(f"test_m{index}" for index in range(11)))
+            for part in parts:
+                part.ids = [f"{module}.Passing.test_ok" for module in part.modules]
+            run_suites.check_partition(parts, ["s/tests"], {"s/tests": None}, ".")
+            expected = set(run_suites.discovered_ids("s/tests", "."))
+            self.assertEqual(expected, {i for part in parts for i in part.ids})
+
     def test_a_module_in_no_part_fails(self):
         with Tree(self) as tree:
             tree.suite("s/tests", {"test_a": PASSING, "test_b": PASSING,
                                    "test_c": PASSING})
             parts = [run_suites.Part("s/tests", ["test_a"], 1, 2),
                      run_suites.Part("s/tests", ["test_b"], 2, 2)]
+            for part in parts:
+                part.ids = [f"{module}.Passing.test_ok" for module in part.modules]
             with self.assertRaises(run_suites.SuiteError) as caught:
                 run_suites.check_partition(parts, ["s/tests"], {"s/tests": 2}, ".")
             self.assertIn("in no part", str(caught.exception))
@@ -197,12 +228,21 @@ class MatrixTest(unittest.TestCase):
             self.assertEqual(code, 1, text)
             self.assertIn("zero tests", text)
 
-    def test_a_timeout_fails_the_matrix(self):
+    def test_a_part_over_the_deadline_is_killed_and_reported(self):
         with Tree(self) as tree:
-            tree.suite("one/tests", {"test_a": PASSING})
-            code, text, _ = tree.run("--suite", "one/tests", "--timeout-s", "0")
+            tree.suite("one/tests", {"test_a": PASSING, "test_b": SLOW})
+            code, text, _ = tree.run("--suite", "one/tests", "--split", "one/tests=2",
+                                     "--deadline-s", "2")
             self.assertEqual(code, 1, text)
             self.assertIn("timed out", text)
+            self.assertIn("one/tests part", text)
+
+    def test_no_time_left_fails_the_matrix(self):
+        with Tree(self) as tree:
+            tree.suite("one/tests", {"test_a": PASSING})
+            code, text, _ = tree.run("--suite", "one/tests", "--deadline-s", "0")
+            self.assertEqual(code, 1, text)
+            self.assertIn("no time left", text)
 
     def test_each_part_has_its_own_temp(self):
         with Tree(self) as tree:

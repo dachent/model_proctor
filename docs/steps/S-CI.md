@@ -16,10 +16,15 @@ open PRs adding tests. The suites run one after another.
 Python 3.10, `timeout-minutes: 20` and every step, and the **Suite matrix**
 step now calls `scripts/run_suites.py` instead of a sequential loop:
 
+- the suite list stays the literal `$suites = @( ... )` array in `ci.yml` and is
+  the only list anywhere: the step builds the runner's `--suite` arguments from
+  it, and the script holds no list of its own (S4's reader checks that array);
 - every suite is still run, in the same order and with the same command for an
   unsplit suite (`python -m unittest discover -s <suite>`); `core/tests` is
-  split over six processes by module (largest files first, into the least
-  loaded part);
+  split by module, largest files first into the least loaded part, over a
+  **count computed from the files found** (five modules a part, at most eight),
+  so a suite that gains or loses a module re-balances itself and no split
+  number is typed in the workflow;
 - each part is its own process with its own `TEMP`/`TMP`/`TMPDIR` and
   `PYTHONDONTWRITEBYTECODE=1`, so no part sees another's temporary files;
 - the strictness is the sequential loop's, and stricter where it can be:
@@ -31,10 +36,14 @@ step now calls `scripts/run_suites.py` instead of a sequential loop:
 - `current-counts.json` keeps its exact shape and `scripts/check_baseline.py`
   is untouched;
 - the full output of every part is printed at the end, grouped by suite and in
-  part order, so the log never interleaves two parts.
+  part order, so the log never interleaves two parts;
+- the delegate suite runs first with nothing beside it (`--alone`): its
+  breakaway/Job-Object tests are timing-sensitive, and the measured runs below
+  show it is faster alone (371 s) than alongside the others (511 s) or split
+  over three parts (542 s).
 
 New files: `scripts/run_suites.py` and `scripts/tests/test_run_suites.py`
-(16 tests: the partition, the parser, and the red cases — a failing test, a
+(19 tests: the partition and the computed split, the parser, and the red cases — a failing test, a
 crashed part, a zero-test part, a timeout and a lost module — plus two parts
 seeing different `TEMP`s and the counts shape). `scripts/tests` gains 16 tests,
 so its `ran` rises from 135; the baseline floor is not touched.
