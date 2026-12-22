@@ -18,13 +18,18 @@ dir` stays clean while the engine is still shown blocking a real shape.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import dataclasses
+import inspect
 import json
 import shutil
 import sys
 import tempfile
+import time
+import typing
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
@@ -283,11 +288,13 @@ class _Base(unittest.TestCase):
         except Exception:
             pass
 
-    def gate(self, policy=PERMISSIVE, lane="s1/a", conn=None, scanner=None):
+    def gate(self, policy=PERMISSIVE, lane="s1/a", conn=None, scanner=None,
+             scan_timeout=10.0):
         return gate_mod.OutboundGate(conn=conn if conn is not None else self.conn,
                                      lane=lane, policy=policy,
                                      scanner=scanner if scanner is not None
-                                     else self.scanner)
+                                     else self.scanner,
+                                     scan_timeout=scan_timeout)
 
     def open_incident(self, lane="s1/a", conn=None):
         (conn or self.conn).execute(
@@ -302,7 +309,7 @@ class _Base(unittest.TestCase):
         return caught.exception
 
 
-class PolicyTest(_Base):
+class Policy(_Base):
     """`sto-6-outbound-write-policy-pair`: one policy blocks, one permits."""
 
     def test_a_fail_closed_policy_blocks_and_a_permitting_one_passes(self):
@@ -345,8 +352,10 @@ class PolicyTest(_Base):
 
     def test_no_policy_refuses_every_write(self):
         gate = self.gate(policy=None)
-        self.refused("policy_refused", gate.gated_tracker(self.tracker).comment,
-                     "PROJ-1", "body", "bvh:1")
+        exc = self.refused("gate_unwired",
+                           gate.gated_tracker(self.tracker).comment,
+                           "PROJ-1", "body", "bvh:1")
+        self.assertIn("data_policy", str(exc))
         self.assertEqual(self.tracker.calls, [])
 
     def test_a_scanner_that_raises_withholds_its_own_message(self):
@@ -364,7 +373,7 @@ class PolicyTest(_Base):
                            gate.gated_tracker(self.tracker).comment,
                            "PROJ-1", body, "bvh:1")
         self.assertNotIn(fragment, str(exc))
-        self.assertIn("scanner_error: RuntimeError", str(exc))
+        self.assertIn("scanner_error", str(exc))
         self.assertEqual(self.tracker.calls, [])
 
     def test_a_refusal_never_carries_the_outbound_text(self):
@@ -383,7 +392,7 @@ class PolicyTest(_Base):
             allowed = "yes"
             reason = "maybe"
 
-        gate = self.gate(policy=None,
+        gate = self.gate(policy=PERMISSIVE,
                          scanner=lambda *a, **k: Ambiguous())
         self.refused("policy_refused", gate.gated_tracker(self.tracker).comment,
                      "PROJ-1", "body", "bvh:1")
@@ -483,11 +492,12 @@ class WritesTest(_Base):
                 self.refused("policy_refused", call,
                              *self.tracker_calls(name, secret))
                 self.assertEqual(self.tracker.calls, [])
-                self.assertEqual(len(self.scanner.calls), 1)
-                op, target, body = self.scanner.calls[0]
-                self.assertEqual(op, "write")
-                self.assertTrue(target.startswith("tracker:"), target)
-                self.assertIn(secret, json.dumps(body))
+                self.assertTrue(self.scanner.calls)
+                for op, target, body in self.scanner.calls:
+                    self.assertEqual(op, "write")
+                    self.assertTrue(target.startswith("TrackerAdapter."), target)
+                self.assertTrue(any(secret in str(body)
+                                    for _op, _target, body in self.scanner.calls))
 
     def code_host_calls(self, name, secret):
         key = "bvh:9"
@@ -502,7 +512,7 @@ class WritesTest(_Base):
         }[name]
 
     def test_every_code_host_write_is_scanned(self):
-        """Each write passes the scan once, and no write has a clean path round it."""
+        """Every argument is scanned, and no write has a clean path round it."""
         for name in CODE_HOST_WRITES:
             with self.subTest(write=name):
                 self.scanner = RecordingScanner()
@@ -510,10 +520,10 @@ class WritesTest(_Base):
                 gate = self.gate(policy=FAIL_CLOSED)
                 call = getattr(gate.gated_code_host(self.host), name)
                 call(*self.code_host_calls(name, "a note"))
-                self.assertEqual(len(self.scanner.calls), 1)
-                op, target, body = self.scanner.calls[0]
-                self.assertEqual(op, "write")
-                self.assertTrue(target.startswith("codehost:"), target)
+                self.assertTrue(self.scanner.calls)
+                for op, target, body in self.scanner.calls:
+                    self.assertEqual(op, "write")
+                    self.assertTrue(target.startswith("CodeHost."), target)
                 self.assertEqual(len(self.host.calls), 1)
 
     def test_a_blocked_lane_writes_nothing_on_either_interface(self):
@@ -551,8 +561,10 @@ class WritesTest(_Base):
         self.refused("policy_refused",
                      gate.gated_code_host(self.host).open_pr,
                      "topic", "integration/s1", "title " + secret, "clean", "bvh:1")
-        body = json.dumps(self.scanner.calls[0][2])
-        self.assertIn(secret, body)
+        titles = [entry[2] for entry in self.scanner.calls
+                  if entry[1].endswith(".title")]
+        self.assertEqual(len(titles), 1)
+        self.assertIn(secret, titles[0])
 
     def test_every_read_is_not_scanned(self):
         self.scanner = RecordingScanner()
@@ -656,6 +668,534 @@ class ContractTest(_Base):
         self.assertEqual(merged, "sha-merge")
         self.assertEqual(self.host.calls,
                          [("merge", (7, "head", "base", "m", "bvh:1"))])
+
+
+# ---------------------------------------------------------------------------
+# Round 2: raw per-field scanning, every argument, exact types, the snapshot,
+# the scanner, the lane identity and a refusal that carries no outbound text.
+# ---------------------------------------------------------------------------
+
+TRACKER_WRITES = ("comment", "transition", "publish_plan")
+CODE_HOST_WRITES = ("create_branch", "update_branch", "open_pr", "merge",
+                    "post_check", "approve", "revoke_approval")
+WRITES = {"TrackerAdapter": TRACKER_WRITES, "CodeHost": CODE_HOST_WRITES}
+
+TEXT_CARRYING = (("TrackerAdapter", "comment", "body"),
+                 ("TrackerAdapter", "transition", "source_id"),
+                 ("TrackerAdapter", "publish_plan", "plan.body"),
+                 ("CodeHost", "open_pr", "title"),
+                 ("CodeHost", "open_pr", "body"),
+                 ("CodeHost", "merge", "message"),
+                 ("CodeHost", "post_check", "summary"))
+
+
+def kwargs_for(name):
+    """Valid keyword arguments for one write, named as the frozen interface names them."""
+    return {
+        "comment": dict(key="PROJ-1", body="body", intent_key="bvh:1"),
+        "transition": dict(key="PROJ-1", state="REVIEW", source_id="src",
+                           intent_key="bvh:1"),
+        "publish_plan": dict(
+            key="PROJ-1",
+            plan=ifc.PlanView(locator="comment:1", digest="d", version="v1",
+                              body="plan"),
+            expected_version="v1", intent_key="bvh:1"),
+        "create_branch": dict(name="topic", rev="rev", intent_key="bvh:1"),
+        "update_branch": dict(name="topic", rev="rev", expected_sha="old",
+                              intent_key="bvh:1"),
+        "open_pr": dict(head_ref="topic", base_ref="integration/s1", title="t",
+                        body="b", intent_key="bvh:1"),
+        "merge": dict(number=7, expected_head="head",
+                      expected_base="base", message="m", intent_key="bvh:1"),
+        "post_check": dict(sha="sha", name="bar", state="success",
+                           summary="s", intent_key="bvh:1"),
+        "approve": dict(number=7, expected_head="head", intent_key="bvh:1"),
+        "revoke_approval": dict(number=7, intent_key="bvh:1"),
+    }[name]
+
+
+def put(kwargs, dotted, value):
+    """Set a (possibly nested) keyword argument, rebuilding the record."""
+    parts = dotted.split(".")
+    if len(parts) == 1:
+        kwargs[parts[0]] = value
+        return
+    outer, inner = parts
+    kwargs[outer] = dataclasses.replace(kwargs[outer], **{inner: value})
+
+
+def _is_optional_str(annotation):
+    origin = typing.get_origin(annotation)
+    if origin is not typing.Union:
+        return False
+    args = typing.get_args(annotation)
+    return len(args) == 2 and str in args and type(None) in args
+
+
+def text_parameters(interface, name):
+    """Every text an argument of this write carries, derived from the interface."""
+    function = getattr(getattr(ifc, interface), name)
+    out = []
+    for parameter in list(inspect.signature(function).parameters.values())[1:]:
+        if parameter.annotation is str:
+            out.append(parameter.name)
+        elif dataclasses.is_dataclass(parameter.annotation):
+            for field in dataclasses.fields(parameter.annotation):
+                if field.type is str or _is_optional_str(field.type):
+                    out.append(f"{parameter.name}.{field.name}")
+    return out
+
+
+def positive_control():
+    """A key-shaped value no rule allows (an invented, runtime-built key)."""
+    return synthetic("aws")
+
+
+class _WriteCase(_Base):
+    def proxy(self, interface, name, policy=FAIL_CLOSED, scanner=None,
+              scan_timeout=10.0, lane="s1/a"):
+        gate = self.gate(policy=policy, scanner=scanner,
+                         scan_timeout=scan_timeout, lane=lane)
+        if interface == "TrackerAdapter":
+            inner = RecordingTracker()
+            return gate.gated_tracker(inner), inner
+        inner = RecordingCodeHost()
+        return gate.gated_code_host(inner), inner
+
+    def write(self, interface, name, kwargs, **options):
+        proxy, inner = self.proxy(interface, name, **options)
+        return getattr(proxy, name)(**kwargs), inner
+
+
+class RawTextTest(_WriteCase):
+    """B1: the scanner sees the text as it will be sent, never a JSON rendering."""
+
+    PLACEMENTS = (
+        ("start", lambda secret: secret),
+        ("after LF", lambda secret: "keys:\n" + secret),
+        ("after CRLF", lambda secret: "keys:\r\n" + secret),
+        ("after tab", lambda secret: "keys:\t" + secret),
+        ("inside api_key", lambda secret: 'api_key="' + secret + '"'),
+        ("after bearer and a newline", lambda secret: "bearer\n" + secret),
+        ("at the end", lambda secret: "x " + secret),
+    )
+
+    def test_a_secret_at_any_position_of_a_text_field_blocks(self):
+        for interface, name, field in TEXT_CARRYING:
+            for label, place in self.PLACEMENTS:
+                with self.subTest(write=name, field=field, at=label):
+                    secret = synthetic("aws")
+                    kwargs = kwargs_for(name)
+                    put(kwargs, field, place(secret))
+                    with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                        self.write(interface, name, kwargs)
+                    self.assertEqual(caught.exception.code, "policy_refused")
+                    self.assertNotIn(secret, str(caught.exception))
+                    self.assertNotIn(secret, repr(getattr(caught.exception,
+                                                          "target", "")))
+
+    def test_the_usual_key_shapes_are_blocked_in_every_field(self):
+        fragments = (
+            ('api_key="' + uuid.uuid4().hex[:28] + 'zz"'),
+            ("client_secret: '" + uuid.uuid4().hex[:28] + "zz'"),
+            ("bearer\n" + uuid.uuid4().hex + uuid.uuid4().hex[:8]),
+            ("a\n" + synthetic("openai")),
+        )
+        for interface, name, field in TEXT_CARRYING:
+            for fragment in fragments:
+                with self.subTest(write=name, field=field):
+                    kwargs = kwargs_for(name)
+                    put(kwargs, field, fragment)
+                    with self.assertRaises(gate_mod.OutboundGateRefused):
+                        self.write(interface, name, kwargs)
+
+    def test_a_clean_text_in_every_field_passes(self):
+        for interface, name, field in TEXT_CARRYING:
+            with self.subTest(write=name, field=field):
+                kwargs = kwargs_for(name)
+                put(kwargs, field, "a clean line\nwith a second line")
+                _, inner = self.write(interface, name, kwargs)
+                self.assertEqual(len(inner.calls), 1)
+
+    def test_a_secret_split_across_two_fields_is_caught_by_the_join(self):
+        """No single field carries the shape; the call does (bearer + newline + token)."""
+        token = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+        kwargs = kwargs_for("open_pr")
+        kwargs["title"] = "bearer"
+        kwargs["body"] = token
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("CodeHost", "open_pr", kwargs)
+        self.assertEqual(caught.exception.code, "policy_refused")
+        self.assertIn("all", caught.exception.reason)
+
+    def test_a_large_field_is_scanned_to_its_end(self):
+        secret = synthetic("aws")
+        kwargs = kwargs_for("comment")
+        kwargs["body"] = "a b\n" * 500000 + secret
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs)
+        self.assertEqual(caught.exception.code, "policy_refused")
+
+
+class ArgumentScanTest(_WriteCase):
+    """B2: every argument of every write is scanned or a checked non-text value."""
+
+    def test_every_argument_of_every_write_is_scanned(self):
+        self.assertEqual(set(WRITES), {"TrackerAdapter", "CodeHost"})
+        covered = 0
+        for interface, names in WRITES.items():
+            for name in names:
+                fields = text_parameters(interface, name)
+                self.assertTrue(fields, f"{name} carries no text?")
+                for field in fields:
+                    with self.subTest(write=name, field=field):
+                        secret = positive_control()
+                        kwargs = kwargs_for(name)
+                        put(kwargs, field, secret)
+                        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                            self.write(interface, name, kwargs)
+                        self.assertEqual(caught.exception.code, "policy_refused")
+                        self.assertIn(field.split(".")[-1], str(caught.exception))
+                        covered += 1
+        self.assertGreaterEqual(covered, 25)
+
+    def test_every_write_method_is_classified(self):
+        for interface, methods in ifc.DOCUMENTED_REFUSALS.items():
+            if interface not in WRITES:
+                continue
+            for method in methods:
+                with self.subTest(interface=interface, method=method):
+                    self.assertIn(method, WRITES[interface] + self.reads(interface))
+
+    def reads(self, interface):
+        return {"TrackerAdapter": ("read_ticket", "list_ready", "lookup_by_key",
+                                   "read_comments", "read_plan",
+                                   "validate_delivery"),
+                "CodeHost": ("read_head", "tree_of", "read_blob", "compare",
+                             "pr_state", "lookup_by_key", "list_prs",
+                             "read_pr_comments", "required_checks",
+                             "runs_for_commit", "read_run",
+                             "validate_delivery")}[interface]
+
+    def test_a_non_text_argument_of_the_wrong_type_is_refused(self):
+        for name in ("merge", "approve", "revoke_approval"):
+            for value in ("7", 7.0, True, None, b"7", [7]):
+                with self.subTest(write=name, value=value):
+                    kwargs = kwargs_for(name)
+                    kwargs["number"] = value
+                    with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                        self.write("CodeHost", name, kwargs)
+                    self.assertEqual(caught.exception.code, "text_invalid")
+                    self.assertIn("number", str(caught.exception))
+
+
+class ExactTextTest(_WriteCase):
+    """S6: text is `str` exactly, and what is sent is the scanned snapshot."""
+
+    def test_a_value_that_is_not_str_exactly_is_refused(self):
+        class SubText(str):
+            def __str__(self):
+                return "clean"
+
+        class Object:
+            def __str__(self):
+                return "clean"
+
+            text = "x"
+
+        values = (b"bytes", bytearray(b"bytes"), (c for c in "gen"), SubText("x"),
+                  Object(), {"a": ["x"]}, ["x"], 5, 5.0, True, None,
+                  "\ud800")
+        for value in values:
+            with self.subTest(value=type(value).__name__):
+                kwargs = kwargs_for("comment")
+                kwargs["body"] = value
+                with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                    self.write("TrackerAdapter", "comment", kwargs)
+                self.assertEqual(caught.exception.code, "text_invalid")
+                self.assertIn("body", str(caught.exception))
+
+    def test_the_record_is_rebuilt_and_not_the_callers_object(self):
+        plan = ifc.PlanView(locator="comment:1", digest="d", version="v1",
+                            body="body")
+        sent = {}
+
+        class Tracker(RecordingTracker):
+            def publish_plan(self, key, plan, expected_version, intent_key):
+                sent["plan"] = plan
+                return super().publish_plan(key, plan, expected_version,
+                                            intent_key)
+
+        gate = self.gate(policy=FAIL_CLOSED)
+        gate.gated_tracker(Tracker()).publish_plan("PROJ-1", plan, "v1", "bvh:1")
+        self.assertEqual(sent["plan"], plan)
+        self.assertIsNot(sent["plan"], plan)
+        self.assertIs(type(sent["plan"]), ifc.PlanView)
+
+    def test_an_object_that_is_not_the_declared_record_is_refused(self):
+        class Flip:
+            version = "v1"
+            digest = "d"
+            locator = "l"
+
+            @property
+            def body(self):
+                return "clean"
+
+        gate = self.gate(policy=FAIL_CLOSED)
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            gate.gated_tracker(RecordingTracker()).publish_plan(
+                "PROJ-1", Flip(), "v1", "bvh:1")
+        self.assertEqual(caught.exception.code, "text_invalid")
+
+
+class ScannerTest(_WriteCase):
+    """S8: no policy refuses every write; a broken or slow scanner refuses."""
+
+    def test_no_policy_refuses_even_with_an_injected_scanner(self):
+        allow = lambda *a, **k: outbound_scan.Verdict(True, "")  # noqa: E731
+        for policy, code in ((None, "gate_unwired"),
+                             ({"scan": "allow", "hosts": ["example.invalid"]},
+                              "policy_refused"),
+                             ({"scan": "secret-engine/v1"}, "policy_refused")):
+            with self.subTest(policy=policy):
+                with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                    self.write("TrackerAdapter", "comment",
+                               kwargs_for("comment"), policy=policy,
+                               scanner=allow)
+                self.assertEqual(caught.exception.code, code)
+                self.assertIn("data_policy", str(caught.exception))
+
+    def test_a_scanner_that_raises_carries_no_message(self):
+        secret = synthetic("openai")
+        fragment = secret[-16:]
+        self.assertTrue(fragment.isalnum())
+
+        class Echo:
+            def scan(self, op, target, body=None, policy=None):
+                raise RuntimeError("cannot read: " + fragment)
+
+        kwargs = kwargs_for("comment")
+        kwargs["body"] = "note " + secret
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs, scanner=Echo())
+        exc = caught.exception
+        for text in (str(exc), exc.reason, exc.target, repr(exc), str(exc.args)):
+            self.assertNotIn(fragment, text)
+            self.assertNotIn(secret, text)
+        self.assertIn("scanner_error", exc.reason)
+
+    def test_a_scanner_that_never_answers_refuses_on_the_timeout(self):
+        class Slow:
+            def scan(self, op, target, body=None, policy=None):
+                time.sleep(5)
+                return outbound_scan.Verdict(True, "")
+
+        started = time.time()
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs_for("comment"),
+                       scanner=Slow(), scan_timeout=0.2)
+        elapsed = time.time() - started
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual(caught.exception.code, "policy_refused")
+        self.assertIn("scan_timeout", str(caught.exception))
+
+    def test_a_scan_that_breaks_after_its_policy_was_valid_is_refused(self):
+        real = outbound_scan.scanner_for
+        calls = {"n": 0}
+
+        def flaky(policy):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return real(policy)
+            raise RuntimeError("the engine vanished")
+
+        with mock.patch.object(outbound_scan, "scanner_for", flaky):
+            with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                self.write("TrackerAdapter", "comment", kwargs_for("comment"))
+        self.assertEqual(caught.exception.code, "policy_refused")
+        self.assertIn("scanner_error", str(caught.exception))
+        self.assertNotIn("the engine vanished", str(caught.exception))
+
+    def test_a_scanner_that_answers_an_unexpected_shape_refuses(self):
+        class Odd:
+            allowed = "yes"
+            reason = "maybe"
+
+        for answer in (None, "yes", Odd(), object()):
+            with self.subTest(answer=type(answer).__name__):
+                with self.assertRaises(gate_mod.OutboundGateRefused):
+                    self.write("TrackerAdapter", "comment",
+                               kwargs_for("comment"),
+                               scanner=lambda *a, **k: answer)
+        _, inner = self.write("TrackerAdapter", "comment", kwargs_for("comment"),
+                              scanner=lambda *a, **k: outbound_scan.Verdict(True, ""))
+        self.assertEqual(len(inner.calls), 1)
+
+
+class LaneIdentityTest(_WriteCase):
+    """S7: the lane is compared the way the store compares it, and re-read late."""
+
+    def test_an_odd_lane_is_refused_rather_than_read_as_another(self):
+        self.open_incident(lane="s1/a")
+        for lane in ("S1/A", "s1/a ", " s1/a", "s1/a\n", "s1\\a", "s1//a",
+                     "/s1/a", "s1/a/", "s1/a/../b", "s1/A"):
+            with self.subTest(lane=lane):
+                with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                    self.write("TrackerAdapter", "comment",
+                               kwargs_for("comment"), lane=lane)
+                self.assertEqual(caught.exception.code, "lane_invalid",
+                                 str(caught.exception))
+                self.assertNotIn("INC-1", str(caught.exception))
+        for lane in ("s1/a",):
+            with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                self.write("TrackerAdapter", "comment", kwargs_for("comment"),
+                           lane=lane)
+            self.assertEqual(caught.exception.code, "lane_blocked")
+
+    def test_a_lane_that_is_not_a_string_is_refused(self):
+        for lane in (None, 5, b"s1/a", "", "   "):
+            with self.subTest(lane=lane):
+                with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                    self.write("TrackerAdapter", "comment",
+                               kwargs_for("comment"), lane=lane)
+                self.assertIn(caught.exception.code,
+                              ("lane_invalid", "gate_unwired"))
+
+    def test_an_incident_opened_during_the_scan_blocks_the_write(self):
+        db = self.db
+
+        opened = []
+
+        class OpensAnIncident:
+            def scan(self, op, target, body=None, policy=None):
+                if not opened:
+                    opened.append(True)
+                    other = store.open_store(db)
+                    other.execute(
+                        "INSERT INTO incidents(id, lane, target, rules, "
+                        "status, opened_at) VALUES('INC-9', 's1/a', 'x', '[]', "
+                        "'open', 't')")
+                    other.close()
+                return outbound_scan.Verdict(True, "")
+
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("TrackerAdapter", "comment", kwargs_for("comment"),
+                       scanner=OpensAnIncident())
+        self.assertEqual(caught.exception.code, "lane_blocked")
+        self.assertIn("INC-9", str(caught.exception))
+
+    def test_a_callers_old_read_transaction_does_not_hide_an_incident(self):
+        self.conn.execute("BEGIN")
+        self.conn.execute("SELECT COUNT(*) FROM incidents").fetchone()
+        try:
+            other = store.open_store(self.db)
+            other.execute(
+                "INSERT INTO incidents(id, lane, target, rules, status, "
+                "opened_at) VALUES('INC-8', 's1/a', 'x', '[]', 'open', 't')")
+            other.close()
+            with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                self.write("TrackerAdapter", "comment", kwargs_for("comment"))
+            self.assertEqual(caught.exception.code, "lane_blocked")
+            self.assertIn("INC-8", str(caught.exception))
+        finally:
+            self.conn.execute("ROLLBACK")
+
+
+def test_module(name):
+    """The test module by name, whichever way discovery imported it."""
+    import importlib
+    import importlib.util
+    for key in (name, "core.tests." + name, "tests." + name):
+        if key in sys.modules:
+            return sys.modules[key]
+    path = ROOT / "core" / "tests" / (name + ".py")
+    spec = importlib.util.spec_from_file_location(name + "_by_pointer", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class DocumentPointersTest(_Base):
+    """The tests the step plan names are tests that exist."""
+
+    def test_every_test_named_in_the_step_plan_resolves(self):
+        import re
+        doc = (ROOT / "docs" / "steps" / "S2-P10.md").read_text(encoding="utf-8")
+        pointers = re.findall(r"`(core/tests/(test_[a-z_]+)\.py)::"
+                              r"([A-Za-z_][A-Za-z0-9_]*)\.(test_[a-z0-9_]+)`", doc)
+        self.assertTrue(pointers, "the step plan names no test")
+        for path, module_name, class_name, method in pointers:
+            with self.subTest(test=f"{module_name}.{class_name}.{method}"):
+                module = test_module(module_name)
+                self.assertTrue(hasattr(module, class_name), class_name)
+                self.assertTrue(callable(getattr(getattr(module, class_name),
+                                                 method, None)), method)
+
+    def test_the_names_the_step_documents_use_for_this_lane_resolve(self):
+        """S2.md and S2-plan.json belong to S2-IF; the names they use for this
+        lane's files must resolve here, and a mismatch is named, not fixed there."""
+        import json
+        import re
+        sources = {"S2.md": (ROOT / "docs" / "steps" / "S2.md").read_text(
+            encoding="utf-8")}
+        plan = json.loads((ROOT / "docs" / "steps" / "S2-plan.json").read_text(
+            encoding="utf-8"))
+        sources["S2-plan.json"] = json.dumps(plan)
+        mine = ("test_outbound_gate", "test_incidents_migrate")
+        found = 0
+        for label, text in sources.items():
+            pattern = re.compile(r"(test_(?:outbound_gate|incidents_migrate))"
+                                 r"(?:\.py)?::([A-Za-z_][A-Za-z0-9_]*)\."
+                                 r"(test_[a-z0-9_]+)")
+            for module_name, class_name, method in pattern.findall(text):
+                if module_name not in mine:
+                    continue
+                found += 1
+                with self.subTest(document=label,
+                                  test=f"{class_name}.{method}"):
+                    module = test_module(module_name)
+                    self.assertTrue(hasattr(module, class_name),
+                                    f"{label} names {class_name}, which {module_name} "
+                                    f"does not define (S2-IF owns {label})")
+                    self.assertTrue(callable(getattr(getattr(module, class_name),
+                                                     method, None)),
+                                    f"{label} names {class_name}.{method}")
+        self.assertGreater(found, 0)
+
+
+class RefusalTextTest(_WriteCase):
+    """S5: a refusal names the field, never its value, whatever the scanner says."""
+
+    def test_no_refusal_carries_the_outbound_text(self):
+        secret = synthetic("aws")
+
+        class Quotes:
+            def scan(self, op, target, body=None, policy=None):
+                if secret in str(body):
+                    return outbound_scan.Verdict(False, "hit: " + str(body))
+                return outbound_scan.scan(op, target, body=body, policy=policy)
+
+        for scanner in (None, Quotes()):
+            with self.subTest(scanner=scanner is not None):
+                kwargs = kwargs_for("open_pr")
+                kwargs["base_ref"] = secret
+                with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                    self.write("CodeHost", "open_pr", kwargs, scanner=scanner)
+                exc = caught.exception
+                for text in (str(exc), exc.reason, exc.target, repr(exc),
+                             str(exc.args)):
+                    self.assertNotIn(secret, text)
+                self.assertIn("base_ref", exc.reason)
+
+    def test_a_refusal_names_the_field_that_was_scanned(self):
+        secret = synthetic("aws")
+        kwargs = kwargs_for("post_check")
+        kwargs["summary"] = secret
+        with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+            self.write("CodeHost", "post_check", kwargs)
+        self.assertIn("summary", caught.exception.reason)
+        self.assertNotIn(secret, caught.exception.reason)
 
 
 if __name__ == "__main__":

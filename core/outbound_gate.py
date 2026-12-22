@@ -1,50 +1,70 @@
 #!/usr/bin/env python3
 """outbound_gate — the one gate every outbound write passes (STO-6, P10).
 
-The harness writes outside its own volume in exactly four ways that matter here:
-a tracker comment or transition, a plan published to a ticket, and a code-host
-write (a branch, a PR, a merge, a check, an approval). Each of them is a
-publication, so each goes through two checks before it leaves:
+An outbound write is a tracker comment, a transition, a published plan, and a
+code-host branch, PR, merge, check or approval. Each goes through two checks
+before it leaves, in this order:
 
   1. **The incident gate** (STO-4). `incidents_store.require_lane` answers for
-     the lane that is writing. A lane with an open incident writes nothing; a
-     store that is unmigrated, unreadable, missing its tables or corrupt refuses
-     and the write does not happen. `docs/steps/S2.md` carried this wiring from
-     S1b, where the gate had no production caller: the gate asks the store
-     *first*, so a blocked lane never reaches the scanner or the adapter.
+     the lane that is writing, on a **fresh read**: the gate opens the store for
+     itself (`open_store`, the shipped opener) rather than trusting a caller's
+     connection, so a long-lived read transaction, a stale snapshot or an
+     incident opened while the body was being scanned is still seen.
   2. **The project's `data_policy`** (STO-6, STO-7), through the one call
-     `outbound_scan.require_allowed` and the one engine behind it. With no
-     policy the S1a stub refuses every write: fail-closed is the default, and a
-     policy that names an unwired scan, a scanner that raises, and an answer
-     that is not an explicit `allowed is True` all refuse.
+     `outbound_scan.require_allowed` and the one engine behind it.
 
-Only then is the wrapped adapter called. The gate adds no policy of its own, no
-second scanner and no second store: it is a proxy that gives the adapter's own
-methods a check in front, so a consumer swaps `adapter` for
-`gate.gated_tracker(adapter)` and nothing else changes.
+Only then is the wrapped adapter called, with the **scanned snapshot** of the
+arguments. The gate adds no policy of its own, no second scanner and no second
+store: it is a proxy that puts a check in front of the adapter's write methods.
 
-Two properties the controls rest on:
+What is scanned, and how (the two ways a scan can be fooled):
 
-  * **Nothing escapes.** Every method of `TrackerAdapter` and `CodeHost` is
-    present on the proxy and the proxy has no other public method, so a caller
-    holding the proxy cannot reach the adapter's write path around the gate. A
-    test compares the proxy's surface with `interfaces.INTERFACE_METHODS`.
-  * **The refusal carries no outbound text.** A refusal names the operation,
-    the target, the code and the reason the scanner itself gave (rules and
-    counts). When the scanner fails, its own message is withheld: it may quote
-    the body, and the body is what may be sensitive.
+  * **Raw text, one field at a time.** Every write argument is walked to the
+    text it carries — a `str` argument, a field of a record argument, the keys
+    and values of a nested mapping — and each text is scanned as the bytes that
+    will be sent, plus one scan of every text of the call joined by newlines.
+    A body is never re-rendered as JSON for the scanner: `\\n`, `\\t` and `\\"`
+    in that rendering are not the line breaks and quotes of the real text, so a
+    key at the start of a line or inside `api_key="…"` would pass.
+  * **Every argument, derived from the frozen interface.** The arguments of a
+    write are read from `interfaces.py`'s own signature, not from a list kept
+    here: a `str` argument is scanned as text, an `int` is checked to be an
+    `int` (and not a `bool`, a `str` or a float), a record is walked field by
+    field, and anything else is refused (`text_invalid`). An argument added to
+    the interface later is covered without a second edit.
 
-Codes a caller switches on: `gate_unwired` (no store or no lane, or no adapter
-to gate), `lane_blocked`, `policy_refused`.
+Fail closed on every path: no connection, no lane, no adapter, no `data_policy`
+(even with an injected scanner — `gate_unwired`), a policy naming an unwired
+scan or of the wrong shape (`policy_refused`), an argument that is not `str`
+exactly or cannot be encoded as UTF-8 (`text_invalid`), a scanner that raises,
+answers an unexpected shape or does not answer within `scan_timeout`
+(`policy_refused`), and a lane whose string is not the one the store compares
+(`lane_invalid`: surrounding or inner whitespace, a backslash, upper case, an
+empty path segment or `..`, so `S1/A` cannot be read as `s1/a`).
 
-Reads are not outbound writes and are passed through: a read publishes nothing,
-and scanning one would refuse a lane its own ledger.
+A refusal names the operation and the field, never the value: the scanner's own
+reason is not passed on (it may quote the body), only a closed kind —
+`secret_hit`, `scanner_unwired`, `policy_refused`, `scan_incomplete`,
+`scanner_error`, `scan_timeout` or `refused`.
+
+**What this cannot do.** It is a path rule, not a sandbox (plan 3.1). The
+proxy's inner adapter is a private attribute, which any in-process caller can
+read (`gated._inner`), and a caller can import the bare adapter and skip the
+gate entirely; the same login can also write the store. What holds is every
+call made through the proxy, and the closed surface test in
+`core/tests/test_outbound_gate.py` that no *public* method bypasses the check.
+The window that remains between the second incident read and the adapter's own
+network call is also real: nothing locks the store for that instant, so an
+incident opened in it is seen by the next write, not by this one.
 
 Stdlib only, Python 3.10.
 """
-import json
+import dataclasses
+import inspect
 import os
 import sys
+import threading
+import typing
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -52,22 +72,46 @@ if _HERE not in sys.path:
 
 import incidents  # noqa: E402  (S1b's refusal types, so a caller catches one)
 import incidents_store as store  # noqa: E402
+import interfaces as ifc  # noqa: E402
 import outbound_scan  # noqa: E402
 
 WRITE = "write"
 
 GATE_UNWIRED = "gate_unwired"
+LANE_INVALID = "lane_invalid"
 LANE_BLOCKED = "lane_blocked"
 POLICY_REFUSED = "policy_refused"
-CODES = (GATE_UNWIRED, LANE_BLOCKED, POLICY_REFUSED)
+TEXT_INVALID = "text_invalid"
+CODES = (GATE_UNWIRED, LANE_INVALID, LANE_BLOCKED, POLICY_REFUSED, TEXT_INVALID)
 
-REDACTED = "[redacted]"
+# The kinds a scan's answer may be reported as. Anything else is "refused": the
+# scanner's own words never reach a refusal (they may quote the outbound text).
+SCAN_KINDS = (outbound_scan.SCANNER_UNWIRED, outbound_scan.SCANNER_ERROR,
+              "unwired_scan", "secret_hit", "scan_incomplete", "policy_refused")
+SCAN_TIMEOUT = "scan_timeout"
+_UNSET = object()
 
+# Which methods of the frozen interfaces write. Everything else they declare is
+# a read and is passed through; a test asserts every declared method is one or
+# the other, so a method added to the interface cannot be silently ungated.
+WRITES = {
+    "TrackerAdapter": ("comment", "transition", "publish_plan"),
+    "CodeHost": ("create_branch", "update_branch", "open_pr", "merge",
+                 "post_check", "approve", "revoke_approval"),
+}
+READS = {
+    "TrackerAdapter": ("read_ticket", "list_ready", "lookup_by_key",
+                       "read_comments", "read_plan", "validate_delivery"),
+    "CodeHost": ("read_head", "tree_of", "read_blob", "compare", "pr_state",
+                 "lookup_by_key", "list_prs", "read_pr_comments",
+                 "required_checks", "runs_for_commit", "read_run",
+                 "validate_delivery"),
+}
 
 class OutboundGateRefused(PermissionError):
     """An outbound write the gate would not let out."""
 
-    def __init__(self, op, target, code, reason, incident_ids=()):
+    def __init__(self, op, target, code, reason, field=None, incident_ids=()):
         if code not in CODES:
             raise ValueError("%r is not a gate refusal code; add it to CODES "
                              "first" % (code,))
@@ -75,89 +119,377 @@ class OutboundGateRefused(PermissionError):
         self.target = str(target)
         self.code = code
         self.reason = reason
+        self.field = field
         self.incident_ids = tuple(incident_ids)
-        super().__init__(f"outbound {self.op} to {self.target} refused "
-                         f"({code}): {reason}")
+        super().__init__(f"outbound {self.op} refused ({code}): {reason}")
 
 
-def _body_text(body):
-    """The outbound text as text, for redacting it out of a message."""
-    if body is None:
-        return ""
-    if isinstance(body, bytes):
-        return body.decode("utf-8", errors="replace")
-    if isinstance(body, str):
-        return body
+class _ScanTimeout(RuntimeError):
+    """The scanner did not answer inside the gate's budget."""
+
+
+def _run_with_timeout(function, seconds):
+    """Run `function` in a thread and refuse if it is still running after `seconds`."""
+    box = {}
+
+    def run():
+        try:
+            box["value"] = function()
+        except BaseException as exc:  # handed back to the caller's thread
+            box["error"] = exc
+
+    thread = threading.Thread(target=run, name="bvh-outbound-scan", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise _ScanTimeout()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _scan_kind(reason):
+    """The closed kind of a scan's answer; nothing of its text is kept."""
+    head = str(reason or "").split(":", 1)[0].strip()
+    return head if head in SCAN_KINDS else "refused"
+
+
+def _kind_of(annotation):
+    """How a declared argument is checked: its closed type, or `None` if unknown."""
+    if annotation is str:
+        return "text"
+    if annotation is int:
+        return "int"
+    if annotation is bool:
+        return "bool"
+    if annotation is float:
+        return "float"
+    origin = typing.get_origin(annotation)
+    if origin is typing.Union:
+        args = typing.get_args(annotation)
+        if len(args) == 2 and type(None) in args:
+            inner = args[0] if args[1] is type(None) else args[1]
+            return "text_or_none" if inner is str else None
+        return None
+    if dataclasses.is_dataclass(annotation) and isinstance(annotation, type):
+        return ("record", annotation)
+    if origin in (dict, list, tuple) or annotation in (dict, list, tuple):
+        return "mapping" if origin is dict or annotation is dict else "sequence"
+    return None
+
+
+def _encodable(text):
     try:
-        return json.dumps(body, sort_keys=True, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return str(body)
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
-def _reason(verdict_reason, body):
-    """The reason the gate passes on: never the outbound text.
+def _refuse_text(op, target, field, why):
+    raise OutboundGateRefused(
+        op, target, TEXT_INVALID,
+        f"argument {field!r} {why}; every argument of an outbound write is "
+        f"scanned text or a checked value of a plain type", field=field)
 
-    A scanner error's message may quote the body it was reading, so only the
-    error's kind and type survive; any other reason names rules and counts, and
-    the body is removed even from that.
+
+def _walk_text(op, target, field, value):
+    if type(value) is not str:
+        _refuse_text(op, target, field, "is not a str")
+    if not _encodable(value):
+        _refuse_text(op, target, field, "cannot be encoded as UTF-8")
+    return value, [(field, value)]
+
+
+def _walk_scalar(op, target, field, value, kind):
+    if kind == "int" and type(value) is not int:
+        _refuse_text(op, target, field, "is not an int")
+    if kind == "bool" and type(value) is not bool:
+        _refuse_text(op, target, field, "is not a bool")
+    if kind == "float" and type(value) is not float:
+        _refuse_text(op, target, field, "is not a float")
+    return value, []
+
+
+def _walk_inferred(op, target, field, value):
+    """Walk a value whose declared type is unknown: text, a plain value, or a container."""
+    if type(value) is str:
+        return _walk_text(op, target, field, value)
+    if type(value) in (int, bool, float):
+        return value, []
+    if type(value) is dict:
+        return _walk_mapping(op, target, field, value, None, None)
+    if type(value) in (list, tuple):
+        return _walk_sequence(op, target, field, value, None, None)
+    if dataclasses.is_dataclass(value):
+        return _walk_record(op, target, field, value, type(value))
+    _refuse_text(op, target, field, f"is a {type(value).__name__}")
+
+
+def _walk_mapping(op, target, field, value, key_kind, value_kind):
+    if type(value) is not dict:
+        _refuse_text(op, target, field, "is not a dict")
+    out = {}
+    found = []
+    for key, item in value.items():
+        if key_kind is None:
+            snap_key, key_text = _walk_inferred(op, target, f"{field}.key", key)
+        else:
+            snap_key, key_text = _walk_value(op, target, f"{field}.key", key,
+                                             key_kind)
+        snap_item, item_text = ((_walk_inferred(op, target, f"{field}[{key!r}]",
+                                               item)) if value_kind is None
+                                else _walk_value(op, target,
+                                                 f"{field}[{key!r}]", item,
+                                                 value_kind))
+        out[snap_key] = snap_item
+        found.extend(key_text)
+        found.extend(item_text)
+    return out, found
+
+
+def _walk_sequence(op, target, field, value, item_kind):
+    if type(value) not in (list, tuple):
+        _refuse_text(op, target, field, "is not a list or a tuple")
+    out = []
+    found = []
+    for index, item in enumerate(value):
+        if item_kind is None:
+            snap, text = _walk_inferred(op, target, f"{field}[{index}]", item)
+        else:
+            snap, text = _walk_value(op, target, f"{field}[{index}]", item,
+                                     item_kind)
+        out.append(snap)
+        found.extend(text)
+    return type(value)(out), found
+
+
+def _walk_record(op, target, field, value, record_type):
+    if type(value) is not record_type:
+        _refuse_text(op, target, field,
+                     f"is a {type(value).__name__}, not {record_type.__name__}")
+    values = {}
+    found = []
+    for record_field in dataclasses.fields(record_type):
+        kind = _kind_of(record_field.type)
+        if kind is None:
+            _refuse_text(op, target, f"{field}.{record_field.name}",
+                         "has no declared type the gate can check")
+        snap, text = _walk_value(op, target, f"{field}.{record_field.name}",
+                                 getattr(value, record_field.name), kind)
+        values[record_field.name] = snap
+        found.extend(text)
+    return record_type(**values), found
+
+
+def _walk_value(op, target, field, value, kind):
+    """The scanned snapshot of one value, and the texts it carries."""
+    if kind == "text":
+        return _walk_text(op, target, field, value)
+    if kind == "text_or_none":
+        if value is None:
+            return None, []
+        return _walk_text(op, target, field, value)
+    if kind in ("int", "bool", "float"):
+        return _walk_scalar(op, target, field, value, kind)
+    if isinstance(kind, tuple) and kind[0] == "record":
+        return _walk_record(op, target, field, value, kind[1])
+    if kind == "mapping":
+        return _walk_mapping(op, target, field, value, None, None)
+    if kind == "sequence":
+        return _walk_sequence(op, target, field, value, None)
+    _refuse_text(op, target, field, "has a type the gate cannot check")
+
+
+def _parameters(interface, method):
+    """The declared parameters of one frozen method, without `self`."""
+    function = getattr(getattr(ifc, interface), method)
+    return list(inspect.signature(function).parameters.values())[1:]
+
+
+def _lane_problem(lane):
+    """Why a lane string may not be handed to the store, or None.
+
+    The store compares `row["lane"] == str(lane)` exactly, so a lane that differs
+    in case, whitespace or a separator is a *different* lane and would read no
+    incident. The gate refuses it instead.
     """
-    reason = str(verdict_reason or "")
-    head = reason.split(": ")
-    if len(head) >= 2 and head[0] == outbound_scan.SCANNER_ERROR:
-        return (f"{head[0]}: {head[1]}: the scanner's own message is withheld "
-                f"(it may quote the outbound text)")
-    text = _body_text(body)
-    if text and len(text) >= 6 and text in reason:
-        return reason.replace(text, REDACTED)
-    return reason
+    if lane is None or (isinstance(lane, str) and not lane.strip()):
+        return GATE_UNWIRED, "no lane named"
+    if type(lane) is not str:
+        return LANE_INVALID, f"the lane is a {type(lane).__name__}, not a str"
+    if lane != lane.strip():
+        return LANE_INVALID, "the lane carries leading or trailing whitespace"
+    if any(character.isspace() for character in lane):
+        return LANE_INVALID, "the lane carries whitespace"
+    if "\\" in lane:
+        return LANE_INVALID, "the lane carries a backslash"
+    if lane != lane.lower():
+        return LANE_INVALID, "the lane is not lower case, so it is not the one stored"
+    if lane.startswith("/") or lane.endswith("/") or "//" in lane:
+        return LANE_INVALID, "the lane has an empty path segment"
+    if ".." in lane.split("/"):
+        return LANE_INVALID, "the lane has a '..' segment"
+    return None
 
 
 class OutboundGate:
     """The two checks, and the two proxies that put them in front of an adapter."""
 
-    def __init__(self, conn=None, lane=None, policy=None, scanner=None):
+    def __init__(self, conn=None, lane=None, policy=None, scanner=None,
+                 scan_timeout=10.0):
         self._conn = conn
         self._lane = lane
         self._policy = policy
         self._scanner = scanner
+        self._scan_timeout = float(scan_timeout)
+        self._path = _UNSET
 
-    def check(self, op, target, body=None):
-        """Refuse the write, or return the scanner's verdict when it may go out."""
+    # -- what has to be wired before anything can be written -------------------
+    def _require_wired(self, op, target, field=None):
         if self._conn is None:
             raise OutboundGateRefused(
                 op, target, GATE_UNWIRED,
                 "no control.db connection: the incident gate cannot answer, so "
-                "no outbound write is allowed")
-        if not isinstance(self._lane, str) or not self._lane.strip():
+                "no outbound write is allowed", field=field)
+        problem = _lane_problem(self._lane)
+        if problem is not None:
+            code, why = problem
+            raise OutboundGateRefused(op, target, code,
+                                      f"{why}; no outbound write is allowed",
+                                      field=field)
+        if self._policy is None:
             raise OutboundGateRefused(
                 op, target, GATE_UNWIRED,
-                "no lane named: which lanes are blocked cannot be decided, so "
-                "no outbound write is allowed")
+                "no data_policy: a project without one gets no outbound write "
+                "(STO-6), whatever scanner is injected", field=field)
         try:
-            store.require_lane(self._conn, self._lane)
-        except incidents.LaneBlocked as exc:
-            raise OutboundGateRefused(op, target, LANE_BLOCKED, str(exc),
-                                      exc.incident_ids) from None
-        except Exception as exc:  # fail closed: any other error is a refusal
+            outbound_scan.scanner_for(self._policy)
+        except outbound_scan.ConfigRefused as exc:
             raise OutboundGateRefused(
-                op, target, LANE_BLOCKED,
-                f"the incident store could not be read: {type(exc).__name__}: "
-                f"{exc}") from None
-        try:
-            return outbound_scan.require_allowed(
-                op, target, body=body, policy=self._policy,
-                scanner=self._scanner)
-        except outbound_scan.OutboundRefused as exc:
-            raise OutboundGateRefused(op, target, POLICY_REFUSED,
-                                      _reason(exc.reason, body)) from None
+                op, target, POLICY_REFUSED,
+                f"the data_policy is not usable ({_scan_kind(str(exc))})",
+                field=field) from None
         except Exception as exc:  # fail closed
             raise OutboundGateRefused(
                 op, target, POLICY_REFUSED,
-                f"the outbound scan could not be run: {type(exc).__name__}") \
-                from None
+                f"the data_policy could not be checked "
+                f"({type(exc).__name__})", field=field) from None
 
+    def _store_path(self, op, target):
+        """The control.db file behind the caller's connection, or None for memory."""
+        if self._path is not _UNSET:
+            return self._path
+        try:
+            rows = self._conn.execute("PRAGMA database_list").fetchall()
+        except Exception as exc:
+            raise OutboundGateRefused(
+                op, target, LANE_BLOCKED,
+                f"the incident store could not be located "
+                f"({type(exc).__name__})") from None
+        path = None
+        for row in rows:
+            if row[1] == "main" and row[2]:
+                path = row[2]
+        self._path = path
+        return path
+
+    def _require_lane(self, op, target, field=None):
+        """One fresh read of the incident store; any error blocks."""
+        path = self._store_path(op, target)
+        if path is None:
+            try:
+                store.require_lane(self._conn, self._lane)
+            except incidents.LaneBlocked as exc:
+                raise OutboundGateRefused(op, target, LANE_BLOCKED, str(exc),
+                                          field=field,
+                                          incident_ids=exc.incident_ids) from None
+            except Exception as exc:
+                raise OutboundGateRefused(
+                    op, target, LANE_BLOCKED,
+                    f"the incident store could not be read "
+                    f"({type(exc).__name__})", field=field) from None
+            return
+        try:
+            fresh = store.open_store(path)
+        except Exception as exc:
+            code = getattr(exc, "code", None) or type(exc).__name__
+            raise OutboundGateRefused(
+                op, target, LANE_BLOCKED,
+                f"the incident store could not be opened ({code})",
+                field=field) from None
+        try:
+            store.require_lane(fresh, self._lane)
+        except incidents.LaneBlocked as exc:
+            raise OutboundGateRefused(op, target, LANE_BLOCKED, str(exc),
+                                      field=field,
+                                      incident_ids=exc.incident_ids) from None
+        except Exception as exc:
+            raise OutboundGateRefused(
+                op, target, LANE_BLOCKED,
+                f"the incident store could not be read ({type(exc).__name__})",
+                field=field) from None
+        finally:
+            fresh.close()
+
+    # -- the scan --------------------------------------------------------------
+    def _scan(self, op, target, field, text):
+        try:
+            _run_with_timeout(
+                lambda: outbound_scan.require_allowed(
+                    WRITE, f"{target}.{field}", body=text,
+                    policy=self._policy, scanner=self._scanner),
+                self._scan_timeout)
+        except outbound_scan.OutboundRefused as exc:
+            raise OutboundGateRefused(
+                op, target, POLICY_REFUSED,
+                f"the data_policy scan refused field {field!r} "
+                f"({_scan_kind(exc.reason)})", field=field) from None
+        except _ScanTimeout:
+            raise OutboundGateRefused(
+                op, target, POLICY_REFUSED,
+                f"the data_policy scan refused field {field!r} ({SCAN_TIMEOUT}: "
+                f"it did not answer within {self._scan_timeout:g}s)",
+                field=field) from None
+        except Exception as exc:  # fail closed; never the scanner's message
+            raise OutboundGateRefused(
+                op, target, POLICY_REFUSED,
+                f"the data_policy scan refused field {field!r} "
+                f"({outbound_scan.SCANNER_ERROR}: {type(exc).__name__})",
+                field=field) from None
+
+    # -- the one call every write makes ---------------------------------------
+    def check_write(self, interface, method, args):
+        """Refuse the write, or return the scanned snapshot of its arguments."""
+        op = "%s.%s" % (interface, method)
+        target = op
+        self._require_wired(op, target)
+        parameters = _parameters(interface, method)
+        if len(args) != len(parameters):
+            raise OutboundGateRefused(
+                op, target, TEXT_INVALID,
+                f"the call carries {len(args)} arguments where the interface "
+                f"declares {len(parameters)}")
+        self._require_lane(op, target)
+        snapshot = []
+        texts = []
+        for parameter, value in zip(parameters, args):
+            kind = _kind_of(parameter.annotation)
+            if kind is None:
+                _refuse_text(op, target, parameter.name,
+                             "has no declared type the gate can check")
+            snap, found = _walk_value(op, target, parameter.name, value, kind)
+            snapshot.append(snap)
+            texts.extend(found)
+        for field, text in texts:
+            self._scan(op, target, field, text)
+        self._scan(op, target, "all", "\n".join(text for _field, text in texts))
+        self._require_lane(op, target)
+        return tuple(snapshot)
+
+    # -- the proxies -----------------------------------------------------------
     def gated_tracker(self, inner):
-        """A `TrackerAdapter` whose writes pass `check` before the adapter."""
+        """A `TrackerAdapter` whose writes pass `check_write` first."""
         if inner is None:
             raise OutboundGateRefused(
                 "bind", "tracker", GATE_UNWIRED,
@@ -165,7 +497,7 @@ class OutboundGate:
         return GatedTrackerAdapter(inner, self)
 
     def gated_code_host(self, inner):
-        """A `CodeHost` whose writes pass `check` before the host."""
+        """A `CodeHost` whose writes pass `check_write` first."""
         if inner is None:
             raise OutboundGateRefused(
                 "bind", "codehost", GATE_UNWIRED,
@@ -180,24 +512,21 @@ class GatedTrackerAdapter:
         self._inner = inner
         self._gate = gate
 
-    # --- writes: gated, in this order (incident gate, then the policy) --------
     def comment(self, key, body, intent_key):
-        self._gate.check(WRITE, "tracker:%s" % key, body)
-        return self._inner.comment(key, body, intent_key)
+        return self._inner.comment(
+            *self._gate.check_write("TrackerAdapter", "comment",
+                                    (key, body, intent_key)))
 
     def transition(self, key, state, source_id, intent_key):
-        self._gate.check(WRITE, "tracker:%s/transition" % key,
-                         {"state": state, "source_id": source_id})
-        return self._inner.transition(key, state, source_id, intent_key)
+        return self._inner.transition(
+            *self._gate.check_write("TrackerAdapter", "transition",
+                                    (key, state, source_id, intent_key)))
 
     def publish_plan(self, key, plan, expected_version, intent_key):
-        self._gate.check(WRITE, "tracker:%s/plan" % key,
-                         {"version": getattr(plan, "version", None),
-                          "digest": getattr(plan, "digest", None),
-                          "body": getattr(plan, "body", None)})
-        return self._inner.publish_plan(key, plan, expected_version, intent_key)
+        return self._inner.publish_plan(
+            *self._gate.check_write("TrackerAdapter", "publish_plan",
+                                    (key, plan, expected_version, intent_key)))
 
-    # --- reads: published by nobody, so not an outbound write ------------------
     def read_ticket(self, key):
         return self._inner.read_ticket(key)
 
@@ -224,47 +553,43 @@ class GatedCodeHost:
         self._inner = inner
         self._gate = gate
 
-    # --- writes ---------------------------------------------------------------
     def create_branch(self, name, rev, intent_key):
-        self._gate.check(WRITE, "codehost:%s" % name,
-                         {"ref": name, "sha": rev, "intent": intent_key})
-        return self._inner.create_branch(name, rev, intent_key)
+        return self._inner.create_branch(
+            *self._gate.check_write("CodeHost", "create_branch",
+                                    (name, rev, intent_key)))
 
     def update_branch(self, name, rev, expected_sha, intent_key):
-        self._gate.check(WRITE, "codehost:%s" % name,
-                         {"ref": name, "sha": rev, "expected": expected_sha,
-                          "intent": intent_key})
-        return self._inner.update_branch(name, rev, expected_sha, intent_key)
+        return self._inner.update_branch(
+            *self._gate.check_write("CodeHost", "update_branch",
+                                    (name, rev, expected_sha, intent_key)))
 
     def open_pr(self, head_ref, base_ref, title, body, intent_key):
-        self._gate.check(WRITE, "codehost:pr/%s->%s" % (head_ref, base_ref),
-                         {"title": title, "body": body, "intent": intent_key})
-        return self._inner.open_pr(head_ref, base_ref, title, body, intent_key)
+        return self._inner.open_pr(
+            *self._gate.check_write("CodeHost", "open_pr",
+                                    (head_ref, base_ref, title, body,
+                                     intent_key)))
 
     def merge(self, number, expected_head, expected_base, message, intent_key):
-        self._gate.check(WRITE, "codehost:pr/%s/merge" % number,
-                         {"message": message, "head": expected_head,
-                          "base": expected_base, "intent": intent_key})
-        return self._inner.merge(number, expected_head, expected_base, message,
-                                 intent_key)
+        return self._inner.merge(
+            *self._gate.check_write("CodeHost", "merge",
+                                    (number, expected_head, expected_base,
+                                     message, intent_key)))
 
     def post_check(self, sha, name, state, summary, intent_key):
-        self._gate.check(WRITE, "codehost:check/%s" % name,
-                         {"sha": sha, "state": state, "summary": summary,
-                          "intent": intent_key})
-        return self._inner.post_check(sha, name, state, summary, intent_key)
+        return self._inner.post_check(
+            *self._gate.check_write("CodeHost", "post_check",
+                                    (sha, name, state, summary, intent_key)))
 
     def approve(self, number, expected_head, intent_key):
-        self._gate.check(WRITE, "codehost:pr/%s/approve" % number,
-                         {"head": expected_head, "intent": intent_key})
-        return self._inner.approve(number, expected_head, intent_key)
+        return self._inner.approve(
+            *self._gate.check_write("CodeHost", "approve",
+                                    (number, expected_head, intent_key)))
 
     def revoke_approval(self, number, intent_key):
-        self._gate.check(WRITE, "codehost:pr/%s/revoke" % number,
-                         {"pr": number, "intent": intent_key})
-        return self._inner.revoke_approval(number, intent_key)
+        return self._inner.revoke_approval(
+            *self._gate.check_write("CodeHost", "revoke_approval",
+                                    (number, intent_key)))
 
-    # --- reads ---------------------------------------------------------------
     def read_head(self, ref):
         return self._inner.read_head(ref)
 
