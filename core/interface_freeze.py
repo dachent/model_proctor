@@ -471,6 +471,85 @@ def _load_note(path):
     return data
 
 
+def _git(root, *args):
+    """One git call in the tree; (returncode, text). No shell, no config."""
+    import subprocess
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace")
+        return done.returncode, done.stdout
+    except OSError:
+        return 127, ""
+
+
+def notes_at_base(root, base):
+    """{note file name: its bytes} as the base commit holds them.
+
+    `(notes, reason)`: `notes` is None when the base cannot be read at all (no
+    git, no such ref, a shallow clone), and `reason` says why — a check that
+    cannot see the base says so instead of passing silently.
+    """
+    root = Path(root)
+    code, out = _git(root, "rev-parse", "--verify", "--quiet", "%s^{commit}" % base)
+    if code != 0 or not out.strip():
+        return None, "the base %r cannot be resolved here" % base
+    commit = out.strip()
+    code, listing = _git(root, "ls-tree", "-r", "--name-only", commit, "--",
+                         NOTES_RELATIVE)
+    if code != 0:
+        return None, "the base %r has no readable tree" % base
+    found = {}
+    for name in listing.splitlines():
+        name = name.strip()
+        if not name.endswith(".json"):
+            continue
+        code, body = _git(root, "show", "%s:%s" % (commit, name))
+        if code != 0:
+            return None, "the base %r cannot be read for %s" % (base, name)
+        found[Path(name).name] = body
+    return found, ""
+
+
+def check_notes_against_base(root, freeze_path, base):
+    """A note that exists at the base must still be there, with its coverage.
+
+    The **coverage** is what a note is a record of: the definitions it names with
+    their hashes, and the names it declares removed. A PR may add a note and may
+    correct a note's prose (its reason, lead or time); it may not delete a note
+    the base has, and it may not change what that note says was frozen.
+
+    Returns (ok, code, detail): `note_removed`, `note_altered`, or `(True,
+    "note_base_unknown", ...)` when the base cannot be read — a clear message,
+    never a silent pass, and never a refusal the tree cannot answer.
+    """
+    if not base:
+        return True, "note_base_unknown", "no base ref given"
+    at_base, reason = notes_at_base(root, base)
+    if at_base is None:
+        return True, "note_base_unknown", reason
+    directory = notes_dir(freeze_path)
+    for name, body in sorted(at_base.items()):
+        path = directory / name
+        if not path.is_file():
+            return False, "note_removed", (
+                "%s exists at %s and was deleted; a note is a record — a change "
+                "to the definitions needs its own note, not the removal of an "
+                "earlier one" % (name, base))
+        try:
+            was = json.loads(body)
+            now = json.loads(canonical_bytes(path).decode("utf-8"))
+        except ValueError as exc:
+            return False, "note_altered", f"{name}: not JSON any more: {exc}"
+        for field in ("definitions", "removed", "hash"):
+            if was.get(field) != now.get(field):
+                return False, "note_altered", (
+                    "%s: its %s differs from %s; a note records one change and "
+                    "what it froze is not rewritten (its reason, lead or time "
+                    "may be corrected)" % (name, field, base))
+    return True, "note_base_ok", "%d note(s) unchanged" % len(at_base)
+
+
 def load_notes(freeze_path):
     """Every note, by file name order (the newest is the last)."""
     directory = notes_dir(freeze_path)
@@ -534,8 +613,12 @@ def add_note(root, freeze_path, reason, lead, names=None, at=None,
     return note
 
 
-def check(root, freeze_path):
-    """Compare the tree with the freeze, in both directions, applying the notes."""
+def check(root, freeze_path, base=None):
+    """Compare the tree with the freeze, in both directions, applying the notes.
+
+    With `base`, the notes that commit holds must still be there unchanged: a
+    PR may add a note, never delete or rewrite one.
+    """
     try:
         current_all = definitions(root)
     except FreezeRefused as exc:
@@ -547,19 +630,23 @@ def check(root, freeze_path):
     if frozen is None:
         return CheckResult(False, "freeze_missing",
                            f"{freeze_path} does not exist; freeze the tree")
+    notes_ok, notes_code, notes_detail = check_notes_against_base(
+        root, freeze_path, base)
+    if not notes_ok:
+        return CheckResult(False, notes_code, notes_detail)
     try:
         notes = load_notes(freeze_path)
     except FreezeRefused as exc:
         return CheckResult(False, exc.code, str(exc))
-    base = frozen["definitions"]
+    base_definitions = frozen["definitions"]
     current = _gated(current_all)
     changed = tuple(sorted(name for name, value in current.items()
-                           if base.get(name) != value))
-    removed = tuple(sorted(name for name in base
+                           if base_definitions.get(name) != value))
+    removed = tuple(sorted(name for name in base_definitions
                            if name.startswith(GATED_PREFIXES)
                            and name not in current))
     if not changed and not removed:
-        return CheckResult(True, "frozen")
+        return CheckResult(True, "frozen", notes_detail)
     for note in notes:
         for name in note["definitions"]:
             if name not in current:
@@ -611,6 +698,8 @@ def main(argv=None):
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--note", action="store_true")
+    parser.add_argument("--base", default="origin/integration/s1",
+                        help="the commit whose notes must still be there")
     parser.add_argument("--reason", default="")
     parser.add_argument("--lead", default="")
     parser.add_argument("--definition", action="append", default=[])
@@ -640,7 +729,7 @@ def main(argv=None):
                           "definitions": len(values)}, indent=2))
         return 0
     if args.check:
-        result = check(root, freeze_path)
+        result = check(root, freeze_path, base=args.base)
         print(json.dumps(result._asdict(), indent=2))
         return 0 if result.ok else 1
     parser.error("nothing to do: pass --check, --show, --write or --note")

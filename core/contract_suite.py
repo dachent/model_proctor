@@ -980,40 +980,62 @@ def _call_receipt_validate(impl):
 
 
 def _host_branch(impl, suffix):
-    """A branch whose head is a *second* commit, not the base's.
+    """A branch at the base head and moved **forward** to the seeded commit.
 
-    A real host refuses (or cannot merge) a pull request whose head is its base,
-    so the branch is created at the seeded `head_sha` when the host declares one
-    and at the base head otherwise (a host that allows it is still exercised).
+    A real host refuses a branch move that is not a fast-forward, and refuses a
+    pull request with no commit of its own, so the suite creates the branch at
+    the base's head and then moves it to the seed's second commit (which must
+    descend from the base head). A host that declares no second commit gets the
+    base head back and must accept a PR whose head is its base — behaviour a real
+    host does not have.
     """
     seed = seed_values(impl)
     base = seed["base_ref"]
     base_sha = impl.read_head(base)
-    rev = seed.get("head_sha") or base_sha
-    if rev != base_sha:
-        impl.tree_of(rev)          # the commit must exist; refuse otherwise
+    head = seed.get("head_sha")
     name = "bvh/suite-" + suffix
     try:
-        impl.create_branch(name, rev, "bvh:suite-branch-" + suffix)
+        impl.create_branch(name, base_sha, "bvh:suite-branch-" + suffix)
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.BRANCH_EXISTS:
             raise
-    return name, rev, base
+    if head and head != base_sha:
+        impl.tree_of(head)          # the commit must exist
+        impl.update_branch(name, head, base_sha, "bvh:suite-move-" + suffix)
+        return name, head, base, head
+    return name, base_sha, base, base_sha
 
 
 def _host_pr(impl, suffix):
-    """A branch and a PR from it; the PR's number and its view."""
-    name, _sha, base = _host_branch(impl, suffix)
+    """A pull request of its own, with its own base branch.
+
+    Every PR-opening call gets a base ref of its own (`bvh/base-<suffix>`), so a
+    merge in one call moves that ref and no other: the next call still composes
+    on the seeded base and its own commit is still one the base does not have.
+    Returns the PR's number, its view, and the base ref it was opened into.
+    """
+    seed = seed_values(impl)
+    base_sha = impl.read_head(seed["base_ref"])
+    head = seed.get("head_sha")
+    if not head or head == base_sha:
+        raise SkipCall("the host declares no second commit (`head_sha`), so a "
+                       "pull request would have no commit of its own")
+    pr_base = "bvh/base-" + suffix
     try:
-        number = impl.open_pr(name, base, "the suite", "body",
-                              "bvh:suite-pr-" + suffix)
-    except ifc.InterfaceRefused:
-        if seed_values(impl).get("head_sha"):
+        impl.create_branch(pr_base, base_sha, "bvh:suite-base-" + suffix)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.BRANCH_EXISTS:
             raise
-        raise SkipCall("the host refuses a pull request whose head is its "
-                       "base; declare `head_sha` (a second commit) in "
-                       "contract_seed()") from None
-    return number, impl.pr_state(number), base
+    name, rev, _base, _sha = _host_branch(impl, suffix)
+    try:
+        number = impl.open_pr(name, pr_base, "the suite", "body",
+                              "bvh:suite-pr-" + suffix)
+    except ifc.InterfaceRefused as exc:
+        raise SkipCall("the host refused a pull request from %s into %s (%s): "
+                       "it needs a commit its base does not have; declare "
+                       "`head_sha` (a descendant of the base) in "
+                       "contract_seed()" % (rev, pr_base, exc.code)) from None
+    return number, impl.pr_state(number), pr_base
 
 
 def _call_read_head(impl):
@@ -1033,7 +1055,7 @@ def _call_read_blob(impl):
 
 
 def _call_compare(impl):
-    name, _sha, base = _host_branch(impl, "compare")
+    name, _sha, base, _head = _host_branch(impl, "compare")
     return (base, name)
 
 
@@ -1042,20 +1064,24 @@ def _call_create_branch(impl):
 
 
 def _call_update_branch(impl):
+    """A branch created at the base head, then moved **forward** to the seed's
+    second commit: a real host refuses anything that is not a fast-forward."""
     seed = seed_values(impl)
     base_sha = impl.read_head(seed["base_ref"])
+    head = _head_rev(impl)
     name = "bvh/suite-update"
     try:
-        impl.create_branch(name, _head_rev(impl), "bvh:suite-update-0")
+        impl.create_branch(name, base_sha, "bvh:suite-update-0")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.BRANCH_EXISTS:
             raise
-    return (name, base_sha, _head_rev(impl), "bvh:suite-update")
+    return (name, head, base_sha, "bvh:suite-update")
 
 
 def _call_open_pr(impl):
-    name, _sha, base = _host_branch(impl, "open")
-    return (name, base, "the suite", "body", "bvh:suite-open")
+    number, view, _pr_base = _host_pr(impl, "open")
+    return (view.head_ref, view.base_ref, "the suite", "body",
+            "bvh:suite-open-" + str(number))
 
 
 def _call_pr_state(impl):
@@ -1090,8 +1116,8 @@ def _call_host_lookup(impl):
 
 
 def _call_list_prs(impl):
-    _host_pr(impl, "list")
-    return (seed_values(impl)["base_ref"],)
+    _number, _view, pr_base = _host_pr(impl, "list")
+    return (pr_base,)
 
 
 def _call_read_pr_comments(impl):

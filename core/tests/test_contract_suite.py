@@ -1146,6 +1146,24 @@ class FakesFailTest(unittest.TestCase):
 
         self.fails("TrackerAdapter", IgnoresVersion())
 
+    def test_a_skip_is_a_failure_in_implemented_mode(self):
+        """D: a call that needs an undeclared seed fails, and is not skipped."""
+        class Skips(BenchCodeHost):
+            def contract_seed(self):
+                return {}
+
+        with self.assertRaises(AssertionError):
+            suite.check_interface(_Inner(), "CodeHost", Skips(),
+                                  expect="implemented")
+
+    def test_the_suite_branch_starts_at_the_seeded_second_commit(self):
+        """D: `_head_rev` is the seed's second commit, never the base head."""
+        host = BENCH["CodeHost"]()
+        seed = host.contract_seed()
+        self.assertEqual(suite._head_rev(host), seed["head_sha"])
+        self.assertNotEqual(suite._head_rev(host), host.read_head(
+            seed["base_ref"]))
+
     def test_an_unknown_expectation_is_refused(self):
         with self.assertRaises(ValueError):
             suite.check_interface(_Inner(), "CodeHost", BENCH["CodeHost"](),

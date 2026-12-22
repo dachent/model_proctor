@@ -22,6 +22,7 @@ Run: python -m unittest discover -s core/tests -v
 import hashlib
 import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -565,8 +566,7 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         """
         result = self.subprocess.run(
             [sys.executable, "-B", "-m", "unittest",
-             "core.tests.test_interface_freeze.ShippedFreezeTest"
-             ".test_the_shipped_freeze_matches_the_shipped_tree"],
+             "core.tests.test_interface_freeze.ShippedFreezeTest"],
             cwd=str(root), capture_output=True, text=True,
             env={**os.environ, "BVH_FREEZE_E2E_DEPTH": str(self.depth + 1)})
         return result.returncode, result.stderr[-1500:]
@@ -641,14 +641,15 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
                   + "        %s TEXT," % column)
 
     def test_the_case_holds_with_zero_one_two_and_five_notes(self):
-        """B1: the number of notes must not matter.
+        """B1/D: the number of notes must not matter, and the check still runs.
 
-        One copy, four counts: N covering notes are added (each for a table of
-        its own), the column case runs on a table of its own, and the tree is put
-        back before the next count. Each round must write exactly one note more
-        and leave `--check` green; the shipped freeze test runs in the copy once,
-        at the end. All of `core/tests` is run for the same four counts by
-        `b1_notes_proof.py` in the lane's scratch (the report quotes it).
+        One copy, four counts. Each round adds the notes the count needs (each
+        for a table of its own), runs the column case on a table of its own, and
+        — **with the notes still in the tree** — asserts `--check` green and runs
+        the shipped freeze test class in the copy. The tree is put back between
+        rounds, the notes of the earlier rounds stay, and the copy starts with
+        the repository's own note. All of `core/tests` for the same four counts
+        is `b1_notes_proof.py` in the lane's scratch.
         """
         note_tables = ("missions", "plans", "runs", "attempts", "backups")
         case_tables = ("hold_predicates", "waivers", "anchors", "incidents",
@@ -672,29 +673,37 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
                                      "the notes of the earlier rounds stay")
                     self.add_column(root, case_tables[round_no],
                                     "note_case_%d" % round_no)
-                    # the edit is red before its note in the single case above;
-                    # these rounds exist for the count, not for that
                     before = len(self.note_files(root))
                     code, out = self.run_cli(root, "--note", "--reason",
                                              "the column the case adds",
                                              "--lead", "lead")
                     self.assertEqual(code, 0, out)
                     self.assertEqual(len(self.note_files(root)), before + 1)
-                    if count < 2:
-                        # green after the note, on the smallest counts; the last
-                        # two rounds are covered by the shipped freeze test run
-                        # once below (the check itself is the same code)
-                        code, out = self.run_cli(root, "--check")
-                        self.assertEqual(code, 0, out)
-                        self.assertNotIn("changed_without_note", out)
+                    # with the notes still there: the check is green, and so is
+                    # the freeze suite the CI runs
+                    code, out = self.run_cli(root, "--check")
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn("changed_without_note", out)
+                    result = json.loads(out)
+                    # the count in the reason is the number of notes it used,
+                    # and the note just written is one of them: a number typed
+                    # into the test (PR #151's blocker) cannot satisfy this at
+                    # every count
+                    self.assertEqual(result["reason"],
+                                     "change_note:%d" % len(result["covered_by"]))
+                    self.assertTrue(result["covered_by"])
+                    self.assertTrue(any(path.endswith(
+                        self.note_files(root)[-1]) for path in
+                        result["covered_by"]), result["covered_by"])
+                    code, out = self.run_suite(root)
+                    self.assertEqual(code, 0,
+                                     "%d note(s): the freeze suite failed:"
+                                     % count + chr(10) + out)
             # back to the tree the copy started from, with only its own notes
             state.write_text(original, encoding="utf-8")
             for path in notes_dir.glob("*.json"):
                 if path.name not in kept:
                     path.unlink()
-            code, out = self.run_suite(root)
-            self.assertEqual(code, 0,
-                             "the freeze suite failed:" + chr(10) + out)
         finally:
             state.write_text(original, encoding="utf-8")
 
@@ -712,6 +721,107 @@ class ChangeNoteEndToEndTest(unittest.TestCase):
         self.assertTrue("frozen" in out or "change_note:" in out, out)
         after = len(list(notes.glob("*.json"))) if notes.is_dir() else 0
         self.assertEqual(after, before, "a comment-only edit wrote a note")
+
+
+class NoteAgainstBaseTest(_Tree):
+    """B: a PR may add a note; it may not delete or rewrite one its base has."""
+
+    def write_note(self, root, reason="the base's change"):
+        """A valid note for one definition at its current hash."""
+        current = freeze.definitions(root)
+        named = {"table:events": current["table:events"]}
+        note = {"hash": freeze.combined(named), "definitions": named,
+                "removed": [], "reason": reason, "lead": "lead",
+                "at": "2026-12-22T00:00:00", "consumer_tests": []}
+        directory = freeze.notes_dir(self.freeze_path)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "0001-the-base.json"
+        path.write_text(json.dumps(note, indent=2, sort_keys=True) + chr(10),
+                        encoding="utf-8")
+        return path
+
+    def git(self, root, *args):
+        result = subprocess.run(["git", "-C", str(root), *args],
+                                capture_output=True, text=True)
+        return result.returncode, result.stdout
+
+    def test_a_note_the_base_has_must_still_be_there(self):
+        root = self.tmp
+        code, _out = self.git(root, "init", "-q")
+        if code != 0:
+            self.skipTest("git is not available here")
+        self.write_freeze()
+        note = self.write_note(root)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the base")[0], 0)
+        with self.patched(self.base):
+            ok, reason, _detail = freeze.check_notes_against_base(
+                root, self.freeze_path, "HEAD")
+            self.assertTrue(ok, reason)
+        note.unlink()
+        with self.patched(self.base):
+            ok, reason, detail = freeze.check_notes_against_base(
+                root, self.freeze_path, "HEAD")
+            self.assertFalse(ok)
+            self.assertEqual(reason, "note_removed")
+            self.assertIn(note.name, detail)
+
+    def test_a_corrected_reason_is_not_an_alteration(self):
+        """The prose may be corrected; what the note froze may not."""
+        root = self.tmp
+        code, _out = self.git(root, "init", "-q")
+        if code != 0:
+            self.skipTest("git is not available here")
+        self.write_freeze()
+        note = self.write_note(root)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the base")[0], 0)
+        data = json.loads(note.read_text(encoding="utf-8"))
+        data["reason"] = "the right reason"
+        note.write_text(json.dumps(data, indent=2, sort_keys=True)
+                        + chr(10), encoding="utf-8")
+        ok, reason, _detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "HEAD")
+        self.assertTrue(ok, reason)
+
+    def test_an_altered_note_is_refused(self):
+        root = self.tmp
+        code, _out = self.git(root, "init", "-q")
+        if code != 0:
+            self.skipTest("git is not available here")
+        self.write_freeze()
+        note = self.write_note(root)
+        self.assertEqual(self.git(root, "add", "-A")[0], 0)
+        self.assertEqual(self.git(
+            root, "-c", "user.email=suite@example.invalid", "-c",
+            "user.name=suite", "commit", "-qm", "the base")[0], 0)
+        data = json.loads(note.read_text(encoding="utf-8"))
+        data["definitions"] = {"table:grants": "0" * 64}
+        note.write_text(json.dumps(data, indent=2, sort_keys=True)
+                        + chr(10), encoding="utf-8")
+        ok, reason, detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "HEAD")
+        self.assertFalse(ok)
+        self.assertEqual(reason, "note_altered")
+        self.assertIn(note.name, detail)
+
+    def test_a_base_that_cannot_be_read_says_so(self):
+        root = self.tmp
+        self.write_freeze()
+        self.write_note(root)
+        ok, reason, detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "no-such-ref")
+        self.assertTrue(ok)
+        self.assertEqual(reason, "note_base_unknown")
+        self.assertIn("cannot be resolved", detail)
+        ok, reason, _detail = freeze.check_notes_against_base(
+            root, self.freeze_path, "")
+        self.assertTrue(ok)
+        self.assertEqual(reason, "note_base_unknown")
 
 
 class ShippedFreezeTest(unittest.TestCase):

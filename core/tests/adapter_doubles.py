@@ -36,11 +36,18 @@ RUN_ID = "run-1"
 
 
 class StrictCodeHost:
-    """A host that knows only what the seed declares until a call creates more."""
+    """A host that knows only what the seed declares, with real ancestry.
+
+    Commits have parents, a branch moves only forward (a fast-forward), a pull
+    request needs a commit its base does not have, and a merge makes a merge
+    commit whose parents are the base and the head. Nothing arrives from a
+    fixture except the base branch, its one descendant and one blob and run.
+    """
 
     def __init__(self):
         self.refs = {BASE_REF: BASE_SHA}
         self.shas = {BASE_SHA, HEAD_SHA}
+        self.parents = {BASE_SHA: (), HEAD_SHA: (BASE_SHA,)}
         self.blobs = {(BASE_SHA, "AGENTS.md"): b"the base blob"}
         self.trees = {sha: "tree-" + sha[:12] for sha in self.shas}
         self.prs = {}
@@ -49,6 +56,27 @@ class StrictCodeHost:
         self.runs = {RUN_ID: ifc.RunView(RUN_ID, BASE_SHA, "success",
                                         jobs=("suites",))}
         self._number = 0
+        self._commit = 0
+
+    def _commit_of(self, rev):
+        if rev in self.shas:
+            return rev
+        return self.refs.get(rev)
+
+    def _ancestor(self, older, newer):
+        """True when `older` is `newer` or one of its ancestors."""
+        if older == newer:
+            return True
+        return any(self._ancestor(older, parent)
+                   for parent in self.parents.get(newer, ()))
+
+    def _new_commit(self, parents):
+        self._commit += 1
+        commit = sha_of("merge-%d-%s" % (self._commit, "-".join(parents)))
+        self.shas.add(commit)
+        self.parents[commit] = tuple(parents)
+        self.trees[commit] = "tree-" + commit[:12]
+        return commit
 
     def contract_seed(self):
         return {"base_ref": BASE_REF, "base_sha": BASE_SHA,
@@ -136,6 +164,10 @@ class StrictCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "update_branch",
                                        ifc.HEAD_MOVED, self.refs[name])
         sha = rev if rev in self.shas else self.refs[rev]
+        if not self._ancestor(self.refs[name], sha):
+            raise ifc.InterfaceRefused("CodeHost", "update_branch",
+                                       ifc.ADAPTER_REFUSED,
+                                       "the move is not a fast-forward")
         self.refs[name] = sha
         return ifc.RefWrite(name, sha, False, intent_key)
 
@@ -151,6 +183,11 @@ class StrictCodeHost:
             if ref not in self.refs:
                 raise ifc.InterfaceRefused("CodeHost", "open_pr",
                                            ifc.ADAPTER_UNKNOWN, ref)
+        if self._ancestor(self.refs[head_ref], self.refs[base_ref]):
+            raise ifc.InterfaceRefused("CodeHost", "open_pr",
+                                       ifc.ADAPTER_REFUSED,
+                                       "no commits between the base and the "
+                                       "head")
         self._number += 1
         view = ifc.PrView("example/repo", self._number, head_ref,
                           self.refs[head_ref], base_ref, self.refs[base_ref],
@@ -185,9 +222,10 @@ class StrictCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "merge", ifc.HEAD_MOVED,
                                        f"expected {expected_head}, found "
                                        f"{view.head_sha}")
-        self.refs[view.base_ref] = view.head_sha
+        merged = self._new_commit((view.base_sha, view.head_sha))
+        self.refs[view.base_ref] = merged
         self.keys[intent_key] = ifc.Found(intent_key, str(number), "merge")
-        return view.head_sha
+        return merged
 
     def post_check(self, sha, name, state, summary, intent_key):
         if not sha or not name:
