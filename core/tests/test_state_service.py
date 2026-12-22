@@ -16,6 +16,7 @@ Every directory here is temporary; nothing is written under a real state root.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import time
 import json
 import os
 import shutil
@@ -46,6 +47,96 @@ class _Base(unittest.TestCase):
                   "register_revision": 3}
         values.update(overrides)
         return ifc.StateRequest(**values)
+
+
+class _Locked(_Base):
+    """A real file held open with no sharing, the way a replace sees it."""
+
+    def hold(self, path, seconds):
+        """Open `path` for read with share mode 0 and close it after `seconds`."""
+        if os.name != "nt":
+            self.skipTest("sharing on Windows")
+        import ctypes
+        import threading
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32,
+                                         ctypes.c_uint32, ctypes.c_void_p,
+                                         ctypes.c_uint32, ctypes.c_uint32,
+                                         ctypes.c_void_p]
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80,
+                                      None)
+        self.assertNotIn(handle, (None, ctypes.c_void_p(-1).value))
+        timer = threading.Timer(seconds, kernel32.CloseHandle, (handle,))
+        timer.start()
+        self.addCleanup(timer.join, 5)
+        return handle
+
+
+class SharingRetryTest(_Locked):
+    """B: a file a replace is putting in place is "not there yet", not a failure.
+
+    The tests hold the real file open with no sharing, so the error is the one
+    Windows produces — no sleep, no patch of the filesystem.
+    """
+
+    def answer(self, **overrides):
+        return ifc.StateAnswer("REQ-1", True, answered_at="2026-12-22T00:00:00",
+                               **overrides)
+
+    def test_a_reader_waits_for_a_file_being_replaced(self):
+        svc.write_request(self.spool, self.request())
+        svc.write_answer(self.spool, self.answer())
+        path = svc.answer_path(self.spool, "sid-1", "REQ-1")
+        started = time.monotonic()
+        self.hold(path, 0.2)
+        body = svc.read_answer(self.spool, "sid-1", "REQ-1")
+        self.assertTrue(body.ok)
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_an_await_that_outlasts_the_lock_refuses_with_the_error(self):
+        svc.write_request(self.spool, self.request())
+        svc.write_answer(self.spool, self.answer())
+        path = svc.answer_path(self.spool, "sid-1", "REQ-1")
+        started = time.monotonic()
+        self.hold(path, 3.0)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.await_answer(self.spool, "sid-1", "REQ-1", timeout=0.3,
+                             poll=0.01)
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+        self.assertIn("PermissionError", caught.exception.detail or "")
+
+    def test_a_writer_waits_for_a_file_being_replaced_and_leaves_no_temp(self):
+        svc.write_snapshot(self.state, {"a": 1}, 1)
+        path = svc.snapshot_path(self.state)
+        self.hold(path, 0.2)
+        svc.write_snapshot(self.state, {"a": 2}, 2)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["payload"],
+                         {"a": 2})
+        self.assertEqual(list(path.parent.glob(svc.TEMP_PREFIX + "*")), [])
+
+    def test_a_writer_that_outlasts_the_lock_refuses_and_leaves_no_temp(self):
+        svc.write_snapshot(self.state, {"a": 1}, 1)
+        path = svc.snapshot_path(self.state)
+        started = time.monotonic()
+        self.hold(path, 3.0)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.write_snapshot(self.state, {"a": 2}, 2)
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+        self.assertEqual(list(path.parent.glob(svc.TEMP_PREFIX + "*")), [])
+
+    def test_a_corrupt_answer_is_refused_at_once(self):
+        svc.write_request(self.spool, self.request())
+        path = svc.answer_path(self.spool, "sid-1", "REQ-1")
+        path.write_text("{", encoding="utf-8")
+        started = time.monotonic()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            svc.read_answer(self.spool, "sid-1", "REQ-1")
+        self.assertLess(time.monotonic() - started, 0.2)
+        self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
 
 
 class EnvelopeTest(_Base):
