@@ -56,6 +56,7 @@ NOW = "2026-12-21T00:00:00"
 class BenchStateService:
     def __init__(self):
         self.seen = set()
+        self.sids = {}
         self.current_revision = 1
 
     def submit(self, request):
@@ -73,9 +74,16 @@ class BenchStateService:
             raise ifc.InterfaceRefused("StateService", "submit", ifc.STALE_REVISION,
                                        f"the register is at "
                                        f"{self.current_revision}")
+        folded = request.sid.casefold()
+        if folded in self.sids and self.sids[folded] != request.sid:
+            raise ifc.InterfaceRefused("StateService", "submit",
+                                       ifc.CASE_COLLISION,
+                                       f"{request.sid!r} differs only in case "
+                                       f"from {self.sids[folded]!r}")
         if request.request_id in self.seen:
             raise ifc.InterfaceRefused("StateService", "submit",
                                        ifc.REQUEST_ID_REUSED)
+        self.sids[folded] = request.sid
         self.seen.add(request.request_id)
         return ifc.StateAnswer(request.request_id, True, answered_at=NOW,
                                register_revision=request.register_revision)
@@ -263,12 +271,15 @@ class BenchReceiptStore:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                        ifc.RECEIPT_TREE_MISMATCH,
                                        "a passed receipt verifies its own tree")
+        if receipt.receipt_id in self.rows:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                       ifc.RECEIPT_EXISTS, "the id is used")
         key = (receipt.ticket_key, receipt.acceptance_item, receipt.tree_hash)
         for row in self.rows.values():
             if (row.terminal_status == "passed"
                     and (row.ticket_key, row.acceptance_item, row.tree_hash) == key):
                 raise ifc.InterfaceRefused("ReceiptStore", "issue",
-                                           ifc.RECEIPT_INCOMPLETE,
+                                           ifc.RECEIPT_EXISTS,
                                            "one passed receipt per tree")
         self.rows[receipt.receipt_id] = receipt
         return receipt
@@ -313,6 +324,15 @@ class BenchAuthorityRegister:
         if not ruling.ruling_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
                                        ifc.ARGUMENT_MISSING)
+        stored = self.rulings.get(ruling.ruling_id)
+        if stored is not None:
+            if (stored.text_hash == ruling.text_hash
+                    and stored.kind == ruling.kind
+                    and stored.author_kind == ruling.author_kind):
+                return stored
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
+                                       ifc.DUPLICATE_EVENT,
+                                       "the id is stored with other content")
         self.rulings[ruling.ruling_id] = ruling
         return ruling
 
@@ -326,6 +346,12 @@ class BenchAuthorityRegister:
         if grant.source_kind == "user_message":
             raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
                                        ifc.TRANSCRIPT_NOT_APPROVAL)
+        for row in self.live_grants.values():
+            if (row.scope == grant.scope and row.source_id == grant.source_id
+                    and row.consumed_at):
+                raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
+                                           ifc.GRANT_CONSUMED,
+                                           "the source is spent")
         self.live_grants[grant.grant_id] = grant
         return grant
 
@@ -333,6 +359,9 @@ class BenchAuthorityRegister:
         if not relay.relay_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_relay",
                                        ifc.ARGUMENT_MISSING)
+        if relay.relay_id in self.relays:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_relay",
+                                       ifc.DUPLICATE_EVENT, "the id is used")
         self.relays[relay.relay_id] = relay
         return relay
 
@@ -472,6 +501,9 @@ class BenchAuthorityRegister:
         if measurement.discriminating is False:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
                                        ifc.MEASUREMENT_NOT_DISCRIMINATING)
+        if measurement.measurement_id in self.measurements:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
+                                       ifc.DUPLICATE_EVENT, "the id is used")
         self.measurements[measurement.measurement_id] = measurement
         return measurement
 

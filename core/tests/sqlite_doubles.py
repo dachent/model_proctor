@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""sqlite_doubles — TEST CODE ONLY: a Ledger and a LeaseStore on the real schema.
+"""sqlite_doubles — TEST CODE ONLY: the four stores on the real schema.
 
-These two are **test doubles**, not the implementations. P02 owns the ledger and
-P05 the lease store; neither has been written yet, and these exist only so the
+These are **test doubles**, not the implementations. P02 owns the ledger, P05
+the lease store, P04 the receipts and P07 the register; these exist only so the
 contract suite can be exercised against an implementation that really stores
 things on `control.db` (foreign keys on, the guards live, the CHECKs live)
 instead of in a dictionary. They are written from the docstrings in
 `core/interfaces.py` and from the columns in `core/state_schema.py`, nothing
-else: no policy, no clock, no side channel. When P02 and P05 land, their
-implementations replace these in the suite, and this file stays as the smaller
-reference they are measured against.
+else: no policy, no clock, no side channel. When the implementations land, they
+replace these in the suite, and this file stays as the smaller reference they
+are measured against.
 
-Both run twice in one process: every instance makes its own `:memory:` store,
+Each runs twice in one process: every instance makes its own `:memory:` store,
 and no connection is module-global.
 """
 import json
@@ -43,6 +43,31 @@ def _utc_shaped(text):
     import re
     return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
                              str(text)))
+
+
+def _store_refused(interface, call, error):
+    """A guarded-table violation, said in the contract's own words."""
+    text = str(error).lower()
+    for marker, code in (
+            ("grant_source_consumed", ifc.GRANT_CONSUMED),
+            ("grant_already_consumed", ifc.GRANT_CONSUMED),
+            ("grant_transition", ifc.ILLEGAL_TRANSITION),
+            ("grant_not_active", ifc.GRANT_MISSING),
+            ("receipt_already_passed", ifc.RECEIPT_EXISTS),
+            ("unique constraint failed: receipts.id", ifc.RECEIPT_EXISTS),
+            ("unique", ifc.DUPLICATE_EVENT)):
+        if marker in text:
+            return ifc.InterfaceRefused(interface, call, code, str(error))
+    return ifc.InterfaceRefused(interface, call, ifc.SCHEMA_REFUSED, str(error))
+
+
+def _insert(interface, call, conn, sql, args):
+    """An INSERT whose guards refuse in the store, not in Python."""
+    import sqlite3
+    try:
+        return conn.execute(sql, args)
+    except sqlite3.IntegrityError as error:
+        raise _store_refused(interface, call, error) from None
 
 
 class SqliteLedger:
@@ -416,8 +441,8 @@ class SqliteReceiptStore:
         if not receipt.receipt_id:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                         ifc.ARGUMENT_MISSING)
-        self._conn.execute(
-            "INSERT INTO receipts(id, ticket_key, run_id, acceptance_item, "
+        _insert("ReceiptStore", "issue", self._conn,
+                "INSERT INTO receipts(id, ticket_key, run_id, acceptance_item, "
             "assignment_id, provider_kind, provider_id, origin, input_hash, "
             "artifact_hash, tree_hash, observed_tree_hash, terminal_status, "
             "verified_tree, usage_id, usage_state, issued_by, issued_at, "
@@ -482,8 +507,8 @@ class SqliteAuthorityRegister:
         if not ruling.ruling_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
                                         ifc.ARGUMENT_MISSING)
-        self._conn.execute(
-            "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
+        _insert("AuthorityRegister", "record_ruling", self._conn,
+                "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
             "author_kind, verbatim, manifest_id, created_at) VALUES(?, ?, ?, ?, "
             "?, ?, ?, ?, ?)",
             (ruling.ruling_id, ruling.kind, ruling.text, ruling.text_hash,
@@ -504,8 +529,8 @@ class SqliteAuthorityRegister:
         if grant.state not in schema.GRANT_STATES:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
                                         ifc.ARGUMENT_MISSING, grant.state)
-        self._conn.execute(
-            "INSERT INTO grants(id, scope, state, source_id, source_kind, "
+        _insert("AuthorityRegister", "record_grant", self._conn,
+                "INSERT INTO grants(id, scope, state, source_id, source_kind, "
             "relay_session, relay_seq, manifest_id, expires_at, created_at) "
             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (grant.grant_id, grant.scope, grant.state, grant.source_id,
@@ -517,8 +542,8 @@ class SqliteAuthorityRegister:
         if not relay.relay_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_relay",
                                         ifc.ARGUMENT_MISSING)
-        self._conn.execute(
-            "INSERT INTO relays(id, session_id, session_name, seq, "
+        _insert("AuthorityRegister", "record_relay", self._conn,
+                "INSERT INTO relays(id, session_id, session_name, seq, "
             "ruling_claimed, text, text_hash, created_at) VALUES(?, ?, ?, ?, ?, "
             "?, ?, ?)",
             (relay.relay_id, relay.session_id, relay.session_name, relay.seq,
@@ -757,8 +782,8 @@ class SqliteAuthorityRegister:
                                         "record_measurement",
                                         ifc.MEASUREMENT_NOT_DISCRIMINATING,
                                         "one result for every candidate")
-        self._conn.execute(
-            "INSERT INTO measurements(id, definitional_id, attempt_no, "
+        _insert("AuthorityRegister", "record_measurement", self._conn,
+                "INSERT INTO measurements(id, definitional_id, attempt_no, "
             "script_path, script_sha256, script_commit, run_by, started_at, "
             "ended_at, results, discriminating) VALUES(?, ?, ?, ?, ?, ?, ?, ?, "
             "?, ?, ?)",

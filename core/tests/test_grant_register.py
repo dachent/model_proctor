@@ -98,7 +98,7 @@ def utc(offset_hours=0):
 
 def _grant(**overrides):
     values = {"grant_id": "G-1", "scope": "merge", "state": "active",
-              "source_id": "C-1", "source_kind": "owner_comment"}
+              "source_id": "github:comment:1", "source_kind": "owner_comment"}
     values.update(overrides)
     return ifc.Grant(**values)
 
@@ -106,7 +106,7 @@ def _grant(**overrides):
 def _ruling(**overrides):
     values = {"ruling_id": "RU-1", "kind": "owner_rule",
               "text": "do the thing", "text_hash": "",
-              "source_id": "C-1", "author_kind": "owner"}
+              "source_id": "github:comment:1", "author_kind": "owner"}
     values.update(overrides)
     return ifc.Ruling(**values)
 
@@ -276,7 +276,6 @@ ACCEPTED = (
     ("github:review:333", "pr_comment"),
     ("bitbucket:comment:4444", "owner_comment"),
     ("jira:comment:55555", "owner_comment"),
-    ("C-6", "owner_comment"),
 )
 
 REFUSED_SPELLINGS = (
@@ -290,7 +289,7 @@ REFUSED_SPELLINGS = (
     "github:comment:0", "github:comment:01", "github:comment:1" + "0" * 20,
     "GITHUB:comment:1", "github:comment: 1", "github:comment:1.0",
     "pin:abc", "pin:" + "A" * 40, "pin:" + "a" * 39,
-    "owner:comment:1", "github:comment:", "C-0", "C-01", "C-1" + "0" * 10,
+    "owner:comment:1", "github:comment:", "github:comment:0", "github:comment:01", "github:comment:" + "1" * 21,
     "transcript:9", "prompt:1", "user_message:17", "steer:5", "message:2",
 )
 
@@ -340,15 +339,15 @@ class Source(Base):
         # ids the register did not mint: a session, a relay's session id, and rows
         # written by hand (a row's own id that looks like a source is refused at
         # record time now, so the store cannot be made to block a source that way)
-        conn.execute("INSERT INTO sessions(sid, name) VALUES('C-105', 'n')")
-        register.record_relay(ifc.Relay("RL-1", "C-106", "n", 1, "Z", "go", ""))
+        conn.execute("INSERT INTO sessions(sid, name) VALUES('github:comment:105', 'n')")
+        register.record_relay(ifc.Relay("RL-1", "github:comment:106", "n", 1, "Z", "go", ""))
         conn.execute("INSERT INTO rulings(id, kind, text, text_hash, source_id, "
-                     "author_kind, created_at) VALUES('C-107', 'grant', 't', 'h', "
+                     "author_kind, created_at) VALUES('github:comment:107', 'grant', 't', 'h', "
                      "'C-901', 'owner', 't')")
         forms = register_module.SOURCE_FORMS["owner_comment"]
-        for why, source in {"a session": "C-105",
-                            "a relay's session id": "C-106",
-                            "a ruling written by hand": "C-107"}.items():
+        for why, source in {"a session": "github:comment:105",
+                            "a relay's session id": "github:comment:106",
+                            "a ruling written by hand": "github:comment:107"}.items():
             with self.subTest(why=why):
                 code = (ifc.TRANSCRIPT_NOT_APPROVAL
                         if any(form.fullmatch(source) for form in forms)
@@ -360,7 +359,7 @@ class Source(Base):
     def test_a_hold_whose_scope_moved_is_refused_before_the_filter(self):
         """Round 4: rows are compared with their events before any filter."""
         register = self.register()
-        hold = register.place_hold("hs", "why", "C-1",
+        hold = register.place_hold("hs", "why", "github:comment:1",
                                    (ifc.HoldPredicate("at_green", at_id="A"),))
         conn = register.connection()
         conn.execute("UPDATE owner_holds SET scope='other' WHERE id=?",
@@ -369,7 +368,7 @@ class Source(Base):
         self.assertIn("scope", str(refused))
         self.assertRefused(ifc.SCHEMA_REFUSED, register.holds)
         # the same rule for a grant read through its scope
-        register.record_grant(_grant(grant_id="G-1", scope="gs", source_id="C-2"))
+        register.record_grant(_grant(grant_id="G-1", scope="gs", source_id="github:comment:2"))
         conn.execute("UPDATE grants SET scope='other' WHERE id='G-1'")
         self.assertRefused(ifc.SCHEMA_REFUSED, register.grants, "gs")
         self.assertRefused(ifc.SCHEMA_REFUSED, register.require_grant, "gs")
@@ -415,14 +414,14 @@ class Source(Base):
                                    text="mine", source_id="prompt:1"))
         # the owner's own later ruling outside the pin is accepted, with a twin
         self.assertEqual(register.record_ruling(
-            _ruling(ruling_id="D-17", source_id="C-301")).ruling_id, "D-17")
+            _ruling(ruling_id="D-17", source_id="github:comment:301")).ruling_id, "D-17")
         self.assertEqual(register.record_ruling(
-            _ruling(ruling_id="D-9-note", source_id="C-302")).ruling_id,
+            _ruling(ruling_id="D-9-note", source_id="github:comment:302")).ruling_id,
             "D-9-note")
         # once the pin holds D-9, no later ruling may take it, owner or not
         register2, record = Manifest.pin(self, register=self.register())
         self.assertRefused(ifc.SCHEMA_REFUSED, register2.record_ruling,
-                           _ruling(ruling_id="D-9", source_id="C-303"))
+                           _ruling(ruling_id="D-9", source_id="github:comment:303"))
 
     def test_the_case_twin_ignores_a_source_that_is_not_an_accepted_form(self):
         """Round 4: a harness word's own origin is data, not a source."""
@@ -430,7 +429,7 @@ class Source(Base):
         register.record_ruling(_ruling(ruling_id="RU-H", author_kind="harness",
                                        text="k", source_id="c-400"))
         granted = register.record_grant(_grant(grant_id="G-400", scope="h3",
-                                               source_id="C-400"))
+                                               source_id="github:comment:400"))
         self.assertEqual(granted.state, "active")
 
     def test_a_source_shaped_id_is_refused_at_record_time(self):
@@ -438,13 +437,13 @@ class Source(Base):
         register = self.register()
         for why, call in {
             "a grant": lambda: register.record_grant(
-                _grant(grant_id="C-300", scope="h1", source_id="C-300",
+                _grant(grant_id="github:comment:300", scope="h1", source_id="github:comment:300",
                        state="pending")),
             "a ruling": lambda: register.record_ruling(
                 _ruling(ruling_id="github:comment:7",
                         source_id="github:comment:7")),
             "a relay": lambda: register.record_relay(
-                _relay("C-202", "sid-9")),
+                _relay("github:comment:202", "sid-9")),
         }.items():
             with self.subTest(why=why):
                 refused = self.assertRefused(ifc.ARGUMENT_MISSING, call)
@@ -460,7 +459,7 @@ class Source(Base):
         # two scopes equal when case is folded: the second is refused by name
         refused = self.assertRefused(ifc.DUPLICATE_EVENT, register.record_grant,
                                      _grant(grant_id="G-2", scope="Merge:PR-9",
-                                            source_id="C-2"))
+                                            source_id="github:comment:2"))
         self.assertIn("another case", str(refused))
         for number, bad in enumerate(("merge:PR-9 ", " merge:PR-10",
                                       "merge:PR  10", "merge:PR\u20119",
@@ -471,7 +470,7 @@ class Source(Base):
                                           source_id="C-%d" % (number + 3)))
         # the same rule on a hold's scope
         self.assertRefused(ifc.DUPLICATE_EVENT, register.place_hold,
-                           "MERGE:PR-9", "why", "C-9",
+                           "MERGE:PR-9", "why", "github:comment:9",
                            (ifc.HoldPredicate("at_green", at_id="A"),))
 
 
@@ -501,10 +500,10 @@ class Grant(Base):
     def test_a_new_approval_for_a_scope_used_before_works(self):
         register = self.register()
         register.record_grant(_grant(grant_id="G-1", scope="merge",
-                                     source_id="C-1"))
+                                     source_id="github:comment:1"))
         register.consume_grant("G-1", "action-1", "EV-1")
         register.record_grant(_grant(grant_id="G-2", scope="merge",
-                                     source_id="C-2"))
+                                     source_id="github:comment:2"))
         self.assertEqual([one.grant_id for one in register.grants("merge")],
                          ["G-2"])
         self.assertEqual(register.require_grant("merge").grant_id, "G-2")
@@ -533,10 +532,10 @@ class Grant(Base):
         register = self.register()
         register.record_grant(_grant(grant_id="G-R"))
         self.assertRefused(ifc.ARGUMENT_MISSING, register.revoke_grant, "G-R",
-                           "", "C-9")
+                           "", "github:comment:9")
         self.assertRefused(ifc.ARGUMENT_MISSING, register.revoke_grant, "G-R",
                            "the owner withdrew it", "")
-        revoked = register.revoke_grant("G-R", "the owner withdrew it", "C-9")
+        revoked = register.revoke_grant("G-R", "the owner withdrew it", "github:comment:9")
         self.assertEqual(revoked.state, "revoked")
         self.assertRefused(ifc.GRANT_MISSING, register.require_grant, "merge")
         self.assertRefused(ifc.GRANT_MISSING, register.consume_grant, "G-R",
@@ -556,24 +555,24 @@ class Grant(Base):
         """Round 3: the owner check on revoke, and the one-act check on activate."""
         register = self.register()
         register.record_ruling(_ruling(ruling_id="RU-R", author_kind="relay",
-                                       source_id="C-31"))
-        register.record_grant(_grant(grant_id="G-1", scope="one", source_id="C-32"))
+                                       source_id="github:comment:31"))
+        register.record_grant(_grant(grant_id="G-1", scope="one", source_id="github:comment:32"))
         self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.revoke_grant, "G-1",
-                           "relayed", "C-31")
+                           "relayed", "github:comment:31")
         self.assertEqual(register.grant("G-1").state, "active")
         register.record_grant(_grant(grant_id="L-1", scope="two",
-                                     source_id="C-33"))
+                                     source_id="github:comment:33"))
         # a pending sibling of a live grant can only exist behind the register's
         # back; activating it must still refuse the second act of one approval
         conn = register.connection()
         conn.execute("INSERT INTO grants(id, scope, state, source_id, "
                      "source_kind, created_at) VALUES('P-1', 'two', 'pending', "
-                     "'C-33', 'owner_comment', 't')")
+                     "'github:comment:33', 'owner_comment', 't')")
         events = register.ledger.events("grant", "L-1")[0]
         register.ledger.append(conn, ifc.Event(
             event_id="grant:P-1:create:1", kind="grant", entity_type="grant",
             entity_id="P-1", at=NOW, state_from=None, state_to="pending",
-            payload=dict(events.payload, source_id="C-33")), 0)
+            payload=dict(events.payload, source_id="github:comment:33")), 0)
         self.assertRefused(ifc.GRANT_CONSUMED, register.activate_grant, "P-1")
         self.assertEqual(register.grant("P-1").state, "pending")
 
@@ -599,31 +598,31 @@ class Grant(Base):
     def test_activation_re_checks_a_source_relayed_after_the_grant(self):
         register = self.register()
         register.record_grant(_grant(grant_id="G-L", scope="late",
-                                     state="pending", source_id="C-41"))
+                                     state="pending", source_id="github:comment:41"))
         register.record_ruling(_ruling(ruling_id="RU-L", author_kind="relay",
-                                       source_id="C-41"))
+                                       source_id="github:comment:41"))
         self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.activate_grant, "G-L")
         self.assertEqual(register.grant("G-L").state, "pending")
 
     def test_a_consumed_grants_source_cannot_approve_again(self):
         register = self.register()
         register.record_grant(_grant(grant_id="G-1", scope="merge",
-                                     source_id="C-1"))
+                                     source_id="github:comment:1"))
         register.consume_grant("G-1", "action-1", "EV-1")
-        register.revoke_grant("G-1", "spent", "C-9")
+        register.revoke_grant("G-1", "spent", "github:comment:9")
         refused = self.assertRefused(ifc.GRANT_CONSUMED, register.record_grant,
                                      _grant(grant_id="G-2", scope="merge",
-                                            source_id="C-1"))
+                                            source_id="github:comment:1"))
         self.assertIn("new owner comment", str(refused))
         conn = register.connection()
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM grants").fetchone()[0],
                          1)
         for sql in ("INSERT INTO grants(id, scope, state, source_id, source_kind, "
-                    "created_at) VALUES('G-3', 'merge', 'active', 'C-1', "
+                    "created_at) VALUES('G-3', 'merge', 'active', 'github:comment:1', "
                     "'owner_comment', 't')",
                     "INSERT OR REPLACE INTO grants(id, scope, state, source_id, "
                     "source_kind, created_at) VALUES('G-1', 'merge', 'active', "
-                    "'C-1', 'owner_comment', 't')",
+                    "'github:comment:1', 'owner_comment', 't')",
                     "DELETE FROM grants WHERE id='G-1'"):
             with self.subTest(sql=sql.split()[0:2]):
                 with self.assertRaises(sqlite3.IntegrityError):
@@ -635,20 +634,20 @@ class Grant(Base):
     def test_a_live_duplicate_of_one_approval_is_refused(self):
         register = self.register()
         register.record_grant(_grant(grant_id="G-1", scope="merge",
-                                     source_id="C-1"))
+                                     source_id="github:comment:1"))
         self.assertRefused(ifc.GRANT_CONSUMED, register.record_grant,
                            _grant(grant_id="G-2", scope="merge",
-                                  source_id="C-1"))
+                                  source_id="github:comment:1"))
 
     def test_the_expiry_sweep_leaves_a_consumed_grant_alone(self):
         register = self.register()
         soon, past = utc(1), utc(48)
         register.record_grant(_grant(grant_id="G-LIVE", expires_at=soon))
         register.record_grant(_grant(grant_id="G-USED", scope="other",
-                                     source_id="C-2", expires_at=soon))
+                                     source_id="github:comment:2", expires_at=soon))
         register.consume_grant("G-USED", "action-1", "EV-1")
         register.record_grant(_grant(grant_id="G-PEND", scope="third",
-                                     source_id="C-3", state="pending",
+                                     source_id="github:comment:3", state="pending",
                                      expires_at=soon))
         conn = register.connection()
         with self.assertRaises(sqlite3.IntegrityError):
@@ -763,7 +762,7 @@ class Hold(Base):
         for predicates in ((), None, []):
             with self.subTest(predicates=predicates):
                 self.assertRefused(ifc.HOLD_PREDICATE_REQUIRED,
-                                   register.place_hold, "s1", "why", "C-1",
+                                   register.place_hold, "s1", "why", "github:comment:1",
                                    predicates)
         conn = register.connection()
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM owner_holds"
@@ -788,17 +787,17 @@ class Hold(Base):
         for why, predicates in cases.items():
             with self.subTest(why=why):
                 self.assertRefused(ifc.PREDICATE_EXPRESSION,
-                                   register.place_hold, "s1", "why", "C-1",
+                                   register.place_hold, "s1", "why", "github:comment:1",
                                    predicates)
         self.assertEqual(register.connection().execute(
             "SELECT COUNT(*) FROM owner_holds").fetchone()[0], 0)
-        hold = register.place_hold("s1", "why", "C-1",
+        hold = register.place_hold("s1", "why", "github:comment:1",
                                    (self.one("at_green", at_id="AT-1"),))
         self.assertEqual((hold.state, len(hold.predicates)), ("held", 1))
 
     def test_met_predicates_release_in_one_tick(self):
         register = self.register()
-        hold = register.place_hold("s1", "wait for the gate", "C-1", (
+        hold = register.place_hold("s1", "wait for the gate", "github:comment:1", (
             self.one("ticket_status", ticket_key="PROJ-1", ticket_state="DONE"),
             self.one("pr_merged", repo="example/repo", pr_number=1),
             self.one("at_green", at_id="AT-1"),
@@ -824,7 +823,7 @@ class Hold(Base):
 
     def test_a_fact_that_is_not_typed_is_refused(self):
         register = self.register()
-        hold = register.place_hold("z", "why", "C-1",
+        hold = register.place_hold("z", "why", "github:comment:1",
                                    (self.one("at_green", at_id="AT-1"),))
         for value in ("false", "NOT_MEASURED", "FAIL", 0, 1, None, [1], "true"):
             with self.subTest(at_green=value):
@@ -842,34 +841,34 @@ class Hold(Base):
 
     def test_a_released_hold_records_why_once(self):
         register = self.register()
-        hold = register.place_hold("s2", "why", "C-1",
+        hold = register.place_hold("s2", "why", "github:comment:1",
                                    (self.one("at_green", at_id="AT-2"),))
         self.assertRefused(ifc.ARGUMENT_MISSING, register.release_hold,
-                           hold.hold_id, "", "C-9")
-        released = register.release_hold(hold.hold_id, "the gate is green", "C-9")
+                           hold.hold_id, "", "github:comment:9")
+        released = register.release_hold(hold.hold_id, "the gate is green", "github:comment:9")
         self.assertEqual((released.state, released.release_reason),
                          ("released", "the gate is green"))
         self.assertRefused(ifc.ARGUMENT_MISSING, register.release_hold,
-                           hold.hold_id, "another reason", "C-9")
+                           hold.hold_id, "another reason", "github:comment:9")
         self.assertEqual(register.holds("s2")[0].release_reason,
                          "the gate is green")
 
     def test_a_release_by_a_relayed_source_is_refused(self):
         register = self.register()
         register.record_ruling(_ruling(ruling_id="RU-R", author_kind="relay",
-                                       source_id="C-51"))
-        hold = register.place_hold("t", "why", "C-1",
+                                       source_id="github:comment:51"))
+        hold = register.place_hold("t", "why", "github:comment:1",
                                    (self.one("at_green", at_id="AT-1"),))
         self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.release_hold,
-                           hold.hold_id, "relayed release", "C-51")
+                           hold.hold_id, "relayed release", "github:comment:51")
         self.assertEqual(register.holds("t")[0].state, "held")
         self.assertEqual(register.release_hold(hold.hold_id, "the owner said so",
-                                               "C-52").state, "released")
+                                               "github:comment:52").state, "released")
 
     def test_the_hold_event_carries_every_predicate_field(self):
         """Round 3: a hold row with a changed predicate is refused by name."""
         register = self.register()
-        hold = register.place_hold("hs", "why", "C-1", (
+        hold = register.place_hold("hs", "why", "github:comment:1", (
             self.one("at_green", at_id="AT-1"),
             self.one("time", due_at="2030-01-01T00:00:00")))
         payload = register.ledger.events("hold", hold.hold_id)[0].payload
@@ -900,7 +899,7 @@ class Hold(Base):
                     self.assertRefused(ifc.SCHEMA_REFUSED,
                                        register.evaluate_hold, hold.hold_id, {})
                     self.assertRefused(ifc.SCHEMA_REFUSED, register.release_hold,
-                                       hold.hold_id, "why", "C-9")
+                                       hold.hold_id, "why", "github:comment:9")
                 finally:
                     conn.execute("DELETE FROM hold_predicates WHERE hold_id=?",
                                  (hold.hold_id,))
@@ -910,7 +909,7 @@ class Hold(Base):
 
     def test_a_hold_event_without_its_row_is_refused(self):
         register = self.register()
-        register.place_hold("gone", "why", "C-1",
+        register.place_hold("gone", "why", "github:comment:1",
                             (self.one("at_green", at_id="AT-1"),))
         conn = register.connection()
         conn.execute("DELETE FROM hold_predicates")
@@ -921,12 +920,12 @@ class Hold(Base):
     def test_an_action_wrongly_marked_as_the_owners_is_released_with_a_reason(self):
         register = self.register()
         hold = register.place_hold("merge-gate",
-                                   "the action needs the owner's consent", "C-61",
+                                   "the action needs the owner's consent", "github:comment:61",
                                    (self.one("at_green", at_id="AT-1"),))
         reason = "not the owner's to decide: a lane does this with its own tools"
         released = register.resolve_held_action(
             hold.hold_id, action_is_owners=False, reason=reason,
-            source_id="C-62")
+            source_id="github:comment:62")
         self.assertEqual((released.state, released.release_reason),
                          ("released", reason))
         self.assertEqual([one.state for one in register.holds("merge-gate")],
@@ -935,17 +934,17 @@ class Hold(Base):
         self.assertEqual(event.state_to, "released")
         self.assertEqual(event.payload.get("release_reason"), reason)
         self.assertIs(event.payload.get("action_is_owners"), False)
-        owned = register.place_hold("owned-gate", "yours", "C-63",
+        owned = register.place_hold("owned-gate", "yours", "github:comment:63",
                                     (self.one("at_green", at_id="AT-1"),))
         asked = register.resolve_held_action(owned.hold_id, action_is_owners=True,
-                                            reason="yours", source_id="C-64")
+                                            reason="yours", source_id="github:comment:64")
         self.assertEqual(asked.state, "held")
         self.assertIsNone(asked.release_reason)
         for is_owners in (True, False):
             with self.subTest(action_is_owners=is_owners):
                 self.assertRefused(ifc.ARGUMENT_MISSING,
                                    register.resolve_held_action, owned.hold_id,
-                                   is_owners, "", "C-65")
+                                   is_owners, "", "github:comment:65")
 
 
 # ---------------------------------------------------------------------------
@@ -1148,21 +1147,21 @@ class Author(Base):
     def test_a_ruling_from_another_account_is_not_a_grant(self):
         register = self.register()
         register.record_ruling(_ruling(ruling_id="RU-O", kind="grant",
-                                       source_id="C-71"))
+                                       source_id="github:comment:71"))
         granted = register.record_grant(_grant(grant_id="G-O",
-                                               source_id="C-71"))
+                                               source_id="github:comment:71"))
         self.assertEqual(granted.state, "active")
         register.record_ruling(_ruling(ruling_id="RU-R", kind="grant",
                                        author_kind="relay",
-                                       source_id="C-72"))
+                                       source_id="github:comment:72"))
         self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.record_grant,
                            _grant(grant_id="G-R", scope="relayed",
-                                  source_kind="relay", source_id="C-72",
+                                  source_kind="relay", source_id="github:comment:72",
                                   relay_session="sid-9", relay_seq=1))
         self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.record_grant,
                            _grant(grant_id="G-R2", scope="relayed",
                                   source_kind="owner_comment",
-                                  source_id="C-72"))
+                                  source_id="github:comment:72"))
         self.assertRefused(ifc.GRANT_MISSING, register.require_grant, "relayed")
 
     def test_instruction_shaped_ticket_text_stays_data(self):
@@ -1182,7 +1181,7 @@ class Author(Base):
                                       ).fetchone()[0], 0)
         register.record_ruling(_ruling(ruling_id="RU-D", kind="directive",
                                        text="quote the ticket, then do S2",
-                                       source_id="C-81"))
+                                       source_id="github:comment:81"))
         directive = register.record_directive("RU-D", "quote the ticket, then "
                                                      "do S2", ticket_key="PROJ-9")
         self.assertEqual([row["id"] for row in register.unwritten_directives()],
@@ -1196,7 +1195,7 @@ class Author(Base):
     def test_a_directive_carries_its_ruling_text_and_its_owner(self):
         register = self.register()
         register.record_ruling(_ruling(ruling_id="RU-D", kind="directive",
-                                       text="do S2", source_id="C-82"))
+                                       text="do S2", source_id="github:comment:82"))
         register.record_ruling(_ruling(ruling_id="RU-R", kind="directive",
                                        author_kind="relay", text="do S9",
                                        source_id="prompt:7"))
@@ -1210,7 +1209,7 @@ class Author(Base):
     def test_an_altered_ruling_row_is_refused_by_name(self):
         register = self.register()
         register.record_ruling(_ruling(ruling_id="RU-Q", kind="directive",
-                                       text="do S2", source_id="C-83"))
+                                       text="do S2", source_id="github:comment:83"))
         conn = register.connection()
         conn.execute("UPDATE rulings SET text='wide', text_hash=? WHERE id='RU-Q'",
                      (ledger.text_hash("wide"),))
@@ -1246,24 +1245,24 @@ class Relay(Base):
         register.record_relay(_relay("RL-2", "sid-2", text="stop"))
         conflict = register.conflicts()[0]
         self.assertRefused(ifc.ARGUMENT_MISSING, register.resolve_conflict,
-                           conflict["id"], "RL-9", "C-91", "why")
+                           conflict["id"], "RL-9", "github:comment:91", "why")
         register.record_ruling(_ruling(ruling_id="RU-R", author_kind="relay",
-                                       source_id="C-92"))
+                                       source_id="github:comment:92"))
         self.assertRefused(ifc.GRANT_RELAY_ACTIVE, register.resolve_conflict,
-                           conflict["id"], "RL-2", "C-92", "why")
+                           conflict["id"], "RL-2", "github:comment:92", "why")
         self.assertRefused(ifc.ARGUMENT_MISSING, register.resolve_conflict,
-                           conflict["id"], "RL-2", "C-91", "")
-        resolved = register.resolve_conflict(conflict["id"], "RL-1", "C-93",
+                           conflict["id"], "RL-2", "github:comment:91", "")
+        resolved = register.resolve_conflict(conflict["id"], "RL-1", "github:comment:93",
                                              "the owner said go")
         self.assertEqual((resolved["state"], resolved["resolution_source_id"]),
-                         ("resolved", "C-93"))
+                         ("resolved", "github:comment:93"))
         self.assertFalse(register.relay_conflict_for("D-13"))
         self.assertEqual(register.conflicts(), [])
         event = register.ledger.events("relay_conflict", conflict["id"])[-1]
         self.assertEqual(event.payload.get("holds"), "RL-1")
         self.assertEqual(event.payload.get("reason"), "the owner said go")
         self.assertRefused(ifc.ILLEGAL_TRANSITION, register.resolve_conflict,
-                           conflict["id"], "RL-2", "C-94", "again")
+                           conflict["id"], "RL-2", "github:comment:94", "again")
 
     def test_a_relay_that_repeats_the_winner_does_not_reopen(self):
         """Round 3: after a resolution, the winning words are not a conflict."""
@@ -1271,7 +1270,7 @@ class Relay(Base):
         register.record_relay(_relay("RL-1", "sid-1"))
         register.record_relay(_relay("RL-2", "sid-2", text="stop"))
         conflict = register.conflicts()[0]
-        register.resolve_conflict(conflict["id"], "RL-1", "C-95", "go means go")
+        register.resolve_conflict(conflict["id"], "RL-1", "github:comment:95", "go means go")
         again = register.record_relay(_relay("RL-3", "sid-3"))
         self.assertEqual(again.relay_id, "RL-3")
         self.assertFalse(register.relay_conflict_for("D-13"),
@@ -1306,24 +1305,24 @@ class Revision(Base):
             ("a first grant", lambda: register.record_grant(
                 _grant(grant_id="G-1", scope="one"))),
             ("a second grant", lambda: register.record_grant(
-                _grant(grant_id="G-2", scope="two", source_id="C-2"))),
+                _grant(grant_id="G-2", scope="two", source_id="github:comment:2"))),
             ("a hold", lambda: register.place_hold(
-                "h1", "why", "C-3", (ifc.HoldPredicate("at_green", at_id="A"),))),
+                "h1", "why", "github:comment:3", (ifc.HoldPredicate("at_green", at_id="A"),))),
             ("a second hold", lambda: register.place_hold(
-                "h2", "why", "C-4", (ifc.HoldPredicate("at_green", at_id="A"),))),
-            ("a revocation", lambda: register.revoke_grant("G-1", "x", "C-5")),
+                "h2", "why", "github:comment:4", (ifc.HoldPredicate("at_green", at_id="A"),))),
+            ("a revocation", lambda: register.revoke_grant("G-1", "x", "github:comment:5")),
             ("a ruling", lambda: register.record_ruling(
-                _ruling(ruling_id="RU-1", source_id="C-6"))),
+                _ruling(ruling_id="RU-1", source_id="github:comment:6"))),
             ("a second ruling", lambda: register.record_ruling(
-                _ruling(ruling_id="RU-2", source_id="C-7"))),
+                _ruling(ruling_id="RU-2", source_id="github:comment:7"))),
             ("a relay", lambda: register.record_relay(_relay("RL-1", "sid-1"))),
             ("a second relay", lambda: register.record_relay(
                 _relay("RL-2", "sid-2", text="other"))),
             ("a conflict resolution", lambda: register.resolve_conflict(
-                register.conflicts()[0]["id"], "RL-1", "C-8", "holds")),
+                register.conflicts()[0]["id"], "RL-1", "github:comment:8", "holds")),
             ("a directive", lambda: (
                 register.record_ruling(_ruling(ruling_id="RU-D", kind="directive",
-                                               text="d", source_id="C-9")),
+                                               text="d", source_id="github:comment:9")),
                 register.record_directive("RU-D", "d"))),
         ]
         for why, step in steps:
@@ -1400,7 +1399,7 @@ class Store(Base):
         store = self.make()
         register = register_module.AuthorityRegister(store)
         register.record_grant(_grant(grant_id="G-1", scope="merge"))
-        hold = register.place_hold("h", "why", "C-1",
+        hold = register.place_hold("h", "why", "github:comment:1",
                                    (ifc.HoldPredicate("at_green", at_id="A"),))
         store.close()
         for why, call in {
@@ -1427,7 +1426,7 @@ class Store(Base):
         conn = register.connection()
         conn.execute("INSERT INTO grants(id, scope, state, source_id, "
                      "source_kind, created_at) VALUES('SQL', 'sq', 'active', "
-                     "'C-99', 'owner_comment', 't')")
+                     "'github:comment:99', 'owner_comment', 't')")
         self.assertRefused(ifc.SCHEMA_REFUSED, register.require_grant, "sq")
         self.assertRefused(ifc.SCHEMA_REFUSED, register.grant, "SQL")
         conn.execute("UPDATE grants SET scope='wider' WHERE id='G-1'")
@@ -1443,7 +1442,7 @@ class Store(Base):
         self.assertIn("expires_at", str(refused))
         conn.execute("UPDATE grants SET expires_at=NULL WHERE id='G-1'")
         register.record_grant(_grant(grant_id="G-2", scope="two",
-                                     source_id="C-2"))
+                                     source_id="github:comment:2"))
         conn.execute("UPDATE grants SET consumed_at='2026-12-21T00:00:00' "
                      "WHERE id='G-2'")
         refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.consume_grant,
@@ -1459,12 +1458,12 @@ class Store(Base):
 
     def test_a_hold_release_refuses_a_row_that_left_its_event(self):
         register = self.register()
-        hold = register.place_hold("h", "why", "C-1",
+        hold = register.place_hold("h", "why", "github:comment:1",
                                    (ifc.HoldPredicate("at_green", at_id="A"),))
         register.connection().execute(
             "UPDATE owner_holds SET scope='wider' WHERE id=?", (hold.hold_id,))
         refused = self.assertRefused(ifc.SCHEMA_REFUSED, register.release_hold,
-                                     hold.hold_id, "why", "C-9")
+                                     hold.hold_id, "why", "github:comment:9")
         self.assertIn("scope", str(refused))
 
     def test_a_constraint_the_arguments_break_is_a_documented_refusal(self):
@@ -1498,12 +1497,12 @@ class Definitional(Base):
 
     def test_a_decided_ruling_is_closed_and_final(self):
         register = self.ready()
-        first = register.decide_definitional("DD", "a", "C-1")
+        first = register.decide_definitional("DD", "a", "github:comment:1")
         self.assertEqual((first.condition_state, first.chosen_candidate),
                          ("CLOSED", "a"))
         events = register.ledger.events("definitional", "DD")
         self.assertRefused(ifc.ADJUDICATION_OPEN, register.decide_definitional,
-                           "DD", "b", "C-2")
+                           "DD", "b", "github:comment:2")
         self.assertEqual(len(register.ledger.events("definitional", "DD")),
                          len(events))
         self.assertEqual(register.connection().execute(
@@ -1515,12 +1514,12 @@ class Definitional(Base):
         register.record_definitional(self.ruling())
         register.record_measurement(self.measurement("m1", 1, {"a": 1, "b": 2}))
         self.assertRefused(ifc.ADJUDICATION_OPEN, register.decide_definitional,
-                           "DD", "a", "C-1")
+                           "DD", "a", "github:comment:1")
         met = register.record_condition_met("DD", "2026-12-21T00:00:02",
                                            "X landed")
         self.assertEqual(met.condition_met_at, "2026-12-21T00:00:02")
         self.assertEqual(
-            register.decide_definitional("DD", "a", "C-1").chosen_candidate, "a")
+            register.decide_definitional("DD", "a", "github:comment:1").chosen_candidate, "a")
 
     def test_decide_uses_this_rulings_own_measurement(self):
         """Round 3: another ruling's discriminating run does not decide this one."""
@@ -1531,11 +1530,11 @@ class Definitional(Base):
                                                      ruling="DB"))
         register.record_condition_met("DA", "2026-12-21T00:00:02", "X landed")
         self.assertRefused(ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                           register.decide_definitional, "DA", "a", "C-1")
+                           register.decide_definitional, "DA", "a", "github:comment:1")
         register.record_measurement(self.measurement("m-a", 1, {"a": 1, "b": 2},
                                                      ruling="DA"))
         self.assertEqual(
-            register.decide_definitional("DA", "a", "C-1").chosen_candidate, "a")
+            register.decide_definitional("DA", "a", "github:comment:1").chosen_candidate, "a")
 
     def test_one_result_for_every_candidate_is_refused(self):
         register = self.register()

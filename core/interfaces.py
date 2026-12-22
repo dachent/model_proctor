@@ -79,6 +79,9 @@ RECEIPT_INCOMPLETE = "receipt_incomplete"
 RECEIPT_TREE_MISMATCH = "receipt_tree_mismatch"
 RECEIPT_SPOOL_SUPPLIED = "receipt_spool_supplied"
 RECEIPT_ORIGIN_UNKNOWN = "receipt_origin_unknown"
+# A receipt id is used once, and one ticket, item and tree has one passed
+# receipt: a second `issue` for either is refused, never stored beside it.
+RECEIPT_EXISTS = "receipt_exists"
 HOLD_PREDICATE_REQUIRED = "hold_predicate_required"
 PREDICATE_EXPRESSION = "predicate_expression_refused"
 GRANT_MISSING = "grant_missing"
@@ -102,6 +105,10 @@ BRANCH_MISSING = "branch_missing"
 CHECK_REFUSED = "check_refused"
 VERSION_CONFLICT = "version_conflict"
 LEASE_NOT_EXPIRED = "lease_not_expired"
+# P06's slot meter refuses a request above the current cap. Reserved here for
+# `acquire_slot`: the cap itself belongs to the meter (step/S2-P06), so this
+# step adds the code, not a parameter or a call.
+CAP_EXCEEDED = "cap_exceeded"
 TRANSCRIPT_NOT_APPROVAL = "transcript_is_not_an_approval"
 # One code for "the worktree holds work that is not on a remote": unsaved files
 # or a commit on no remote-tracking branch. Reserved here for the worktree close
@@ -122,7 +129,7 @@ CODES = (
     ADAPTER_REFUSED, ADAPTER_UNKNOWN, INTENT_KEY_REQUIRED, KEY_LOOKUP_MISSING, BASE_MOVED,
     HEAD_MOVED, BRANCH_EXISTS, BRANCH_MISSING, CHECK_REFUSED, VERSION_CONFLICT,
     LEASE_NOT_EXPIRED, TRANSCRIPT_NOT_APPROVAL, LEASE_UNSAVED,
-    SCHEMA_REFUSED, INCIDENTS_UNMIGRATED,
+    SCHEMA_REFUSED, INCIDENTS_UNMIGRATED, RECEIPT_EXISTS, CAP_EXCEEDED,
 )
 
 
@@ -638,7 +645,8 @@ class LeaseStore(Protocol):
 
     def acquire_slot(self, lane: str, session_id: str, agent: Optional[str],
                      ttl_seconds: int) -> SlotLease:
-        """One slot of the dynamic cap (GOV-6)."""
+        """One slot of the dynamic cap (GOV-6); `CAP_EXCEEDED` when the lane is
+        at its cap, which P06's meter sets and this signature does not carry."""
 
     def release_slot(self, slot_id: str, session_id: str) -> SlotLease:
         """Release a slot; LEASE_NOT_HELD when the caller is not the holder."""
@@ -891,71 +899,93 @@ class CodeHost(Protocol):
 
 
 DOCUMENTED_REFUSALS = {
+    # The store-level codes (`LOCK_HELD`, `SCHEMA_REFUSED`) are named on every
+    # call of every store interface: the register maps a busy store and a store
+    # of the wrong shape on any read or write (core/grant_register.py's
+    # `_store_refusal`), and a consumer retries or stops on either. They are
+    # also in IMPLICIT_REFUSALS, so no per-call case is owed for them.
     "StateService": {
         "submit": (STALE_REVISION, REQUEST_INVALID, REQUEST_ID_REUSED,
-                   SPOOL_UNREADABLE, NOT_IMPLEMENTED),
-        "snapshot": (NOT_IMPLEMENTED,),
+                   CASE_COLLISION, SPOOL_UNREADABLE, LOCK_HELD, SCHEMA_REFUSED,
+                   NOT_IMPLEMENTED),
+        "snapshot": (LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
     },
     "LeaseStore": {
         "acquire": (LEASE_HELD, LEASE_INVALID, ARGUMENT_MISSING, LOCK_HELD,
-                    NOT_IMPLEMENTED),
+                    SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "add_process": (LEASE_NOT_HELD, LEASE_INVALID, ARGUMENT_MISSING,
-                        LOCK_HELD, NOT_IMPLEMENTED),
+                        LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "release": (LEASE_NOT_HELD, ARGUMENT_MISSING, LOCK_HELD,
-                    NOT_IMPLEMENTED),
+                    SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "release_overdue": (LEASE_NOT_HELD, LEASE_NOT_EXPIRED, ARGUMENT_MISSING,
-                            LOCK_HELD, NOT_IMPLEMENTED),
-        "overdue": (LEASE_INVALID, LOCK_HELD, NOT_IMPLEMENTED),
-        "held": (NOT_IMPLEMENTED,),
+                            LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "overdue": (LEASE_INVALID, LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "held": (LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "reclaim": (LEASE_NOT_HELD, LEASE_NOT_EXPIRED, LEASE_CHILD_ALIVE,
                     LEASE_CHILD_UNREADABLE, ARGUMENT_MISSING, LOCK_HELD,
-                    NOT_IMPLEMENTED),
+                    SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "acquire_remote_write": (LEASE_HELD, LEASE_INVALID, ARGUMENT_MISSING,
-                                 LOCK_HELD, NOT_IMPLEMENTED),
+                                 LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "acquire_slot": (LEASE_HELD, ARGUMENT_MISSING, LOCK_HELD,
-                         NOT_IMPLEMENTED),
+                         SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "release_slot": (LEASE_NOT_HELD, ARGUMENT_MISSING, LOCK_HELD,
-                         NOT_IMPLEMENTED),
-        "held_slots": (NOT_IMPLEMENTED,),
+                         SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "held_slots": (LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
     },
     "ReceiptStore": {
         "issue": (RECEIPT_INCOMPLETE, RECEIPT_TREE_MISMATCH,
                   RECEIPT_SPOOL_SUPPLIED, RECEIPT_ORIGIN_UNKNOWN,
-                  NOT_IMPLEMENTED),
-        "read": (RECEIPT_INCOMPLETE, ARGUMENT_MISSING, NOT_IMPLEMENTED),
+                  RECEIPT_EXISTS, LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "read": (RECEIPT_INCOMPLETE, ARGUMENT_MISSING, LOCK_HELD,
+                 SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "validate": (RECEIPT_TREE_MISMATCH, RECEIPT_INCOMPLETE, ARGUMENT_MISSING,
-                     NOT_IMPLEMENTED),
+                     LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
     },
     "AuthorityRegister": {
-        "revision": (NOT_IMPLEMENTED,),
-        "record_ruling": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "revision": (LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "record_ruling": (ARGUMENT_MISSING, DUPLICATE_EVENT, LOCK_HELD,
+                          SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "record_grant": (GRANT_RELAY_ACTIVE, TRANSCRIPT_NOT_APPROVAL,
-                         ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "record_relay": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "grants": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+                         GRANT_CONSUMED, DUPLICATE_EVENT, ARGUMENT_MISSING,
+                         LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "record_relay": (ARGUMENT_MISSING, DUPLICATE_EVENT, LOCK_HELD,
+                         SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "grants": (ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
+                   NOT_IMPLEMENTED),
         "require_grant": (GRANT_MISSING, GRANT_EXPIRED, GRANT_CONSUMED,
-                          ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "consume_grant": (GRANT_CONSUMED, GRANT_MISSING, ARGUMENT_MISSING,
+                          ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
+                          NOT_IMPLEMENTED),
+        "consume_grant": (GRANT_CONSUMED, GRANT_MISSING, GRANT_EXPIRED,
+                          ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
                           NOT_IMPLEMENTED),
         "place_hold": (HOLD_PREDICATE_REQUIRED, PREDICATE_EXPRESSION,
-                       ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "evaluate_hold": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "holds": (NOT_IMPLEMENTED,),
-        "release_hold": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "record_definitional": (MEASUREMENT_UNREGISTERED, ARGUMENT_MISSING,
+                       DUPLICATE_EVENT, ARGUMENT_MISSING, LOCK_HELD,
+                       SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "evaluate_hold": (ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
+                          NOT_IMPLEMENTED),
+        "holds": (LOCK_HELD, SCHEMA_REFUSED, NOT_IMPLEMENTED),
+        "release_hold": (ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
+                         NOT_IMPLEMENTED),
+        "record_definitional": (MEASUREMENT_UNREGISTERED, DUPLICATE_EVENT,
+                                ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
                                 NOT_IMPLEMENTED),
         "record_measurement": (MEASUREMENT_REFUSED,
-                               MEASUREMENT_NOT_DISCRIMINATING,
-                               ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "record_condition_met": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+                               MEASUREMENT_NOT_DISCRIMINATING, DUPLICATE_EVENT,
+                               ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
+                               NOT_IMPLEMENTED),
+        "record_condition_met": (ADJUDICATION_OPEN, ARGUMENT_MISSING, LOCK_HELD,
+                                 SCHEMA_REFUSED, NOT_IMPLEMENTED),
         "decide_definitional": (ADJUDICATION_OPEN, ARGUMENT_MISSING,
-                                NOT_IMPLEMENTED),
+                                MEASUREMENT_NOT_DISCRIMINATING, LOCK_HELD,
+                                SCHEMA_REFUSED, NOT_IMPLEMENTED),
     },
     "Ledger": {
         "connection": (NOT_IMPLEMENTED,),
         "append": (STALE_REVISION, DUPLICATE_EVENT, ILLEGAL_TRANSITION,
-                   ARGUMENT_MISSING, LOCK_HELD, NOT_IMPLEMENTED),
-        "events": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+                   ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
+                   NOT_IMPLEMENTED),
+        "events": (ARGUMENT_MISSING, LOCK_HELD, SCHEMA_REFUSED,
+                   NOT_IMPLEMENTED),
     },
     "TrackerAdapter": {
         "read_ticket": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
@@ -1019,10 +1049,15 @@ INTERFACE_METHODS = {name: tuple(methods) for name, methods in
 IMPLICIT_REFUSALS = {
     "TrackerAdapter": (ADAPTER_UNKNOWN, ADAPTER_REFUSED),
     "CodeHost": (ADAPTER_UNKNOWN, ADAPTER_REFUSED),
-    # a busy store is a retryable refusal from any write, and a consumer
-    # retries rather than switching on it, so no per-call case is owed
-    "LeaseStore": (LOCK_HELD,),
-    "Ledger": (LOCK_HELD,),
+    # A busy store is a retryable refusal from any call, and a store of the
+    # wrong shape is a stop, whichever call meets it; a consumer retries or
+    # stops rather than switching on them, so no per-call case is owed. Every
+    # call's own list still names them.
+    "LeaseStore": (LOCK_HELD, SCHEMA_REFUSED),
+    "Ledger": (LOCK_HELD, SCHEMA_REFUSED),
+    "ReceiptStore": (LOCK_HELD, SCHEMA_REFUSED),
+    "AuthorityRegister": (LOCK_HELD, SCHEMA_REFUSED),
+    "StateService": (LOCK_HELD, SCHEMA_REFUSED),
 }
 
 # The vocabulary an adapter's transition() speaks: the same closed ticket list,
