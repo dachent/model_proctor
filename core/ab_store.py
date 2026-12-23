@@ -86,6 +86,17 @@ def compared_paths(record, result) -> List[str]:
     return paths
 
 
+def _items(record, result) -> List[List[Any]]:
+    """One item per compared path; a verdict that is not good carries its reason."""
+    out = []
+    for path in compared_paths(record, result):
+        if path.startswith("reason:"):
+            out.append([None, path, ab.NOT_MEASURED_ITEM])
+        else:
+            out.append([None, path, result.items.get(path, ab.SAME)])
+    return out
+
+
 def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
           waivers: Optional[Dict[str, str]] = None, at: str = "") -> Dict[str, Any]:
     """Run the compare and write every attempt, then the verdict, or nothing."""
@@ -101,8 +112,7 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
     reference = record["facts"]["runs"]["reference"]
     candidate = record["facts"]["runs"]["candidate"]
     repeat = record["facts"]["runs"]["repeat"]
-    items = [(None, path, result.items.get(path, ab.SAME))
-             for path in compared_paths(record, result)]
+    items = _items(record, result)
     waived = dict(result.waived)
     try:
         conn.execute("BEGIN IMMEDIATE")

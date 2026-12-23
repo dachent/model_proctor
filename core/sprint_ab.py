@@ -658,8 +658,6 @@ def _stop(result: Result, verdict: str, reason: str, detail: str = "",
         result.problems.append(detail)
     if names and not good:
         result.notes.append("%s: %s" % (reason, ", ".join(names)))
-    if not good:
-        result.items["reason:" + reason] = NOT_MEASURED_ITEM
     return result
 
 
@@ -923,9 +921,27 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             continue
         missing_declared.append(test)
     missing_declared = sorted(set(missing_declared))
+    late: List[str] = []
+    for row in declared.late:
+        late.append(row.get("from") if row.get("kind") == "renamed" else row.get("test"))
+        if row.get("kind") == "renamed":
+            late.append(row.get("to"))
+    late = [one for one in late if isinstance(one, str) and one]
+
+    def is_late(name: str) -> bool:
+        for one in late:
+            if name == one or name.startswith(one + "::") or one.startswith(name + "::"):
+                return True
+        return False
+
+    late_hit = set()
     undeclared: List[str] = []
     for name, state in sorted(moved.items()):
         if name in repeats:
+            continue
+        if is_late(name):
+            result.items[name] = NOT_MEASURED_ITEM
+            late_hit.add(name)
             continue
         is_output = name in outputs
         kinds, rename = declared.kinds(name)
@@ -939,6 +955,10 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             undeclared.append(name)
             result.suggest[name] = (ADDED if state == ADDED else
                                     "dropped" if state == GONE else CHANGED)
+    for name in sorted(late_hit):
+        result.notes.append("the late declaration of `%s` leaves it not measured; "
+                            "waive it by this name, or declare it inside its own "
+                            "pull request next time" % name)
     uncertain = {name for name, item in result.items.items()
                  if item in (NOT_MEASURED_ITEM, MISSING)}
     allowed = set(moved) | uncertain
