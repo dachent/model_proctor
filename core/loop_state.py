@@ -1345,6 +1345,16 @@ def _rid_order(rid):
     return int(digits) if digits else 0
 
 
+def _loop_of(body):
+    """The loop a request names, normalized: every loop verb carries one."""
+    payload = body.get("payload") if isinstance(body.get("payload"),
+                                                dict) else {}
+    installed = payload.get("installed") if isinstance(
+        payload.get("installed"), dict) else {}
+    return os.path.normcase(str(payload.get("loop_id")
+                                or installed.get("state_dir") or ""))
+
+
 def _bind_dir(body):
     payload = body.get("payload") if isinstance(body.get("payload"),
                                                  dict) else {}
@@ -1423,6 +1433,12 @@ def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
                 directory = _bind_dir(body)
                 if answer_exists and known_state is not None and known_state[0]:
                     settled[directory] = max(settled.get(directory, -1), order)
+                if (not answer_exists or known_state is None) and \
+                        _loop_of(body) in wanted_loops:
+                    # the row a bind would move is not the record yet: any
+                    # session judged by that row reads "pending", never a
+                    # stale answer (rule 2: the loop's later requests wait)
+                    return False, "pending:loop_bind:%s" % name
                 if _bind_matches(_bind_session(body), body, session,
                                  wanted_norm) and (last_bind is None
                                                    or order > last_bind[0]):

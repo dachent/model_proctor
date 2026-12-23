@@ -70,6 +70,20 @@ def _utc(at=None):
     return str(at) if at is not None else grant_register.utc_now()
 
 
+def _written_order(key):
+    """(loop folder, number, name): the writer's order, per loop (rule 2).
+
+    A loop's requests are written under its own folder and their ids start with
+    the number the writer took (max of the clock and the folder's newest + 1),
+    so sorting by that number restores the written order inside a loop. An id
+    without a number sorts by its name, its folder keeping the two apart.
+    """
+    sid, request_id = key
+    prefix = str(request_id).split("-", 1)[0]
+    number = int(prefix) if prefix.isdigit() else 0
+    return (str(sid), number, str(request_id))
+
+
 class CommandsRefused(RuntimeError):
     """A documented refusal: a code from the interface's list."""
 
@@ -285,9 +299,19 @@ class StateCommands:
         todo = held[:SETTLE_BATCH - NEW_PLACES]
         have = set(held) | waiting | final
         seen = set(self._new)
-        fresh = [one for one in list(self._new)
-                 + [one for one in self.unsettled if one not in seen]
-                 if one not in have]
+        # Rule 2 (per loop, never out of order): a request the last tick left
+        # untouched behind a repeatable failure must run before its loop's newer
+        # ones, or it is applied out of written order and answers "superseded".
+        # `unsettled` is a set, so the merge is ordered by the writer's number.
+        fresh = []
+        taken = set()
+        for one in list(self._new) + [one for one in self.unsettled
+                                      if one not in seen]:
+            if one in have or one in taken:
+                continue
+            taken.add(one)
+            fresh.append(one)
+        fresh.sort(key=_written_order)
         todo += fresh[:max(NEW_PLACES, SETTLE_BATCH - len(todo))]
         # answers a failed publish or a kill left out: the missing ones first.
         # A correct file is only compared, never rewritten; a wrong one is

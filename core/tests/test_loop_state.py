@@ -766,6 +766,100 @@ class Ordering(_Base):
         self.assertEqual(events, ["e%d" % index for index in range(12)])
 
 
+class TickOrder(_Base):
+    """Rule 2: a loop's requests are applied in written order, tick after tick.
+
+    A request the tick skipped behind a repeatable failure is still the loop's
+    older one: the next tick applies it before the newer ones, so the store does
+    what files mode did (the last written file wins) and never answers
+    "superseded" to a request that was written first.
+    """
+
+    def _sid(self):
+        return loop_state.sid_for(loop_state.loop_id_of(self.state_dir))
+
+    def _spool(self, commands, verb, payload, order):
+        rid = "%020d-t%03d" % (order, order)
+        state_service.write_request(commands.spool_root, ifc.StateRequest(
+            request_id=rid, sid=self._sid(), verb=verb, register_revision=0,
+            payload=payload,
+            requested_at=loop_state.utc_now(time.time() + 1)))
+        return rid
+
+    def _bind_payload(self, session):
+        return {"loop_id": loop_state.loop_id_of(self.state_dir),
+                "installed": installed(self.state_dir, session),
+                "expected_revision": 1, "actor_role": "owner"}
+
+    def _job0_payload(self):
+        return {"loop_id": loop_state.loop_id_of(self.state_dir),
+                "actor_role": "owner",
+                "run": {"finished_at": now_ms(), "verdict": "NOMINAL",
+                        "reason": None, "stops": 0, "stop_keys": [],
+                        "findings": 0, "wires": [], "wire_bytes": 0,
+                        "journal": None, "summary_sha256": "d" * 64,
+                        "job0_max_age_ms": 600_000,
+                        "session_id": "session-loop"}}
+
+    def test_a_request_skipped_behind_a_failure_runs_before_the_newer_ones(self):
+        import sqlite3
+        store = self.create()
+        handlers = loop_state.LoopHandlers()
+        mapping = handlers.mapping()
+        real = mapping["loop_job0"]
+        state = {"once": True}
+
+        def flaky(conn, ledger, request):
+            if state["once"]:
+                state["once"] = False
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(conn, ledger, request)
+
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root,
+            handlers=dict(mapping, loop_job0=flaky),
+            snapshot_parts={"loop": handlers.snapshot_part})
+        self.addCleanup(commands.close)
+        self.bind(commands)                       # order 100, applied
+        old = self._spool(commands, "loop_job0", self._job0_payload(), 200)
+        newer = self._spool(commands, "loop_bind",
+                            self._bind_payload("session-new"), 201)
+        answers, named = commands.take()          # the job0 fails: the bind waits
+        self.assertEqual(answers, [])
+        self.assertFalse(state_service.answer_path(
+            commands.spool_root, self._sid(), newer).is_file())
+        late = self._spool(commands, "loop_job0", self._job0_payload(), 202)
+        answers, named = commands.take()
+        self.assertEqual([one.request_id for one in answers],
+                         [old, newer, late])
+        self.assertTrue(answers[1].ok, answers[1].payload)
+        self.assertTrue(answers[1].payload.get("applied"), answers[1].payload)
+        row = self.rows(commands, "SELECT session_id, job_seq FROM "
+                                  "loop_state")[0]
+        self.assertEqual(row["session_id"], "session-new")
+        self.assertEqual(row["job_seq"], 202)
+
+    def test_a_pending_bind_makes_its_row_pending_for_every_session(self):
+        commands = self.commands()
+        self.bind(commands)
+        commands.take()
+        self.job0(commands, wire_benign=True)
+        commands.take()
+        self.assertEqual(loop_state.gate(store=self.state / "control.db",
+                                         session="session-loop"),
+                         (True, "ok"))
+        self._spool(commands, "loop_bind", self._bind_payload("session-new"),
+                    300)
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          session="session-loop")
+        self.assertFalse(allowed)
+        self.assertTrue(str(reason).startswith("pending:loop_bind:"), reason)
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          state_dir=self.state_dir)
+        self.assertFalse(allowed)
+        self.assertTrue(str(reason).startswith("pending:loop_bind:"), reason)
+
+
 class PartUnreadable(_Base):
     """Review A.2: a part the governor could not read is a refusal, not empty."""
 
