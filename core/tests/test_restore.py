@@ -1349,7 +1349,69 @@ class Restore(_Helpers):
         commands.take()
         self.assertEqual(did, ["H3", "H2", "H1"])
 
-    # -- round 8, point 5: a handler records a fact, not a request for work ---
+    # -- round 9, point 1: the answer file of a held request that has run -----
+    def test_a_held_request_that_runs_gets_its_answer_file(self):
+        # a1: the sender waits for the answer file, not for a restart
+        import state_service
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        self.put(rid="H1", verb="loop_step")
+        answers, named = commands.take()
+        self.assertEqual(answers, [])
+        self.assertIn(("S-1", "H1"), commands.held)
+        self.accept()
+        answers, named = commands.take()
+        self.assertEqual(did, ["H1"])
+        self.assertTrue(answers and answers[0].ok, answers)
+        self.assertTrue((self.spool / "S-1" / "ans-H1.json").is_file())
+        self.assertEqual(list(commands.unsettled), [])
+        self.assertTrue(state_service.read_answer(self.spool, "S-1", "H1").ok)
+        self.assertEqual(commands.held, [("S-1", "H1")])
+
+    def test_a_held_request_whose_file_is_gone_is_named_and_lets_the_rest_run(self):
+        import state_service
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        self.put(rid="H1", verb="loop_step")
+        for index in range(210):
+            self.put(rid="A%03d" % index, verb="loop_step")
+        commands.take()
+        commands.take()
+        (self.spool / "S-1" / "req-H1.json").unlink()
+        self.put(rid="I1", verb="init")
+        self.accept()
+        # a restart: only the rows can say that H1 waits
+        self.assertIn(("S-1", "H1"), commands.held)
+        commands.close()
+        commands = self.commands(handlers={"loop_step": loop_step})
+        named = []
+        for _tick in range(5):
+            named.extend(commands.take()[1])
+        self.assertTrue(any("file is gone" in str(one.get("why") or one)
+                            for one in named), named)
+        self.assertNotIn("H1", did)
+        rows = [tuple(one) for one in self.conn.execute(
+            "SELECT state FROM spool_requests WHERE request_id='H1'")]
+        self.assertEqual([one[0] for one in rows], ["refused"], rows)
+        self.assertEqual(list(commands.unsettled), [])
+
+    # -- round 9, point 2: an unreadable marker stops nothing -----------------
+
+
     def test_a_handler_request_is_not_judged_by_revision_or_resume(self):
         import state_service
         pack = resume.build(self.conn, register=self.register, leases=self.leases,

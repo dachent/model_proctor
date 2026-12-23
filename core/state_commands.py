@@ -251,11 +251,12 @@ class StateCommands:
         return answers, named
 
     def _held_todo(self):
-        """Rows still 'received' whose file waits, in the order they were claimed.
+        """Rows still 'received', in the order they were claimed.
 
         `rowid` is that order; `received_at` counts whole seconds, so several
         ticks inside one second would fall back to a name order that is nobody's
-        arrival (r8, point 2).
+        arrival (r8, point 2). A row whose request file is gone comes too: it is
+        named and closed, never left waiting for good (r9, b1).
         """
         try:
             rows = self._conn.execute(
@@ -267,10 +268,7 @@ class StateCommands:
                 from None
         out = []
         for row in rows:
-            key = (row["sid"], row["request_id"])
-            if (self.spool_root / key[0]
-                    / ("req-%s.json" % key[1])).is_file():
-                out.append(key)
+            out.append((row["sid"], row["request_id"]))
         return out
 
     def _scan(self, named):
@@ -811,12 +809,11 @@ class StateCommands:
     def _settle_all(self, named, order):
         """Settle what this tick applied, one item at a time (A3, point 1).
 
-        A request held for a restore's sake is not settled and not re-ordered:
-        its place is its arrival (r8, point 4).
+        A request that was held and has now run is settled like any other: it is
+        the answer file the sender waits for (r9, a1). Its place in the order is
+        its claim's (`_held_todo`), so nothing here re-orders it.
         """
         for sid, request_id in order:
-            if (sid, request_id) in self._held:
-                continue
             try:
                 row = self._row(sid, request_id)
                 file_gone = not (self.spool_root / str(sid)
@@ -827,6 +824,10 @@ class StateCommands:
                                   "why": "claimed, but the request file is "
                                          "gone"})
                     self.unsettled.discard((sid, request_id))
+                    self._record_refusal(
+                        sid, request_id, ifc.REQUEST_INVALID, "",
+                        "claimed, but the request file is gone: nothing can be "
+                        "answered, so the row is closed as refused")
                     continue
                 if (sid, request_id) in self.unsettled:   # to the back
                     self.unsettled.discard((sid, request_id))
