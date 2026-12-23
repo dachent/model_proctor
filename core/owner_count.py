@@ -31,19 +31,39 @@ canonicalised), with `surrogatepass`, over lines split on "\\n" only.
 session end the governor copies the log into custody, hashes the bytes, records
 `host_log_copies`, and the count runs on **that copy**. A copy is written to a
 temporary name and renamed to `<log>.<sha256>`; the newest previous copy must be
-a prefix of the new bytes, else `log_rewritten` names both and both stay. A copy
-with a half last line is kept and the count names it; the next close then goes on
-normally. Five ways of losing the log each have a name and none is "0 messages".
+a prefix of the new bytes (by the row's byte count, or up to the last full line
+when that copy's last line was half), else `log_rewritten` names both and both
+stay. A copy on disk that no row claims is adopted by the next close when its
+name is its hash and it is a prefix of the newest copy; otherwise the pass names
+it. Five ways of losing the log each have a name and none is "0 messages".
+
+**The way back (S3).** `settle_rewrite(control_conn, sid, actor, reason)` is the
+only thing that clears a `log_rewritten`: it stores a `note` event (through the
+one `Ledger`) carrying both hashes, the actor and the reason; both copies stay,
+and from then on the log that stands now is the base of the prefix rule. Putting
+the old file back or deleting a file clears nothing; the pass keeps saying
+`settled by <actor>`. Only a settlement answers a rewrite, so a later close that
+merely succeeds does not.
+
+**A notice that arrives late (S2).** A `task:` steer may be stored as a message
+at the close and its notice (same id, same hash) may arrive after a resume. The
+row stays; the capture writes an event saying so; this counter removes the id
+from the log's messages and `compare` leaves the stored row out **by name**
+(`late_notices`), so an honest log is COMPLETE again. Other text is never
+excused. The counter also keeps every id of a steer whose notice is still
+pending: one waiting id never hides its siblings.
 
 **The pass (R8).** `evidence_pass` takes no log from its caller: for each session
 it reads the newest `host_log_copies` row, hashes that file again, and compares
 the store with that copy **now**. A message captured after the count makes it
-stale: incomplete, by name. Coverage is then built per session with that
-session's prompts only and checked by `owner_coverage` (reused, not rebuilt); a
-session with no copy or no user message, an imported session left out, a lane
-input naming a session the pass does not cover, and a lane input claiming an id
-the log does not hold are all named and make the pass incomplete. The last count
-row is reported, never used for the verdict.
+stale: incomplete, by name. A record the reader could not place is named and
+makes the pass incomplete; so does a late notice the log does not hold. Coverage
+is then built per session with that session's prompts only and checked by
+`owner_coverage` (reused, not rebuilt); a session with no copy or no user
+message, an imported session left out, a lane input naming a session the pass
+does not cover, and a lane input claiming an id the log does not hold are all
+named and make the pass incomplete. The last count row is reported, never used
+for the verdict; `notes` carry what a person needs to see, such as a settlement.
 
 PARTIAL: the caller is the governor at session end and the evidence pass (S7a,
 S11-inc). Python 3.10, standard library only.
@@ -981,6 +1001,10 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
                   at=None, reader=None):
     """The session-end moment: copy, count on the copy, record the comparison.
 
+    S7a calls `owner_input.capture(..., final=True)` **before** this: the close
+    counts what the store holds against the copy, so a message the final capture
+    has not stored yet is a named difference, not a message the close invents.
+
     The `session_counts` row means, for S7a: `owner_messages` is the rows of the
     session attributed to the owner, `governor_prompts` the rows attributed to
     the governor, `unattributed` the rest — and **their sum is the store's count,
@@ -1212,11 +1236,12 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
     for report in result["sessions"]:
         if not report.coverage_complete:
             reasons.append(
-                "session %s: %d uncovered, %d not captured, %d undumped "
-                "window(s), %d bad record(s)"
+                "session %s: %d uncovered, %d not captured, %d unattributed "
+                "and uncovered, %d undumped window(s), %d bad record(s)"
                 % (report.session, len(report.uncovered),
-                   len(report.not_captured), len(report.windows),
-                   len(report.problems)))
+                   len(report.not_captured),
+                   len(report.unattributed_not_covered),
+                   len(report.windows), len(report.problems)))
         if report.unknown_coverage:
             reasons.append("session %s: a lane input claims %s, which the log "
                            "does not hold" % (report.session,

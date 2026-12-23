@@ -17,14 +17,22 @@ are the contract; the table below is the data the two readers share:
 `read(path)` returns a `Log`: the records as read (position, object, line hash),
 one `Message` per id of every user message — position, ids, kind, origin,
 trigger, the identity hash of its content and its time — the `problems` of single
-records (named, never fatal, never their text), the `activations` and the
-`turns`. The capture and the coverage both use this list; neither parses the log
-itself. The **file** is the only thing that refuses: missing, locked, not UTF-8,
-a middle line that is no JSON, a half last line, empty.
+records (named, never fatal, never their text), the `activations`, the `turns`,
+the notice keys `(id, hash)` and, per id and hash, the `uses` (how many records
+of each kind). The capture and the coverage both use this list; neither parses
+the log itself. The **file** is the only thing that refuses: missing, locked, not
+UTF-8, a middle line that is no JSON, a half last line, empty.
+
+**One use, one rule.** `first_use` is here once: one `turn.prompt`, one
+`prompt.steered` and one `append_message` with the same id and hash are one use,
+in any order; a second record of a kind is a second use. The capture and the
+coverage both call it, so they answer alike.
 
 A `task:` steer whose notice (same id, same hash, origin `task`) is not in the
 log yet is `pending_notice` while the log grows and a message once it is final:
 the capture stores nothing for it until then, and the pass says it is pending.
+An id the store cannot hold (a lone surrogate) and an integer outside SQLite's
+64-bit range are named, never stored.
 """
 import hashlib
 import json

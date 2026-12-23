@@ -1117,6 +1117,39 @@ class Pass(_Registered):
         self.assertEqual(comparison["text_changed"], ["task:a"])
         self.assertFalse(comparison["match"])
 
+    def test_a_changed_copy_file_is_named(self):
+        """R5: the pass hashes each row's file; changed bytes are named."""
+        self.capture([prompt("m-1", at=1000)])
+        self.close(at="1970-01-01T00:00:01.000000")
+        self.capture([prompt("m-1", at=1000), prompt("m-2", at=2000)])
+        self.close(at="1970-01-01T00:00:02.000000")
+        first = self.copies()[0]
+        Path(first["path"]).write_bytes(b'{"type": "turn.prompt"}\n')
+        result = self.pass_over(["m-1", "m-2"])
+        self.assertFalse(result["complete"])
+        self.assertIn("no longer hashes", " ".join(result["reasons"]))
+
+    def test_a_missing_copy_file_is_named(self):
+        """R5: a row whose file is gone is named, never silently skipped."""
+        self.capture([prompt("m-1", at=1000)])
+        self.close(at="1970-01-01T00:00:01.000000")
+        self.capture([prompt("m-1", at=1000), prompt("m-2", at=2000)])
+        self.close(at="1970-01-01T00:00:02.000000")
+        first = self.copies()[0]
+        Path(first["path"]).unlink()
+        result = self.pass_over(["m-1", "m-2"])
+        self.assertFalse(result["complete"])
+        self.assertIn("has no file", " ".join(result["reasons"]))
+
+    def test_the_pass_reads_the_copy_as_final(self):
+        """R5: a notice-less task steer in the copy is a message, not pending."""
+        a = 1700000000000
+        records = [prompt("m-1", at=a), steer("task:a", "done", at=a + 10)]
+        self.capture(records, final=True)
+        self.close(records)
+        done = self.pass_over(["m-1", "task:a"])
+        self.assertTrue(done["complete"], done["reasons"])
+
     def test_a_rewrite_is_unsettled_until_a_person_settles_it(self):
         """R7: a later pass is incomplete after a refused rewrite."""
         self.capture([prompt("m-1", at=1000)])
@@ -1205,20 +1238,25 @@ class Settle(_Registered):
         a = 1700000000000
         self.capture([prompt("m-1", at=a)])
         self.close()
-        grown = [prompt("m-1", at=a), prompt("m-2", "two", at=a + 5000)]
-        self.log(grown)
+        orphaned = [prompt("m-1", at=a), prompt("m-2", "two", at=a + 5000)]
+        self.log(orphaned)
         raw = self.log_path.read_bytes()
         destination = (self.custody / SESSION /
                        ("main.jsonl.%s" % hashlib.sha256(raw).hexdigest()))
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(raw)          # a kill between file and row
+        grown = orphaned + [prompt("m-3", "three", at=a + 9000)]
         self.capture(grown)
-        before = self.pass_over(["m-1", "m-2"])
+        before = self.pass_over(["m-1", "m-2", "m-3"])
         self.assertFalse(any("on disk" in reason for reason in before["reasons"]),
                          before["reasons"])
         self.close(grown)
-        self.assertEqual(len(self.copies()), 2, "the next close adopts it")
-        done = self.pass_over(["m-1", "m-2"])
+        stored = {row["sha256"] for row in self.copies()}
+        self.assertIn(hashlib.sha256(raw).hexdigest(), stored,
+                      "the next close adopts it")
+        self.assertIn(hashlib.sha256(self.log_path.read_bytes()).hexdigest(),
+                      stored, "and copies the log that stands now")
+        done = self.pass_over(["m-1", "m-2", "m-3"])
         self.assertTrue(done["complete"], done["reasons"])
 
     def test_an_unrowed_copy_that_is_no_prefix_is_named(self):

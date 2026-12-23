@@ -32,7 +32,13 @@ named `text_changed`, and the stored row keeps the text it was given.
 `turn.prompt`, one `prompt.steered` and one `context.append_message`, in any
 order: that is one message. A second record of the same kind is a second use, and
 because a lane copying an id **and** its text produces exactly that shape the
-answer is `unattributed`.
+answer is `unattributed`. The rule lives once, in `host_log.first_use`, and the
+coverage calls the same one.
+
+**A late notice keeps its row.** A `task:` steer the close stored as a message,
+whose notice (same id, same hash) arrives after a resume, is still a row; the
+capture writes an event saying so and the count and pass leave it out by name.
+Other text is never excused.
 
 **A repeat** compares a stored row on **session and hash**. The attribution may
 move only `unattributed -> owner` and `governor -> unattributed`, each with a

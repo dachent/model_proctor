@@ -437,6 +437,16 @@ class Inputs(_Temp):
         self.assertEqual(report.total, 0)
         self.assertFalse(report.complete)
 
+    def test_a_pending_notice_is_a_message_in_the_coverage(self):
+        """R5: the coverage reads the final copy; a steer with no notice counts."""
+        record = {"type": "prompt.steered", "messageId": "task:a",
+                  "promptIds": ["task:a"],
+                  "content": [{"type": "text", "text": "done"}], "time": 1500}
+        report = self.check([prompt("msg_1", at=1000), record],
+                            captured_ids=["msg_1", "task:a"],
+                            covered_ids=["msg_1", "task:a"])
+        self.assertIn("task:a", report.owner_ids)
+
     def test_an_unreadable_record_refuses(self):
         bad = self.tmp / "record.json"
         bad.write_text("{not json", encoding="utf-8")
