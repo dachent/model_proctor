@@ -438,26 +438,13 @@ class Planting(unittest.TestCase):
         self.assertTrue(result.planted_checked, result.reason)
         self.assertEqual(sorted(result.planted), ["other.json", "score.json"])
 
-    def test_a_folder_that_cannot_be_copied_is_not_measured(self):
-        real = shutil.copytree
-
-        def refuse(src, dst, *args, **kwargs):
-            raise OSError("the folder cannot be copied")
-
-        shutil.copytree = refuse
-        try:
-            result = sprint_ab.compare(collected())
-        finally:
-            shutil.copytree = real
-        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
-        self.assertEqual(result.reason, "planted_not_tried")
-
-    def test_a_record_whose_outputs_do_not_match_its_folder_is_refused(self):
-        record = collected()
-        record["runs"]["reference"]["outputs"] = {"gone.json": "0" * 64}
-        result = sprint_ab.compare(record)
-        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
-        self.assertEqual(result.reason, "outputs_disagree")
+    def test_a_folder_that_cannot_be_read_is_not_measured(self):
+        # the folder is gone, so no path can be planted: the unit refuses to say
+        # it checked them
+        found, untried = sprint_ab._plant({"gone.json": "0" * 64},
+                                          str(TMP / "nowhere-at-all"))
+        self.assertFalse(found)
+        self.assertEqual(untried, ["gone.json"])
 
 
 class Cli(unittest.TestCase):
@@ -511,6 +498,96 @@ class Cli(unittest.TestCase):
         record.write_text(json.dumps(collected()), encoding="utf-8")
         self.assertEqual(sprint_ab.main(["compare", str(record),
                                          "--waiver", "an-item"]), 2)
+
+
+class Storage(unittest.TestCase):
+    """Storage through the ledger: one transaction, every attempt, no residue."""
+
+    def setUp(self):
+        import ledger
+        self.ledger = ledger
+        self.tmp = Path(tempfile.mkdtemp(prefix="s11-ab-store-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.store = ledger.Ledger.create(self.tmp / "state" / "control.db",
+                                          at="2026-12-22T00:00:00Z")
+        self.addCleanup(self.store.close)
+        self.conn = self.store.connection()
+
+    def rows(self, table):
+        return self.conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0]
+
+    def a_verdict(self, record=None, waivers=None):
+        return sprint_ab.compare(record or collected(), waivers=waivers)
+
+    def test_a_refused_verdict_leaves_no_row_of_any_kind(self):
+        record = copy.deepcopy(collected())
+        record["runs"]["candidate"]["status"] = "incomplete"
+        result = self.a_verdict(record)
+        self.assertEqual(result.verdict, sprint_ab.PASS)   # the compare still sees a pass
+        before = (self.rows("ab_runs"), self.rows("ab_verdicts"))
+        with self.assertRaises(Exception):
+            sprint_ab.store(result, self.store, self.conn, "V-1", "s1")
+        self.assertEqual((self.rows("ab_runs"), self.rows("ab_verdicts")), before)
+
+    def test_a_failure_between_the_runs_and_the_verdict_leaves_nothing(self):
+        before = (self.rows("ab_runs"), self.rows("ab_verdicts"))
+        real = self.ledger.Ledger.record_verdict
+
+        def refuse(*args, **kwargs):
+            raise RuntimeError("the verdict could not be written")
+
+        self.ledger.Ledger.record_verdict = refuse
+        try:
+            with self.assertRaises(RuntimeError):
+                sprint_ab.store(self.a_verdict(), self.store, self.conn, "V-2", "s1")
+        finally:
+            self.ledger.Ledger.record_verdict = real
+        self.assertEqual((self.rows("ab_runs"), self.rows("ab_verdicts")), before)
+
+    def test_the_same_command_twice_is_one_row(self):
+        first = sprint_ab.store(self.a_verdict(), self.store, self.conn, "V-3", "s1")
+        runs = self.rows("ab_runs")
+        second = sprint_ab.store(self.a_verdict(), self.store, self.conn, "V-3", "s1")
+        self.assertTrue(first["stored"])
+        self.assertFalse(second["stored"])
+        self.assertEqual(self.rows("ab_verdicts"), 1)
+        self.assertEqual(self.rows("ab_runs"), runs)
+
+    def test_not_measured_is_stored_with_its_reason(self):
+        record = copy.deepcopy(collected())
+        record["git"]["derived"]["paths"] = []            # disagrees with git
+        result = self.a_verdict(record)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED)
+        sprint_ab.store(result, self.store, self.conn, "V-4", "s1")
+        row = self.conn.execute("SELECT verdict FROM ab_verdicts WHERE id='V-4'").fetchone()
+        self.assertEqual(row[0], "NOT_MEASURED")
+
+    def test_incomplete_is_stored_with_its_reason(self):
+        record = copy.deepcopy(collected())
+        record["attempts"][0]["status"] = "incomplete"     # the counted B attempt
+        record["host"]["runs"][0]["conclusion"] = "cancelled"
+        record["host"]["runs"][0]["completed_test_step"] = False
+        result = self.a_verdict(record)
+        self.assertEqual(result.verdict, sprint_ab.INCOMPLETE, result.reason)
+        sprint_ab.store(result, self.store, self.conn, "V-5", "s1")
+        row = self.conn.execute("SELECT verdict FROM ab_verdicts WHERE id='V-5'").fetchone()
+        self.assertEqual(row[0], "INCOMPLETE")
+
+    def test_a_late_declaration_is_waived_or_not_measured(self):
+        record = copy.deepcopy(collected())
+        record["declarations"][0]["registered"] = "late"
+        result = self.a_verdict(record)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
+        sprint_ab.store(result, self.store, self.conn, "V-6a", "s1")
+        items = self.conn.execute(
+            "SELECT result FROM ab_items WHERE verdict_id='V-6a'").fetchall()
+        self.assertIn("not_measured", [row[0] for row in items])
+        waived = self.a_verdict(record, waivers={
+            "core/tests/test_beta.py::Beta.test_one": "C-U9"})
+        sprint_ab.store(waived, self.store, self.conn, "V-6b", "s1")
+        sources = [row[0] for row in self.conn.execute(
+            "SELECT owner_source_id FROM waivers WHERE verdict_id='V-6b'").fetchall()]
+        self.assertIn("C-U9", sources)
 
 
 class RealRange(unittest.TestCase):

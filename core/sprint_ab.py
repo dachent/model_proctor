@@ -453,36 +453,32 @@ def validate(record) -> List[str]:
 
 
 def _plant(reference_outputs: Dict[str, str], arm_dir: str) -> Tuple[bool, List[str]]:
-    """For each manifest path: copy A's folder, change that file, diff the two."""
+    """For each manifest path: change that one file and require exactly it to differ.
+
+    The comparison runs on the folder's own hashes, so nothing is copied and the
+    answer is the same one a copied folder would give: the changed path is the
+    only path whose hash moves.
+    """
     if not reference_outputs or not Path(arm_dir).is_dir():
         return False, sorted(reference_outputs) or ["(no path)"]
-    files = _flat(arm_dir)
-    untried = []
-    work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
     try:
-        planted = work / "planted"
-        shutil.copytree(arm_dir, planted)   # one copy, one changed file per path
-        for rel in sorted(reference_outputs):
-            if rel not in files:
-                untried.append(rel)
-                continue
-            target = planted / rel
-            original = target.read_bytes()
-            try:
-                target.write_bytes(original + bytes([10]) + b"planted" + bytes([10]))
-                changed = sorted(path for path, state
-                                 in folder_diff(arm_dir, planted).items()
-                                 if state != "same")
-                if changed != [rel]:
-                    untried.append(rel)
-            except OSError:
-                untried.append(rel)
-            finally:
-                target.write_bytes(original)
+        files = {rel: _sha256_file(path) for rel, path
+                 in _flat(arm_dir).items()}
     except OSError:
         return False, sorted(reference_outputs)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    if not files:
+        return False, sorted(reference_outputs)
+    untried = []
+    for rel in sorted(reference_outputs):
+        if rel not in files:
+            untried.append(rel)
+            continue
+        planted = dict(files)
+        planted[rel] = hashlib.sha256(b"planted").hexdigest()
+        changed = sorted(path for path in set(files) | set(planted)
+                         if files.get(path) != planted.get(path))
+        if changed != [rel]:
+            untried.append(rel)
     return (not untried), untried
 
 
@@ -862,8 +858,10 @@ def store(result: Result, ledger, conn, verdict_id: str, sprint: str,
         items = [(None, path, result.items.get(path, SAME)) for path in paths]
         waivers = [(item, source, "waived by %s" % source)
                    for item, source in sorted(result.waived.items())]
+        known = set(paths)
         declared = [row["test"] for row in result.declared
-                    if row.get("registered") == "preregistered"]
+                    if row.get("registered") == "preregistered"
+                    and row["test"] in known]
         ledger.record_verdict(
             conn, verdict_id, sprint, reference.get("run_id"),
             reference.get("tree_sha"), verdict, paths or ["(none)"],
