@@ -417,7 +417,7 @@ class Point2(Base):
             {"run_id": "R-0", "run_attempt": 1, "conclusion": "failure",
              "completed_test_step": True}])
         result = sprint_ab.compare(sprint_ab.collect(spec))
-        self.assertEqual(result.verdict, sprint_ab.FAIL, result.brief())
+        self.assertEqual(result.reason, "same_tree_flip", result.brief())
 
     def test_a_startup_failure_then_green_is_not_a_flip(self):
         repo = Repo()
@@ -660,6 +660,38 @@ class Point17(Base):
         ids = [row[0] for row in conn.execute(
             "SELECT id FROM ab_runs ORDER BY id").fetchall()]
         self.assertEqual(sorted(ids), ["A-1", "A-2", "R-1#1", "R-2#1"])
+
+
+class Waivers(Base):
+    def test_a_waiver_for_an_item_that_did_not_move_is_refused(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        record = sprint_ab.collect(repo.spec())
+        result = sprint_ab.compare(record, waivers={
+            "core/tests/test_b.py::B.test_1": "github:comment:9"})
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
+        self.assertEqual(result.reason, "invalid_waiver")
+
+
+class Rollback(Base):
+    def test_a_ledger_refusal_leaves_no_run_row(self):
+        import ab_store
+        import ledger
+        work = Path(tempfile.mkdtemp(prefix="s11-rb-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        store = ledger.Ledger.create(work / "control.db", at="2026-12-23T00:00:00Z")
+        self.addCleanup(store.close)
+        conn = store.connection()
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        record = sprint_ab.collect(repo.spec())
+        with self.assertRaises(Exception):
+            ab_store.store(record, store, conn, "V-RB", sprint="s1",
+                           waivers={"nope.json": "github:comment:9"})
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM ab_runs").fetchone()[0], 0)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM ab_verdicts").fetchone()[0], 0)
 
 
 class Rows(Base):
