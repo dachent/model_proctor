@@ -109,6 +109,30 @@ MINE = {
     "base import of base": ('import unittest\nfrom helper import H1\n\n\n'
                             'class Sub(H1):\n    def test_sub(self): pass\n',
                             HELPER),
+    "prefix test": ('class A(unittest.TestCase):\n    def test(self): pass\n'
+                    '    def testing(self): pass\n',),
+    "lambda test": ('class A(unittest.TestCase):\n'
+                    '    test_l = lambda self: None\n',),
+    "runTest only": ('class A(unittest.TestCase):\n    def runTest(self): pass\n',),
+    "property test": ('class A(unittest.TestCase):\n    @property\n'
+                      '    def test_p(self): return 1\n'
+                      '    def test_a(self): pass\n',),
+    "walrus binding": ('import unittest\nA = None\n(B := unittest.TestCase)\n'
+                       'class A(unittest.TestCase):\n    def test_a(self): pass\n',),
+    "init_subclass hook": ('class P(unittest.TestCase):\n'
+                           '    def __init_subclass__(c): c.test_i = lambda s: None\n'
+                           'class A(P):\n    pass\n',),
+    "match statement": ('import unittest\nmatch 1:\n    case 1:\n'
+                        '        class Z(unittest.TestCase):\n'
+                        '            def test_z(self): pass\n',),
+    "class under try": ('import unittest\ntry:\n    import nothere\n'
+                        '    class Z(unittest.TestCase):\n'
+                        '        def test_z(self): pass\nexcept ImportError:\n'
+                        '    pass\n',),
+    "class under with": ('import contextlib\nimport unittest\n'
+                         'with contextlib.suppress(Exception):\n'
+                         '    class Z(unittest.TestCase):\n'
+                         '        def test_z(self): pass\n',),
 }
 
 

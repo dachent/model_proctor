@@ -22,7 +22,7 @@ error and a bad encoding are refused.
 It never imports. `--check` prints the counts and exits 1 with `count_changed`;
 `--write` rewrites `docs/baseline/baseline.json` and the number columns of
 `docs/baseline/TEST_BASELINE.md`, keeping key order, row order and
-`skipped`/`failed`; a lower `ran` needs `--allow-lower <reason>`. A tests
+`skipped`/`failed` (a lower `ran` needs `--allow-lower <reason>`). A tests
 directory the baseline does not name is `suite_unlisted`; a named suite with no
 directory is `suite_missing`.
 """
@@ -39,11 +39,38 @@ CONTROLS = ("s-cnt-count-tests-refuses-a-drifted-baseline",)
 METHOD_DECORATORS = ("skip", "skipIf", "skipUnless", "expectedFailure", "patch",
                      "staticmethod", "classmethod")
 CLASS_DECORATORS = ("skip", "skipIf", "skipUnless")
+HOOKS = ("__init_subclass__", "__getattr__", "__getattribute__", "__dir__", "__set_name__")
+METACLASSES = ("type", "ABCMeta")
 class Refused(Exception):
     def __init__(self, code, detail):
         super().__init__(detail); self.code, self.detail = code, detail
 def _refuse(code, where, line, why): raise Refused(code, f"{where}:{line}: {why}")
-def _is_test(name): return name.startswith(PREFIX) and len(name) > len(PREFIX)
+def _is_test(name): return name.startswith(PREFIX)
+def _guarded(node, where, why):
+    for inner in ast.walk(node):
+        binds = None
+        if isinstance(inner, (ast.ClassDef, ast.Import, ast.ImportFrom)):
+            binds = getattr(inner, "name", None) or "an import"
+        elif isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)): binds = inner.name
+        elif isinstance(inner, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = inner.targets if isinstance(inner, ast.Assign) else [inner.target]
+            for target in targets:
+                if isinstance(target, ast.Name): binds = target.id
+        elif isinstance(inner, ast.NamedExpr) and isinstance(inner.target, ast.Name):
+            binds = inner.target.id
+        elif isinstance(inner, (ast.For, ast.AsyncFor)) and isinstance(
+                inner.target, ast.Name):
+            binds = inner.target.id
+        if isinstance(inner, (ast.ClassDef, ast.Import, ast.ImportFrom)) or (
+                binds and binds.startswith(PREFIX)):
+            _refuse("count_undecidable", where, node.lineno,
+                    f"{why}: a {type(node).__name__} statement binds {binds!r}")
+
+def _dangerous_in(node):
+    return next((_dangerous(i) for i in ast.walk(node) if isinstance(i, ast.Call)
+                 and _dangerous(i)), None)
+
+
 def _dotted(node):
     if isinstance(node, ast.Name): return node.id
     if isinstance(node, ast.Attribute):
@@ -52,8 +79,7 @@ def _dotted(node):
     return None
 def _main_guard(node):
     return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
-            and isinstance(node.test.left, ast.Name)
-            and node.test.left.id == "__name__"
+            and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
             and [_dotted(c) for c in node.test.comparators] == ["__main__"])
 def _dangerous(call):
     name = (_dotted(call.func) or "").split(".")[-1]
@@ -74,7 +100,8 @@ class Klass:
             if name.split(".")[-1] not in CLASS_DECORATORS:
                 self.hazards.append((node.lineno, "class decorator %r" % name))
         for keyword in self.keywords:
-            if not (isinstance(keyword.value, ast.Name) and keyword.value.id == "type"):
+            if not (isinstance(keyword.value, ast.Name)
+                    and keyword.value.id in METACLASSES):
                 self.hazards.append((node.lineno, "class keyword %r" % keyword.arg))
         for item in node.body: self._statement(item)
     def _statement(self, item):
@@ -85,6 +112,7 @@ class Klass:
                                else decorator) or ""
                 if matters and name.split(".")[-1] not in METHOD_DECORATORS:
                     self.hazards.append((item.lineno, "method decorator %r" % name))
+            if item.name in HOOKS: self.hazards.append((item.lineno, "a %s hook" % item.name))
             if _is_test(item.name): self.own[item.name] = True
             elif item.name == "runTest": self.run_test = True
         elif isinstance(item, ast.Assign):
@@ -97,15 +125,14 @@ class Klass:
         elif isinstance(item, ast.Delete):
             for target in item.targets:
                 if isinstance(target, ast.Name) and _is_test(target.id):
-                    # `del` in a class body removes a name bound in that body;
-                    # a base's method of that name is inherited as usual
-                    self.own.pop(target.id, None)
+                    self.own.pop(target.id, None)   # a base's method inherits
         elif isinstance(item, (ast.ClassDef, ast.Pass)) or (
                 isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)):
-            pass
+            pass  # a nested class, `pass`, a docstring
         else:
-            self.hazards.append((item.lineno, "a %s statement in a class body"
-                                 % type(item).__name__))
+            _dangerous_in(item) and _refuse("count_undecidable", self.where,
+                                            item.lineno, "a side effect")
+            _guarded(item, self.where, "a class body")
 class Module:
     """The bindings a module leaves at import."""
     def __init__(self, path, name, reader=None, suite_dir=None):
@@ -122,8 +149,7 @@ class Module:
         self._scope(tree.body, str(path))
     def _scope(self, body, where):
         for node in body:
-            if not _main_guard(node):
-                self._statement(node, where)
+            if not _main_guard(node): self._statement(node, where)
     def _statement(self, node, where):
         if isinstance(node, ast.ClassDef):
             klass = Klass(node, where)
@@ -187,6 +213,11 @@ class Module:
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
             name = _dangerous(node.value)
             if name: _refuse("count_undecidable", where, node.lineno, f"module-level {name}()")
+        elif isinstance(node, (ast.Pass, ast.Global, ast.Nonlocal, ast.Assert)): return
+        else:
+            _dangerous_in(node) and _refuse("count_undecidable", where,
+                                            node.lineno, "a side effect")
+            _guarded(node, where, "module level")
     def _value(self, value):
         if isinstance(value, ast.Name) and value.id in self.bindings:
             entry = self.bindings[value.id]
@@ -266,8 +297,7 @@ class Reader:
                           f"{where}:{line}: a computed base cannot be decided by "
                           f"reading")
         dotted = _dotted(node) or ""
-        if dotted in ("unittest.TestCase", "unittest.IsolatedAsyncioTestCase"):
-            return True, None
+        if dotted in ("unittest.TestCase", "unittest.IsolatedAsyncioTestCase"): return True, None
         if isinstance(node, ast.Name):
             if node.id in ("TestCase", "IsolatedAsyncioTestCase"): return True, None
             entry = module.bindings.get(node.id)
@@ -440,8 +470,7 @@ def main(argv=None):
         kept = []
         for line in table.read_text(encoding="utf-8").split("\n"):
             if line.startswith("| **Total**"): kept.append(next(rows))
-            elif any(line.startswith("| %s " % suite) for suite in stored):
-                kept.append(next(rows))
+            elif any(line.startswith("| %s " % suite) for suite in stored): kept.append(next(rows))
             else: kept.append(line)
         table.write_text("\n".join(kept), encoding="utf-8", newline="\n")
     print(json.dumps({"ok": True, "written": now, "lowered": lower,
