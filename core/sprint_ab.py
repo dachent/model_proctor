@@ -368,11 +368,13 @@ def _tests_of(arm) -> Dict[str, str]:
 
 
 def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
-                 outputs: Sequence[str] = ()) -> Dict[str, str]:
+                 outputs: Sequence[str] = (),
+                 absent_missing: bool = True) -> Dict[str, str]:
     """{item: state} over test ids, every file under a tests folder, and outputs.
 
     States: `changed`, `added` (only in y), `gone` (only in x), `missing` (an
-    output path neither arm has). An unchanged item is not in the answer.
+    output path neither arm has, which is a verdict about the sprint only when
+    A and B are compared). An unchanged item is not in the answer.
     """
     out: Dict[str, str] = {}
     left, right = _tests_of(x), _tests_of(y)
@@ -395,7 +397,8 @@ def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
     for path in outputs or ():
         one, two = left.get(path), right.get(path)
         if one is None and two is None:
-            out[path] = MISSING
+            if absent_missing:
+                out[path] = MISSING
         elif two is None:
             out[path] = GONE
         elif one is None:
@@ -518,7 +521,7 @@ def plant(arm: Dict[str, Any], outputs: Sequence[str], work: Path) -> Tuple[bool
                 untried.append(rel)
         finally:
             target.write_bytes(original)
-    return (not untried), paths
+    return (not untried), untried
 
 
 @dataclass
@@ -877,7 +880,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
 
     # the items
     outputs = list(manifest.get("outputs") or [])
-    repeats = compare_arms(a, r, outputs)
+    repeats = compare_arms(a, r, outputs, absent_missing=False)
     moved = compare_arms(a, b, outputs)
     declared = Declared(facts)
     for item, state in repeats.items():
@@ -937,14 +940,11 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
 
     work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
     try:
-        found, tried = plant(a, outputs, work)
+        found, untried = plant(a, outputs, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     result.planted_checked = found
     result.planted = sorted(outputs)
-    for rel in tried:
-        if not found and rel not in result.items:
-            result.items.setdefault(rel, MISSING)
 
     if missing_declared:
         return _stop(result, FAIL, "declared_change_missing",
