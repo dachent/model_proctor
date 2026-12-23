@@ -235,6 +235,15 @@ class BindTest(_Base):
         row = self.rows(commands, "SELECT revision FROM loop_state")[0]
         self.assertEqual(row["revision"], 1)
 
+    def test_a_role_that_is_neither_owner_nor_governor_is_refused(self):
+        commands = self.commands()
+        for role in ("worker", "agent", ""):
+            with self.subTest(role=role):
+                answer = self.bind(commands, role=role)
+                self.assertFalse(answer.ok, role)
+                if role:
+                    self.assertEqual(answer.code, ifc.POLICY_REFUSED)
+
     def test_an_unknown_verb_and_a_missing_payload_are_refused(self):
         commands = self.commands()
         answer = commands.apply(self.request("loop.invent", {"loop_id": "x"}))
@@ -440,6 +449,42 @@ class Ordering(_Base):
             commands, "SELECT event FROM journal_entries WHERE "
                       "journal_id='ord' ORDER BY seq")]
         self.assertEqual(events, ["e%d" % index for index in range(12)])
+
+
+class PartUnreadable(_Base):
+    """Review A.2: a part the governor could not read is a refusal, not empty."""
+
+    def test_an_unreadable_part_blocks(self):
+        store = self.create()
+        handlers = loop_state.LoopHandlers()
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root,
+            handlers=handlers.mapping(),
+            snapshot_parts={"loop": lambda conn: 1 / 0})
+        self.addCleanup(commands.close)
+        commands.publish()
+        allowed, reason = loop_state.gate(store=store.db)
+        self.assertFalse(allowed, reason)
+        self.assertIn("loop_part_unreadable", reason)
+
+
+class HandlerNames(_Base):
+    """Review E: a handler may not stand in for a built-in verb."""
+
+    def test_a_handler_may_not_be_named_after_a_built_in_verb(self):
+        store = self.create()
+        handlers = loop_state.LoopHandlers().mapping()
+        for verb in state_commands.VERBS:
+            with self.subTest(verb=verb):
+                with self.assertRaises(ValueError) as caught:
+                    state_commands.StateCommands(
+                        store.db, store.spool, store.state_root,
+                        handlers=dict(handlers, **{verb: handlers["loop_bind"]}))
+                self.assertIn(verb, str(caught.exception))
+
+    def test_the_handlers_are_the_closed_set(self):
+        self.assertEqual(sorted(loop_state.LoopHandlers().mapping()),
+                         sorted(loop_state.HANDLER_VERBS))
 
 
 class JournalTest(_Base):

@@ -276,6 +276,37 @@ matcher = "Agent"
 command = 'pwsh -NoProfile -NonInteractive -File "C:/Tools/model-proctor/loop/proctor_advancement_gate.ps1"'
 ```
 
+## 9b. Store mode (S2-P12)
+
+The loop keeps its state in files — `installed.json`, `delivered.jsonl`,
+`owner-inbox.jsonl`, `job0/last_run.json` — and that stays the default. On a
+machine with a control.db the loop can be moved onto it once, and then it uses
+that store only: every write is a request in the governor's spool, every read is
+its one snapshot, and no file is written beside the loop or read as a fallback.
+
+**Crossing.** `python loopctl.py import --state-root <loop root> --all` (or
+`--state-dir <dir>`, `--journal <runner journal.jsonl>`). Every `installed.json`
+under the root must be named or the import refuses whole; the rows and their
+import events go down in one transaction, then `<loop root>/store.json` (the
+mode: the store's path, the import id, the time), then each file is renamed
+`<name>.imported` (never deleted). A root with `*.imported` files and no
+`store.json` refuses by name — a deleted marker must not make a moved loop look
+unbound.
+
+**Applications.** `python loopctl.py tick` applies what is spooled:
+`StateCommands.take()` with the loop's handlers, until the governor (S7a) runs it.
+A request it cannot answer stays in the spool; a caller is told `applied`,
+`refused` (with the code) or `pending` (path named), never "done".
+
+**What is blocked when no governor ticks.** The one gate (`loop_state.gate`) is
+what the host hook, `loopctl advancement` and the runner all ask. In store mode
+it blocks — exit 2 at the hook — when the snapshot is missing, unreadable or
+older than two ticks; when its `parts.loop` is absent or unreadable; when a
+`loop_bind` or `loop_job0` for this session is still unanswered; and when any
+loop bound to the session fails its own check (Job 0 never ran, is older than its
+`job0_max_age_ms` judged at read time, or a stop is unresolved). A session the
+store does not name is inert. `status` prints which mode it read.
+
 ## 10. Follow-ups
 
 - `scripts/install.py` does not yet ship `loop/` (template, spec, loopctl, hook)

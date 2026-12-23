@@ -430,6 +430,9 @@ class ControlDbJournalTest(unittest.TestCase):
         self.state.mkdir()
         self.db = self.state / "control.db"
         self.spool = Path(self.tmp) / "spool"
+        saved = os.environ.get("MODEL_PROCTOR_CONTROL_DB")
+        os.environ["MODEL_PROCTOR_CONTROL_DB"] = str(self.db)
+        self.addCleanup(self._restore_env, saved)
         sys.path.insert(0, str(ROOT.parents[1] / "core"))
         import ledger
         import loop_state
@@ -447,6 +450,12 @@ class ControlDbJournalTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(Path(out["state_dir"]).resolve(),
                          self.sdir.resolve(), out)
+
+    def _restore_env(self, saved):
+        if saved is None:
+            os.environ.pop("MODEL_PROCTOR_CONTROL_DB", None)
+        else:
+            os.environ["MODEL_PROCTOR_CONTROL_DB"] = saved
 
     def commands(self):
         return self.state_commands.StateCommands(
@@ -532,6 +541,31 @@ class ControlDbJournalTest(unittest.TestCase):
                          ["dispatch_open", "dispatch_finished"], rows)
         self.assertEqual(len({row["dispatch_id"] for row in rows}), 1)
         self.assertIn("not_started", rows[-1]["payload"] or "")
+
+    def test_a_stale_board_makes_the_open_set_unreadable(self):
+        """Review E (B14): the open set nobody can read is not an empty one."""
+        sys.path.insert(0, str(ROOT / "runner"))
+        import runner as runner_module
+        path = self.state / "snapshot.json"
+        path.write_text(json.dumps({"schema": "bvh.snapshot/v1", "tick": 1,
+                                    "tick_at": "2020-01-01T00:00:00",
+                                    "payload": {"parts": {"loop": {}}}}),
+                        encoding="utf-8")
+        with self.assertRaises(runner_module.JournalUnreadable) as caught:
+            runner_module._journal_open(self.sdir)
+        self.assertEqual(caught.exception.state, "stale")
+        # and the command names it rather than falling to a traceback
+        with self.assertRaises(SystemExit):
+            runner_module._refuse(self.sdir, "accept",
+                                  {"error": "journal_unreadable",
+                                   "journal_state": "stale"})
+
+    def test_a_named_store_that_is_not_there_refuses_by_name(self):
+        env = dict(self._env(),
+                   MODEL_PROCTOR_CONTROL_DB=str(self.state / "absent.db"))
+        rc, out = run_runner("status", "--workspace", self.ws, env_extra=env)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["error"], "journal_store_unreadable")
 
     def test_the_journal_lands_in_the_store_and_status_reads_it(self):
         stop, thread, errors = self._ticker()

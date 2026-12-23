@@ -139,6 +139,14 @@ class StateCommands:
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
         self.incidents_dir = incidents_dir
+        # a handler may not carry the name of a built-in verb (review E): two
+        # meanings for one verb would make the queue's answer depend on who
+        # constructed the object
+        overlap = sorted(set(handlers or {}) & set(VERBS))
+        if overlap:
+            raise ValueError(
+                f"a handler may not carry a built-in verb name: {overlap}; "
+                f"the built-in verbs are {list(VERBS)}")
         self._handlers = dict(handlers or {})
         self._snapshot_parts = dict(snapshot_parts or {})
         self._seen = set()

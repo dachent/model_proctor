@@ -2090,7 +2090,12 @@ def cmd_accept(args):
     # The residual race (dispatch finishing between this check and the
     # state write below) is M1-proper's transactional-store territory; this
     # closes the reproduction: accept during a live writer.
-    _open = _journal_open(sroot)
+    try:
+        _open = _journal_open(sroot)
+    except JournalUnreadable as exc:
+        _refuse(sroot, "accept", {"error": "journal_unreadable",
+                                  "journal_state": exc.state,
+                                  "detail": exc.view})
     _ceiling = _timeout_stack().runner_breaker_s(
         state.get("budget", {}).get("timeout_s", DEFAULT_BUDGET["timeout_s"]))
     _live = sorted(

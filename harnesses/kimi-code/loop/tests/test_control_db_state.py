@@ -499,6 +499,15 @@ class GateHook(_Case):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("never reads as files", run.stderr)
 
+    def test_a_payload_without_a_session_id_blocks(self):
+        self._build()
+        run = subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(HOOK)],
+            input=json.dumps({"tool_name": "Agent"}), capture_output=True,
+            text=True, timeout=180, env=self._env())
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("must name itself", run.stderr)
+
     def test_a_loopctl_that_does_not_answer_blocks(self):
         self._build()
         for label, code in (
