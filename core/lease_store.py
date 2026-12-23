@@ -159,6 +159,20 @@ def _git_exe():
     return _GIT[0]
 
 
+def _short_path(path):
+    """The 8.3 form of an existing path, or None when the volume has none."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(32768)
+    written = ctypes.windll.kernel32.GetShortPathNameW(
+        ctypes.c_wchar_p(sweeper.extended_path(path)), buffer, len(buffer))
+    if not written or not buffer.value:
+        return None
+    text = buffer.value
+    return text[4:] if text.startswith("\\\\?\\") else text
+
+
 def _present(path):
     """True when the path exists; any other error is a refusal, not absence."""
     try:
@@ -188,9 +202,11 @@ def _view(gitdir, base):
         plain = str(gitdir)
         if plain.startswith("\\\\?\\"):
             plain = plain[4:]
+        objects = Path(plain) / "objects"
+        short = _short_path(objects)
         (view / "objects" / "info" / "alternates").write_text(
-            (Path(plain) / "objects").as_posix() + "\n", encoding="utf-8",
-            newline="\n")
+            (Path(short) if short else objects).as_posix() + "\n",
+            encoding="utf-8", newline="\n")
         (view / "config").write_text(GIT_CONFIG, encoding="utf-8", newline="\n")
         for name in ("HEAD", "packed-refs", "shallow", "info/exclude", "index"):
             source = Path(gitdir) / name

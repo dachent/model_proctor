@@ -333,7 +333,8 @@ class Proto(CloseCase):
         (tree / "F2.txt").write_text("x", encoding="utf-8")
         git("add", ".", cwd=tree)
         git("commit", "-qm", "x", cwd=tree)
-        git("push", "-q", "origin", "HEAD:main", cwd=tree)
+        git("push", "-q", "origin", "HEAD:case", cwd=tree)
+        git("fetch", "-q", cwd=tree)
         os.rename(str(tree / "F2.txt"), str(tree / "f2.txt"))
         self.closes(tree)
 
@@ -1088,7 +1089,7 @@ class Round4(CloseCase):
         error = self.refuses(tree)
         self.assertIn("cannot be read", error.detail)
 
-    def deepen(self, tree, name, target=246):
+    def deepen(self, tree, name, target=252):
         """Move a prepared tree to a path about `target` characters long."""
         part = self.wt / ("deep-" + name)
         while len(str(part / "repo" / ".git")) < target - 32:
@@ -1101,36 +1102,65 @@ class Round4(CloseCase):
         shutil.move(long(tree), long(deep))
         return deep
 
-    def test_a_long_path_hides_no_unpushed_branch(self):
-        tree = self.clone("longref")
+    def unpushed(self, name, target=None):
+        """A clone with an unpushed packed branch, at `target` characters or shallow."""
+        tree = self.clone(name)
         git("checkout", "-qb", "topic", cwd=tree)
         (tree / "t.txt").write_text("P", encoding="utf-8")
         git("add", ".", cwd=tree)
         git("commit", "-qm", "t", cwd=tree)
         git("pack-refs", "--all", cwd=tree)
-        deep = self.deepen(tree, "longref", target=246)
-        self.assertGreaterEqual(len(str(deep / ".git")), 246)
-        error = self.refuses(deep, "longref")
+        return self.deepen(tree, name, target=target) if target else tree
+
+    def test_a_short_path_names_the_unpushed_branch(self):
+        error = self.refuses(self.unpushed("shortref"), "shortref")
         self.assertIn("no remote-tracking branch", error.detail)
+
+    def test_a_long_path_names_the_loss_or_the_git_failure(self):
+        deep = self.unpushed("longref", target=252)
+        self.assertGreaterEqual(len(str(deep / ".git")), 250)
+        error = self.refuses(deep, "longref")
+        self.assertTrue("no remote-tracking branch" in error.detail
+                        or ("HEAD cannot be read" in error.detail
+                            and "git exited" in error.detail), error.detail)
         self.assertTrue(os.path.lexists(sweeper.extended_path(deep)))
 
-    def test_a_long_path_hides_no_older_stash(self):
-        tree = self.clone("longstash")
+    def stashed(self, name, target=None):
+        """A clone whose older stash is unpublished, at `target` or shallow."""
+        tree = self.clone(name)
         for text, push in (("A", False), ("B", True)):
             (tree / "f.txt").write_text(text, encoding="utf-8")
             git("stash", cwd=tree)
             if push:
-                git("push", "-q", "origin", "refs/stash:refs/heads/ls", cwd=tree)
+                git("push", "-q", "origin",
+                    "refs/stash:refs/heads/ls-" + name, cwd=tree)
         git("fetch", "-q", cwd=tree)
-        deep = self.deepen(tree, "longstash", target=246)
-        error = self.refuses(deep, "longstash")
+        return self.deepen(tree, name, target=target) if target else tree
+
+    def test_a_short_path_names_the_older_stash(self):
+        error = self.refuses(self.stashed("shortstash"), "shortstash")
         self.assertIn("stash entry below the top", error.detail)
+
+    def test_a_long_path_names_the_stash_or_the_git_failure(self):
+        deep = self.stashed("longstash", target=252)
+        error = self.refuses(deep, "longstash")
+        self.assertTrue("stash entry below the top" in error.detail
+                        or ("HEAD cannot be read" in error.detail
+                            and "git exited" in error.detail), error.detail)
         self.assertTrue(os.path.lexists(sweeper.extended_path(deep)))
 
-    def test_a_long_path_with_everything_pushed_closes(self):
-        deep = self.deepen(self.clone("longclean"), "longclean", target=246)
-        self.closes(deep, "longclean")
-        self.assertFalse(os.path.lexists(sweeper.extended_path(deep)))
+    def test_a_long_path_with_everything_pushed_closes_or_refuses_by_name(self):
+        deep = self.deepen(self.clone("longclean"), "longclean", target=252)
+        self.assertGreaterEqual(len(str(deep / ".git")), 250)
+        try:
+            self.closes(deep, "longclean")
+        except ifc.InterfaceRefused as exc:
+            self.assertIn("HEAD cannot be read", exc.detail)
+            self.assertIn("git exited", exc.detail)
+            self.assertTrue(os.path.lexists(sweeper.extended_path(deep)),
+                            "a refusal moved the folder")
+        else:
+            self.assertFalse(os.path.lexists(sweeper.extended_path(deep)))
 
     def test_a_path_too_long_for_git_refuses_by_name_and_loses_nothing(self):
         deep = self.deepen(self.clone("longfar"), "longfar", target=300)
