@@ -1,75 +1,18 @@
 #!/usr/bin/env python3
-"""merge_train — the MRG-3 merge train: compose, test once, land nothing else.
+"""merge_train - the MRG-3 merge train: compose, test once, land nothing else.
 
-Plan 2 row MRG-3 / R15 fixes seven rules; this module is that mechanism:
+Seven rules: an entry run for the PR own head; dependency order; composition
+as one merge commit per PR, merge behaviour from the base; the derived files
+(a base script, the composed tree declared inputs in a data folder, only
+declared outputs read back); one run for exactly the composed SHA; a red
+composition bisected, the base probed and a flake run twice; and a
+compare-and-swap landing with a read-back. A result check compares the
+composed tree with what the batch says it should be before anything runs. A
+dry run makes no remote write and starts no run. A landed batch is recorded
+before the merge and reconciled after a restart.
 
-  1. Entry — a step PR enters when the host's run for its own head is
-     `success` for that exact head. That run is the entry ticket and is read,
-     never repeated because another PR merged.
-  2. Order — declared dependency order, then ready time; a dependency that is
-     neither merged nor placed earlier in the batch holds the PR, and so does
-     a dependency that was removed for any other reason. A cycle holds only
-     the PRs in it.
-  3. Compose — the train merges the queued heads onto the current integration
-     head in its own scratch clone, one merge commit per PR. A PR that
-     conflicts is left out at once and spends no run; its dependents go with
-     it. The lanes compose nothing, and merge behaviour comes from the base: a
-     PR that edits `.gitattributes` is left out and named.
-  4. Derived files — the declaration `derived.json` is read from the *base*
-     commit. A PR whose own diff touches it, a declared file or any declared
-     output is left out; so is a PR that changes a file the base's command
-     runs, which is named in the record and lands alone. Each declared command
-     runs in a sandbox of the *whole base tree*, checked out by git, with only
-     the rule's declared inputs written over it from the composed tree; only
-     its declared outputs are read back, as git stores them, and then the
-     command runs again on the committed tree: a difference is red.
-  5. Test — the composed head is pushed to one batch branch and one run is
-     started for exactly that SHA, with the base ref pointing at it. Only
-     `success` for that SHA lands.
-  6. Red — nothing merges as composed. The base is probed once when the first
-     prefix is red (a red base ejects nobody); the train bisects, ejects the
-     first red PR with its log and the PRs that depend on it, and re-composes
-     and re-tests the rest. A red-then-green tree is a flake: recorded, nobody
-     ejected, the batch stops. A clean merge that takes out another PR's change
-     is named in the record.
-  7. No stale head — the merge is a compare-and-swap on the composed base, the
-     PR heads and the run are re-read immediately before it, and after it the
-     integration tree must equal the tested tree or the train pages.
-
-Never green: `pending`, `cancelled`, `unknown`, `error`, a missing run, and a
-run for another SHA. An unreadable head, run or derived rule refuses to land.
-
-A dry run makes no remote write and starts no run on any path — bisect probes
-included: push, open, merge and run go through one gate that refuses unless the
-train is landing and holds the remote-write lease.
-
-A landed batch is recorded: the intent (with its `bvh:` key) is written to disk
-before the merge and completed after it, and a later run reconciles an
-unfinished record against the remote.
-
-Untrusted code: PRs control the composed tree, so the derived command does not
-run from it. It runs in a sandbox of the base tree with only the declared
-inputs over it, a folder that is no repository and holds no path to the clone,
-with an allowlisted environment (no credentials, no SSH agent, no git config, no
-`GIT_*`), under a timeout whose process tree is killed; only its declared
-outputs are read back, as git stores them. What this does not stop: the process
-still runs as the same Windows user and can read what that user can read; the
-real isolation is the runner's or S7a's.
-
-Injected interfaces (reconciled by the lead with S2-IF's CodeHost):
-
-    host.read_head(ref) -> sha                     or HostUnreadable
-    host.tree_of(rev) -> tree sha
-    host.read_run(run_id) -> RunState              or HostUnreadable
-    host.open_pr(head_ref, base_ref, title, body) -> number
-    host.open_pr_state(number) -> PrState
-    host.merge(number, expected_head=..., expected_base=..., message=...) -> sha
-                                                   or BaseMoved
-    runner.run(sha, base_ref=..., base_sha=..., label=...) -> RunState
-
-What the train does not decide: which of two interacting PRs is wrong, whether
-an ejected PR's step is still wanted, and where a page goes.
-
+The derived command runs as `python -I T/<script>` with its cwd in the data
+folder: only the base code runs, and only the declared outputs come back.
 Stdlib only, Python 3.10.
 """
 import argparse
@@ -322,6 +265,15 @@ def read_derived(repo, base_sha, path=DERIVED_RULE_PATH):
         rules.append(DerivedRule(rule_path, command, regenerate, outputs,
                                  float(timeout), inputs, tools))
     return tuple(rules)
+
+
+def _extended(path):
+    """The extended-length absolute path on Windows, for a path over MAX_PATH."""
+    text = os.path.abspath(str(path))
+    if os.name != "nt":
+        return str(path)
+    prefix = chr(92) + chr(92) + "?" + chr(92)
+    return text if text.startswith(prefix) else prefix + text
 
 
 def _hash_dir(root):
@@ -738,6 +690,32 @@ class ScratchRepo:
             raise TrainRefused(f"{path} at {rev[:12]} is not a blob")
         return body
 
+    def diff_tree_raw(self, left, right):
+        """{path: (old_mode, new_mode, old_blob, new_blob)} for `left..right`."""
+        out = self._git(["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id",
+                         left, right], cwd=self.path)
+        if out.returncode != 0:
+            raise TrainRefused(f"diff-tree {left[:12]}..{right[:12]} cannot be read")
+        changes = {}
+        tokens = out.stdout.split("\0")
+        index = 0
+        while index + 1 < len(tokens):
+            meta, path = tokens[index], tokens[index + 1]
+            index += 2
+            parts = meta.lstrip(":").split()
+            if len(parts) >= 5 and path:
+                changes[path] = (parts[0], parts[1], parts[2], parts[3])
+        return changes
+
+    def hash_object(self, rel, file_path):
+        """The blob id git would store for `file_path` under the path `rel`."""
+        out = self._git(["hash-object", f"--path={rel}", str(file_path)],
+                        cwd=self.path)
+        if out.returncode != 0 or not out.stdout.strip():
+            raise TrainRefused(f"the regeneration of {rel} cannot be hashed: "
+                               f"{out.stderr.strip()[:200]}")
+        return out.stdout.strip()
+
     def blobs(self, rev, paths):
         """{path: (mode, blob sha)} for the paths present at `rev`.
 
@@ -783,33 +761,14 @@ class ScratchRepo:
         self._index_cache[rev] = index
         return index
 
-    def diff_paths(self, left, right):
-        """[(status, path)] for `left...right`: the merge base is found by git.
-
-        One call where `merge_base` plus `changed_paths` would be two, and the
-        three-dot form is the same diff: what the right side changed since it
-        forked from the left.
-        """
-        out = self._git(["diff", "--no-renames", "--name-status", "-z", f"{left}...{right}"],
-                   cwd=self.path)
+    def diff_paths(self, left, right, three_dot=False):
+        """[(status, path)] with `-z`; `three_dot` lets git find the merge base."""
+        spec = f"{left}...{right}" if three_dot else f"{left}..{right}"
+        out = self._git(["diff", "--no-renames", "--name-status", "-z", spec],
+                        cwd=self.path)
         if out.returncode != 0:
-            raise TrainRefused(f"diff {left[:12]}...{right[:12]} cannot be read")
-        tokens = out.stdout.split("\0")
-        pairs, index = [], 0
-        while index + 1 < len(tokens):
-            status, path = tokens[index], tokens[index + 1]
-            index += 2
-            if status and path:
-                pairs.append((status.strip(), path))
-        return pairs
-
-    def changed_paths(self, left, right):
-        """[(status, path)] with `-z`: no quoting, non-ASCII and deletes intact."""
-        out = self._git(["diff", "--no-renames", "--name-status", "-z", left, right],
-                   cwd=self.path)
-        if out.returncode != 0:
-            raise TrainRefused(f"diff {left[:12]}..{right[:12]} cannot be read")
-        tokens = out.stdout.split("\0")
+            raise TrainRefused(f"diff {spec[:60]} cannot be read")
+        tokens = out.stdout.split(chr(0))
         pairs, index = [], 0
         while index + 1 < len(tokens):
             status, path = tokens[index], tokens[index + 1]
@@ -907,9 +866,8 @@ class ScratchRepo:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-            if (any(line.startswith("<<<<<<< ") for line in lines)
-                    and any(line.startswith(">>>>>>> ") for line in lines)
-                    and any(line.rstrip() == "=======" for line in lines)):
+            if any(line.startswith(("<<<<<<< ", ">>>>>>> ")) or line.rstrip() == "======="
+                   for line in lines):
                 marked.append(rel)
         return marked
 
@@ -1015,7 +973,9 @@ class ScratchRepo:
         for blob, rel in listing:
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(bodies[blob])
+            written = _extended(target)
+            with open(written, "wb") as handle:
+                handle.write(bodies[blob])
         return dest
 
     def write_bytes(self, rel, data):
@@ -1053,7 +1013,7 @@ def dropped_changes(repo, batch_side, pr_side, result):
     changes = {}
     paths = set()
     for name, side in sides:
-        changes[name] = {path for _status, path in repo.changed_paths(base_sha, side)}
+        changes[name] = {path for _status, path in repo.diff_paths(base_sha, side, three_dot=True)}
         paths |= changes[name]
     if not paths:
         return []
@@ -1159,6 +1119,7 @@ class LocalRunHost:
         self.command = list(command)
         self.base_ref = base_ref
         self.calls = []
+        self.hooks = Path(tempfile.mkdtemp(prefix="bvh-host-hooks-"))
 
     def run(self, sha, *, base_ref=None, base_sha=None, label=""):
         base_ref = base_ref or self.base_ref
@@ -1170,19 +1131,20 @@ class LocalRunHost:
         workdir = Path(tempfile.mkdtemp(dir=str(self.runs_dir), prefix="ci-"))
         try:
             out = _git(["clone", "--quiet", "--local", "--no-checkout", self.remote,
-                        str(workdir / "tree")])
+                        str(workdir / "tree")], hooks=self.hooks)
             if out.returncode != 0:
                 raise TrainRefused(f"the run {run_id} cannot clone: "
                                    f"{out.stderr.strip()[:300]}")
             tree = workdir / "tree"
-            out = _git(["checkout", "--quiet", "--force", "--detach", sha], cwd=tree)
+            out = _git(["checkout", "--quiet", "--force", "--detach", sha], cwd=tree,
+                 hooks=self.hooks)
             if out.returncode != 0:
                 raise TrainRefused(f"the run {run_id}: {sha[:12]} is not on the host")
-            out = _git(["remote", "remove", "origin"], cwd=tree)
+            out = _git(["remote", "remove", "origin"], cwd=tree, hooks=self.hooks)
             if out.returncode != 0:
                 raise TrainRefused(f"the run {run_id}: the clone keeps a pushable origin")
             out = _git(["update-ref", f"refs/remotes/origin/{base_ref}", base_sha],
-                       cwd=tree)
+                       cwd=tree, hooks=self.hooks)
             if out.returncode != 0:
                 raise TrainRefused(f"the run {run_id} cannot set the base ref")
             home = workdir / "home"
@@ -1331,6 +1293,8 @@ class RecordStore:
                 doc = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 raise TrainRefused(f"the record {path} cannot be read")
+            if not isinstance(doc, dict):
+                raise TrainRefused(f"the record {path} is not an object")
             state = doc.get("state")
             if state in self.FINAL:
                 continue
@@ -1502,7 +1466,8 @@ class MergeTrain:
                 report["pages"].append(f"record {record.get('record_path')}: the tree "
                                        f"at {composed[:12]} is not the tested tree")
             self.records.complete(record, state=state, recovered=True,
-                                  recovered_at=time.time())
+                                  recovered_at=time.time(),
+                                  landed=(state == "landed"))
             report["recovered"].append({"record": record.get("record_path"),
                                         "state": state, "base": base,
                                         "composed_sha": composed})
@@ -1565,6 +1530,23 @@ class MergeTrain:
                 continue
             red, state = composition.red, None
             head_ref = f"train/{self.base_ref.replace('/', '-')}-{batch}"
+            if not red:
+                lost = self._result_check(composition, base_sha, rules, record, report)
+                if lost:
+                    for number, paths in sorted(lost.items()):
+                        record.setdefault("change_lost", []).append(
+                            {"number": number, "paths": sorted(paths)})
+                        self._note(record, number,
+                                   f"left out: change lost: {sorted(paths)} (it lands "
+                                   f"alone)")
+                        self.gone.add(number)
+                    remaining = [(entry, head) for entry, head in remaining
+                                 if entry.number not in lost]
+                    if not remaining:
+                        record["note"] = "every PR lost a change"
+                        record["idle"] = True
+                        return record
+                    continue
             if not red and self.land:
                 self._publish(head_ref, composition.composed_sha, "batch")
                 state = self._run_composed(composition.composed_sha, f"batch-{batch}")
@@ -1743,18 +1725,20 @@ class MergeTrain:
         for rule in rules:
             declared |= set(rule.outputs)
         tools = [tool for rule in rules for tool in rule.tools]
-        base_paths = self.repo.tree_index(base_sha)
-        casefolded = {path.lower(): path for path in base_paths}
+        base_index = self.repo.tree_index(base_sha)
+        base_paths = set(base_index)
         while True:
             self.repo.reset(base_sha)
+            casefolded = {path.lower(): path for path in base_paths}
             composition.merges = []
             composition.dropped = []
             composition.changes = []
             aborted = None
             self.repo.ensure_many([head for _entry, head in live])
             for entry, head in live:
-                own = self.repo.diff_paths(base_sha, head)
+                own = self.repo.diff_paths(base_sha, head, three_dot=True)
                 composition.changes.append((entry, head, {path for _status, path in own}))
+                own_added = [path for status, path in own if status.startswith("A")]
                 hit = sorted({path for _status, path in own if path in declared})
                 if hit:
                     aborted = (entry, f"touches a declared derived path: {hit}",
@@ -1843,6 +1827,8 @@ class MergeTrain:
                 composition.merges.append({"number": entry.number, "head": head,
                                            "merge": self.repo.head(),
                                            "hand_resolved": False})
+                for path in own_added:
+                    casefolded.setdefault(path.lower(), path)
             if aborted is None:
                 break
             entry, reason, decision = aborted
@@ -1935,6 +1921,62 @@ class MergeTrain:
             elif pattern in index:
                 yield pattern
 
+    def _result_check(self, composition, base_sha, rules, record, report):
+        """Compare the composed tree with what the batch says it should be (R7).
+
+        (a) Every changed path must be one a PR of the batch changed, a
+        declared derived output, or a path a resolution names; anything else
+        refuses the batch and names the paths. (b) A path exactly one PR
+        changed, that is no output and no resolution, whose base blob equals
+        the blob at that PR's merge base, must carry the PR's own version:
+        otherwise the PR is named with the path as `change_lost` and left out.
+        (c) A path two PRs changed, or the base changed since, is git's text
+        merge; what is lost there is not found (S2-MT.md, S8).
+        """
+        changes = self.repo.diff_tree_raw(base_sha, composition.composed_sha)
+        if not changes:
+            return {}
+        outputs = {path for rule in rules for path in rule.outputs}
+        resolved = {item["path"] for item in composition.dropped}
+        by_pr = {}
+        entries = {}
+        for entry, head, own in composition.changes:
+            entries[entry.number] = (entry, head)
+            by_pr[entry.number] = own
+        allowed = set(outputs) | resolved
+        for own in by_pr.values():
+            allowed |= own
+        stray = sorted(path for path in changes if path not in allowed)
+        if stray:
+            record["pages"].append(f"result check: the composed tree changes "
+                                   f"{stray}, which no PR of the batch changed")
+            report["pages"].append(record["pages"][-1])
+            raise TrainRefused(
+                f"the composed tree changes {stray}, which no PR of the batch "
+                f"changed: nothing lands")
+        counts = {}
+        for number, own in by_pr.items():
+            for path in own:
+                counts.setdefault(path, set()).add(number)
+        lost = {}
+        for path, numbers in counts.items():
+            if len(numbers) != 1 or path in outputs or path in resolved:
+                continue
+            number = next(iter(numbers))
+            entry, head = entries[number]
+            fork = self.repo.merge_base(base_sha, head)
+            base_blob = self.repo.blobs(base_sha, [path]).get(path)
+            if base_blob != self.repo.blobs(fork, [path]).get(path):
+                continue  # the base changed it since the PR forked
+            mine = self.repo.blobs(head, [path]).get(path)
+            final = changes.get(path)
+            if final and final[1] == "000000":
+                final = None  # a deletion, not an entry with an empty mode
+            composed = (final[1], final[3]) if final else None
+            if composed != mine:
+                lost.setdefault(number, []).append(path)
+        return lost
+
     def _derived(self, rules, composed_sha, base_sha):
         """Run each rule with the base's code and the composed tree's data.
 
@@ -2005,12 +2047,8 @@ class MergeTrain:
         for rule in rules:
             for path in rule.outputs:
                 local = data / path
-                if local.is_file():
-                    payload = local.read_bytes()
-                    got = hashlib.sha1(b"blob %d\0" % len(payload)
-                                       + payload).hexdigest()
-                else:
-                    got = None
+                got = (self.repo.hash_object(path, local) if local.is_file()
+                       else None)
                 want = (tree_index.get(path) or ("", None))[1]
                 if got != want:
                     differing.append((rule, path))
@@ -2165,7 +2203,7 @@ class MergeTrain:
         if not base_sha:
             return []
         try:
-            return sorted({path for _status, path in self.repo.diff_paths(base_sha, head)
+            return sorted({path for _status, path in self.repo.diff_paths(base_sha, head, three_dot=True)
                            if _is_test_path(path)})
         except TrainRefused:
             return []
@@ -2232,6 +2270,14 @@ class MergeTrain:
         tree = _call(self.host, "tree_of", composition.composed_sha)
         on_top = self.repo.is_ancestor(composition.composed_sha, new_head)
         record["readback"] = {"head": new_head, "tree": tree, "on_base": on_top}
+        if on_top is None:
+            record["pages"].append(
+                f"batch {batch}: whether the tested {composition.composed_sha[:12]} "
+                f"is on the base cannot be decided: unconfirmed")
+            report["pages"].append(record["pages"][-1])
+            record["landed"] = False
+            self.records.complete(record, state="unconfirmed")
+            return
         if tree != composition.composed_tree or on_top is not True:
             record["pages"].append(
                 f"batch {batch}: the tested tree is not on the base "
@@ -2366,7 +2412,11 @@ def main(argv=None):
         lease = FileLease(args.lease)
     train = MergeTrain(host, runner, repo, args.base_ref, land=args.land,
                        lease=lease, records_dir=records_dir)
-    entries = _load_queue(args.queue)
+    try:
+        entries = _load_queue(args.queue)
+    except TrainRefused as exc:
+        print(f"refused: {exc}", flush=True)
+        return 2
     report = train.run(lambda: entries)
     text = json.dumps(report, indent=2, sort_keys=True, default=str)
     if args.record:
