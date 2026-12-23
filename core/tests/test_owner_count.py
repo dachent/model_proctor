@@ -251,8 +251,8 @@ class Inputs(_Registered):
         self.assertEqual(sorted(info["ids"]), ["m-2", "m-3"])
         self.assertEqual(info["count"], 2)
 
-    def test_an_unknown_type_with_a_message_field_is_an_unknown_shape(self):
-        """B1: nothing that carries an id or a user role vanishes unseen."""
+    def test_an_unknown_type_with_a_message_field_is_named(self):
+        """B1/lead r4: nothing that carries an id or a role vanishes unseen."""
         cases = [
             {"type": "prompt.submitted", "promptId": "m-2", "role": "user",
              "input": [{"type": "text", "text": "secret order"}], "time": 1100},
@@ -264,16 +264,26 @@ class Inputs(_Registered):
             with self.subTest(record.get("type")):
                 info = owner_count.read_log(self.log([prompt("m-1"), record]))
                 self.assertEqual([item["position"] for item in
-                                  info["unknown_shapes"]], [2])
-                self.assertEqual(info["unknown_shapes"][0]["type"],
+                                  info["problems"]], [2])
+                self.assertEqual(info["problems"][0]["reason"], "unknown-shape")
+                self.assertEqual(info["problems"][0]["type"],
                                  str(record.get("type")))
+                self.assertEqual(info["count"], 1, "m-1 is still counted")
                 self.assertFalse(owner_count.compare(info, {"m-1"})["match"])
 
-    def test_an_append_with_no_role_is_an_unknown_shape(self):
+    def test_an_append_with_no_role_is_named(self):
         record = appended("m-2")
         del record["message"]["role"]
         info = owner_count.read_log(self.log([record]))
-        self.assertEqual(info["unknown_shapes"][0]["position"], 1)
+        self.assertEqual(info["problems"][0]["position"], 1)
+        self.assertEqual(info["problems"][0]["reason"], "missing-role")
+
+    def test_an_append_without_a_message_object_still_refuses(self):
+        """The one record the counter cannot even scan is a refusal."""
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.read_log(self.log([{"type": "context.append_message",
+                                            "message": [], "time": 1}]))
+        self.assertEqual(caught.exception.code, "record_invalid")
 
     def test_the_replay_corpus_adds_no_unknown_shape(self):
         """B1: the closed list covers every event type the corpus holds."""
@@ -308,7 +318,7 @@ class Inputs(_Registered):
         info = owner_count.read_log(self.log([appended("m-1", role="assistant"),
                                              appended("m-2", origin="injection")]))
         self.assertEqual(info["count"], 0)
-        self.assertEqual(info["unknown_shapes"], [])
+        self.assertEqual(info["problems"], [])
 
     def test_a_host_origin_on_a_prompt_is_not_counted(self):
         info = owner_count.read_log(
@@ -343,8 +353,11 @@ class Mutated(_Registered):
         second = schema.open_trace(other, create=True)
         self.addCleanup(second.close)
         original = owner_input._message_records
-        owner_input._message_records = lambda parsed: [
-            item for item in original(parsed) if "m-2" not in item["ids"]]
+
+        def drop(parsed):
+            out, problems = original(parsed)
+            return [item for item in out if "m-2" not in item["ids"]], problems
+        owner_input._message_records = drop
         try:
             owner_input.capture(second, SESSION, self.log_path)
         finally:

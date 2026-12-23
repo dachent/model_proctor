@@ -99,6 +99,15 @@ class CountRefused(RuntimeError):
                          + (f": {detail}" if detail else ""))
 
 
+class _Bad(Exception):
+    """One record the counter cannot read; named in the result, never fatal."""
+
+    def __init__(self, reason, detail=None):
+        self.reason = reason
+        self.detail = detail
+        super().__init__(reason + (f": {detail}" if detail else ""))
+
+
 def _store_refusal(call, error):
     if isinstance(error, sqlite3.ProgrammingError):
         return CountRefused(ifc.ARGUMENT_MISSING, call,
@@ -136,17 +145,14 @@ def content_of(content, call="read_log", position=None):
     """`(text, extra)`: the same canonical form the capture writes."""
     if isinstance(content, str):
         return content, ""
-    where = f" at record {position}" if position is not None else ""
     if content is None:
         return "", ""
     if not isinstance(content, list):
-        raise CountRefused("record_invalid", call,
-                           f"content that is neither a string nor a list{where}")
+        raise _Bad("malformed-content", "content that is not a string or a list")
     text, extra = [], []
     for part in content:
         if not isinstance(part, dict):
-            raise CountRefused("record_invalid", call,
-                               f"a content part that is not an object{where}")
+            raise _Bad("malformed-content", "a content part that is not an object")
         if part.get("type") == "text" and isinstance(part.get("text"), str):
             text.append(part["text"])
         else:
@@ -159,16 +165,13 @@ def _origin(record, position):
     if origin is None:
         return None
     if not isinstance(origin, dict):
-        raise CountRefused("record_invalid", "read_log",
-                           f"an origin that is not an object at record {position}")
+        raise _Bad("malformed-origin", "an origin that is not an object")
     return origin.get("kind")
 
 
 def _id(value, field, position):
     if not isinstance(value, str) or not value.strip():
-        raise CountRefused("record_invalid", "read_log",
-                           f"{field} is not a non-empty string at record "
-                           f"{position}")
+        raise _Bad("malformed-id", f"{field} is not a non-empty string")
     return value
 
 
@@ -176,14 +179,11 @@ def _time_ms(value, position):
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise CountRefused("record_invalid", "read_log",
-                           f"a time that is not a number at record {position}")
+        raise _Bad("malformed-time", "a time that is not a number")
     if isinstance(value, float) and not math.isfinite(value):
-        raise CountRefused("record_invalid", "read_log",
-                           f"a time that is not finite at record {position}")
+        raise _Bad("malformed-time", "a time that is not finite")
     if value < 0 or value > MAX_TIME_MS:
-        raise CountRefused("record_invalid", "read_log",
-                           f"a time outside 1970..2100 at record {position}")
+        raise _Bad("malformed-time", "a time outside 1970..2100")
     return value
 
 
@@ -217,7 +217,7 @@ def _read_bytes(path, call="read_log"):
 
 
 def _records_of(raw, path, call="read_log"):
-    """`[(position, record)]`, split on "\\n" only, a half last line named."""
+    """`[(position, record, line_hash)]`, split on "\\n" only."""
     try:
         body = raw.decode("utf-8")
     except UnicodeError as exc:
@@ -247,7 +247,8 @@ def _records_of(raw, path, call="read_log"):
             raise CountRefused("log_unreadable", call,
                                f"{path}[{index + 1}]: a line that is not an "
                                f"object") from None
-        records.append((index + 1, record))
+        digest = hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()
+        records.append((index + 1, record, digest))
     if not records:
         raise CountRefused("log_empty", call, str(path))
     return records
@@ -283,8 +284,7 @@ def _ids_of(record, position):
         listed = record.get("promptIds")
         if listed is not None:
             if not isinstance(listed, list):
-                raise CountRefused("record_invalid", "read_log",
-                                   f"promptIds is not a list at record {position}")
+                raise _Bad("malformed-id", "promptIds is not a list")
             for one in listed:
                 value = _id(one, "a promptIds entry", position)
                 if value not in ids:
@@ -302,20 +302,20 @@ def _ids_of(record, position):
 
 def _task_ids(records):
     out = set()
-    for position, record in records:
+    for position, record, _ in records:
         if record.get("type") not in (PROMPT_TYPES + (APPEND_TYPE,)):
             continue
         try:
             if _origin(record, position) != "task":
                 continue
             out.update(_ids_of(record, position))
-        except CountRefused:
+        except (_Bad, CountRefused):
             continue
     return out
 
 
 def _classify(position, record, task_ids):
-    """`(kind, ids, text, extra, at_ms)` or `("unknown", type)` or None."""
+    """`(kind, ids, text, extra, at_ms)`, `("unknown", type)` or None."""
     kind = record.get("type")
     if kind in NOT_MESSAGE_TYPES:
         return None
@@ -341,7 +341,7 @@ def _classify(position, record, task_ids):
                                f"record {position}")
         role = message.get("role")
         if not isinstance(role, str) or not role.strip():
-            return ("unknown", kind)      # an id with no role: not a known shape
+            raise _Bad("missing-role", "an append_message whose message has no role")
         if role.casefold() != "user":
             return None
         if _origin(message, position) in HOST_ORIGINS:
@@ -350,12 +350,17 @@ def _classify(position, record, task_ids):
         return (kind, _ids_of(record, position), text, extra,
                 _time_ms(record.get("time"), position))
     if _carries_message_field(record):
-        return ("unknown", str(kind))
+        raise _Bad("unknown-shape", "a record this counter does not know")
     return None
 
 
 def read_log(path):
-    """The raw user-role count of one log, and everything it cannot place."""
+    """The raw user-role count of one log, and every record it cannot read.
+
+    A problem of one record is named in `problems` (position, type, reason, the
+    hash of its line — never its text) and the walk goes on; the comparison is
+    then a mismatch. The file itself is the only thing that refuses.
+    """
     path = _checked_path(path)
     raw = _read_bytes(path)
     if not raw:
@@ -364,17 +369,20 @@ def read_log(path):
     task_ids = _task_ids(records)
     ids = {}
     without_id = []
-    unknown = []
+    problems = []
     user_records = 0
     activations = 0
-    for position, record in records:
-        shape = _classify(position, record, task_ids)
+    for position, record, line_hash in records:
+        try:
+            shape = _classify(position, record, task_ids)
+        except _Bad as exc:
+            problems.append({"position": position,
+                             "type": str(record.get("type")),
+                             "reason": exc.reason, "line_hash": line_hash})
+            continue
         if shape is None:
             if record.get("type") == "turn.prompt" and _is_activation(record):
                 activations += 1
-            continue
-        if shape[0] == "unknown":
-            unknown.append({"position": position, "type": shape[1]})
             continue
         kind, message_ids, text, extra, at_ms = shape
         digest = message_hash(text, extra)
@@ -391,7 +399,7 @@ def read_log(path):
             "ids": {key: sorted(value) for key, value in ids.items()},
             "doubles": sorted(key for key, value in ids.items()
                               if len(value) > 1),
-            "without_id": without_id, "unknown_shapes": unknown,
+            "without_id": without_id, "problems": problems,
             "host_activation": activations}
 
 
@@ -407,15 +415,15 @@ def compare(log, stored_ids):
     missing_in_store = sorted(logged - stored)
     missing_in_log = sorted(stored - logged)
     double = list(log["doubles"])
-    unknown = list(log["unknown_shapes"])
+    problems = list(log["problems"])
     without_id = list(log["without_id"])
     return {"missing_in_store": missing_in_store,
             "missing_in_log": missing_in_log, "double": double,
-            "without_id": without_id, "unknown_shapes": unknown,
+            "without_id": without_id, "problems": problems,
             "records": log["user_records"], "distinct": log["count"],
             "log_count": log["count"], "store_count": len(stored),
             "match": not (missing_in_store or missing_in_log or double
-                          or unknown or without_id)}
+                          or problems or without_id)}
 
 
 def _parse_at(value):
@@ -592,7 +600,7 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
     session = _text(sid, "close_session", "session id")
     copy = copy_to_custody(control_conn, session, log_path, custody_dir,
                            at=at, reader=reader)
-    info = read_log(copy["path"])
+    info = copy["count"] if copy["count"] is not None else read_log(copy["path"])
     try:
         stored = {row["message_id"] for row in trace_conn.execute(
             "SELECT message_id FROM owner_messages WHERE session_id=?",
@@ -784,10 +792,10 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
             reasons.append(
                 "session %s: the store and the custody copy differ now "
                 "(in the store and not the copy=%s, in the copy and not the "
-                "store=%s, double=%s, unknown shapes=%d, without an id=%d)"
+                "store=%s, double=%s, bad records=%s, without an id=%d)"
                 % (session, comparison["missing_in_log"],
                    comparison["missing_in_store"], comparison["double"],
-                   len(comparison["unknown_shapes"]),
+                   [item["position"] for item in comparison["problems"]],
                    len(comparison["without_id"])))
 
     if not specs:

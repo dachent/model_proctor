@@ -10,16 +10,22 @@ preempted (S3's measured wire: a steer ends the running turn at its next step an
 opens the next one).
 
 **Shapes.** Only three record types carry a message: `turn.prompt`,
-`prompt.steered`, `context.append_message`. The other types that legitimately
-carry a role or a message/prompt id and are no message (`context.append_loop_event`
-for tool calls, results and content parts; `prompt.aborted`; `prompt.removed`;
+`prompt.steered`, `context.append_message`. The other types that legitimately carry a role or a message/prompt id and are no message
+(`context.append_loop_event` for tool calls, results and content parts; `prompt.aborted`; `prompt.removed`;
 the turn, interruption and hook records; and the host's own bookkeeping events)
 are listed in `NOT_MESSAGE_TYPES`, read from
 `harnesses/kimi-code/replay/behaviour/*.json` and
-`harnesses/kimi-code/replay/kimi_wire_projection.py`. A record of an unknown type
-that carries a user role, a promptId, a promptIds entry or a messageId is
-`record_invalid` with its position and type — nothing is dropped silently, and
-the counter reports the same shape as `unknown_shape`.
+`harnesses/kimi-code/replay/kimi_wire_projection.py`.
+
+**One record never stops the session.** A record of an unknown type that carries
+a message field, an append with no role or no message object, and a malformed
+origin, content, id or time are each **named** in the result (`problems`:
+position, type, reason, the hash of its line — never its text) and the walk goes
+on; every other message is stored, and the count reports the problem so the pass
+is incomplete. The session is refused only when the **file** cannot be trusted: a
+missing or locked log, bytes that are not UTF-8, a middle line that is no JSON, a
+half last line, or one that is empty. The same record gives the same answer on a
+repeat, because the answer is read from the line.
 
 **Identity and attribution.** The hash covers the whole content: a string is
 hashed as itself, text parts are joined, and any part that is not text is
@@ -101,7 +107,7 @@ NOT_MESSAGE_TYPES = (
 MAX_TIME_MS = 4102444800000
 #: Codes this module names itself; `interfaces.CODES` is used where one fits.
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
-            "log_locked", "log_refused", "record_invalid")
+            "log_locked", "log_refused")
 
 
 class CaptureRefused(RuntimeError):
@@ -116,6 +122,15 @@ class CaptureRefused(RuntimeError):
         super().__init__(f"{INTERFACE} refused: {code}"
                          + (f" ({call})" if call else "")
                          + (f": {detail}" if detail else ""))
+
+
+class _Bad(Exception):
+    """One record the capture cannot read; named in the result, never fatal."""
+
+    def __init__(self, reason, detail=None):
+        self.reason = reason
+        self.detail = detail
+        super().__init__(reason + (f": {detail}" if detail else ""))
 
 
 def _store_refusal(call, error):
@@ -144,20 +159,25 @@ def _now(at=None):
 
 
 def _time_ms(value, call, position=None):
-    """The log's epoch milliseconds, or a named refusal; None when absent."""
+    """The log's epoch milliseconds, or `_Bad`; None when absent."""
     if value is None:
         return None
     where = f" at record {position}" if position is not None else ""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise CaptureRefused("record_invalid", call,
-                             f"a time that is not a number{where}")
+        raise _Bad("malformed-time", f"a time that is not a number{where}")
     if isinstance(value, float) and not math.isfinite(value):
-        raise CaptureRefused("record_invalid", call,
-                             f"a time that is not finite{where}")
+        raise _Bad("malformed-time", f"a time that is not finite{where}")
     if value < 0 or value > MAX_TIME_MS:
-        raise CaptureRefused("record_invalid", call,
-                             f"a time outside 1970..2100{where}")
+        raise _Bad("malformed-time", f"a time outside 1970..2100{where}")
     return value
+
+
+def _event_time(record):
+    """A time for a turn or event row: a bad one is named in the problems, not here."""
+    try:
+        return _time_ms(record.get("time"), "capture")
+    except _Bad:
+        return None
 
 
 def _seconds(milliseconds):
@@ -201,13 +221,13 @@ def content_of(content, call="capture", position=None):
     if content is None:
         return "", ""
     if not isinstance(content, list):
-        raise CaptureRefused("record_invalid", call,
-                             f"content that is neither a string nor a list{where}")
+        raise _Bad("malformed-content", f"content that is neither a string nor a "
+                                        f"list{where}")
     text, extra = [], []
     for part in content:
         if not isinstance(part, dict):
-            raise CaptureRefused("record_invalid", call,
-                                 f"a content part that is not an object{where}")
+            raise _Bad("malformed-content", f"a content part that is not an "
+                                            f"object{where}")
         if part.get("type") == "text" and isinstance(part.get("text"), str):
             text.append(part["text"])
         else:
@@ -216,22 +236,20 @@ def content_of(content, call="capture", position=None):
 
 
 def _origin(record, call="capture", position=None):
-    """The origin kind, or a named refusal for an origin that is not an object."""
+    """The origin kind, or `_Bad` for an origin that is not an object."""
     origin = record.get("origin")
     if origin is None:
         return None
     if not isinstance(origin, dict):
-        raise CaptureRefused("record_invalid", call,
-                             f"an origin that is not an object at record "
-                             f"{position}")
+        raise _Bad("malformed-origin",
+                   f"an origin that is not an object at record {position}")
     return origin.get("kind")
 
 
-def _id(value, call, field, position):
+def _id(value, field, position):
     if not isinstance(value, str) or not value.strip():
-        raise CaptureRefused("record_invalid", call,
-                             f"{field} is not a non-empty string at record "
-                             f"{position}")
+        raise _Bad("malformed-id",
+                   f"{field} is not a non-empty string at record {position}")
     return value
 
 
@@ -299,7 +317,8 @@ def _raw_records(path, call="capture"):
             raise CaptureRefused("log_unreadable", call,
                                  f"{path}[{number}]: a line that is not an object") \
                 from None
-        records.append((number, record))
+        digest = hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()
+        records.append((number, record, digest))
     if not records:
         raise CaptureRefused("log_empty", call, str(path))
     return records
@@ -311,35 +330,31 @@ def _record_ids(record, call="capture", position=None):
     ids = []
     if kind == "turn.prompt":
         if record.get("promptId") is not None:
-            ids.append(_id(record.get("promptId"), call, "promptId", position))
+            ids.append(_id(record.get("promptId"), "promptId", position))
     elif kind == "prompt.steered":
         if record.get("messageId") is not None:
-            ids.append(_id(record.get("messageId"), call, "messageId", position))
+            ids.append(_id(record.get("messageId"), "messageId", position))
         listed = record.get("promptIds")
         if listed is not None:
             if not isinstance(listed, list):
-                raise CaptureRefused("record_invalid", call,
-                                     f"promptIds is not a list at record "
-                                     f"{position}")
+                raise _Bad("malformed-id", "promptIds is not a list")
             for one in listed:
-                value = _id(one, call, "a promptIds entry", position)
+                value = _id(one, "a promptIds entry", position)
                 if value not in ids:
                     ids.append(value)
     elif kind == "context.append_message":
         message = record.get("message")
         if not isinstance(message, dict):
-            raise CaptureRefused("record_invalid", call,
-                                 f"an append_message with no message object at "
-                                 f"record {position}")
+            raise _Bad("no-message-object", "an append_message without a message")
         if message.get("id") is not None:
-            ids.append(_id(message.get("id"), call, "message.id", position))
+            ids.append(_id(message.get("id"), "message.id", position))
     return ids
 
 
 def _message_id(record):
     try:
         ids = _record_ids(record, "capture", 0)
-    except CaptureRefused:
+    except (_Bad, CaptureRefused):
         return None
     return ids[0] if ids else None
 
@@ -347,18 +362,18 @@ def _message_id(record):
 def _task_ids(records):
     """The ids of the host's own notices: a prompt or append whose origin is task."""
     out = set()
-    for position, record in records:
+    for position, record, _ in records:
         if record.get("type") not in (PROMPT_TYPES + (APPEND_TYPE,)):
             continue
         try:
             origin = _origin(record, position=position)
-        except CaptureRefused:
+        except (_Bad, CaptureRefused):
             continue
         if origin != "task":
             continue
         try:
             out.update(_record_ids(record, "capture", position))
-        except CaptureRefused:
+        except (_Bad, CaptureRefused):
             continue
     return out
 
@@ -388,76 +403,89 @@ def _carries_message_field(value, depth=0):
 
 
 def _message_records(records):
-    """Every user message of the log, one dict per occurrence, in log order.
+    """Every user message of the log, and every record it cannot read.
 
-    `records` is `(position, record)`; `position` is kept so a message that
-    carries no id can be named by its place in the log. A test replaces this
-    function to simulate a capture whose parser misses a message: the
-    independent count must then report the id as missing.
+    A problem of one record is named (`position`, `type`, `reason`, the hash of
+    its line) and the walk goes on: an unknown shape or a malformed field in one
+    line never loses the rest of the session. `records` is `(position, record,
+    line_hash)`. A test replaces this function to simulate a capture whose parser
+    misses a message: the independent count must then report the id as missing.
     """
     task_ids = _task_ids(records)
-    out = []
+    out, problems = [], []
     turn = None
-    for position, record in records:
+    for position, record, line_hash in records:
         kind = record.get("type")
         if kind == "turn.prompt":
             value = _whole(record.get("turnId"))
             if value is not None:
                 turn = value
-            origin = _origin(record, position=position)
-            if origin in HOST_ORIGINS:
-                continue
-            text, extra = content_of(record.get("input"), position=position)
-            ids = _record_ids(record, position=position) or [None]
-        elif kind == "prompt.steered":
-            ids = _record_ids(record, position=position)
-            if any(_task_name_present(one, task_ids) for one in ids):
-                continue          # the host's own notice, placed by its record
-            text, extra = content_of(record.get("content"), position=position)
-            ids = ids or [None]
-        elif kind == "context.append_message":
-            message = record.get("message")
-            if not isinstance(message, dict):
-                raise CaptureRefused("record_invalid", "capture",
-                                     f"an append_message with no message object "
-                                     f"at record {position}")
-            origin = _origin(message, position=position)
-            role = message.get("role")
-            if not isinstance(role, str) or not role.strip():
-                raise CaptureRefused("record_invalid", "capture",
-                                     f"an append_message whose message carries no "
-                                     f"role at record {position}")
-            if role.casefold() != "user":
-                continue
-            if origin in HOST_ORIGINS:
-                continue          # the host's own text is not a person's
-            text, extra = content_of(message.get("content"), position=position)
-            ids = _record_ids(record, position=position) or [None]
-        else:
-            if kind not in NOT_MESSAGE_TYPES and _carries_message_field(record):
-                raise CaptureRefused(
-                    "record_invalid", "capture",
-                    f"a {kind!r} record carries a message field at record "
-                    f"{position} and is not a shape this capture knows")
+        try:
+            item = _one_message(position, record, task_ids, turn)
+        except _Bad as exc:
+            problems.append({"position": position, "type": str(kind),
+                             "reason": exc.reason,
+                             "line_hash": line_hash})
             continue
-        out.append({"ids": ids, "text": text, "extra": extra,
-                    "hash": _message_hash(text, extra),
-                    "at_ms": _time_ms(record.get("time"), "capture", position),
-                    "turn": turn, "kind": kind, "position": position})
-    return out
+        if item is not None:
+            out.append(item)
+    return out, problems
+
+
+def _one_message(position, record, task_ids, turn):
+    """One record as a message dict, None when it is no message, or `_Bad`."""
+    kind = record.get("type")
+    if kind == "turn.prompt":
+        origin = _origin(record, position=position)
+        if origin in HOST_ORIGINS:
+            return None
+        text, extra = content_of(record.get("input"), position=position)
+        ids = _record_ids(record, position=position) or [None]
+    elif kind == "prompt.steered":
+        ids = _record_ids(record, position=position)
+        if any(_task_name_present(one, task_ids) for one in ids):
+            return None           # the host's own notice, placed by its record
+        text, extra = content_of(record.get("content"), position=position)
+        ids = ids or [None]
+    elif kind == "context.append_message":
+        message = record.get("message")
+        if not isinstance(message, dict):
+            raise _Bad("no-message-object", "an append_message without a message")
+        origin = _origin(message, position=position)
+        role = message.get("role")
+        if not isinstance(role, str) or not role.strip():
+            raise _Bad("missing-role", "an append_message whose message has no role")
+        if role.casefold() != "user":
+            return None
+        if origin in HOST_ORIGINS:
+            return None           # the host's own text is not a person's
+        text, extra = content_of(message.get("content"), position=position)
+        ids = _record_ids(record, position=position) or [None]
+    else:
+        if kind not in NOT_MESSAGE_TYPES and _carries_message_field(record):
+            raise _Bad("unknown-shape", "a record this capture does not know")
+        return None
+    return {"ids": ids, "text": text, "extra": extra,
+            "hash": _message_hash(text, extra),
+            "at_ms": _time_ms(record.get("time"), "capture", position),
+            "turn": turn, "kind": kind, "position": position}
 
 
 def _activations(records):
     """The owner's own slash-command activations: counted, stored nowhere."""
     count = 0
-    for position, record in records:
+    for position, record, _ in records:
         kind = record.get("type")
         if kind == "turn.prompt":
-            if _origin(record, position=position) == ACTIVATION:
-                count += 1
+            try:
+                if _origin(record, position=position) == ACTIVATION:
+                    count += 1
+            except _Bad:
+                continue
         elif kind == "context.append_message":
             message = record.get("message")
             if isinstance(message, dict) and _origin(
+
                     message, position=position) == ACTIVATION:
                 count += 1
     return count
@@ -495,7 +523,7 @@ def _attribution(msg_id, digest, hashes, kinds, first_time_only, recorded,
 def _write_turns(conn, session, records, stamp):
     changed = 0
     known = {row[0] for row in conn.execute("SELECT turn_id FROM turns")}
-    for _, record in records:
+    for _, record, _ in records:
         kind = record.get("type")
         if kind == "turn.prompt":
             turn = _whole(record.get("turnId"))
@@ -508,7 +536,7 @@ def _write_turns(conn, session, records, stamp):
                 "INSERT INTO turns(turn_id, session_id, agent_id, opened_at, "
                 "outcome) VALUES(?, ?, ?, ?, 'open')",
                 (turn_id, session, record.get("agentId"),
-                 _iso(_time_ms(record.get("time"), "capture"), stamp)))
+                 _iso(_event_time(record), stamp)))
             known.add(turn_id)
             changed += 1
         elif kind == "turn.ended":
@@ -518,7 +546,7 @@ def _write_turns(conn, session, records, stamp):
             turn_id = str(turn)
             outcome = {"completed": "completed", "cancelled": "cancelled",
                        "failed": "failed"}.get(record.get("reason"), "unknown")
-            closed = _iso(_time_ms(record.get("time"), "capture"), stamp)
+            closed = _iso(_event_time(record), stamp)
             steps = _whole(record.get("steps"))
             if turn_id not in known:
                 conn.execute(
@@ -552,7 +580,7 @@ def _write_event(conn, known, seq, record, kind, message_id, ref):
     conn.execute(
         "INSERT INTO host_events(seq, at, kind, message_id, payload_hash, ref) "
         "VALUES(?, ?, ?, ?, ?, ?)",
-        (seq, _iso(_time_ms(record.get("time"), "capture"), _now()), kind,
+        (seq, _iso(_event_time(record), _now()), kind,
          message_id, payload, ref))
     known.add(key)
     return seq
@@ -562,7 +590,7 @@ def _write_events(conn, records, stamp, known, seq):
     kinds = {"turn.prompt": "message", "prompt.steered": "steer",
              "context.append_message": "message", "turn.ended": "turn",
              "turn.cancel": "cancel"}
-    for _, record in records:
+    for _, record, _ in records:
         kind = kinds.get(record.get("type"))
         if kind is None:
             continue
@@ -659,7 +687,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None):
     for one in owners or ():
         second_source.add(_text(one, "capture", "an owner message id"))
     records = _raw_records(log_path)
-    occurrences = _message_records(records)
+    occurrences, problems = _message_records(records)
     activations = _activations(records)
 
     order, grouped, anonymous = [], {}, []
@@ -753,6 +781,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None):
     return {"session": session, "added": added, "skipped": skipped,
             "moved": moved, "messages": len(order), "turns": turns,
             "without_id": anonymous, "host_activation": activations,
+            "problems": problems,
             "events": conn.execute("SELECT COUNT(*) FROM host_events"
                                    ).fetchone()[0],
             "governor": attribution.get("governor", 0),

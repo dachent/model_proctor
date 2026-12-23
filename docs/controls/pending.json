@@ -2941,17 +2941,6 @@
       ]
     },
     {
-      "id": "ctl-owner-input-record-invalid",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_malformed_fields_refuse_by_name",
-      "reason": "B12: an origin, a content, an id or a time of the wrong shape is record_invalid with its position, never a raw AttributeError or ValueError.",
-      "codes": [
-        "record_invalid"
-      ]
-    },
-    {
       "id": "ctl-owner-input-request-id-reused",
       "requirement": "LED-6",
       "module": "core/owner_input.py",
@@ -2989,8 +2978,8 @@
       "requirement": "LED-6",
       "module": "core/owner_count.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_an_unknown_type_with_a_message_field_is_an_unknown_shape",
-      "reason": "B12: the counter refuses the same malformed records the capture does (origin, content, id, time), so the two readers agree on every input.",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_an_append_without_a_message_object_still_refuses",
+      "reason": "The one record the counter cannot scan at all — an append_message with no message object — is record_invalid; every other bad record is named and the count goes on.",
       "codes": [
         "record_invalid"
       ]

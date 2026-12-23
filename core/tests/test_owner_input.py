@@ -243,37 +243,73 @@ class Capture(_Base):
         self.assertEqual(len(log["without_id"]), 1)
         self.assertFalse(owner_count.compare(log, set(self.rows()))["match"])
 
-    def test_a_record_of_an_unknown_type_with_a_message_field_refuses(self):
-        """B1: nothing that carries an id or a user role vanishes unseen."""
-        record = {"type": "prompt.submitted", "promptId": "m-2", "role": "user",
-                  "input": [{"type": "text", "text": "secret order"}], "time": 1100}
-        with self.assertRaises(owner_input.CaptureRefused) as caught:
-            self.capture([prompt("m-1"), record])
-        self.assertEqual(caught.exception.code, "record_invalid")
-        self.assertIn("record 2", str(caught.exception.detail))
+    def bad_records(self):
+        """(label, the one bad record, the reason it must be named with)."""
+        no_message = appended("m-2")
+        del no_message["message"]
+        no_role = appended("m-2")
+        del no_role["message"]["role"]
+        return [
+            ("unknown shape",
+             {"type": "prompt.submitted", "promptId": "m-2", "role": "user",
+              "input": [{"type": "text", "text": "secret order"}], "time": 1100},
+             "unknown-shape"),
+            ("no message object", no_message, "no-message-object"),
+            ("missing role", no_role, "missing-role"),
+            ("an origin that is a string", {**prompt("m-2"), "origin": "user"},
+             "malformed-origin"),
+            ("input that is a number", {**prompt("m-2"), "input": 5},
+             "malformed-content"),
+            ("a part that is not an object",
+             {**prompt("m-2"), "input": [5]}, "malformed-content"),
+            ("an id that is a list", prompt(["m-2"]), "malformed-id"),
+            ("an id that is a bool", prompt(True), "malformed-id"),
+            ("an id that is blank", prompt(" "), "malformed-id"),
+            ("a time that is NaN", prompt("m-2", at=float("nan")),
+             "malformed-time"),
+            ("a time beyond 2100", prompt("m-2", at=1e20), "malformed-time"),
+        ]
 
-    def test_an_append_with_no_role_refuses(self):
-        record = appended("m-2")
-        del record["message"]["role"]
-        with self.assertRaises(owner_input.CaptureRefused) as caught:
-            self.capture([record])
-        self.assertEqual(caught.exception.code, "record_invalid")
-
-    def test_malformed_fields_refuse_by_name(self):
-        cases = {
-            "an origin that is a string": {**prompt("m-2"), "origin": "user"},
-            "input that is a number": {**prompt("m-2"), "input": 5},
-            "an id that is a list": prompt(["m-2"]),
-            "an id that is a bool": prompt(True),
-            "an id that is blank": prompt(" "),
-            "a time that is NaN": prompt("m-2", at=float("nan")),
-            "a time beyond 2100": prompt("m-2", at=1e20),
-        }
-        for label, record in cases.items():
+    def test_each_bad_record_is_named_and_the_good_ones_are_stored(self):
+        """A problem of one record never stops the session (lead, round 3)."""
+        for label, record, reason in self.bad_records():
             with self.subTest(label):
-                with self.assertRaises(owner_input.CaptureRefused) as caught:
-                    self.capture([record])
-                self.assertEqual(caught.exception.code, "record_invalid")
+                self.conn.execute("DELETE FROM owner_messages")
+                result = self.capture([prompt("m-1", at=1000), record,
+                                       prompt("m-9", at=3000)])
+                self.assertEqual(sorted(self.rows()), ["m-1", "m-9"],
+                                 "the good messages on both sides are stored")
+                self.assertEqual(len(result["problems"]), 1)
+                problem = result["problems"][0]
+                self.assertEqual(problem["position"], 2)
+                self.assertEqual(problem["reason"], reason)
+                self.assertEqual(problem["type"], str(record.get("type")))
+                self.assertRegex(problem["line_hash"], r"^[0-9a-f]{64}$")
+                self.assertNotIn("secret order", json.dumps(result))
+                self.assertEqual(len(problem), 4, "position, type, reason, hash")
+                again = self.capture([prompt("m-1", at=1000), record,
+                                      prompt("m-9", at=3000)])
+                self.assertEqual(again["problems"], result["problems"],
+                                 "the same record gives the same answer")
+
+    def test_the_line_hash_is_the_line_and_the_text_is_not_kept(self):
+        record = {**prompt("m-2"), "origin": "user"}
+        result = self.capture([prompt("m-1", at=1000), record])
+        line = json.dumps(prompt("m-2", at=1000))          # the good twin's line
+        self.assertNotEqual(result["problems"][0]["line_hash"],
+                            sha(line), "the hash is that line's, not another's")
+        self.assertNotIn("run the tests", json.dumps(result))
+
+    def test_a_known_shape_after_the_bad_one_is_complete(self):
+        """Once the host's shape is known, the next capture has no problem."""
+        self.capture([prompt("m-1", at=1000),
+                      {"type": "prompt.submitted", "promptId": "m-2",
+                       "role": "user", "input": [{"type": "text", "text": "x"}],
+                       "time": 2000}])
+        self.assertEqual(len(self.capture([prompt("m-1", at=1000),
+                                           steer("m-2", "x", at=2000)])["problems"]),
+                         0)
+        self.assertEqual(sorted(self.rows()), ["m-1", "m-2"])
 
     def test_a_skill_activation_is_counted_not_stored(self):
         record = {**prompt("m-2", "/ship do it", at=1100),
@@ -325,7 +361,7 @@ class Count(_Base):
         self.assertEqual(log["count"], 3)
         self.assertEqual(sorted(log["ids"]), ["m-1", "m-2", "m-3"])
         self.assertTrue(owner_count.compare(log, set(rows))["match"])
-        self.assertEqual(log["unknown_shapes"], [])
+        self.assertEqual(log["problems"], [])
 
         again = self.capture(records)
         self.assertEqual(again["added"], [])

@@ -210,6 +210,8 @@ def _content_of(parts) -> Tuple[str, str]:
     """
     if isinstance(parts, str):
         return parts, ""
+    if not isinstance(parts, (list, tuple)) and parts is not None:
+        raise _Skip("content that is not a string or a list")
     text, extra = [], []
     for part in parts or ():
         if isinstance(part, dict) and part.get("type") == "text" \
@@ -232,13 +234,12 @@ def _identity(text: str, extra: str) -> str:
 
 
 def _origin_of(record, where: str):
-    """The origin kind; an origin that is not an object is a named refusal."""
+    """The origin kind; an origin that is not an object skips the record."""
     origin = record.get("origin")
     if origin is None:
         return None
     if not isinstance(origin, dict):
-        raise CoverageRefused("log_unreadable",
-                              f"{where}: an origin that is not an object")
+        raise _Skip(f"an origin that is not an object at {where}")
     return origin.get("kind")
 
 
@@ -260,6 +261,43 @@ def _task_ids(records) -> set:
         except CoverageRefused:
             continue
     return out
+
+
+class _Skip(Exception):
+    """One record the coverage cannot read; skipped unless it is fatal."""
+
+    def __init__(self, detail, fatal=False):
+        self.fatal = fatal
+        super().__init__(detail)
+
+
+def _one_record(record, where, task_ids):
+    """`(role_user, origin, id, text, extra)` for one record, or `_Skip`."""
+    kind = record.get("type")
+    if kind == "turn.prompt":
+        return (True, _origin_of(record, where), record.get("promptId"),
+                *_content_of(record.get("input")))
+    if kind == "prompt.steered":
+        listed = record.get("promptIds") or []
+        if not isinstance(listed, list):
+            raise _Skip("promptIds is not a list")
+        msg_id = record.get("messageId") or next(iter(listed), None)
+        ids = [msg_id] + [one for one in listed if one != msg_id]
+        if any(isinstance(one, str) and one.startswith("task:")
+               and one in task_ids for one in ids):
+            return (False, "task", msg_id, "", "")
+        return (True, "user", msg_id, *_content_of(record.get("content")))
+    if kind == "context.append_message":
+        message = record.get("message")
+        if not isinstance(message, dict):
+            raise _Skip("no message object", fatal=True)
+        origin = _origin_of(message, where)
+        role = message.get("role")
+        if not isinstance(role, str) or not role.strip():
+            raise _Skip("an append_message whose message has no role")
+        return (role.casefold() == "user", origin, message.get("id"),
+                *_content_of(message.get("content")))
+    return (False, None, None, "", "")
 
 
 def _candidates(path: Path):
@@ -319,35 +357,14 @@ def _candidates(path: Path):
     user_records = 0
     for number, record in records:
         where = f"{path}[{number}]"
-        kind = record.get("type")
-        role_user = False
-        if kind == "turn.prompt":
-            origin = _origin_of(record, where)
-            msg_id = record.get("promptId")
-            text, extra = _content_of(record.get("input"))
-            role_user = True
-        elif kind == "prompt.steered":
-            listed = record.get("promptIds") or []
-            msg_id = record.get("messageId") or next(iter(listed), None)
-            ids = [msg_id] + [one for one in listed if one != msg_id]
-            if any(isinstance(one, str) and one.startswith("task:")
-                   and one in task_ids for one in ids):
-                continue          # the host's notice, placed by its own record
-            text, extra = _content_of(record.get("content"))
-            role_user = True
-            origin = "user"
-        elif kind == "context.append_message":
-            message = record.get("message")
-            if not isinstance(message, dict):
+        try:
+            role_user, origin, msg_id, text, extra = _one_record(
+                record, where, task_ids)
+        except _Skip as exc:
+            if exc.fatal:
                 raise CoverageRefused("log_unreadable",
-                                      f"{where}: no message object") from None
-            origin = _origin_of(message, where)
-            role = message.get("role")
-            role_user = isinstance(role, str) and role.casefold() == "user"
-            msg_id = message.get("id")
-            text, extra = _content_of(message.get("content"))
-        else:
-            continue
+                                      f"{where}: {exc}") from None
+            continue          # a problem of one record; the count names it
         if not role_user:
             continue
         at = record.get("time")
