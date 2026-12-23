@@ -181,9 +181,25 @@ def folder_diff(left, right) -> Dict[str, str]:
     return out
 
 
+_FACTS: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
+
+
 def git_facts(repo, base: str, head: str, prs: Sequence[Dict[str, Any]],
               declaration_paths: Sequence[str] = ()) -> Dict[str, Any]:
-    """The whole git half, in one place: collect and compare both call this."""
+    """The whole git half, in one place: collect and compare both call this.
+
+    One repository at two revisions has one set of facts, so a second call with
+    the same repository, revisions and PR list reuses the first: a suite that
+    compares thirty records runs git fifteen times, not four hundred and fifty.
+    The CLI runs one command per process, so this never outlives a repository
+    change; `facts_cache_clear()` is there for a long-lived caller that makes one.
+    """
+    cache_key = (str(repo), str(base), str(head),
+                 json.dumps([pr.get("number") if isinstance(pr, dict) else pr
+                             for pr in prs or []], sort_keys=True))
+    cached = _FACTS.get(cache_key)
+    if cached is not None:
+        return json.loads(json.dumps(cached))
     base_sha, head_sha = _revision(repo, base, head)
     base_tree, head_tree = _tree(repo, base_sha), _tree(repo, head_sha)
     commits = _commits(repo, base_sha, head_sha)
@@ -230,7 +246,7 @@ def git_facts(repo, base: str, head: str, prs: Sequence[Dict[str, Any]],
                           if s == "D" and not p.startswith("docs/"))
     baseline_files = sorted(p for p, s in pinned.items()
                             if s in ("M", "A", "D") and p.startswith("docs/"))
-    return {"base_sha": base_sha, "base_tree_sha": base_tree,
+    facts = {"base_sha": base_sha, "base_tree_sha": base_tree,
             "frozen_head": head_sha, "head_tree_sha": head_tree,
             "commits": commits, "first_parent_merges": merges,
             "attribution": attributed, "derived": {"paths": list(paths)},
@@ -239,6 +255,13 @@ def git_facts(repo, base: str, head: str, prs: Sequence[Dict[str, Any]],
             "baseline_files": baseline_files,
             "files": {"base": _ls_tree(repo, base_sha),
                       "head": _ls_tree(repo, head_sha)}}
+    _FACTS[cache_key] = facts
+    return json.loads(json.dumps(facts))
+
+
+def facts_cache_clear() -> None:
+    """Forget every cached fact; a long-lived caller calls this after a change."""
+    _FACTS.clear()
 
 
 def baseline_counts(repo, rev: str) -> Dict[str, int]:

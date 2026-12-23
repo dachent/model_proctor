@@ -277,7 +277,7 @@ class Collect(unittest.TestCase):
             result = sprint_ab.compare(record)
         finally:
             sprint_ab.git_facts = real
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "unattributed_commit")
         self.assertIn(LATER, " ".join(result.problems))
 
@@ -285,7 +285,7 @@ class Collect(unittest.TestCase):
         record = collected()
         record["git"]["derived"]["paths"] = []
         result = sprint_ab.compare(record)
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "record_disagrees_with_git")
 
 
@@ -297,28 +297,29 @@ class Evidence(unittest.TestCase):
 
     def test_a_comparable_sprint_is_no_output_change(self):
         result = self.compare()
-        self.assertIn(result.verdict, ("NO OUTPUT CHANGE", "PASS"), result.reason)
+        self.assertIn(result.verdict, (sprint_ab.NO_OUTPUT_CHANGE, sprint_ab.PASS),
+                      result.reason)
 
     def test_a_short_result_list_is_refused(self):
         data = spec()
         data["runs"]["candidate"]["tests"] = _results(gamma_new=None)
         record = sprint_ab.collect(data)
         result = self.compare(record)
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "results_short")
 
     def test_a_test_file_with_no_result_is_refused(self):
         data = spec()
         data["runs"]["reference"]["tests"] = _results(arm="base", beta_one=None)
         result = self.compare(sprint_ab.collect(data))
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "results_short")
 
     def test_a_missing_commit_gives_no_verdict(self):
         record = collected()
         record["git"]["commits"].remove(STEP)
         result = self.compare(record)
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "record_disagrees_with_git")
 
     def test_a_failing_test_in_b_is_a_fail_no_waiver_covers(self):
@@ -327,27 +328,27 @@ class Evidence(unittest.TestCase):
         record = sprint_ab.collect(data)
         result = self.compare(record, waivers={
             "core/tests/test_alpha.py::Alpha.test_one": "C-U1"})
-        self.assertEqual(result.verdict, "FAIL", result.reason)
+        self.assertEqual(result.verdict, sprint_ab.FAIL, result.reason)
         self.assertEqual(result.reason, "b_test_not_green")
 
     def test_a_host_run_for_another_tree_gives_no_verdict(self):
         record = collected()
         record["host"]["runs"][0]["sha"] = MERGE
         result = self.compare(record)
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
 
     def test_a_restore_that_did_not_pass_gives_no_verdict(self):
         data = spec()
         data["shared_state"] = {"ok": False, "detail": "drift"}
         result = self.compare(sprint_ab.collect(data))
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "restore_failed")
 
     def test_a_pinned_list_that_omits_a_changed_test_file_is_a_fail(self):
         record = collected()
         record["pinned_check"]["test_files_changed"] = []
         result = self.compare(record)
-        self.assertEqual(result.verdict, "FAIL")
+        self.assertEqual(result.verdict, sprint_ab.FAIL)
         self.assertEqual(result.reason, "pinned_disagreement")
 
     def test_the_pinned_baseline_entry_is_named_not_a_disagreement(self):
@@ -370,7 +371,7 @@ class Verdicts(unittest.TestCase):
         data = spec()
         data["runs"]["candidate"]["tests"] = _results(skip_known="pass")
         result = self.compare(sprint_ab.collect(data))
-        self.assertEqual(result.verdict, "FAIL", result.reason)
+        self.assertEqual(result.verdict, sprint_ab.FAIL, result.reason)
         self.assertIn("core/tests/test_skip.py::Skip.test_known", result.undeclared)
 
     def test_a_green_then_red_on_one_tree_is_a_flip(self):
@@ -379,7 +380,7 @@ class Verdicts(unittest.TestCase):
                                    "tree_sha": head_tree(), "status": "complete",
                                    "conclusion": "failed", "host_run": "R-1"})
         result = self.compare(record)
-        self.assertEqual(result.verdict, "FAIL")
+        self.assertEqual(result.verdict, sprint_ab.FAIL)
         self.assertEqual(result.reason, "same_tree_flip")
         self.assertTrue(result.quarantined)
 
@@ -392,7 +393,8 @@ class Verdicts(unittest.TestCase):
                                       "tree_sha": head_tree(), "status": "complete",
                                       "conclusion": "failed", "host_run": "B-0"})
         result = self.compare(record)
-        self.assertIn(result.verdict, ("NO OUTPUT CHANGE", "PASS", "INCOMPLETE"),
+        self.assertIn(result.verdict, (sprint_ab.NO_OUTPUT_CHANGE, sprint_ab.PASS,
+                                       sprint_ab.INCOMPLETE),
                       result.reason)
 
     def test_more_lost_runners_than_the_plan_allows_gives_no_verdict(self):
@@ -413,7 +415,7 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(row["entries"][0]["kind"], "changed")
         row["registered"] = "late"
         result = self.compare(record)
-        self.assertEqual(result.verdict, "NOT_MEASURED", result.reason)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "late_declaration")
         self.assertIn("core/tests/test_beta.py::Beta.test_one", result.brief())
         self.assertIn("needs the owner's waiver", result.brief())
@@ -424,7 +426,7 @@ class Verdicts(unittest.TestCase):
             {"test": "core/tests/test_alpha.py::Alpha.test_absent",
              "kind": "changed"})
         result = self.compare(record)
-        self.assertEqual(result.verdict, "FAIL")
+        self.assertEqual(result.verdict, sprint_ab.FAIL)
         self.assertEqual(result.reason, "declared_change_missing")
 
 
@@ -447,14 +449,14 @@ class Planting(unittest.TestCase):
             result = sprint_ab.compare(collected())
         finally:
             shutil.copytree = real
-        self.assertEqual(result.verdict, "NOT_MEASURED", result.reason)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "planted_not_tried")
 
     def test_a_record_whose_outputs_do_not_match_its_folder_is_refused(self):
         record = collected()
         record["runs"]["reference"]["outputs"] = {"gone.json": "0" * 64}
         result = sprint_ab.compare(record)
-        self.assertIsNone(result.verdict)
+        self.assertEqual(result.verdict, sprint_ab.NOT_MEASURED, result.reason)
         self.assertEqual(result.reason, "outputs_disagree")
 
 

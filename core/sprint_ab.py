@@ -29,12 +29,13 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import ab_git  # noqa: E402
+import state_schema as schema  # noqa: E402
 from ab_git import (AbRefused, BASELINE_GLOB, DECL_ROOT, DERIVED_PATH, KINDS,
                     _rev, _sha256_file, _tree,  # noqa: E402
                     MANIFEST_PATH, SHA40, TEST_GLOBS, baseline_counts,
                     declarations_of, folder_diff, git_facts, manifest_of)
 
-NO_VERDICT = None
+PASS, FAIL, NOT_MEASURED, NO_OUTPUT_CHANGE, INCOMPLETE = schema.VERDICTS
 TEST_RESULTS = ("pass", "fail", "skipped", "error")
 RUN_STATUSES = ("complete", "incomplete", "failed", "aborted")
 ATTEMPT_STATUSES = ("complete", "incomplete")
@@ -459,15 +460,16 @@ def _plant(reference_outputs: Dict[str, str], arm_dir: str) -> Tuple[bool, List[
     untried = []
     work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
     try:
-        for index, rel in enumerate(sorted(reference_outputs)):
+        planted = work / "planted"
+        shutil.copytree(arm_dir, planted)   # one copy, one changed file per path
+        for rel in sorted(reference_outputs):
             if rel not in files:
                 untried.append(rel)
                 continue
-            planted = work / ("p%d" % index)
+            target = planted / rel
+            original = target.read_bytes()
             try:
-                shutil.copytree(arm_dir, planted)
-                target = planted / rel
-                target.write_bytes(target.read_bytes() + b"\nplanted\n")
+                target.write_bytes(original + bytes([10]) + b"planted" + bytes([10]))
                 changed = sorted(path for path, state
                                  in folder_diff(arm_dir, planted).items()
                                  if state != "same")
@@ -476,7 +478,9 @@ def _plant(reference_outputs: Dict[str, str], arm_dir: str) -> Tuple[bool, List[
             except OSError:
                 untried.append(rel)
             finally:
-                shutil.rmtree(planted, ignore_errors=True)
+                target.write_bytes(original)
+    except OSError:
+        return False, sorted(reference_outputs)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return (not untried), untried
@@ -491,7 +495,7 @@ def _output_dir(record, arm: str) -> str:
 def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     record = record_source if isinstance(record_source, dict) else _load(
         record_source, "record")
-    result = Result(record=record, verdict=NO_VERDICT)
+    result = Result(record=record, verdict=NOT_MEASURED)
     result.waived = dict(waivers or record.get("waivers") or {})
     if not all(_nonempty(source) for source in result.waived.values()):
         result.problems.append("a waiver carries no owner source id")
@@ -604,17 +608,17 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return result
     conclusions = {a["conclusion"] for a in complete}
     if len(conclusions) > 1:
-        result.verdict = "FAIL"
+        result.verdict = FAIL
         result.reason = "same_tree_flip"
         result.quarantined = True
         return result
     if conclusions == {"failed"}:
-        result.verdict = "FAIL"
+        result.verdict = FAIL
         result.reason = "b_failed"
         return result
     counted = next((a for a in complete if a["conclusion"] == "green"), None)
     if counted is not None and (counted.get("host") or {}).get("conclusion") != "success":
-        result.verdict = "FAIL"
+        result.verdict = FAIL
         result.reason = "pinned_disagreement"
         result.notes.append("the counted attempt's host run ended %s"
                             % (counted.get("host") or {}).get("conclusion"))
@@ -626,7 +630,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     live_deleted = set(git["deleted_test_files"])
     if set(pinned.get("test_files_changed") or []) != live_changed \
             or set(pinned.get("test_files_deleted") or []) != live_deleted:
-        result.verdict = "FAIL"
+        result.verdict = FAIL
         result.reason = "pinned_disagreement"
         result.notes.append("pinned check: changed %s deleted %s; the diff: "
                             "changed %s deleted %s"
@@ -649,7 +653,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     failing = sorted(name for name, value in tests_b.items()
                      if value.get("result") in ("fail", "error"))
     if failing:
-        result.verdict = "FAIL"
+        result.verdict = FAIL
         result.reason = "b_test_not_green"
         result.undeclared = failing
         for name in failing:
@@ -766,46 +770,114 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                                    "missing or undeclared item" % item)
     if result.problems:
         result.reason = "invalid_waiver"
-        result.verdict = NO_VERDICT
+        result.verdict = NOT_MEASURED
         return result
     result.undeclared = sorted(name for name in undeclared
                                if name not in result.waived
                                and name not in late_items)
 
     if result.missing_declared:
-        result.verdict = "FAIL"
+        result.verdict = FAIL
         result.reason = "declared_change_missing"
         return result
     if result.undeclared:
-        result.verdict = "FAIL"
+        result.verdict = FAIL
         result.reason = ("undeclared_drop"
                          if any(result.items.get(name) == MISSING
                                 for name in result.undeclared)
                          else "undeclared_change")
         return result
     if not found:
-        result.verdict = "NOT_MEASURED"
+        result.verdict = NOT_MEASURED
         result.reason = "planted_not_tried"
         return result
     unwaived = sorted(name for name, item in result.items.items()
                       if item in (NOT_MEASURED_ITEM, MISSING)
                       and name not in result.waived)
     if unwaived:
-        result.verdict = "NOT_MEASURED"
+        result.verdict = NOT_MEASURED
         result.reason = ("late_declaration" if late_items
                          and set(unwaived) <= late_items else "noise_floor")
         return result
     if counted is None:
-        result.verdict = "INCOMPLETE"
+        result.verdict = INCOMPLETE
         result.reason = "runner_lost"
         return result
     if declared or changed_keys:
-        result.verdict = "PASS"
+        result.verdict = PASS
         result.reason = "declared_changes_present"
         return result
-    result.verdict = "NO OUTPUT CHANGE"
+    result.verdict = NO_OUTPUT_CHANGE
     result.reason = "no_output_change_or_none_declared"
     return result
+
+
+def _existing(conn, run_id):
+    try:
+        row = conn.execute("SELECT arm, tree_sha, manifest_hash, status "
+                           "FROM ab_runs WHERE id=?", (run_id,)).fetchone()
+    except Exception:
+        return None
+    return None if row is None else tuple(row)
+
+
+def store(result: Result, ledger, conn, verdict_id: str, sprint: str,
+          at: str = "") -> Dict[str, Any]:
+    """Every attempt as an ab run, then the verdict: one transaction, nothing else.
+
+    The ledger is asked, never bypassed: a refusal is raised as AbRefused and
+    rolled back, so a refused verdict leaves no run row either. A repeated call
+    with the same verdict id is one row.
+    """
+    verdict = result.verdict
+    if verdict not in schema.VERDICTS:
+        raise AbRefused("verdict_invalid", str(verdict))
+    if conn.execute("SELECT 1 FROM ab_verdicts WHERE id=?",
+                    (verdict_id,)).fetchone() is not None:
+        return {"verdict_id": verdict_id, "stored": False, "reason": "already"}
+    record = result.record
+    runs = record.get("runs") or {}
+    arms = (("reference", "A", 1), ("repeat", "A", 2), ("candidate", "B", 1))
+    written = []
+    try:
+        conn.execute("BEGIN")
+        for name, arm, attempt in arms:
+            run = runs.get(name) or {}
+            if not run.get("run_id"):
+                continue
+            key = (arm, run.get("tree_sha"), run.get("manifest_sha256"))
+            seen = _existing(conn, run["run_id"])
+            if seen is not None:
+                if seen[:3] == key:
+                    continue                      # the same run, reused
+                raise AbRefused("ab_run_differs", run["run_id"])
+            status = "complete" if run.get("status") == "complete" else "incomplete"
+            ledger.record_ab_run(conn, run["run_id"], arm, run.get("tree_sha"),
+                                 run.get("manifest_sha256"), sprint=sprint,
+                                 attempt_no=attempt, status=status, at=at)
+            written.append(run["run_id"])
+        reference = runs.get("reference") or {}
+        paths = sorted(set(reference.get("tests") or {})
+                       | set(reference.get("outputs") or {}))
+        items = [(None, path, result.items.get(path, SAME)) for path in paths]
+        waivers = [(item, source, "waived by %s" % source)
+                   for item, source in sorted(result.waived.items())]
+        declared = [row["test"] for row in result.declared
+                    if row.get("registered") == "preregistered"]
+        ledger.record_verdict(
+            conn, verdict_id, sprint, reference.get("run_id"),
+            reference.get("tree_sha"), verdict, paths or ["(none)"],
+            b_run=(runs.get("candidate") or {}).get("run_id"),
+            b_tree_sha=(runs.get("candidate") or {}).get("tree_sha"),
+            a_repeat_run=(runs.get("repeat") or {}).get("run_id"),
+            planted_checked=1 if result.planted_checked else 0,
+            noise_floor=0 if result.planted_checked else None,
+            declared_changes=declared, items=items, waivers=waivers, at=at)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"verdict_id": verdict_id, "stored": True, "runs": written}
 
 
 def main(argv=None) -> int:
@@ -860,9 +932,9 @@ def main(argv=None) -> int:
                     "trusted": list(result.trusted)}, indent=2) + "\n",
                     encoding="utf-8")
             print(text)
-            if result.verdict == "FAIL":
+            if result.verdict == FAIL:
                 return 1
-            if result.verdict in ("PASS", "NO OUTPUT CHANGE"):
+            if result.verdict in (PASS, NO_OUTPUT_CHANGE):
                 return 0
             return 3
         declared = ab_git.declare(args.repo, args.base, args.head, args.pr,
