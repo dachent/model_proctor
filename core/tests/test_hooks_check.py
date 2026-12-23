@@ -71,6 +71,22 @@ class Base(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
 
 
+class GitMissing(Base):
+    def test_git_that_cannot_start_is_git_unavailable(self):
+        real = subprocess.run
+
+        def refuse(*args, **kwargs):
+            raise OSError("no such executable")
+
+        subprocess.run = refuse
+        try:
+            with self.assertRaises(self.mod.HookRefused) as caught:
+                self.mod._git(["rev-parse", "--git-dir"], cwd=str(self.repo))
+            self.assertEqual(caught.exception.code, "git_unavailable")
+        finally:
+            subprocess.run = real
+
+
 class Config(Base):
     def test_an_unset_hooks_path_is_refused(self):
         report = self.mod.check(str(self.repo))
@@ -255,14 +271,17 @@ class Probe(Base):
                  (other / ".git" / "config").read_bytes())
         self.assertEqual(before, after, "the other repository was touched")
 
-    def test_a_killed_hooks_child_is_gone_by_pid(self):
+    def test_a_killed_hooks_child_is_gone(self):
         self.set_hooks_path(".git/hooks")
-        pidfile = self.tmp / "child.pid"
         late = self.tmp / "late.txt"
+        # `late.txt` is the proof: the child would write it six seconds after
+        # the hook starts, and the tree is killed at three. A pid is not a
+        # proof on Windows — the number is given to a new process, and
+        # `$!` in Git's sh is an MSYS number, not a Windows one (PR #167:
+        # the number had become svchost.exe).
         self.write_hook("pre-commit",
                         "#!/bin/sh" + chr(10) +
                         "( sleep 6; echo late > '" + str(late) + "' ) &" + chr(10) +
-                        "echo $! > '" + str(pidfile) + "'" + chr(10) +
                         "sleep 60" + chr(10))
         bad, good = self.probe_files()
         report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
@@ -270,11 +289,6 @@ class Probe(Base):
         self.assertEqual(report.code, "probe_timeout")
         time.sleep(8)
         self.assertFalse(late.exists(), "a child of the killed hook survived")
-        if pidfile.exists():
-            pid = pidfile.read_text().strip()
-            listing = subprocess.run(["tasklist", "/FI", "PID eq " + pid],
-                                     capture_output=True, text=True).stdout
-            self.assertNotIn(pid, listing, "the child pid is still listed")
 
     def test_a_hook_that_sources_a_sibling_works(self):
         self.set_hooks_path(".git/hooks")
@@ -289,6 +303,16 @@ class Probe(Base):
         report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
                                 timeout=30)
         self.assertTrue(report.ok, report.as_dict())
+
+    def test_the_probe_env_gives_powershell_a_scratch_appdata(self):
+        """A hook that starts PowerShell must not write its cache into the tree."""
+        area = self.tmp / "area"
+        config = self.tmp / "gitconfig"
+        config.write_text("", encoding="utf-8", newline="")
+        env = self.mod._probe_env(str(area), str(config))
+        for key in ("LOCALAPPDATA", "APPDATA"):
+            self.assertTrue(env[key].startswith(str(area)), (key, env[key]))
+            self.assertTrue(os.path.isdir(env[key]), (key, env[key]))
 
     def test_the_probe_runs_with_an_isolated_environment(self):
         self.set_hooks_path(".git/hooks")

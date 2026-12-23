@@ -268,6 +268,15 @@ def read_request(path):
         raise ifc.InterfaceRefused("StateService", "read_request",
                                    ifc.SPOOL_UNREADABLE,
                                    f"{type(exc).__name__}: {exc}") from None
+    return parse_request(raw, path)
+
+
+def parse_request(raw, path=None):
+    """The request a body states; `path` names it when a file gave the body.
+
+    The bytes are read once by the caller: this parses them and hashes nothing
+    else (B2). `path` is used only for the file's own id and folder.
+    """
     try:
         body = json.loads(raw)
     except ValueError as exc:
@@ -279,9 +288,9 @@ def read_request(path):
         raise ifc.InterfaceRefused("StateService", "read_request",
                                    ifc.SPOOL_UNREADABLE,
                                    "wrong shape: not a state request")
-    match = re.match(r"^req-(.+)\.json$", path.name)
+    match = re.match(r"^req-(.+)\.json$", path.name) if path is not None else None
     named_id = match.group(1) if match else None
-    folder = path.parent.name
+    folder = path.parent.name if path is not None else None
     for value, what in ((body["request_id"], "request_id"), (body["sid"], "sid")):
         if not isinstance(value, str):
             raise ifc.InterfaceRefused("StateService", "read_request",
@@ -293,7 +302,7 @@ def read_request(path):
                                    ifc.REQUEST_NOT_BOUND,
                                    f"the body names {body['request_id']!r} but "
                                    f"the file is {named_id!r}")
-    if body["sid"] != folder:
+    if folder is not None and body["sid"] != folder:
         raise ifc.InterfaceRefused("StateService", "read_request",
                                    ifc.REQUEST_NOT_BOUND,
                                    f"the body names sid {body['sid']!r} but the "
@@ -311,7 +320,8 @@ def read_request(path):
     return ifc.StateRequest(
         request_id=body["request_id"], sid=body["sid"], verb=body["verb"],
         register_revision=revision, ticket_key=body.get("ticket_key"),
-        payload=body.get("payload") or {}, requested_at=body.get("requested_at") or "",
+        payload=body.get("payload") or {},
+        requested_at=body.get("requested_at") or "",
         resume_hash=body.get("resume_hash"))
 
 
