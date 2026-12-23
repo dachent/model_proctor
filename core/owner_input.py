@@ -56,6 +56,7 @@ import hashlib
 import json
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 import host_log
 import interfaces as ifc
@@ -144,7 +145,12 @@ def text_hash(text):
 def _parse_at(value):
     """The whole seconds of a stored zoned time, or None."""
     parsed = host_log.parse_time(value)
-    return None if parsed is None else int(parsed.timestamp())
+    if parsed is None:
+        return None
+    try:
+        return int(parsed.timestamp())
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def _first_use(kinds):
@@ -348,6 +354,44 @@ def _stored_prompts(conn, session):
     return out
 
 
+def _foreign_ids(trace_conn, session):
+    """Message ids held by the trace stores of the other sessions beside this one."""
+    try:
+        rows = trace_conn.execute("PRAGMA database_list").fetchall()
+    except sqlite3.Error:
+        return {}
+    path = None
+    for row in rows:
+        if len(row) >= 3 and row[1] == "main" and row[2]:
+            path = row[2]
+    if not path:
+        return {}
+    root = Path(path).parent.parent
+    try:
+        folders = sorted(root.iterdir())
+    except OSError:
+        return {}
+    out = {}
+    for folder in folders:
+        if not folder.is_dir() or folder.name == session:
+            continue
+        other = folder / "trace.db"
+        if not other.is_file():
+            continue
+        conn = None
+        try:
+            conn = sqlite3.connect(str(other))
+            for row in conn.execute("SELECT message_id FROM owner_messages "
+                                    "WHERE session_id=?", (folder.name,)):
+                out.setdefault(row[0], folder.name)
+        except sqlite3.Error:
+            continue
+        finally:
+            if conn is not None:
+                conn.close()
+    return out
+
+
 def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
     """Read the log and write `owner_messages`, `turns` and `host_events`."""
     session = _text(session_id, "capture", "session_id")
@@ -356,7 +400,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
     for one in owners or ():
         second_source.add(_text(one, "capture", "an owner message id"))
     try:
-        log = host_log.read(log_path, final=final)
+        log = host_log.read(log_path, final=final, half_ok=True)
     except host_log.LogRefused as exc:
         raise CaptureRefused(exc.code, "capture", exc.detail) from None
 
@@ -386,6 +430,13 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
             known_events = _stored_events(conn)
             seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM host_events"
                                ).fetchone()[0]
+            foreign = _foreign_ids(conn, session)
+            for msg_id in order:
+                if msg_id not in stored and msg_id in foreign:
+                    raise CaptureRefused(
+                        ifc.REQUEST_ID_REUSED, "capture",
+                        f"{msg_id} belongs to session {foreign[msg_id]}; "
+                        f"capture refuses foreign messages")
             for msg_id in order:
                 entry = grouped[msg_id]
                 item = entry["first"]

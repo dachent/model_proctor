@@ -204,12 +204,13 @@ class Capture(_Base):
             owner_input.capture(self.conn, SESSION, self.log_path)
         self.assertEqual(caught.exception.code, "log_empty")
 
-    def test_a_half_last_line_is_named_not_parsed(self):
+    def test_a_half_last_line_is_read_to_its_last_full_line(self):
+        """V2: capture reads a cut last line up to its last full line."""
         self.log_path.write_text(json.dumps(prompt("m-1")) + "\n" +
                                  '{"type": "prompt.steer', encoding="utf-8")
-        with self.assertRaises(owner_input.CaptureRefused) as caught:
-            owner_input.capture(self.conn, SESSION, self.log_path)
-        self.assertEqual(caught.exception.code, "log_truncated")
+        result = owner_input.capture(self.conn, SESSION, self.log_path)
+        self.assertEqual(result["added"], ["m-1"])
+        self.assertEqual(result["problems"], [])
 
     def test_a_log_reached_through_a_junction_is_refused(self):
         target = self.tmp / "real-logs"
@@ -655,6 +656,25 @@ class Attribution(_Base):
                 self.capture([prompt(prompt_id, "go", at=1700000000000)])
                 self.assertEqual(self.rows()[prompt_id]["attribution"],
                                  "unattributed")
+
+    def test_parse_time_returns_none_on_overflow(self):
+        """Item 4: a time whose UTC form leaves the range is None, no overflow."""
+        for value in ("0001-01-01T00:00:00+05:00",
+                      "9999-12-31T23:59:59-05:00"):
+            with self.subTest(value):
+                self.assertIsNone(host_log.parse_time(value))
+        self.assertIsNotNone(host_log.parse_time("2023-11-14T22:13:21Z"))
+        for number, value in enumerate(("0001-01-01T00:00:00+05:00",
+                                        "9999-12-31T23:59:59-05:00")):
+            prompt_id = "p-gov-extreme-%d" % number
+            self.conn.execute(
+                "INSERT INTO governor_prompts(prompt_id, session_id, at, "
+                "text_hash, kind) VALUES(?, ?, ?, ?, 'prompt')",
+                (prompt_id, SESSION, value, sha("go")))
+            self.capture([prompt(prompt_id, "go", at=1700000000000)])
+            self.assertEqual(self.rows()[prompt_id]["attribution"],
+                             "unattributed")
+            self.conn.execute("DELETE FROM owner_messages")
 
     def test_mark_unread_names_an_unknown_id(self):
         self.capture([prompt("m-1")])

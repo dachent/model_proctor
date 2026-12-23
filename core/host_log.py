@@ -44,6 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import half_line
 import sweeper
 
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
@@ -143,16 +144,19 @@ def read_bytes(path):
     return raw
 
 
-def _records(raw, path):
+def _records(raw, path, half_ok=False):
+    usable = half_line.usable_bytes(raw, half_ok)
+    if not usable.strip() and raw.strip():
+        return []                     # a file whose only line is half: no records
     try:
-        body = raw.decode("utf-8")
+        body = usable.decode("utf-8")
     except UnicodeError as exc:
         raise LogRefused("log_unreadable", f"{path}: {type(exc).__name__}") \
             from None
     if body.startswith("\ufeff"):
         body = body[1:]
     lines = body.split("\n")
-    newline_ended = raw.endswith(b"\n")
+    newline_ended = usable.endswith(b"\n")
     out = []
     last = len(lines) - 1
     for index, line in enumerate(lines):
@@ -223,7 +227,8 @@ def parse_time(value):
 
     This is the one place a stored or given time is read: a trailing `Z` is a
     zone (Python 3.10 alone does not read it), and a time without a zone is None
-    — it attributes nothing and `record_prompt` refuses it.
+    — it attributes nothing and `record_prompt` refuses it. A time whose UTC
+    form falls outside the datetime range is None, not an overflow.
     """
     parsed = None
     if isinstance(value, datetime):
@@ -238,7 +243,10 @@ def parse_time(value):
             return None
     if parsed is None or parsed.tzinfo is None:
         return None
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        return None
 
 
 def first_use(kinds):
@@ -586,11 +594,15 @@ def _activation(record):
     return False
 
 
-def read(path, *, final=False):
-    """The whole log as `Log`; a bad record is a problem, the file a refusal."""
+def read(path, *, final=False, half_ok=False):
+    """The whole log as `Log`; a bad record is a problem, the file a refusal.
+
+    `half_ok` reads a file whose last line was cut up to its last full line; a
+    live log that is closed is read without it.
+    """
     path = Path(path)
     raw = read_bytes(path)
-    records = _records(raw, path)
+    records = _records(raw, path, half_ok)
     log = Log(path=str(path), sha256=hashlib.sha256(raw).hexdigest(),
               bytes=len(raw), records=records)
     problems: Dict[int, Dict[str, Any]] = {}

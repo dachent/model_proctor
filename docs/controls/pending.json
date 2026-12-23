@@ -2901,7 +2901,7 @@
       "requirement": "LED-6",
       "module": "core/host_log.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_half_last_line_is_named_not_parsed",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_half_last_line_is_read_to_its_last_full_line",
       "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
       "codes": [
         "log_truncated"

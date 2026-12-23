@@ -74,7 +74,12 @@ class Message:
 def _whole_seconds(value):
     """A stored UTC stamp as whole seconds, or None when it has no zone."""
     parsed = host_log.parse_time(value)
-    return None if parsed is None else int(parsed.timestamp())
+    if parsed is None:
+        return None
+    try:
+        return int(parsed.timestamp())
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 @dataclass

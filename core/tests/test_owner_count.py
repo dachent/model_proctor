@@ -913,6 +913,31 @@ class Pass(_Registered):
         self.assertEqual(comparison["missing_in_log"], ["task:a"])
         self.assertFalse(comparison["match"])
 
+    def test_the_half_line_rule_is_on_bytes_before_decoding(self):
+        """V2: a cut inside a multi-byte character is an ordinary half line."""
+        hello = json.dumps(prompt("m-1", at=1000)) + "\n"
+        hebrew = json.dumps(prompt("m-2", "\u05e9\u05dc\u05d5\u05dd", at=2000),
+                            ensure_ascii=False).encode("utf-8")
+        cut = hebrew[:hebrew.index("\u05dc".encode("utf-8")) + 1]
+        self.log_path.write_bytes(hello.encode("utf-8") + hebrew + b"\n" + cut)
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.read_log(self.log_path)
+        self.assertEqual(caught.exception.code, "log_unreadable")
+        info = owner_count.read_log(self.log_path, half_ok=True)
+        self.assertEqual(sorted(info["ids"]), ["m-1", "m-2"])
+        log = host_log.read(self.log_path, half_ok=True)
+        self.assertEqual(sorted({one for message in log.messages
+                                 for one in message.ids}), ["m-1", "m-2"])
+
+    def test_a_file_of_only_a_half_first_line_is_zero_messages(self):
+        """V2: a file whose only line is half has zero messages, not a refusal."""
+        self.log_path.write_bytes(b'{"type": "tur')
+        info = owner_count.read_log(self.log_path, half_ok=True)
+        self.assertEqual(info["count"], 0)
+        self.assertEqual(info["records"], 0)
+        log = host_log.read(self.log_path, half_ok=True)
+        self.assertEqual(log.messages, [])
+
     def test_a_deeply_nested_record_is_named_in_both_readers(self):
         """small: too deep a JSON is a problem of that record, not a crash."""
         line = '{"type": "x", "a": ' + "[" * 5000 + "]" * 5000 + "}"
@@ -1077,7 +1102,6 @@ class Pass(_Registered):
                                   at="1970-01-01T00:00:00+00:00")
         self.log([prompt("p-1", "go", at=1000)])
         owner_input.capture(self.tconn, SESSION, self.log_path)
-        owner_input.capture(other_conn, other, self.log_path)
         owner_count.close_session(self.control, self.tconn, SESSION,
                                   self.log_path, self.custody)
         owner_count.close_session(self.control, other_conn, other,
@@ -1311,6 +1335,169 @@ class Invariant(_Registered):
         self.assertFalse(result["complete"])
         self.assertIn("is not named by its hash", " ".join(result["reasons"]))
 
+    def test_an_accounted_file_without_a_row_is_not_named(self):
+        """V1: a readable file whose messages are all in the store is quiet."""
+        self.capture(self.p2())
+        self.close(self.p2())
+        body = self.log_path.read_bytes()
+        digest = hashlib.sha256(body).hexdigest()
+        named = self.custody / SESSION / ("wire.jsonl.%s" % digest)
+        named.write_bytes(body)
+        self.assertNotIn(named, [Path(row["path"]) for row in self.copies()])
+        result = self.pass_over(["m-1", "m-2"])
+        self.assertTrue(result["complete"], result["reasons"])
+
+    def test_a_custody_folder_that_cannot_be_listed_is_named(self):
+        """V1a: a folder that cannot be listed is a reason, not an empty list."""
+        self.capture(self.p())
+        self.close(self.p())
+        real = Path.iterdir
+
+        def bad(path):
+            if path.name == SESSION:
+                raise PermissionError("no listing")
+            return real(path)
+        Path.iterdir = bad
+        try:
+            result = self.pass_over(["m-1"])
+        finally:
+            Path.iterdir = real
+        self.assertFalse(result["complete"])
+        self.assertIn("cannot be listed", " ".join(result["reasons"]))
+
+    def test_a_temp_file_is_read_and_removed_only_for_a_prefix(self):
+        """V1b: `.tmp-` is read like any file; the next close removes a prefix."""
+        self.capture(self.p())
+        self.close(self.p())
+        self.log(self.p2())
+        replace = owner_count.os.replace
+        unlink = owner_count.os.unlink
+        owner_count.os.replace = lambda *a: (_ for _ in ()).throw(
+            KeyboardInterrupt())
+        owner_count.os.unlink = lambda *a: None
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.close()
+        finally:
+            owner_count.os.replace = replace
+            owner_count.os.unlink = unlink
+        temporaries = [item for item in (self.custody / SESSION).iterdir()
+                       if item.name.startswith(".tmp-")]
+        self.assertTrue(temporaries)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-2 is in", " ".join(result["reasons"]),
+                      "the temp file is read like any other")
+        self.close(self.p2())                 # the temp bytes are a prefix
+        self.assertEqual([], [item for item in (self.custody / SESSION).iterdir()
+                              if item.name.startswith(".tmp-")])
+
+    def test_every_custody_folder_of_a_row_is_scanned(self):
+        """V1c: a later close in another folder does not hide the first."""
+        a = self.A
+        self.capture(self.p())
+        self.close(self.p2())                 # the closed copy holds m-2
+        self.log(self.p())
+        with self.assertRaises(owner_count.CountRefused):
+            self.close()                      # P is a rewrite of P2
+        owner_count.settle_rewrite(self.control, SESSION, "sam", "ok")
+        owner_count.close_session(self.control, self.tconn, SESSION,
+                                  self.log_path, self.tmp / "custody2")
+        self.assertEqual(len({Path(row["path"]).parent for row in self.copies()}),
+                         2)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-2 is in", " ".join(result["reasons"]),
+                      "the first folder is still scanned")
+
+    def test_a_subfolder_in_the_custody_folder_is_named(self):
+        """V1d: a subfolder (or a link) is named, not walked."""
+        self.capture(self.p())
+        self.close(self.p())
+        (self.custody / SESSION / "sub").mkdir()
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("is a subfolder", " ".join(result["reasons"]))
+
+    def test_an_unreadable_file_in_the_custody_folder_is_named(self):
+        """k1: a file that cannot be read is a reason, not a skip."""
+        self.capture(self.p())
+        self.close(self.p())
+        body = self.log_path.read_bytes() + b"\xff\xfe\n"
+        stray = (self.custody / SESSION /
+                 ("main.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        stray.write_bytes(body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("cannot be read", " ".join(result["reasons"]))
+
+    def test_a_file_with_another_sessions_messages_is_named(self):
+        """Item 3: a foreign file says whose it is, not "capture that file"."""
+        other = "00000000-1111-2222-3333-777777777777"
+        session_import.import_bootstrap(
+            self.control, [{"name": ">> s1/other", "host_session_id": other,
+                            "bootstrap_line": 2}],
+            Host({other: ">> s1/other"}))
+        other_trace = self.trace.parent.parent / other / "trace.db"
+        other_trace.parent.mkdir(parents=True, exist_ok=True)
+        conn = schema.open_trace(other_trace, create=True)
+        conn.execute(
+            "INSERT INTO owner_messages(message_id, session_id, at, "
+            "turn_position, text_hash, prompt_id, attribution, lane, source, "
+            "unread_reason) VALUES('x-1', ?, '1970-01-01T00:00:00+00:00', NULL, "
+            "?, NULL, 'unattributed', NULL, 'host_log', NULL)",
+            (other, sha("other session")))
+        conn.commit()
+        conn.close()
+        self.capture(self.p())
+        self.close(self.p())
+        body = (json.dumps(prompt("x-1", "other session", at=self.A)) + "\n").encode()
+        path = (self.custody / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.write_bytes(body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        reasons = " ".join(result["reasons"])
+        self.assertIn("belongs to session %s" % other, reasons)
+        self.assertIn("capture refuses foreign messages", reasons)
+
+    def test_a_no_id_message_at_another_line_is_named(self):
+        """k5: a message without an id is known by its place and text, not text."""
+        a = self.A
+        stop = {"type": "turn.steer", "origin": {"kind": "user"},
+                "input": [{"type": "text", "text": "stop"}], "time": a + 1}
+        self.capture(self.p())
+        self.close(self.p())
+        self.close(self.p() + [stop])          # the closed copy holds it at 2
+        other = self.p() + [prompt("m-9", at=a + 2), stop]
+        body = "".join(json.dumps(record) + "\n" for record in other).encode()
+        path = (self.custody / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.write_bytes(body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("holds a message with no id at line 3",
+                      " ".join(result["reasons"]))
+
+    def test_the_first_close_still_checks_the_existing_rows(self):
+        """k4: the first close compares with the rows a killed close left."""
+        self.capture(self.p2())
+        original = owner_count.compare
+
+        def boom(*args, **kwargs):
+            raise KeyboardInterrupt
+        owner_count.compare = boom
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.close()
+        finally:
+            owner_count.compare = original
+        self.assertIsNone(owner_count._closed_copy(self.control, SESSION))
+        self.log(self.p())
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.close()
+        self.assertEqual(caught.exception.code, "log_rewritten")
+
     def test_an_excused_stored_id_needs_its_hash_in_a_file(self):
         """m2: an id held by a file with another text does not excuse the store's."""
         a = self.A
@@ -1330,6 +1517,53 @@ class Invariant(_Registered):
         self.assertFalse(result["complete"])
         self.assertIn("in the store and not the copy=['m-2']",
                       " ".join(result["reasons"]))
+
+    def test_a_cut_file_is_named_and_capture_reads_it(self):
+        """V2: a cut copy is read to its last full line; capture can take it."""
+        a = self.A
+        self.capture(self.p())
+        self.close(self.p())
+        body = (self.log_path.read_bytes()
+                + (json.dumps(prompt("m-2", "two", at=a + 5000)) + "\n").encode()
+                + b'{"ty')
+        path = (self.custody / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.write_bytes(body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-2 is in %s" % path, " ".join(result["reasons"]))
+        owner_input.capture(self.tconn, SESSION, path, final=True)
+        self.assertIn("m-2", self.stored())
+        done = self.pass_over(["m-1", "m-2"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_capture_refuses_a_foreign_file(self):
+        """Item 3: capture does not store another session's messages here."""
+        other = "00000000-1111-2222-3333-888888888888"
+        session_import.import_bootstrap(
+            self.control, [{"name": ">> s1/other", "host_session_id": other,
+                            "bootstrap_line": 3}],
+            Host({other: ">> s1/other"}))
+        other_trace = self.trace.parent.parent / other / "trace.db"
+        other_trace.parent.mkdir(parents=True, exist_ok=True)
+        conn = schema.open_trace(other_trace, create=True)
+        conn.execute(
+            "INSERT INTO owner_messages(message_id, session_id, at, "
+            "turn_position, text_hash, prompt_id, attribution, lane, source, "
+            "unread_reason) VALUES('y-1', ?, '1970-01-01T00:00:00+00:00', NULL, "
+            "?, NULL, 'unattributed', NULL, 'host_log', NULL)",
+            (other, sha("foreign")))
+        conn.commit()
+        conn.close()
+        body = (json.dumps(prompt("y-1", "foreign", at=self.A)) + "\n").encode()
+        path = (self.custody / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        with self.assertRaises(owner_input.CaptureRefused) as caught:
+            owner_input.capture(self.tconn, SESSION, path, final=True)
+        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
+        self.assertNotIn("y-1", self.stored())
 
     def test_the_same_id_with_two_texts_in_two_files_is_a_decision(self):
         """Small: two texts for one id across the files; a person must decide."""
@@ -1464,6 +1698,15 @@ class Settle(_Registered):
         self.assertTrue(done["complete"], done["reasons"])
         self.assertTrue(any("m-2 is not in the closed copy" in note
                             for note in done["notes"]), done["notes"])
+
+    def test_an_excused_stored_id_with_an_unread_reason_is_complete(self):
+        """k3: an unread reason counts for an excused id, not only coverage."""
+        kept, _ = self.lost_rewrite()
+        owner_count.settle_rewrite(self.control, SESSION, "sam", "reset")
+        self.close(kept)
+        owner_input.mark_unread(self.tconn, SESSION, ["m-2"], "gone")
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
 
     def test_a_message_in_a_custody_file_comes_back_by_capturing_it(self):
         """1a: not in the store -> named with the file, and that is the way out."""

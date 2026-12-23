@@ -96,6 +96,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import interfaces as ifc
+import half_line
 import host_log
 import ledger
 import owner_coverage
@@ -266,11 +267,15 @@ def _read_bytes(path, call="read_log"):
 def _records_of(raw, path, call="read_log", half_ok=False):
     """`[(position, record, line_hash)]`, split on "\\n" only.
 
-    `half_ok` drops a half last line instead of refusing: a custody file whose
-    last line was cut counts up to its last full line.
+    `half_ok` reads a file whose last line was cut up to its last full line, by
+    the one bytes rule (`half_line.usable_bytes`); a cut inside a multi-byte
+    character is an ordinary half line.
     """
+    usable = half_line.usable_bytes(raw, half_ok)
+    if not usable.strip() and raw.strip():
+        return []                     # a file whose only line is half
     try:
-        body = raw.decode("utf-8")
+        body = usable.decode("utf-8")
     except UnicodeError as exc:
         raise CountRefused("log_unreadable", call,
                            f"{path}: {type(exc).__name__}") from None
@@ -521,6 +526,12 @@ def read_log(path, final=False, half_ok=False):
     if not raw:
         raise CountRefused("log_empty", "read_log", str(path))
     records = _records_of(raw, path, half_ok=half_ok)
+    if not records and half_ok and raw.strip():
+        return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
+                "bytes": len(raw), "records": 0,
+                "user_records": 0, "count": 0, "ids": {},
+                "doubles": [], "without_id": [], "problems": [],
+                "pending": [], "notices": [], "host_activation": 0}
     ids = {}
     without_id = []
     problems = {}
@@ -688,6 +699,22 @@ def _prefix_matches(raw, base):
     return False
 
 
+def _remove_temp_prefixes(folder, raw):
+    """A `.tmp-` file whose bytes are a prefix of the copy that is there goes."""
+    try:
+        items = sorted(folder.iterdir())
+    except OSError:
+        return
+    for item in items:
+        if not item.name.startswith(".tmp-"):
+            continue
+        try:
+            if item.is_file() and raw.startswith(item.read_bytes()):
+                os.unlink(sweeper.extended_path(item))
+        except OSError:
+            continue
+
+
 def _mark_rewrite(control_conn, session, old_sha256, new_sha256, new_bytes,
                   new_path, old_path, at=None):
     """Record an unsettled rewrite: every later pass is incomplete until one."""
@@ -792,8 +819,8 @@ def _settlement(control_conn, session):
 def _lost_ids(old_path, new_path):
     """The `(id, hash)` pairs the old copy holds and the settled one does not."""
     try:
-        old_log = host_log.read(old_path, final=True)
-        new_log = host_log.read(new_path, final=True)
+        old_log = host_log.read(old_path, final=True, half_ok=True)
+        new_log = host_log.read(new_path, final=True, half_ok=True)
     except host_log.LogRefused as exc:
         raise CountRefused(exc.code, "settle_rewrite", exc.detail) from None
 
@@ -944,6 +971,8 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
         reused = True
     else:
         _write_copy(destination, raw, source)
+
+    _remove_temp_prefixes(Path(destination).parent, raw)
 
     closed = _closed_copy(control_conn, session)
     settlement = _settlement(control_conn, session)
@@ -1166,35 +1195,93 @@ def _copy_rows(control_conn, session):
     return reasons, rows
 
 
-def _custody_folder(closed, rows):
+def _custody_folders(closed, rows):
+    """Every folder that holds a copy: the closed copy's and each row's."""
+    folders, seen = [], set()
     for item in ([closed] if closed else []) + list(rows):
         path = item.get("path") if isinstance(item, dict) else None
-        if path:
-            return Path(path).parent
-    return None
+        if not path:
+            continue
+        folder = Path(path).parent
+        key = os.path.normcase(os.path.abspath(str(folder)))
+        if key not in seen:
+            seen.add(key)
+            folders.append(folder)
+    return folders
 
 
-def _scan_custody(session, closed, rows, stored, covered, unread):
-    """THE INVARIANT: every message in every file of the custody folder.
+def _other_ids(control_conn, trace, session):
+    """Message ids held by the other imported sessions' stores, id -> sid."""
+    if not isinstance(trace, (str, os.PathLike)):
+        return {}
+    root = Path(trace).parent.parent
+    out = {}
+    try:
+        rows = [row["sid"] for row in control_conn.execute(
+            "SELECT sid FROM sessions")]
+    except sqlite3.Error as exc:
+        raise _store_refusal("evidence_pass", exc) from None
+    for sid in rows:
+        if sid == session:
+            continue
+        other = root / sid / "trace.db"
+        if not other.is_file():
+            continue
+        conn = None
+        try:
+            conn = state_schema.open_trace(other, create=False)
+            for row in conn.execute("SELECT message_id FROM owner_messages "
+                                    "WHERE session_id=?", (sid,)):
+                out.setdefault(row["message_id"], sid)
+        except (sqlite3.Error, state_schema.SchemaRefused,
+                state_schema.StateRefused):
+            continue
+        finally:
+            if conn is not None:
+                conn.close()
+    return out
 
-    Each file's name must be its hash; each file is read by this module's own
-    reader (`half_ok`: a half last line counts up to its last full line). A
-    message in a file and not in the store is named with the file to capture.
+
+def _scan_custody(session, closed, rows, stored, covered, unread, others):
+    """THE INVARIANT: every message in every file of every custody folder.
+
+    Each file's name must be its hash (a `.tmp-` file is read without that
+    rule); each file is read by this module's own reader (`half_ok`: a half last
+    line counts up to its last full line). A folder that cannot be listed, a
+    subfolder, a link and a file that cannot be read are named, never skipped.
+    A message in a file and not in the store is named with the file to capture.
     A file's message without an id, and a bad record, are named when the closed
     copy does not hold them too. A stored id the closed copy does not hold is
     excused when a file holds it with that hash — by name, and it still needs its
     coverage or an unread reason.
     """
     reasons, notes = [], []
-    folder = _custody_folder(closed, rows)
     infos = {}
-    if folder is not None:
+    for folder in _custody_folders(closed, rows):
         try:
             items = sorted(folder.iterdir())
-        except OSError:
-            items = []
+        except OSError as exc:
+            reasons.append(
+                "session %s: the custody folder %s cannot be listed (%s)"
+                % (session, folder, type(exc).__name__))
+            continue
         for item in items:
-            if item.is_dir() or item.name.startswith(".tmp-"):
+            try:
+                if item.is_symlink():
+                    reasons.append("session %s: %s is a link, not a file"
+                                   % (session, item.name))
+                    continue
+                if item.is_dir():
+                    reasons.append("session %s: %s is a subfolder, not a file"
+                                   % (session, item.name))
+                    continue
+                if not item.is_file():
+                    reasons.append("session %s: %s is not a regular file"
+                                   % (session, item.name))
+                    continue
+            except OSError as exc:
+                reasons.append("session %s: %s cannot be examined (%s)"
+                               % (session, item.name, type(exc).__name__))
                 continue
             try:
                 info = read_log(item, final=True, half_ok=True)
@@ -1203,7 +1290,8 @@ def _scan_custody(session, closed, rows, stored, covered, unread):
                                % (session, item.name, exc.code))
                 continue
             infos[Path(item)] = info
-            if item.name.rsplit(".", 1)[-1] != info["sha256"]:
+            if not item.name.startswith(".tmp-") \
+                    and item.name.rsplit(".", 1)[-1] != info["sha256"]:
                 reasons.append("session %s: %s is not named by its hash"
                                % (session, item.name))
     held = {}
@@ -1221,8 +1309,15 @@ def _scan_custody(session, closed, rows, stored, covered, unread):
             continue
         digest, path = next(iter(hashes.items()))
         if (msg_id, digest) not in stored_pairs:
-            reasons.append("session %s: %s is in %s and not in the store: "
-                           "capture that file" % (session, msg_id, path))
+            owner = others.get(msg_id)
+            if owner is not None:
+                reasons.append(
+                    "session %s: %s is in %s and belongs to session %s, not "
+                    "this one; capture refuses foreign messages"
+                    % (session, msg_id, path, owner))
+            else:
+                reasons.append("session %s: %s is in %s and not in the store: "
+                               "capture that file" % (session, msg_id, path))
     closed_info = None
     closed_path = Path(closed["path"]) if closed and closed.get("path") else None
     if closed_path is not None:
@@ -1360,9 +1455,10 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
         row_reasons, rows = _copy_rows(control_conn, session)
         reasons.extend(row_reasons)
         unread_ids = {str(one["id"]) for one in entry.get("unread") or []}
+        others = _other_ids(control_conn, item.get("trace"), session)
         scan_reasons, scan_notes, excused, comparison = _scan_custody(
             session, closed, rows, stored, covered.get(session, set()),
-            unread_ids)
+            unread_ids, others)
         reasons.extend(scan_reasons)
         notes.extend(scan_notes)
         if settlement is not None and (
