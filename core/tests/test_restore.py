@@ -29,6 +29,11 @@ import resume  # noqa: E402
 from test_resume import (  # noqa: E402
     ANCHOR_ISSUE, AT, ISSUE, LATER, POLICY, _Base)
 
+#: The fixture's clock, in the shape `remote_writes` keeps its rows in.
+AT_EPOCH = __import__("datetime").datetime.strptime(
+    AT, "%Y-%m-%dT%H:%M:%S").replace(
+        tzinfo=__import__("datetime").timezone.utc).timestamp()
+
 
 class _Double:
     """A tracker double: a comment carries the key it was written under.
@@ -143,7 +148,7 @@ class _Helpers(_Base):
         import backup
         return backup.take(self.ledger, self.backup_path, at=AT)
 
-    def restore(self):
+    def restore(self, at=LATER):
         """Close what holds the file, restore, and reopen on the copy.
 
         `backup.restore` replaces the file, so every handle on the old one is
@@ -151,9 +156,12 @@ class _Helpers(_Base):
         because a restored store is a different store.
         """
         import backup
+        if getattr(self, "_shared_writer", None) is not None:
+            self._shared_writer.close()
+            self._shared_writer = None
         for handle in (self.leases, self.ledger):
             handle.close()
-        backup.restore(self.backup_path, self.db, at=LATER, replace=True)
+        backup.restore(self.backup_path, self.db, at=at, replace=True)
         self.ledger = ledger_module.Ledger.open(self.db)
         self.addCleanup(self.ledger.close)
         self.conn = self.ledger.connection()
@@ -177,7 +185,7 @@ class _Helpers(_Base):
         import anchor
         post = self.post(at)
         anchor.accept_restored(self.ledger, post, "the-owner",
-                               "the drill restored an older copy")
+                               "the drill restored an older copy", at=at)
         return post
 
     def ruling(self, rid="R7", source="github:comment:24", created_at=None,
@@ -193,27 +201,32 @@ class _Helpers(_Base):
             source_kind="owner_comment", expires_at="2099-01-01T00:00:00"))
 
     def write_comment(self, key="bvh:rw-drill"):
-        """One comment on ISSUE through the writer, which is closed afterwards."""
+        """One comment on ISSUE through the writer (which stays open)."""
         import remote_writes
         writer = self.writer()
-        try:
-            return writer.send(
-                self.adapter(), lambda gated, intent: gated.comment(
-                    ISSUE, remote_writes.body_with_key("x", intent), intent),
-                kind="comment", target=ISSUE, body="x", key=key,
-                ticket_key=ISSUE)
-        finally:
-            writer.close()
+        return writer.send(
+            self.adapter(), lambda gated, intent: gated.comment(
+                ISSUE, remote_writes.body_with_key("x", intent), intent),
+            kind="comment", target=ISSUE, body="x", key=key,
+            ticket_key=ISSUE)
 
     def writer(self):
+        """One writer per test: each one opens its own store and lease table.
+
+        Its clock is the fixture's (`AT`), so a row it writes is older than the
+        restore's stamp and the two can be ordered — the drill's own times are
+        invented, and a real clock would put every write after the restore.
+        """
         import remote_writes
-        # the writer's own lease store would keep the file open; the store this
-        # test already holds is the one it uses, and the restore closes it
-        made = remote_writes.RemoteWriter(self.db, lane="s1/a", policy=POLICY,
-                                          repo="example/repo",
-                                          lease_store=self.leases)
-        self.addCleanup(made.close)
-        return made
+        if getattr(self, "_shared_writer", None) is None:
+            made = remote_writes.RemoteWriter(self.db, lane="s1/a",
+                                              policy=POLICY,
+                                              repo="example/repo",
+                                              lease_store=self.leases,
+                                              clock=lambda: AT_EPOCH)
+            self.addCleanup(made.close)
+            self._shared_writer = made
+        return self._shared_writer
 
     def adapter(self):
         import outbound_gate
@@ -818,6 +831,86 @@ class Restore(_Helpers):
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn(ISSUE, refused.payload["detail"])
 
+    # -- round 6: the clock, the one spelling, and both senses of "after" -----
+    def test_a1_a_spent_approval_does_not_work_again(self):
+        """a1: the restore's own stamp is UTC, so a comment half an hour old is
+        not read as later than the restore and the spent approval stays spent."""
+        import time
+        half = time.strftime("%Y-%m-%dT%H:%M:%S",
+                             time.gmtime(time.time() - 1800))
+        self.post(AT)
+        self.drill()
+        self.register.record_ruling(self.ruling("R-A1", created_at=half))
+        self.mk("G-A1")
+        self.register.consume_grant("G-A1", "act-a1", "use:a1")
+        self.restore(at=None)          # the store's own clock
+        self.accept(at=None)
+        # the same comment, recorded again after the restore, is no new approval
+        self.register.record_ruling(self.ruling("R-A1", created_at=half))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.mk("G-A1-again")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("not an owner ruling later than it",
+                      str(caught.exception))
+        self.assertEqual(self.register.grants("merge"), [])
+
+    def test_a2_a_ruling_inside_the_backup_is_not_after_the_restore(self):
+        """a2: its own time is later than the restore's, its sequence is not,
+        and both are required (the copy cannot hold an act that follows it)."""
+        self.register.record_ruling(
+            self.ruling("R-A2", created_at="2026-12-22T16:00:00"))
+        self.post(AT)
+        self.drill()
+        self.restore()                 # at=LATER, 15:00: the ruling is "later"
+        self.accept()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.mk("G-A2")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("not an owner ruling later than it",
+                      str(caught.exception))
+        self.assertEqual(self.register.grants("merge"), [])
+
+    def test_the_restore_and_the_act_carry_a_utc_stamp(self):
+        import time
+        self.post(AT)
+        self.drill()
+        before = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+        self.restore(at=None)
+        after = time.strftime("%Y-%m-%dT%H:%M:%S",
+                              time.gmtime(time.time() + 1))
+        marker = resume.restore_state(self.conn)
+        self.assertTrue(before <= marker["restored_at"] <= after,
+                        (marker, before, after))
+        self.accept(at=None)
+        marker = resume.restore_state(self.conn)
+        self.assertEqual(marker["state"], "accepted", marker)
+        self.assertTrue(before <= marker["accepted_at"] <= after,
+                        (marker, before, after))
+
+    def test_another_spelling_of_a_time_is_refused(self):
+        # an offset, a Z and a word are not the one spelling: the restore and
+        # the act refuse them before they touch the store
+        import backup
+        import anchor
+        self.post(AT)
+        self.drill()
+        other = self.tmp / "form.db"
+        for text in ("yesterday", "2026-12-22T15:00:00Z",
+                     "2026-12-22T15:00:00+05:00"):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                backup.restore(self.backup_path, other, at=text, replace=True)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+            self.assertIn("one spelling only", str(caught.exception))
+        self.assertFalse(other.exists(), "a refused restore wrote a file")
+        self.restore()
+        post = self.post(LATER)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            anchor.accept_restored(self.ledger, post, "the-owner", "r",
+                                   at="2026-12-22T15:00:00Z")
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+        self.assertEqual(resume.restore_state(self.conn)["state"], "unaccepted")
+
+
 _TEMPLATE = []
 _TEMPLATE_COMMENTS = []
 
@@ -901,16 +994,12 @@ class Shared(_Helpers):
     """
 
     def setUp(self):
+        # no throwaway store: the template is copied and opened, nothing else
         import shutil
         import tempfile
-        super().setUp()
-        source = restored_store()
-        for handle in (self.ledger, self.leases):
-            handle.close()
-        shutil.rmtree(self.tmp, ignore_errors=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="bvh-p01-shared-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        shutil.copytree(source, self.tmp, dirs_exist_ok=True)
+        shutil.copytree(restored_store(), self.tmp, dirs_exist_ok=True)
         self.db = self.tmp / "state" / "control.db"
         self.ledger = ledger_module.Ledger.open(self.db)
         self.addCleanup(self.ledger.close)
@@ -922,6 +1011,7 @@ class Shared(_Helpers):
         self.state_root = self.tmp / "sr"
         self.tracker = _Double()
         self.tracker.comments = list(_TEMPLATE_COMMENTS)
+        self.backup_path = self.tmp / "backups" / "shared.db"
 
     # -- the read-only ones, on the shared store ----------------------------
     def test_D_a_listing_that_failed_is_not_read_and_not_complete(self):

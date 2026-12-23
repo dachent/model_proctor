@@ -525,6 +525,9 @@ def accept_restored(store, withheld, actor, reason, at=None):
                                        ifc.ARGUMENT_MISSING,
                                        f"an acceptance carries its {name}")
     conn = store.connection()
+    # the act's own time is kept in the one UTC spelling: it is read against
+    # approvals' created_at, so a word or an offset is refused here (r6, a3)
+    at = ledger.utc_text("anchor", "accept_restored", "at", at) or None
     restored = _restored(conn)
     if restored is not None:
         later = _post_seq(conn, withheld.anchor_id)

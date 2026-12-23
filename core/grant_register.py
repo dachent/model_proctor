@@ -105,8 +105,6 @@ INTERFACE = "AuthorityRegister"
 RULING_71_ID = re.compile(r"D-[0-9]+", re.ASCII)
 
 #: One UTC spelling (4.3a item 6): `YYYY-MM-DDTHH:MM:SS`, no offset, no `Z`.
-UTC_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$",
-                         re.ASCII)
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
 #: The entity types whose events are the standing rules a request's revision
@@ -172,20 +170,21 @@ def _restore_seq(conn, call):
             marker.get("restored_at") or "")
 
 
-def _source_after(conn, source, restored_at):
-    """An owner **ruling** on this source whose own act is later than the restore.
+def _source_after(conn, source, restored_seq, restored_at):
+    """An owner **ruling** on this source, after the restore in both senses.
 
-    Only `entity_type='ruling'` counts, and only one authored by the owner: a
-    grant event, a `decide_grant` or a second record names the same source too,
-    and none of them is a new approval. The act's time is the ruling's own
-    `created_at`, which the caller must give after a restore — so this is the one
-    place where two clocks are compared. Who types a wrong `created_at` gets past
-    it: under one login that is Detect, like everything else behind the rules.
+    Both conditions, because either alone can be fooled: the ruling's event must
+    come after the restore's event (sequence, so no clock can lie about the
+    order) **and** its own `created_at` must be later than the restore's time
+    (the act's time, which the caller supplies — a wrong value is Detect, like
+    everything behind these rules). Only `entity_type='ruling'` counts, and only
+    one authored by the owner: a grant event, a `decide_grant` or a second record
+    names the same source too and none of them is a new approval.
     """
     rows = conn.execute(
-        "SELECT at, payload FROM events WHERE entity_type='ruling' AND at IS "
-        "NOT NULL AND json_extract(payload, '$.source') = ?",
-        (source,)).fetchall()
+        "SELECT at, payload FROM events WHERE entity_type='ruling' AND "
+        "at IS NOT NULL AND seq > ? AND json_extract(payload, '$.source') = ?",
+        (int(restored_seq), source)).fetchall()
     for row in rows:
         try:
             body = json.loads(row["payload"] or "{}")
@@ -396,20 +395,16 @@ def _text(call, name, value, required=False):
 
 
 def _utc(call, name, value):
-    """One UTC spelling only; anything else is refused here, before the store."""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return None
-    _text(call, name, value, required=True)
-    if UTC_PATTERN.match(value) is None:
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{name} is {value!r}; one spelling only "
-                f"(YYYY-MM-DDTHH:MM:SS, UTC, no offset)")
+    """One UTC spelling only; anything else is refused here, before the store.
+
+    The check is `ledger.utc_text`, the one spelling a restore and an acceptance
+    are stored in too, so no two callers can disagree about what a moment is.
+    """
     try:
-        datetime.strptime(value, UTC_FORMAT)
-    except ValueError:
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{name} is {value!r}, which is not a real day and time")
-    return value
+        return ledger.utc_text(INTERFACE, call, name, value) or None
+    except ifc.InterfaceRefused as exc:
+        raise ifc.InterfaceRefused(INTERFACE, call, exc.code, exc.detail) \
+            from None
 
 
 def _integer(call, name, value, minimum=0):
@@ -1297,7 +1292,7 @@ class AuthorityRegister:
         seq, drill, at = _restore_seq(conn, call)
         if seq is None:
             return
-        if _source_after(conn, source, at):
+        if _source_after(conn, source, seq, at):
             return
         _refuse(call, ifc.POLICY_REFUSED,
                 f"the store was restored ({drill}) and the source act "
