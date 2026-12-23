@@ -1,0 +1,618 @@
+{
+  "was_ids": {
+    "RUN-1 (was RUN-5)": "RUN-5"
+  },
+  "entries": {
+    "AB-1": {
+      "step": "S11-inc, S10, S6",
+      "status": "pending"
+    },
+    "AUT-1": {
+      "step": "S2, S6",
+      "status": "pending"
+    },
+    "AUT-2": {
+      "step": "S2, S6",
+      "status": "pending"
+    },
+    "AUT-3": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "AUT-4": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "AUT-5": {
+      "step": "S0, S9",
+      "status": "pending"
+    },
+    "AUT-6": {
+      "step": "FS, S9",
+      "status": "pending"
+    },
+    "AUT-7": {
+      "step": "S2, S6, S9",
+      "status": "pending"
+    },
+    "AUT-8": {
+      "step": "S9",
+      "status": "pending"
+    },
+    "CFG-1": {
+      "step": "S-PLN, S-E2Ea",
+      "status": "pending"
+    },
+    "CFG-2": {
+      "step": "S-PLN, S5, S-E2Eb",
+      "status": "pending"
+    },
+    "CLO-1": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "CLO-2": {
+      "step": "FS, S7a",
+      "status": "pending"
+    },
+    "CLO-3": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "CLO-4": {
+      "step": "S6, S0",
+      "status": "pending"
+    },
+    "CLO-5": {
+      "step": "S6",
+      "status": "pending"
+    },
+    "COU-1": {
+      "step": "S8",
+      "status": "pending"
+    },
+    "COU-2": {
+      "step": "S8",
+      "status": "pending"
+    },
+    "COU-3": {
+      "step": "S8, S10",
+      "status": "pending"
+    },
+    "COU-4": {
+      "step": "S5",
+      "status": "built",
+      "source": "plan 5.1 row AG, SoT D8, I10",
+      "rows": [
+        "AG, SoT D8, I10 / COU-4"
+      ],
+      "parts": [
+        {
+          "text": "three bar cases in S5 row",
+          "remaining": "S5"
+        },
+        {
+          "text": "bar cases in S5 row; import scan",
+          "test": "packages/arguspilot/tests/test_no_council_import.py"
+        }
+      ]
+    },
+    "CTL-1": {
+      "step": "S4",
+      "status": "pending"
+    },
+    "CTL-2": {
+      "step": "S4",
+      "status": "built",
+      "source": "plan 5 row 20 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "20",
+        "Neon 2026-12 (R24) / CLO-1, CLO-2, CLO-3, CTL-2"
+      ],
+      "parts": [
+        {
+          "text": "empty and long-path input fail with count",
+          "remaining": "S4"
+        },
+        {
+          "text": "one readable file among unreadable ones fails with the counts",
+          "remaining": "S4"
+        }
+      ]
+    },
+    "CTL-3": {
+      "step": "S0, S5",
+      "status": "pending"
+    },
+    "CTL-4": {
+      "step": "S4, FS",
+      "status": "pending"
+    },
+    "CTL-5": {
+      "step": "S11-inc, S4",
+      "status": "pending"
+    },
+    "CTL-6": {
+      "step": "S4",
+      "status": "pending"
+    },
+    "CTL-7": {
+      "step": "S4, S9",
+      "status": "pending"
+    },
+    "CTL-8": {
+      "step": "S4, S1a",
+      "status": "built",
+      "source": "plan 5.1 row AG, SoT D9",
+      "rows": [
+        "AG, SoT D9 / CTL-8"
+      ],
+      "parts": [
+        {
+          "text": "CLAUDE.md -> CI red",
+          "test": "core/tests/test_agent_files.py::RepoScanTest"
+        },
+        {
+          "text": "global-file write denied",
+          "test": "core/tests/test_agent_files.py::AllowlistTest"
+        },
+        {
+          "text": "onboarding leaves target agent files unchanged",
+          "remaining": "S-E2Ea"
+        }
+      ]
+    },
+    "GOV-1": {
+      "step": "S7a, S7b",
+      "status": "pending"
+    },
+    "GOV-2": {
+      "step": "S7a",
+      "status": "pending"
+    },
+    "GOV-3": {
+      "step": "S7a",
+      "status": "pending"
+    },
+    "GOV-4": {
+      "step": "S3, S7a",
+      "status": "pending"
+    },
+    "GOV-5": {
+      "step": "S7a, S9",
+      "status": "pending"
+    },
+    "GOV-6": {
+      "step": "S1b, S2, S7a",
+      "status": "pending"
+    },
+    "GOV-7": {
+      "step": "S7a",
+      "status": "pending"
+    },
+    "LED-1": {
+      "step": "S2, S9",
+      "status": "built",
+      "source": "plan 5 rows 30 and 62 and 5.1 row R059",
+      "parts": [
+        {
+          "text": "reconcile flags drift in one tick",
+          "remaining": "S6"
+        },
+        {
+          "text": "the board shows the ledger state",
+          "remaining": "S6"
+        },
+        {
+          "text": "the reconcile flags the divergent ticket",
+          "remaining": "S6"
+        },
+        {
+          "text": "stale revision and duplicate event refused",
+          "test": [
+            "core/tests/test_ledger.py::Cas.test_a_stale_expected_revision_is_refused",
+            "core/tests/test_ledger.py::Cas.test_a_duplicate_event_id_is_refused"
+          ]
+        },
+        {
+          "text": "revision CAS",
+          "remaining": "S2"
+        },
+        {
+          "text": "the governor is killed after each kind of remote write and before its result row",
+          "remaining": "S7a"
+        }
+      ],
+      "rows": [
+        "30",
+        "62",
+        "R059, SoT I2; R046-R047 / LED-1",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
+        "step:S2"
+      ]
+    },
+    "LED-2": {
+      "step": "S2, S7a",
+      "status": "pending"
+    },
+    "LED-3": {
+      "step": "S2, S5",
+      "status": "pending"
+    },
+    "LED-4": {
+      "step": "S2, S7a",
+      "status": "pending"
+    },
+    "LED-6": {
+      "step": "S2, S11-inc",
+      "status": "built",
+      "source": "plan 5 row OM1-01 and the LED-6 requirement",
+      "parts": [
+        {
+          "text": "mid-turn owner input captured and session count equals host log",
+          "test": "core/tests/test_owner_coverage.py::Count"
+        },
+        {
+          "text": "one owner input and one governor steer in one session are told apart by message id",
+          "test": "core/tests/test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input"
+        },
+        {
+          "text": "a sibling lane's message with no recorded id is reported unattributed",
+          "test": "core/tests/test_owner_coverage.py::Count.test_a_user_message_with_no_id_is_unattributed"
+        },
+        {
+          "text": "evidence pass reported incomplete with the 44 uncovered messages and the undumped window",
+          "test": "core/tests/test_owner_coverage.py::Coverage"
+        },
+        {
+          "text": "owner-input capture incl. mid-turn with host-log count (LED-6)",
+          "remaining": "S2"
+        },
+        {
+          "text": "a copied prompt id with other text is unattributed",
+          "test": "core/tests/test_owner_coverage.py::Count.test_a_copied_prompt_id_with_other_text_is_unattributed"
+        }
+      ],
+      "rows": [
+        "OM1-01",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
+        "step:S2"
+      ]
+    },
+    "MRG-1": {
+      "step": "V1, S0, S5",
+      "status": "pending"
+    },
+    "MRG-2": {
+      "step": "S5",
+      "status": "pending"
+    },
+    "MRG-3": {
+      "step": "S2, S5",
+      "status": "pending"
+    },
+    "MRG-4": {
+      "step": "S-PLN, S5, S4",
+      "status": "pending"
+    },
+    "MRG-5": {
+      "step": "S0, V1, S5",
+      "status": "pending"
+    },
+    "OPS-1": {
+      "step": "S9",
+      "status": "pending"
+    },
+    "P0-a": {
+      "step": "S0",
+      "status": "pending"
+    },
+    "P0-b": {
+      "step": "V1, S0, S5",
+      "status": "pending"
+    },
+    "P0-c": {
+      "step": "S0, S6",
+      "status": "pending"
+    },
+    "PLN-1": {
+      "step": "S-PLN, S-E2Eb",
+      "status": "pending"
+    },
+    "PLN-3": {
+      "step": "S-PLN, S7a",
+      "status": "pending"
+    },
+    "PUB-1a": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "PUB-1d": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "RUN-1": {
+      "step": "S10",
+      "status": "pending",
+      "source": "plan 5 rows 43 and 57",
+      "rows": [
+        "43",
+        "57"
+      ],
+      "parts": [
+        {
+          "text": "missing credential fails before launch",
+          "remaining": "S10"
+        },
+        {
+          "text": "enabled surface without producer (RQ1-46 shape) fails",
+          "remaining": "S10"
+        }
+      ]
+    },
+    "RUN-2": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "RUN-3": {
+      "step": "S10",
+      "status": "pending"
+    },
+    "RUN-4": {
+      "step": "S1b, S-E2Eb",
+      "status": "built",
+      "source": "plan 5.1 row R031-R037",
+      "rows": [
+        "R031-R037 / RUN-4"
+      ],
+      "parts": [
+        {
+          "text": "pinned skills seeded in the child home per role",
+          "test": "core/tests/test_skill_pins.py::SeedTest"
+        },
+        {
+          "text": "the invocation observed in a real child home",
+          "remaining": "S11f"
+        }
+      ]
+    },
+    "RUN-5": {
+      "step": "S1b",
+      "status": "built",
+      "source": "plan 5.1 row R115: RUN-1 (was RUN-5)",
+      "rows": [
+        "R115 / RUN-1 (was RUN-5)",
+        "step:S7a"
+      ],
+      "parts": [
+        {
+          "text": "lock mismatch refuses launch",
+          "test": "core/tests/test_preflight.py::CheckTest"
+        },
+        {
+          "text": "the governor installed from the permitted sandbox integration head ticks",
+          "remaining": "S7a"
+        }
+      ]
+    },
+    "SES-1": {
+      "step": "S3, S7a",
+      "status": "pending"
+    },
+    "STO-1": {
+      "step": "S1a, S1b, S7a",
+      "status": "built",
+      "source": "plan 5 row 64, its R9 rows and 5.1 row Sprint 2026-12 (R23)",
+      "parts": [
+        {
+          "text": "paths.resolve() refuses out-of-root writes for all workers",
+          "test": "core/tests/test_paths.py::PathResolveTest"
+        },
+        {
+          "text": "the direct write is probed and recorded as refused or possible",
+          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
+        },
+        {
+          "text": "agent write into the governor runtime probed and recorded",
+          "test": "core/tests/test_paths_gate.py::GatePathsTest"
+        },
+        {
+          "text": "planted .pyc never imported by the governor",
+          "remaining": "S7a"
+        },
+        {
+          "text": "agent global install denied",
+          "remaining": "S1b"
+        },
+        {
+          "text": "write over class quota refused",
+          "test": "core/tests/test_quota.py"
+        },
+        {
+          "text": "free space below 50 GB floor pauses dispatch in one tick",
+          "test": "core/tests/test_quota.py"
+        },
+        {
+          "text": "a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
+          "test": "core/tests/test_paths_gate.py::GatePathsTest"
+        },
+        {
+          "text": "the same three tries are repeated on the real release files",
+          "remaining": "S7a"
+        },
+        {
+          "text": "a process the governor starts is killed with its whole tree",
+          "remaining": "S7a"
+        }
+      ],
+      "rows": [
+        "64",
+        "R9",
+        "Sprint 2026-12 (R23) / STO-1"
+      ]
+    },
+    "STO-2": {
+      "step": "S2, S7a, S10",
+      "status": "pending"
+    },
+    "STO-3": {
+      "step": "S1a",
+      "status": "built",
+      "source": "plan 5 row 12",
+      "rows": [
+        "12"
+      ],
+      "parts": [
+        {
+          "text": "agent delete and overwrite in custody denied through the state service",
+          "remaining": "S2"
+        },
+        {
+          "text": "the direct file write probed and recorded",
+          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
+        },
+        {
+          "text": "governor deletion without a manifest diff refused",
+          "remaining": "S2"
+        }
+      ]
+    },
+    "STO-4": {
+      "step": "S1b, S2, S9",
+      "status": "built",
+      "source": "plan 5 rows 34 and 35 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "34",
+        "35",
+        "Neon 2026-12 (R24) / AUT-1, AUT-7, STO-4"
+      ],
+      "parts": [
+        {
+          "text": "synthetic key in host transcript -> incident, custody blocked",
+          "test": "core/tests/test_incidents.py::IncidentLifecycleTest"
+        },
+        {
+          "text": "incident and lane block stay until you close the incident with a record",
+          "test": "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record"
+        },
+        {
+          "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
+          "test": [
+            "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked"
+          ]
+        }
+      ]
+    },
+    "STO-5": {
+      "step": "merged into STO-1 and GOV-6",
+      "status": "alias",
+      "of": "STO-1"
+    },
+    "STO-6": {
+      "step": "S1a, S1b, S2, S-PLN",
+      "status": "built",
+      "source": "plan 5 row 35 and 5.1 row SoT I14, Q3",
+      "parts": [
+        {
+          "text": "an outbound write blocked under a fixture `data_policy` that fails closed",
+          "test": "core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks"
+        },
+        {
+          "text": "passed under one that permits it",
+          "test": "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin"
+        },
+        {
+          "text": "each outbound write calls STO-6",
+          "remaining": "S2"
+        },
+        {
+          "text": "in-repo fixtures carry no tool output",
+          "remaining": "S1b"
+        }
+      ],
+      "rows": [
+        "35",
+        "SoT I14, Q3 / STO-6",
+        "step:S2"
+      ]
+    },
+    "STO-7": {
+      "step": "S-PLN, S7a",
+      "status": "built",
+      "source": "plan 5.1 row Owner 2026-12-04",
+      "rows": [
+        "Owner 2026-12-04 / STO-7"
+      ],
+      "parts": [
+        {
+          "text": "config with an invalid `data_policy` or an unwired scan refused",
+          "test": [
+            "core/tests/test_data_policy.py::ValidationTest.test_an_invalid_policy_never_allows_a_write",
+            "core/tests/test_data_policy.py::ValidationTest.test_an_unwired_scan_is_refused"
+          ]
+        },
+        {
+          "text": "dispatch to it refused",
+          "remaining": "S7a"
+        }
+      ]
+    },
+    "TRK-1": {
+      "step": "S-PLN",
+      "status": "pending"
+    },
+    "TRK-2": {
+      "step": "S-PLN, S5",
+      "status": "built",
+      "source": "plan 5.1 row R092, SoT D3, D13",
+      "rows": [
+        "R092, SoT D3, D13 / TRK-2"
+      ],
+      "parts": [
+        {
+          "text": "conformance suite green on Jira, Bitbucket and fake",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "Jira and Bitbucket on the test project and test repo, carried in the final report as a host receipt",
+          "remaining": "S11f"
+        }
+      ]
+    },
+    "E2E-1": {
+      "step": "S-E2Ea, S-E2Eb",
+      "status": "pending"
+    },
+    "per-id table": {
+      "step": "S11-inc, S11f",
+      "status": "built",
+      "source": "plan 5.1 row R001-R116, AC01-AC27 (R11)",
+      "rows": [
+        "R001-R116, AC01-AC27 (R11) / per-id table"
+      ],
+      "parts": [
+        {
+          "text": "every #121 id has an AT",
+          "test": "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once"
+        },
+        {
+          "text": "an id with none fails GD",
+          "test": "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
+        }
+      ]
+    },
+    "PLN-2": {
+      "step": "S-PLN",
+      "status": "pending"
+    },
+    "PLN-4": {
+      "step": "S-PLN",
+      "status": "pending"
+    },
+    "PLN-5": {
+      "step": "S-PLN",
+      "status": "pending"
+    }
+  }
+}
