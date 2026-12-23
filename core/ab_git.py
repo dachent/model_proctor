@@ -1,14 +1,27 @@
 #!/usr/bin/env python3
 """The git half of the sprint A/B compare (plan 4.3 S11-inc, AB-1).
 
-Nothing here judges. `sprint_ab.compare` rebuilds this whole half with these
-same functions and refuses a record that disagrees with the repository, so the
-functions are the one definition of what the git facts are: the two tree SHAs,
-the commit list, first-parent merges and the PR of each, the derived-path list at
-the base, changed and deleted test files, file hashes at both revisions.
+Nothing here judges. `sprint_ab.collect` is the one reader of the repository,
+and this module is its only door to git: **one** `git cat-file --batch` process
+per read, asked for objects and refs and nothing else, plus the code that turns
+those objects into the facts (two tree listings, the commit graph, the per-commit
+changes, the pinned check's two lists).
 
-`declare` writes a step's declaration file from its branch diff, one row per
-test whose file changed, was added, or went away.
+The batch protocol is line based, so every name this module asks for is a full
+object id or a ref that has been checked for `\\n`, `\\r` and NUL: a line break in
+a file name never becomes a line break in the protocol, and file names are only
+ever read out of the tree objects themselves (`<mode> <name>\\0<20-byte id>`).
+The process carries a time limit and is killed when an answer does not fit the
+protocol, so a broken repository is a refusal, never a hang.
+
+`--no-replace-objects` and a cleaned environment mean no `refs/replace` entry and
+no inherited `GIT_*` variable decides what the tool reads.
+
+`declare` writes a step's declaration file from git alone: added, changed,
+dropped and renamed files under the tests folders, and the test ids that went
+away or appeared inside a changed file. A move is recognised when the file's
+content is identical; a move with edits is a drop plus an add, which is still a
+true account of the diff. It cannot see skips and says so.
 
 Python 3.10, standard library only.
 """
@@ -19,17 +32,19 @@ import json
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 HEX = re.compile(r"^[0-9a-f]{8,64}$")
-TEST_GLOBS = ("tests/*", "*/tests/*")
-BASELINE_GLOB = "docs/baseline/*"
-DECL_ROOT = "docs/ab/declarations"
 MANIFEST_PATH = "docs/ab/manifest.json"
 DERIVED_PATH = "docs/ab/derived.json"
-KINDS = ("added", "changed", "dropped", "renamed", "newly_skipped")
+BASELINE_PATH = "docs/baseline/baseline.json"
+DECL_ROOT = "docs/ab/declarations"
+BASELINE_GLOB = "docs/baseline/"
+BATCH_TIMEOUT_S = 180
+TREE_MODE = "40000"
 
 
 class AbRefused(RuntimeError):
@@ -38,398 +53,648 @@ class AbRefused(RuntimeError):
     def __init__(self, code: str, detail: str = ""):
         self.code = code
         self.detail = detail
-        super().__init__(f"{code}: {detail}" if detail else code)
-
-
-# ---------------------------------------------------------------------------
-# git
+        super().__init__("%s: %s" % (code, detail) if detail else code)
 
 
 def _clean_env() -> Dict[str, str]:
-    """No inherited GIT_* variable decides what this tool reads."""
+    """No inherited GIT_* variable, no locale, decides what this tool reads."""
     return {key: value for key, value in os.environ.items()
             if not key.startswith("GIT_") and key not in ("LANG", "LC_ALL")}
 
 
-def _git(repo, *args: str, timeout: int = 180) -> str:
-    try:
-        run = subprocess.run(["git", "--no-replace-objects", "-C", str(repo),
-                              "-c", "core.quotepath=false", *args],
-                             capture_output=True, text=True, timeout=timeout,
-                             encoding="utf-8", env=_clean_env())
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise AbRefused("git_failed", f"{type(exc).__name__}") from None
-    if run.returncode != 0:
-        raise AbRefused("git_failed", "git %s: %s"
-                        % (" ".join(args), run.stderr.strip()[:200]))
-    return run.stdout
+def text_of(data: bytes) -> str:
+    """git's bytes as text, never a crash: an undecodable byte is replaced."""
+    return data.decode("utf-8", "replace")
 
 
-def _rev(repo, ref: str) -> str:
-    return _git(repo, "rev-parse", "--verify", "%s^{commit}" % ref).strip()
+def _name(value) -> str:
+    """A ref or id safe to put on one line of the batch protocol."""
+    name = str(value)
+    if not name or any(one in name for one in ("\n", "\r", "\0")):
+        raise AbRefused("spec_invalid", "a ref holds a line break: refused by name")
+    return name
 
 
-def _tree(repo, ref: str) -> str:
-    return _git(repo, "rev-parse", "--verify", "%s^{tree}" % ref).strip()
+class Objects:
+    """One repository, one process: every object read, resolved and parsed here."""
+
+    def __init__(self, path):
+        self.path = str(path)
+        self._process = None
+        self._timer = None
+        self._cache: Dict[str, Tuple[str, bytes]] = {}
+        self._flat: Dict[str, Dict[str, str]] = {}
+
+    # -- the process -------------------------------------------------------
+    def _start(self) -> None:
+        try:
+            self._process = subprocess.Popen(
+                ["git", "--no-replace-objects", "-C", self.path, "cat-file", "--batch"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, env=_clean_env())
+        except OSError as exc:
+            raise AbRefused("git_failed", "cat-file: %s" % type(exc).__name__) from None
+        self._timer = threading.Timer(BATCH_TIMEOUT_S, self._kill)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _kill(self) -> None:
+        process = self._process
+        if process is not None and process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
+
+    def get(self, name) -> Optional[Tuple[str, str, bytes]]:
+        """(object id, type, content) for a ref or a full id; None when absent."""
+        key = _name(name)
+        if self._process is None:
+            self._start()
+        try:
+            self._process.stdin.write(key.encode("utf-8", "surrogateescape") + b"\n")
+            self._process.stdin.flush()
+            header = self._process.stdout.readline()
+            if not header:
+                raise AbRefused("git_failed", "cat-file answered nothing for %r" % key)
+            parts = header.split()
+            if len(parts) == 2 and parts[1] == b"missing":
+                return None
+            if len(parts) != 3:
+                raise AbRefused("git_failed", "cat-file answered out of step for %r" % key)
+            oid = parts[0].decode("ascii", "replace")
+            kind = parts[1].decode("ascii", "replace")
+            size = int(parts[2])
+            data = self._process.stdout.read(size)
+            self._process.stdout.read(1)
+            if len(data) != size:
+                raise AbRefused("git_failed", "cat-file answered short for %r" % key)
+            self._cache[oid] = (kind, data)
+            return oid, kind, data
+        except (OSError, ValueError) as exc:
+            raise AbRefused("git_failed", "cat-file: %s" % type(exc).__name__) from None
+
+    def close(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        process, self._process = self._process, None
+        if process is None:
+            return
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            self._kill()
+        try:
+            process.stdout.close()
+        except OSError:
+            pass
+
+    # -- commits and trees -------------------------------------------------
+    def commit(self, ref) -> Dict[str, Any]:
+        """{sha, tree, parents} for a commit or a ref that names one."""
+        key = str(ref)
+        if SHA40.match(key) and key in self._cache and self._cache[key][0] == "commit":
+            return self._commit_of(key, self._cache[key][1])
+        found = self.get("%s^{commit}" % _name(ref))
+        if found is None or found[1] != "commit":
+            raise AbRefused("git_failed", "%r is not a commit" % (ref,))
+        return self._commit_of(found[0], found[2])
+
+    def _commit_of(self, sha: str, data: bytes) -> Dict[str, Any]:
+        tree, parents = "", []
+        for line in data.split(b"\n"):
+            if not line:
+                break
+            if line.startswith(b"tree "):
+                tree = line[5:].decode("ascii")
+            elif line.startswith(b"parent "):
+                parents.append(line[7:].decode("ascii"))
+        if not SHA40.match(tree):
+            raise AbRefused("git_failed", "the commit %s names no tree" % sha)
+        return {"sha": sha, "tree": tree, "parents": parents}
+
+    def listing(self, tree_sha: str) -> List[Tuple[str, bytes, str]]:
+        """[(mode, name, object id)] of one tree object, in its own order."""
+        found = self.get(tree_sha if SHA40.match(str(tree_sha)) else str(tree_sha))
+        if found is None or found[1] != "tree":
+            raise AbRefused("git_failed", "%s is not a tree" % tree_sha)
+        data = found[2]
+        out, number = [], 0
+        while number < len(data):
+            space = data.index(b" ", number)
+            zero = data.index(b"\0", space)
+            mode = data[number:space].decode("ascii", "replace")
+            name = data[space + 1:zero]
+            oid = data[zero + 1:zero + 21].hex()
+            number = zero + 21
+            out.append((mode, name, oid))
+        return out
+
+    def flat(self, tree_sha: str) -> Dict[str, str]:
+        """Every file under a tree, by path, with its blob id."""
+        if tree_sha in self._flat:
+            return self._flat[tree_sha]
+        out: Dict[str, str] = {}
+        for mode, name, oid in self.listing(tree_sha):
+            label = name.decode("utf-8", "surrogateescape")
+            if mode == TREE_MODE:
+                for path, blob in self.flat(oid).items():
+                    out[label + "/" + path] = blob
+            else:
+                out[label] = oid
+        self._flat[tree_sha] = out
+        return out
+
+    def content(self, path: str, blobs: Dict[str, str]) -> Optional[bytes]:
+        oid = blobs.get(path)
+        if oid is None:
+            return None
+        found = self.get(oid)
+        return None if found is None else found[2]
 
 
-def _revision(repo, base: str, head: str) -> Tuple[str, str]:
-    base_sha, head_sha = _rev(repo, base), _rev(repo, head)
-    return base_sha, head_sha
+def change_map(left: Dict[str, str], right: Dict[str, str]) -> Dict[str, str]:
+    """{path: "A" | "M" | "D"} between two tree listings."""
+    out: Dict[str, str] = {}
+    for path, oid in left.items():
+        if path not in right:
+            out[path] = "D"
+        elif right[path] != oid:
+            out[path] = "M"
+    for path in right:
+        if path not in left:
+            out[path] = "A"
+    return out
 
 
-def _ls_tree(repo, rev: str) -> Dict[str, str]:
-    """Every blob of `rev`, one batch call: {path: blob id}."""
-    out = _git(repo, "ls-tree", "-r", "-z", rev)
-    blobs = {}
-    for entry in out.split("\0"):
-        if not entry.strip():
+def in_test_scope(path: str) -> bool:
+    return path.startswith("tests/") or "/tests/" in path
+
+
+def in_pinned_scope(path: str) -> bool:
+    return in_test_scope(path) or path.startswith(BASELINE_GLOB)
+
+
+# ---------------------------------------------------------------------------
+# the facts: the one definition of what a repository says
+
+
+def _walk(objs: Objects, start: str) -> Dict[str, Dict[str, Any]]:
+    """Every commit reachable from `start`, in the order the walk met them."""
+    seen: Dict[str, Dict[str, Any]] = {}
+    stack = [start]
+    while stack:
+        sha = stack.pop()
+        if sha in seen:
             continue
-        meta, _, path = entry.partition("\t")
-        parts = meta.split()
-        if len(parts) >= 3 and parts[1] == "blob":
-            blobs[path] = parts[2]
-    return blobs
-
-
-def _blob_text(repo, rev: str, path: str) -> Optional[str]:
-    try:
-        return _git(repo, "cat-file", "blob", "%s:%s" % (rev, path))
-    except AbRefused:
-        return None
-
-
-def _diff(repo, base: str, head: str, paths: Sequence[str]) -> Dict[str, str]:
-    out = _git(repo, "diff", "--no-renames", "--name-status",
-               "%s...%s" % (base, head), "--", *paths)
-    seen = {}
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) >= 2:
-            seen[parts[-1].strip()] = parts[0].strip()
+        info = objs.commit(sha)
+        seen[sha] = info
+        for parent in info["parents"]:
+            if parent not in seen:
+                stack.append(parent)
     return seen
 
 
-def _commits(repo, base: str, head: str) -> List[str]:
-    return [line.strip() for line in _git(repo, "rev-list",
-                                          "%s..%s" % (base, head)).splitlines()
-            if line.strip()]
+def _reachable(sha: str, graph: Dict[str, Dict[str, Any]]) -> set:
+    seen, stack = set(), [sha]
+    while stack:
+        one = stack.pop()
+        if one in seen:
+            continue
+        seen.add(one)
+        for parent in (graph.get(one) or {}).get("parents") or ():
+            if parent not in seen:
+                stack.append(parent)
+    return seen
 
 
-def _parents(repo, sha: str) -> List[str]:
-    return _git(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:]
+def _range(objs: Objects, base: str, head: str):
+    graph = _walk(objs, head)
+    if base not in graph:
+        graph.update({sha: info for sha, info in _walk(objs, base).items()
+                      if sha not in graph})
+    older = _reachable(base, graph)
+    order = [sha for sha in graph if sha not in older]
+    if not order:
+        raise AbRefused("empty_range", "%s..%s holds no commit" % (base[:7], head[:7]))
+    parents = {sha: list(graph[sha]["parents"]) for sha in order}
+    return order, parents, graph
 
 
-def _first_parent_merges(repo, base: str, head: str) -> List[Dict[str, Any]]:
+def _merges(order: Sequence[str], graph: Dict[str, Dict[str, Any]],
+            by_merge: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every commit with two parents, and the PR the host ties to it."""
     merges = []
-    for line in _git(repo, "rev-list", "--first-parent", "--merges",
-                     "%s..%s" % (base, head)).splitlines():
-        sha = line.strip()
-        if not sha:
+    for sha in order:
+        heads = graph[sha]["parents"]
+        if len(heads) < 2:
             continue
-        parents = _parents(repo, sha)
-        if len(parents) < 2:
-            continue
-        merges.append({"merge_sha": sha, "first_parent": parents[0],
-                       "head_sha": parents[1]})
-    merges.sort(key=lambda item: len(_commits(repo, item["merge_sha"], head)),
-                reverse=True)
-    for merge in merges:
-        merge["commits"] = _commits(repo, merge["first_parent"], merge["merge_sha"])
+        merges.append({"merge_sha": sha, "first_parent": heads[0],
+                       "head_sha": heads[1], "pr": by_merge.get(sha)})
     return merges
 
 
-def _json_at(repo, rev: str, path: str) -> Optional[Any]:
-    text = _blob_text(repo, rev, path)
-    if text is None:
-        return None
+def _first_parent(sha: str, graph: Dict[str, Dict[str, Any]]) -> List[str]:
+    return list((graph.get(sha) or {}).get("parents") or ())
+
+
+def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
+          main_ref=None, main_tree_sha=None) -> Dict[str, Any]:
+    """The whole git half, rebuilt by `collect` on every compare."""
+    objs = Objects(repo_path)
     try:
-        return json.loads(text)
+        base = objs.commit(base_ref)
+        head = objs.commit(head_ref)
+        if main_tree_sha and SHA40.match(str(main_tree_sha)):
+            main_tree = str(main_tree_sha)
+        elif main_ref:
+            main_tree = objs.commit(main_ref)["tree"]
+        else:
+            raise AbRefused("spec_invalid", "admission.main_ref")
+        base_files, head_files = objs.flat(base["tree"]), objs.flat(head["tree"])
+        order, parents, graph = _range(objs, base["sha"], head["sha"])
+
+        by_merge: Dict[str, Any] = {}
+        for pr in prs or []:
+            if isinstance(pr, dict):
+                key = pr.get("merge_commit_sha") or pr.get("merge_sha")
+                if isinstance(key, str) and key:
+                    by_merge[key] = pr.get("number")
+        merges = _merges(order, graph, by_merge)
+
+        changed_of: Dict[str, Dict[str, str]] = {}
+        for sha in order:
+            heads = _first_parent(sha, graph)
+            here = graph[sha]["tree"]
+            if heads:
+                changed_of[sha] = change_map(objs.flat(graph[heads[0]]["tree"]),
+                                             objs.flat(here))
+            else:
+                changed_of[sha] = change_map({}, objs.flat(here))
+
+        derived = _derived_paths(objs.content(DERIVED_PATH, base_files))
+        branches: List[Tuple[Any, set]] = []
+        for pr in prs or []:
+            if not isinstance(pr, dict):
+                continue
+            head_sha = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) \
+                else pr.get("head_sha")
+            if not (isinstance(head_sha, str) and SHA40.match(head_sha)):
+                continue
+            reached = _reachable(head_sha, graph)
+            if reached & set(order):
+                branches.append((pr.get("number"), reached))
+
+        def best_pr(sha: str):
+            """The most specific pull request whose branch holds this commit."""
+            found = [(len(reached), str(number), number)
+                     for number, reached in branches if sha in reached]
+            return min(found)[2] if found else None
+
+        attributed: Dict[str, Dict[str, Any]] = {}
+        for merge in merges:
+            pr = merge["pr"] if merge["pr"] is not None else best_pr(merge["merge_sha"])
+            attributed[merge["merge_sha"]] = {
+                "kind": "unattributed" if pr is None else "merge", "pr": pr,
+                "files": []}
+        for sha in order:
+            if sha in attributed:
+                continue
+            pr = best_pr(sha)
+            if pr is not None:
+                attributed[sha] = {"kind": "pr", "pr": pr}
+                continue
+            files = sorted(changed_of[sha])
+            if files and set(files) <= set(derived):
+                attributed[sha] = {"kind": "out_of_merge", "files": files}
+            else:
+                attributed[sha] = {"kind": "unattributed", "files": files}
+
+        pinned_diff = [[status, path]
+                       for path, status in sorted(change_map(base_files, head_files).items())
+                       if in_pinned_scope(path)]
+        declaration_rows = _declarations(objs, base_files, head_files, prs, order,
+                                         graph, changed_of)
+        return {
+            "base_sha": base["sha"], "base_tree_sha": base["tree"],
+            "head_sha": head["sha"], "head_tree_sha": head["tree"],
+            "main_tree_sha": main_tree,
+            "commits": list(order),
+            "merges": [{"merge_sha": one["merge_sha"],
+                        "first_parent": one["first_parent"],
+                        "head_sha": one["head_sha"], "pr": one["pr"]}
+                       for one in merges],
+            "attribution": attributed,
+            "derived": {"paths": derived},
+            "pinned_diff": pinned_diff,
+            "baseline": {"base": _baseline(objs, base_files, base["sha"]),
+                         "head": _baseline(objs, head_files, head["sha"])},
+            "manifest": _manifest(objs, base_files, head_files),
+            "tests_files": {
+                "base": {path: oid for path, oid in base_files.items()
+                         if in_test_scope(path)},
+                "head": {path: oid for path, oid in head_files.items()
+                         if in_test_scope(path)},
+            },
+            "declarations": declaration_rows,
+        }
+    finally:
+        objs.close()
+
+
+def _derived_paths(blob: Optional[bytes]) -> List[str]:
+    if blob is None:
+        return []
+    try:
+        data = json.loads(text_of(blob))
     except ValueError:
-        raise AbRefused("json_invalid", f"{path} at {rev[:7]} is not JSON") from None
-
-
-def _file_at(repo, rev: str, path: str) -> Optional[Dict[str, Any]]:
-    blobs = _ls_tree(repo, rev)
-    if path not in blobs:
-        return None
-    text = _blob_text(repo, rev, path)
-    return {"sha256": hashlib.sha256((text or "").encode("utf-8")).hexdigest(),
-            "blob": blobs[path], "text": text}
-
-
-def _sha256_file(path) -> Optional[str]:
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
-def folder_diff(left, right) -> Dict[str, str]:
-    """{relative path: "same" | "changed" | "missing" | "added"} between folders."""
-    def walk(root):
-        out = {}
-        base = Path(root)
-        if not base.is_dir():
-            return out
-        for path in sorted(base.rglob("*")):
-            if path.is_file():
-                out[path.relative_to(base).as_posix()] = _sha256_file(path) or ""
-        return out
-    a, b = walk(left), walk(right)
-    out = {}
-    for rel in sorted(set(a) | set(b)):
-        if rel not in b:
-            out[rel] = "missing"
-        elif rel not in a:
-            out[rel] = "added"
-        elif a[rel] != b[rel]:
-            out[rel] = "changed"
-        else:
-            out[rel] = "same"
-    return out
-
-
-_FACTS: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
-
-
-def git_facts(repo, base: str, head: str, prs: Sequence[Dict[str, Any]],
-              declaration_paths: Sequence[str] = ()) -> Dict[str, Any]:
-    """The whole git half, in one place: collect and compare both call this.
-
-    One repository at two revisions has one set of facts, so a second call with
-    the same repository, revisions and PR list reuses the first: a suite that
-    compares thirty records runs git fifteen times, not four hundred and fifty.
-    The CLI runs one command per process, so this never outlives a repository
-    change; `facts_cache_clear()` is there for a long-lived caller that makes one.
-    """
-    cache_key = (str(repo), str(base), str(head),
-                 json.dumps([pr.get("number") if isinstance(pr, dict) else pr
-                             for pr in prs or []], sort_keys=True))
-    cached = _FACTS.get(cache_key)
-    if cached is not None:
-        return json.loads(json.dumps(cached))
-    base_sha, head_sha = _revision(repo, base, head)
-    base_tree, head_tree = _tree(repo, base_sha), _tree(repo, head_sha)
-    commits = _commits(repo, base_sha, head_sha)
-    if not commits:
-        raise AbRefused("empty_range", f"{base[:7]}..{head[:7]} holds no commit")
-    merges = _first_parent_merges(repo, base_sha, head_sha)
-    by_merge = {}
-    for pr in prs or []:
-        if isinstance(pr, dict):
-            key = pr.get("merge_commit_sha") or pr.get("merge_sha")
-            if key:
-                by_merge[key] = pr
-    for merge in merges:
-        pr = by_merge.get(merge["merge_sha"])
-        merge["pr"] = pr.get("number") if pr else None
-    attributed = {}
-    for merge in merges:
-        attributed[merge["merge_sha"]] = {"kind": "merge", "pr": merge["pr"]}
-        for commit in merge["commits"]:
-            attributed[commit] = {"kind": "pr", "pr": merge["pr"],
-                                  "merge_sha": merge["merge_sha"]}
-    derived = _json_at(repo, base_sha, DERIVED_PATH) or {}
-    if not isinstance(derived, dict):
-        raise AbRefused("derived_invalid", "not an object")
-    paths = derived.get("paths")
-    if paths is None:
-        paths = []
-    if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
-        raise AbRefused("derived_invalid", "paths is not a list of paths")
-    for commit in commits:
-        if commit in attributed:
-            continue
-        parents = _parents(repo, commit)
-        changed = _diff(repo, parents[0], commit, ["."]) if parents else {}
-        if changed and set(changed) <= set(paths):
-            attributed[commit] = {"kind": "out_of_merge", "files": sorted(changed)}
-        else:
-            attributed[commit] = {"kind": "unattributed",
-                                  "files": sorted(changed)}
-    pinned = _diff(repo, base_sha, head_sha, list(TEST_GLOBS) + [BASELINE_GLOB])
-    test_changed = sorted(p for p, s in pinned.items()
-                          if s in ("M", "A") and not p.startswith("docs/"))
-    test_deleted = sorted(p for p, s in pinned.items()
-                          if s == "D" and not p.startswith("docs/"))
-    baseline_files = sorted(p for p, s in pinned.items()
-                            if s in ("M", "A", "D") and p.startswith("docs/"))
-    facts = {"base_sha": base_sha, "base_tree_sha": base_tree,
-            "frozen_head": head_sha, "head_tree_sha": head_tree,
-            "commits": commits, "first_parent_merges": merges,
-            "attribution": attributed, "derived": {"paths": list(paths)},
-            "changed_test_files": test_changed,
-            "deleted_test_files": test_deleted,
-            "baseline_files": baseline_files,
-            "files": {"base": _ls_tree(repo, base_sha),
-                      "head": _ls_tree(repo, head_sha)}}
-    _FACTS[cache_key] = facts
-    return json.loads(json.dumps(facts))
-
-
-def facts_cache_clear() -> None:
-    """Forget every cached fact; a long-lived caller calls this after a change."""
-    _FACTS.clear()
-    _BASELINES.clear()
-
-
-_BASELINES: Dict[Tuple[str, str], Dict[str, int]] = {}
-
-
-def _resolved(repo, rev: str) -> str:
-    """A sha is its own answer: no process for a value we already hold."""
-    return rev if SHA40.match(str(rev)) else _rev(repo, rev)
-
-
-def baseline_counts(repo, rev: str) -> Dict[str, int]:
-    cached = _BASELINES.get((str(repo), _resolved(repo, rev)))
-    if cached is not None:
-        return dict(cached)
-    data = _json_at(repo, rev, "docs/baseline/baseline.json")
-    if data is None:
-        raise AbRefused("baseline_missing", f"docs/baseline/baseline.json at {rev[:7]}")
+        raise AbRefused("derived_invalid", "%s is not JSON" % DERIVED_PATH) from None
     if not isinstance(data, dict):
-        raise AbRefused("baseline_invalid", "not an object")
-    out = {}
+        raise AbRefused("derived_invalid", "%s is not an object" % DERIVED_PATH)
+    paths = data.get("paths")
+    if paths is None:
+        return []
+    if not isinstance(paths, list) or not all(isinstance(one, str) and one
+                                              for one in paths):
+        raise AbRefused("derived_invalid", "paths is not a list of paths")
+    return list(paths)
+
+
+def _json(objs: Objects, blobs: Dict[str, str], path: str, what: str):
+    data = objs.content(path, blobs)
+    if data is None:
+        return None
+    try:
+        return json.loads(text_of(data))
+    except ValueError:
+        raise AbRefused("%s_invalid" % what, "%s is not JSON" % path) from None
+
+
+def _baseline(objs: Objects, blobs: Dict[str, str], commit: str) -> Dict[str, int]:
+    data = _json(objs, blobs, BASELINE_PATH, "baseline")
+    if data is None:
+        raise AbRefused("baseline_missing", "%s at %s" % (BASELINE_PATH, commit[:7]))
+    if not isinstance(data, dict):
+        raise AbRefused("baseline_invalid", "%s is not an object" % BASELINE_PATH)
+    counts: Dict[str, int] = {}
     for suite, value in data.items():
         if isinstance(value, dict) and isinstance(value.get("ran"), int):
-            out[suite] = value["ran"]
-    key = (str(repo), _resolved(repo, rev))
-    _BASELINES[key] = out
-    return dict(out)
+            counts[suite] = value["ran"]
+    return counts
 
 
-def manifest_of(repo, base: str, head: str) -> Dict[str, Any]:
-    found = _file_at(repo, base, MANIFEST_PATH)
+def _manifest(objs: Objects, base_blobs: Dict[str, str],
+              head_blobs: Dict[str, str]) -> Dict[str, Any]:
+    """The manifest read at the base; one the sprint brings is read at the head."""
+    found = base_blobs.get(MANIFEST_PATH)
     source = "base"
     if found is None:
-        found = _file_at(repo, head, MANIFEST_PATH)
+        found = head_blobs.get(MANIFEST_PATH)
         source = "head"
     if found is None:
         raise AbRefused("manifest_missing", MANIFEST_PATH)
+    given = objs.get(found)
+    if given is None:
+        raise AbRefused("manifest_missing", MANIFEST_PATH)
     try:
-        data = json.loads(found["text"] or "{}")
+        data = json.loads(text_of(given[2]))
     except ValueError:
-        raise AbRefused("manifest_invalid", "not JSON") from None
-    suites = data.get("suites") if isinstance(data, dict) else None
-    if not isinstance(suites, list) or not suites:
-        raise AbRefused("manifest_invalid", "suites is not a list")
-    outputs = data.get("outputs")
-    if outputs is not None and (not isinstance(outputs, list)
-                                or not all(isinstance(one, str) and one
-                                           for one in outputs)):
+        raise AbRefused("manifest_invalid", "%s is not JSON" % MANIFEST_PATH) from None
+    if not isinstance(data, dict):
+        raise AbRefused("manifest_invalid", "%s is not an object" % MANIFEST_PATH)
+    suites = data.get("suites")
+    if not isinstance(suites, list) or not suites or not all(
+            isinstance(one, str) and one for one in suites):
+        raise AbRefused("manifest_invalid", "suites is not a list of names")
+    outputs = data.get("outputs") or []
+    if not isinstance(outputs, list) or not all(
+            isinstance(one, str) and one for one in outputs):
         raise AbRefused("manifest_invalid", "outputs is not a list of paths")
-    workflows = data.get("workflows")
-    if workflows is not None and (not isinstance(workflows, list)
-                                  or not all(isinstance(one, str) and one
-                                             for one in workflows)):
+    workflows = data.get("workflows") or []
+    if not isinstance(workflows, list) or not all(
+            isinstance(one, str) and one for one in workflows):
         raise AbRefused("manifest_invalid", "workflows is not a list of names")
-    manifest = {"source": source, "path": MANIFEST_PATH, "sha256": found["sha256"],
-                "blob": found["blob"], "suites": [str(s) for s in suites],
-                "outputs": list(outputs or []),
-                "workflows": list(workflows or []),
-                "commands": data.get("commands") or [],
-                "environment": data.get("environment") or {}}
-    return manifest
+    steps = data.get("test_steps") or {}
+    if not isinstance(steps, dict) or not all(
+            isinstance(key, str) and isinstance(value, str) and value
+            for key, value in steps.items()):
+        raise AbRefused("manifest_invalid", "test_steps is not a name per workflow")
+    return {"path": MANIFEST_PATH, "source": source,
+            "sha256": hashlib.sha256(given[2]).hexdigest(),
+            "suites": list(suites), "workflows": list(workflows),
+            "test_steps": dict(steps), "outputs": list(outputs),
+            "commands": data.get("commands") or []}
 
 
-def declarations_of(repo, head: str, prs: Sequence[Dict[str, Any]],
-                    blobs: Dict[str, str],
-                    merges: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
-    """The declaration files of the step PRs, and whether each is pre-registered.
+def _declarations(objs: Objects, base_blobs: Dict[str, str], head_blobs: Dict[str, str],
+                  prs: Sequence[Dict[str, Any]], order: Sequence[str],
+                  graph: Dict[str, Dict[str, Any]],
+                  changed_of: Dict[str, Dict[str, str]]) -> List[Dict[str, Any]]:
+    """The declaration file of every step PR whose merge lies in base..head.
 
-    Pre-registered: the file was added by a commit of the PR's own branch and no
-    commit after that PR's merge touched it. Anything else came later and is late.
+    A file is *preregistered* when the commit that added it lies on the PR's own
+    branch and no commit after the PR's merge touched it. Anything else came
+    later and is late. A PR whose merge is outside the range is older: ignored.
     """
-    by_pr = {merge.get("pr"): merge for merge in merges if merge.get("pr") is not None}
-    out = []
+    in_range = set(order)
+    touched: Dict[str, List[Tuple[str, str]]] = {}
+    for sha in order:
+        for path, status in (changed_of.get(sha) or {}).items():
+            if path.startswith(DECL_ROOT + "/"):
+                touched.setdefault(path, []).append((sha, status))
+    out: List[Dict[str, Any]] = []
     for pr in prs or []:
+        if not isinstance(pr, dict):
+            continue
         number = pr.get("number")
+        merge = pr.get("merge_commit_sha") or pr.get("merge_sha")
+        head_sha = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) \
+            else pr.get("head_sha")
+        if not isinstance(number, (int, str)) or not SHA40.match(str(merge or "")):
+            continue
         path = "%s/%s.json" % (DECL_ROOT, number)
-        if path not in blobs:
+        if str(merge) not in in_range:
+            out.append({"pr": number, "path": path, "registered": "older",
+                        "entries": []})
+            continue
+        if path not in head_blobs:
             out.append({"pr": number, "path": path, "registered": "absent",
                         "entries": []})
             continue
-        data = _json_at(repo, head, path)
+        rows = _json(objs, {path: head_blobs[path]}, path, "declaration")
         entries = []
-        for row in data if isinstance(data, list) else []:
-            if isinstance(row, dict) and row.get("kind") == "renamed":
-                if not (isinstance(row.get("from"), str)
-                        and isinstance(row.get("to"), str)):
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                raise AbRefused("declaration_invalid", "%s: a row is not an object"
+                                % path)
+            kind = row.get("kind")
+            if kind == "renamed":
+                if not (isinstance(row.get("from"), str) and isinstance(row.get("to"), str)
+                        and row["from"] and row["to"]):
                     raise AbRefused("declaration_invalid",
-                                    f"{path}: a rename needs from and to")
-                entries.append({"test": row["to"], "from": row["from"],
-                                "kind": "renamed"})
+                                    "%s: a rename needs from and to" % path)
+                entries.append({"from": row["from"], "to": row["to"], "kind": "renamed"})
                 continue
-            if not isinstance(row, dict) or not isinstance(row.get("test"), str):
-                raise AbRefused("declaration_invalid", f"{path}: a row has no test")
-            if row.get("kind") not in KINDS:
-                raise AbRefused("declaration_invalid",
-                                f"{path}: kind {row.get('kind')!r}")
-            entries.append({"test": row["test"], "kind": row["kind"]})
-        added = [line.strip() for line in _git(
-            repo, "log", "--diff-filter=A", "--format=%H", head, "--", path,
-            "--").splitlines() if line.strip()]
-        first = added[-1] if added else ""
-        merge = by_pr.get(number) or {}
-        own = set(merge.get("commits") or [])
-        later = [line.strip() for line in _git(
-            repo, "log", "--format=%H",
-            "%s..%s" % (merge.get("merge_sha") or head, head), "--", path,
-            "--").splitlines() if line.strip()] if merge else []
-        registered = ("preregistered"
-                      if merge and (first == merge.get("merge_sha") or first in own)
-                      and not later else "late")
+            if not isinstance(row.get("test"), str) or not row["test"]:
+                raise AbRefused("declaration_invalid", "%s: a row has no test" % path)
+            if kind not in ("added", "changed", "dropped", "newly_skipped"):
+                raise AbRefused("declaration_invalid", "%s: kind %r" % (path, kind))
+            entries.append({"test": row["test"], "kind": kind})
+        touches = touched.get(path) or []
+        added = [sha for sha, status in touches if status == "A"]
+        after = _reachable(str(merge), graph)
+        later = [sha for sha, status in touches if sha not in after]
+        on_branch = bool(head_sha) and bool(SHA40.match(str(head_sha))) \
+            and any(sha in _reachable(str(head_sha), graph) for sha in added)
+        registered = "preregistered" if (on_branch and not later) or not added else "late"
         out.append({"pr": number, "path": path, "registered": registered,
-                    "introduced_by": first, "entries": entries})
+                    "entries": entries})
     return out
 
 
-def test_ids(repo, rev: str, path: str) -> List[str]:
-    """Every `file::Class.test` of one test file at one revision, from its source."""
-    text = _blob_text(repo, rev, path)
-    if text is None:
-        raise AbRefused("test_file_missing", f"{path} at {rev[:7]}")
+# ---------------------------------------------------------------------------
+# the pinned check's step summary
+
+
+_OCTAL = re.compile(rb"\\([0-7]{3})")
+
+
+def _unquote(value: str) -> str:
+    """git's own quoting of a name that is not ASCII, undone."""
+    if not (len(value) >= 2 and value.startswith('"') and value.endswith('"')):
+        return value
+    body = value[1:-1].encode("utf-8", "surrogateescape")
+    body = _OCTAL.sub(lambda found: bytes([int(found.group(1), 8)]), body)
+    body = body.replace(b"\\\\", b"\\").replace(b'\\"', b'"') \
+        .replace(b"\\t", b"\t").replace(b"\\n", b"\n")
+    return body.decode("utf-8", "surrogateescape")
+
+
+def parse_summary(text: str) -> Dict[str, Any]:
+    """The two lists `pinned-check.yml` appends: changed-or-deleted, own files."""
+    lines = (text or "").splitlines()
+    blocks: List[List[str]] = []
+    number = 0
+    while number < len(lines):
+        if lines[number].strip().startswith("#"):
+            block: List[str] = []
+            fence = False
+            number += 1
+            while number < len(lines):
+                probe = lines[number].strip()
+                if probe.startswith("```"):
+                    fence = not fence
+                    number += 1
+                    if not fence:
+                        break
+                    continue
+                if fence:
+                    block.append(lines[number])
+                number += 1
+            blocks.append(block)
+            continue
+        number += 1
+    if len(blocks) < 2:
+        raise AbRefused("pinned_summary_invalid",
+                        "the summary holds %d fenced lists, the check prints two"
+                        % len(blocks))
+    entries: List[List[str]] = []
+    for line in blocks[0]:
+        line = line.strip()
+        if not line or line == "none":
+            continue
+        status, sep, path = line.partition("\t")
+        if not sep:
+            raise AbRefused("pinned_summary_invalid",
+                            "a line of the first list is not status<TAB>path")
+        entries.append([status.strip()[:1], _unquote(path.strip())])
+    own = [_unquote(line.strip()) for line in blocks[1]
+           if line.strip() and line.strip() != "none"]
+    return {"changed": sorted(entries, key=lambda one: (one[1], one[0])),
+            "own": sorted(own)}
+
+
+# ---------------------------------------------------------------------------
+# test ids, read from a test file's source
+
+
+def test_ids(text: str, path: str) -> List[str]:
+    """Every `file::Class.test` of one test file, in file order."""
     names, owner = [], ""
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("class ") and "(" in stripped:
             owner = stripped[len("class "):].split("(", 1)[0].strip()
-        elif stripped.startswith("def test_") and line.startswith((" ", "	")):
+        elif stripped.startswith("def test_") and line[:1] in (" ", "\t"):
             method = stripped[len("def "):].split("(", 1)[0].strip()
             names.append("%s::%s.%s" % (path, owner, method))
     return names
 
 
-def declaration_rows(repo, base: str, head: str) -> List[Dict[str, str]]:
-    """What a branch changed among the tests: the rows of its declaration file."""
-    base_sha, head_sha = _revision(repo, base, head)
-    before, after = _ls_tree(repo, base_sha), _ls_tree(repo, head_sha)
+# ---------------------------------------------------------------------------
+# declare
+
+
+def declaration_rows(objs: Objects, base: str, head: str) -> List[Dict[str, str]]:
+    """What one branch changed among the tests: a row per file and per moved id."""
+    base_files, head_files = objs.flat(base), objs.flat(head)
+    changed = {path: status for path, status in change_map(base_files, head_files).items()
+               if in_test_scope(path)}
+    gone = sorted(path for path, status in changed.items() if status == "D")
+    came = sorted(path for path, status in changed.items() if status == "A")
+    by_blob: Dict[str, List[str]] = {}
+    for path in gone:
+        by_blob.setdefault(base_files[path], []).append(path)
     rows: List[Dict[str, str]] = []
-    for path in sorted(set(before) | set(after)):
-        if not (path.endswith(".py") and "/tests/" in path):
+    renamed_to: Dict[str, str] = {}
+    for path in came:
+        partners = by_blob.get(head_files[path]) or []
+        if partners:
+            old = partners.pop(0)
+            renamed_to[path] = old
+            rows.append({"from": old, "to": path, "kind": "renamed"})
+            rows.extend(_moved_ids(objs, base_files, head_files, old, path))
+    for path in sorted(changed):
+        status = changed[path]
+        if path in renamed_to:
             continue
-        if path not in before:
+        if status == "D" and path not in {row["from"] for row in rows
+                                          if row.get("kind") == "renamed"}:
+            rows.append({"test": path, "kind": "dropped"})
+        elif status == "A":
             rows.append({"test": path, "kind": "added"})
-        elif path not in after:
-            rows.extend({"test": name, "kind": "dropped"}
-                        for name in test_ids(repo, base_sha, path))
-        elif before[path] != after[path]:
-            old = set(test_ids(repo, base_sha, path))
-            new = set(test_ids(repo, head_sha, path))
-            rows.extend({"test": name, "kind": "changed"} for name in sorted(old & new))
-            rows.extend({"test": name, "kind": "added"} for name in sorted(new - old))
-            rows.extend({"test": name, "kind": "dropped"} for name in sorted(old - new))
+        elif status == "M":
+            rows.append({"test": path, "kind": "changed"})
+            rows.extend(_moved_ids(objs, base_files, head_files, path, path))
     return rows
 
 
-def declare(repo, base: str, head: str, pr, write: bool = False) -> Dict[str, Any]:
+def _moved_ids(objs: Objects, base_files: Dict[str, str], head_files: Dict[str, str],
+               old: str, new: str) -> List[Dict[str, str]]:
+    """The ids that went away or appeared inside a changed (or moved) test file."""
+    before = test_ids(text_of(objs.content(old, base_files) or b""), old) \
+        if old in base_files else []
+    after = test_ids(text_of(objs.content(new, head_files) or b""), new) \
+        if new in head_files else []
+    gone = {one.split("::", 1)[1] for one in before} - \
+        {one.split("::", 1)[1] for one in after}
+    came = {one.split("::", 1)[1] for one in after} - \
+        {one.split("::", 1)[1] for one in before}
+    rows = [{"test": "%s::%s" % (old, name), "kind": "dropped"} for name in sorted(gone)]
+    rows += [{"test": "%s::%s" % (new, name), "kind": "added"} for name in sorted(came)]
+    return rows
+
+
+def declare(repo_path, base_ref, head_ref, pr) -> Dict[str, Any]:
     """The declaration file of one step PR, from its diff against the base."""
-    rows = declaration_rows(repo, base, head)
-    path = "%s/%s.json" % (DECL_ROOT, pr)
-    target = Path(repo) / path
-    if write:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(rows, indent=2) + chr(10), encoding="utf-8")
-    return {"pr": pr, "path": path, "written": bool(write), "rows": rows}
+    objs = Objects(repo_path)
+    try:
+        base, head = objs.commit(base_ref), objs.commit(head_ref)
+        rows = declaration_rows(objs, base["tree"], head["tree"])
+    finally:
+        objs.close()
+    return {"pr": pr, "path": "%s/%s.json" % (DECL_ROOT, pr), "rows": rows}
