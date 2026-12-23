@@ -70,6 +70,7 @@ CONTROLS = (
     "ctl-1-check-cli-unregistered",
     "ctl-1-entry-point-not-module",
     "ctl-1-twin-not-distinct",
+    "ctl-1-pending-shape",
 )
 
 SCHEMA = "bvh.controls.registry/1"
@@ -230,7 +231,10 @@ def scan_modules(root):
                     continue
                 with open(path, encoding="utf-8", errors="replace") as handle:
                     text = handle.read()
-                if re.search(r"(?m)^\s*exit\s+[1-9]", text):
+                # A shell check may end `exit 1`/`exit 2`, `exit $fail` or
+                # `exit "$fail"`: the status is still a refusal, and the
+                # scan must see it.
+                if re.search(r'(?m)^\s*exit\s+(?:[1-9]|["\']?\$)', text):
                     check_clis.append(rel)
                 continue
             if not name.endswith(".py"):
@@ -597,6 +601,212 @@ def _base_ids(root, base, report=None):
 ZERO_SHA = "0" * 40
 DEFER_REASON_MIN = 20
 MERGE_KEYS = ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH")
+PENDING_SCHEMA = "bvh.controls.pending/1"
+PENDING_PATH = "docs/controls/pending.json"
+PENDING_FIELDS = ("id", "requirement", "module", "owner_step",
+                  "acceptance_test", "reason")
+# The steps the plan has (4.3). A pending control names the one that ships the
+# command, hook or governor path through which it refuses.
+STEP_LIST = ("S0", "S1a", "S1b", "S2", "S2-IF", "S3", "S4", "S5", "S6",
+             "S7a", "S7b", "S8", "S9", "S10", "S11-inc", "S11f", "S-PLN",
+             "S-E2Ea", "S-E2Eb")
+
+
+def _test_exists(path, cls, method):
+    """The class and the method exist in the file, by ast — text is no proof."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+    except (OSError, SyntaxError):
+        return False
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef) or node.name != cls:
+            continue
+        for inner in node.body:
+            if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and inner.name == method:
+                return True
+        return False
+    return False
+
+
+def _no_duplicate_keys(pairs):
+    """json object_pairs_hook: a duplicate key is a refusal, not a last-wins."""
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def _load_pending(root, release=False):
+    """Every pending control, from `docs/controls/pending.json`.
+
+    A file that is there but unreadable, wrongly shaped, a duplicate key or short
+    a field is a refusal: a pending row that cannot be read would let a control
+    be forgotten. Under `--release` the file itself is required: a tree that
+    carries no pending rows must say so with an empty list, not by omitting the
+    file.
+    """
+    path = os.path.join(repo_root(root), *PENDING_PATH.split("/"))
+    if not os.path.isfile(path):
+        if release:
+            raise RegistryRefused("pending_unreadable",
+                                  f"{PENDING_PATH} is missing; --release needs it "
+                                  f"present, empty when nothing is pending")
+        return []
+    try:
+        with open(path, "rb") as handle:
+            document = json.loads(handle.read().decode("utf-8"),
+                                  object_pairs_hook=_no_duplicate_keys)
+    except (OSError, ValueError) as exc:
+        raise RegistryRefused("pending_unreadable",
+                              f"{PENDING_PATH}: {type(exc).__name__}: {exc}") \
+            from None
+    if not isinstance(document, dict) or document.get("schema") != PENDING_SCHEMA:
+        raise RegistryRefused("pending_unreadable",
+                              f"{PENDING_PATH}: schema must be {PENDING_SCHEMA!r}")
+    rows = document.get("controls")
+    if not isinstance(rows, list):
+        raise RegistryRefused("pending_unreadable",
+                              f"{PENDING_PATH}: controls must be an array")
+    for row in rows:
+        if not isinstance(row, dict) or any(f not in row for f in PENDING_FIELDS):
+            raise RegistryRefused(
+                "pending_unreadable",
+                f"{PENDING_PATH}: every row needs {list(PENDING_FIELDS)}")
+    return rows
+
+
+def _pending_problems(rows, registered, root):
+    """Every static problem with one pending row, as report problems."""
+    problems = []
+    seen = set()
+    for row in rows:
+        control = row.get("id")
+        if not isinstance(control, str) or not ID_PATTERN.match(control):
+            problems.append({"code": "pending_shape", "id": None,
+                             "detail": f"id {control!r} is not a stable slug"})
+            continue
+        if control in seen:
+            problems.append({"code": "pending_shape", "id": control,
+                             "detail": "two pending rows share this id"})
+        seen.add(control)
+        if control in registered:
+            problems.append({"code": "pending_registered", "id": control,
+                             "detail": "a control may not be both registered "
+                                       "and pending"})
+        owner = row.get("owner_step")
+        if owner not in STEP_LIST:
+            problems.append({
+                "code": "pending_owner_unknown", "id": control,
+                "detail": f"owner_step {owner!r} is not a step of the plan "
+                          f"({', '.join(STEP_LIST)})"})
+        if not isinstance(row.get("requirement"), str) or \
+                not row["requirement"].strip():
+            problems.append({"code": "pending_shape", "id": control,
+                             "detail": "requirement must name the plan id"})
+        if not isinstance(row.get("reason"), str) or \
+                len(row["reason"].strip()) < DEFER_REASON_MIN:
+            problems.append({"code": "pending_shape", "id": control,
+                             "detail": "a pending row says why it is not live, "
+                                       f"in at least {DEFER_REASON_MIN} characters"})
+        module = row.get("module")
+        if module is not None:
+            if not isinstance(module, str) or not module:
+                problems.append({"code": "pending_module_missing", "id": control,
+                                 "detail": "module must be a path or null"})
+                module = None
+            elif not os.path.isfile(os.path.join(repo_root(root),
+                                                *module.split("/"))):
+                problems.append({"code": "pending_module_missing", "id": control,
+                                 "detail": f"{module} does not exist"})
+                module = None
+        test = row.get("acceptance_test")
+        if module is None:
+            if test is not None:
+                problems.append({
+                    "code": "pending_test_missing", "id": control,
+                    "detail": "a control that is not built names no test"})
+            continue
+        match = TEST_PATTERN.match(str(test or ""))
+        if not match:
+            problems.append({"code": "pending_test_missing", "id": control,
+                             "detail": "acceptance_test must be "
+                                       "path::Class::test_method"})
+            continue
+        path = os.path.join(repo_root(root), *match.group("path").split("/"))
+        if not os.path.isfile(path) or not _test_exists(
+                path, match.group("cls"), match.group("method")):
+            problems.append({"code": "pending_test_missing", "id": control,
+                             "detail": f"{test} is not a test in the tree "
+                                       f"(found by ast, not by name)"})
+    return problems
+
+
+def _pending_at_base(root, base):
+    """The pending ids the base commit has; None when the base has no such file.
+
+    `git ls-tree` is what tells "the base predates the pending file" (None) from
+    everything else, and everything else is `base_unreadable`: a git error, a
+    timeout, bytes that are not UTF-8, JSON that does not parse (a duplicate key
+    included) or a shape that is not this schema. A base file that is broken
+    cannot be produced by a merged PR — the head refuses to add one — so this
+    never blocks a repair.
+    """
+    if not base:
+        return None
+    try:
+        listing = subprocess.run(
+            ["git", "-C", root, "ls-tree", "-r", "--name-only", base, "--",
+             PENDING_PATH], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"ls-tree at {base}: {type(exc).__name__}: {exc}") \
+            from None
+    if listing.returncode != 0:
+        raise RegistryRefused("base_unreadable",
+                              f"ls-tree at {base}: "
+                              f"{(listing.stderr or '').strip()[-200:]}")
+    if not (listing.stdout or "").strip():
+        return None
+    try:
+        run = subprocess.run(["git", "-C", root, "show", f"{base}:{PENDING_PATH}"],
+                             capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: {type(exc).__name__}: {exc}") \
+            from None
+    if run.returncode != 0:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH} cannot be read")
+    try:
+        text = (run.stdout or b"").decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: not UTF-8: {exc}") from None
+    try:
+        document = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except ValueError as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: {exc}") from None
+    if not isinstance(document, dict) or document.get("schema") != PENDING_SCHEMA:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: not a "
+                              f"{PENDING_SCHEMA!r} document")
+    rows = document.get("controls")
+    if not isinstance(rows, list):
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: controls is not an array")
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            raise RegistryRefused("base_unreadable",
+                                  f"{base}:{PENDING_PATH}: a row names no id")
+        ids.add(row["id"])
+    return ids
+
 
 
 def _is_commit(root, sha):
@@ -641,7 +851,7 @@ def resolve_base(root=None):
     return None, None, "base_unreadable"
 
 
-def check(root=None, path=None, base=None, local=False):
+def check(root=None, path=None, base=None, local=False, release=False):
     """The CI answer: set equality, the shape, the exemptions and retirement."""
     root = repo_root(root)
     resolved = registry_path(root, path)
@@ -665,6 +875,7 @@ def check(root=None, path=None, base=None, local=False):
         entries, notes = load(root, path, strict=False)
         exempt = _load_exempt(root)
         retired = _load_retired(root)
+        pending = _load_pending(root, release=release)
     except gate_base.InputRefused as exc:
         # An absent or unreadable exempt/retired file is a refusal with its
         # code, never a traceback out of the CLI.
@@ -686,10 +897,16 @@ def check(root=None, path=None, base=None, local=False):
         registered=len(registered), found=len(marked),
         live=sum(1 for entry in entries if entry.state == "live"),
         deferred=sum(1 for entry in entries if entry.state == "deferred"),
+        pending=len(pending),
         unregistered=[{"id": control, "files": sorted(set(marked[control]))}
                       for control in unregistered],
         unregistered_count=len(unregistered),
         dangling=dangling, dangling_count=len(dangling))
+    # Every control that is not live is in the pending file, and every pending
+    # row is checkable: a row that names a missing module, a test that does not
+    # exist, a step the plan does not have or an id that is registered anyway is
+    # a refusal of its own.
+    report["problems"].extend(_pending_problems(pending, registered, root))
 
     # A check CLI with no markers must be a reviewed exemption.
     unexempted = [rel for rel in check_clis if rel not in exempt]
@@ -758,6 +975,34 @@ def check(root=None, path=None, base=None, local=False):
                     "detail": f"{control} was in the base registry and is gone; "
                               f"record it in {RETIRED_PATH} with a reason"})
 
+    # A pending row the base had, that is gone here and is not live here, was
+    # dropped rather than resolved: forgetting a control is a refusal.
+    try:
+        base_pending = _pending_at_base(root, base)
+    except RegistryRefused as exc:
+        report.update(code=exc.code, detail=exc.detail)
+        return report
+    if base_pending is not None:
+        # Only a control that is live here resolves a pending row; a deferred
+        # entry does not, so a row demoted into the registry and then dropped
+        # still counts as vanished.
+        here = {row.get("id") for row in pending
+                if isinstance(row.get("id"), str)} | {
+            entry.id for entry in entries if entry.state == "live"}
+        for control in sorted(base_pending - here):
+            report["problems"].append({
+                "code": "pending_vanished", "id": control,
+                "detail": f"{control} was pending at {base} and is neither pending "
+                          f"nor registered here; a pending control is resolved by "
+                          f"registering it, never by deleting the row"})
+
+    if release and (report["pending"] or report["deferred"]):
+        report["problems"].append({
+            "code": "release_refused",
+            "detail": f"{report['pending']} pending and {report['deferred']} "
+                      f"deferred control(s) remain; --release refuses a tree that "
+                      f"still carries a control that is not live"})
+
     if unregistered:
         report["code"] = "control_unregistered"
         report["detail"] = ("a module declares a control the registry does not "
@@ -785,9 +1030,12 @@ def main(argv=None):
                              "$BVH_BASE_SHA, else $BVH_BASE_SHA_PUSH)")
     parser.add_argument("--local", action="store_true",
                         help="compare nothing, and say so in the report")
+    parser.add_argument("--release", action="store_true",
+                        help="refuse a tree that still carries a pending or "
+                             "deferred control (the final gate; CI does not use it)")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     report = check(root=args.root, path=args.registry, base=args.base,
-                   local=args.local)
+                   local=args.local, release=args.release)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 
