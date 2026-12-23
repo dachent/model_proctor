@@ -3,6 +3,31 @@
   "note": "Every control of a merged step that is not live, and every control the plan names that no step has built yet. A row is resolved by registering the control, never by deleting it.",
   "controls": [
     {
+      "id": "ctl-anchor-adapter-unknown",
+      "requirement": "LED-1",
+      "module": "core/anchor.py",
+      "owner_step": "S7a",
+      "codes": [
+        "adapter_unknown"
+      ],
+      "acceptance_test": "core/tests/test_anchor.py::Confirm::test_a_comment_with_our_id_and_another_head_is_not_confirmed",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses adapter_unknown through core/anchor.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-anchor-plumbing",
+      "requirement": "LED-1",
+      "module": "core/anchor.py",
+      "owner_step": "S7a",
+      "codes": [
+        "argument_missing",
+        "lock_held",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_anchor.py::Body::test_the_configured_account_is_required",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid, schema_refused through core/anchor.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
       "id": "ctl-aut-1-grants",
       "requirement": "AUT-1",
       "module": "core/grant_register.py",
@@ -12,6 +37,64 @@
       "codes": [
         "schema_refused"
       ]
+    },
+    {
+      "id": "ctl-backup-backup-altered",
+      "requirement": "LED-1",
+      "module": "core/backup.py",
+      "owner_step": "S7a",
+      "codes": [
+        "backup_altered"
+      ],
+      "acceptance_test": "core/tests/test_backup.py::RestoreRules::test_a_backup_with_a_non_empty_wal_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses backup_altered through core/backup.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-backup-backup-incomplete",
+      "requirement": "LED-1",
+      "module": "core/backup.py",
+      "owner_step": "S7a",
+      "codes": [
+        "backup_incomplete"
+      ],
+      "acceptance_test": "core/tests/test_backup.py::Take::test_a_copy_that_is_not_the_snapshot_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses backup_incomplete through core/backup.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-backup-plumbing",
+      "requirement": "LED-1",
+      "module": "core/backup.py",
+      "owner_step": "S7a",
+      "codes": [
+        "argument_missing",
+        "lock_held",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_backup.py::Take::test_a_copy_that_cannot_be_recorded_leaves_nothing_at_the_final_name",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid, schema_refused through core/backup.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-backup-restore-failed",
+      "requirement": "LED-1",
+      "module": "core/backup.py",
+      "owner_step": "S7a",
+      "codes": [
+        "restore_failed"
+      ],
+      "acceptance_test": "core/tests/test_backup.py::Restore::test_a_restore_that_reads_back_another_store_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses restore_failed through core/backup.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-backup-store-exists",
+      "requirement": "LED-1",
+      "module": "core/backup.py",
+      "owner_step": "S7a",
+      "codes": [
+        "store_exists"
+      ],
+      "acceptance_test": "core/tests/test_backup.py::Take::test_a_lone_wal_at_the_destination_refuses",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses store_exists through core/backup.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-cap-cap-exceeded",
@@ -189,6 +272,85 @@
       "codes": [],
       "raises": "exit status",
       "reason": "the plan's S7a row does not name this hook: the link is mine — the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
+    },
+    {
+      "id": "ctl-definitional-adjudication-open",
+      "requirement": "AUT-1",
+      "module": "core/definitional.py",
+      "owner_step": "S7a",
+      "codes": [
+        "adjudication_open"
+      ],
+      "acceptance_test": "core/tests/test_definitional.py::Condition::test_an_unmet_condition_stays_open",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses adjudication_open through core/definitional.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-definitional-duplicate-event",
+      "requirement": "AUT-1",
+      "module": "core/definitional.py",
+      "owner_step": "S7a",
+      "codes": [
+        "duplicate_event"
+      ],
+      "acceptance_test": "core/tests/test_definitional.py::Measurement::test_a_measurement_id_is_recorded_once",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses duplicate_event through core/definitional.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-definitional-lease-held",
+      "requirement": "AUT-1",
+      "module": "core/definitional.py",
+      "owner_step": "S7a",
+      "codes": [
+        "lease_held"
+      ],
+      "acceptance_test": "core/tests/test_definitional.py::Round4::test_a_refused_lease_sweeps_nothing",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses lease_held through core/definitional.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-definitional-measurement-not-discriminating",
+      "requirement": "AUT-1",
+      "module": "core/definitional.py",
+      "owner_step": "S7a",
+      "codes": [
+        "measurement_not_discriminating"
+      ],
+      "acceptance_test": "core/tests/test_definitional.py::Measurement::test_a_measurement_that_answers_by_the_candidate_name_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses measurement_not_discriminating through core/definitional.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-definitional-measurement-refused",
+      "requirement": "AUT-1",
+      "module": "core/definitional.py",
+      "owner_step": "S7a",
+      "codes": [
+        "measurement_refused"
+      ],
+      "acceptance_test": "core/tests/test_definitional.py::Measurement::test_a_not_a_number_is_not_a_result",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses measurement_refused through core/definitional.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-definitional-measurement-unregistered",
+      "requirement": "AUT-1",
+      "module": "core/definitional.py",
+      "owner_step": "S7a",
+      "codes": [
+        "measurement_unregistered"
+      ],
+      "acceptance_test": "core/tests/test_definitional.py::Measurement::test_a_commit_on_a_side_branch_is_not_an_ancestor",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses measurement_unregistered through core/definitional.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-definitional-plumbing",
+      "requirement": "AUT-1",
+      "module": "core/definitional.py",
+      "owner_step": "S7a",
+      "codes": [
+        "argument_missing",
+        "lock_held",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_definitional.py::Measurement::test_a_measurement_without_its_event_does_not_decide",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, schema_refused through core/definitional.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-gate-base-inputs-incomplete",
@@ -375,28 +537,6 @@
       ],
       "acceptance_test": "core/tests/test_grant_register.py::Definitional::test_decide_uses_this_rulings_own_measurement",
       "reason": "plan 4.3 S7a: the path that ships this control refuses measurement_not_discriminating through grant_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-grant-register-measurement-refused",
-      "module": "core/grant_register.py",
-      "owner_step": "S7a",
-      "requirement": "AUT-1",
-      "codes": [
-        "measurement_refused"
-      ],
-      "acceptance_test": "core/tests/test_grant_register.py::Definitional::test_one_result_for_every_candidate_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses measurement_refused through grant_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-grant-register-measurement-unregistered",
-      "module": "core/grant_register.py",
-      "owner_step": "S7a",
-      "requirement": "AUT-1",
-      "codes": [
-        "measurement_unregistered"
-      ],
-      "acceptance_test": "core/tests/test_grant_register.py::Definitional::test_a_ruling_whose_measurement_is_not_registered_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses measurement_unregistered through grant_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
       "id": "ctl-grant-register-plumbing",
@@ -967,46 +1107,46 @@
       "requirement": "LED-1",
       "module": "core/ledger.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_ledger.py::Cas::test_a_duplicate_event_id_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses duplicate_event through ledger.py; the module itself is a library or a check CLI that prints no code a seed could name",
       "codes": [
         "duplicate_event"
-      ]
+      ],
+      "acceptance_test": "core/tests/test_ledger.py::Cas::test_a_duplicate_event_id_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses duplicate_event through core/ledger.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-ledger-illegal-transition",
+      "requirement": "LED-1",
       "module": "core/ledger.py",
       "owner_step": "S7a",
-      "requirement": "LED-1",
       "codes": [
         "illegal_transition"
       ],
       "acceptance_test": "core/tests/test_ledger.py::Cas::test_an_illegal_pair_is_refused_before_the_store_is_touched",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses illegal_transition through ledger.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses illegal_transition through core/ledger.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-ledger-plumbing",
+      "requirement": "LED-1",
       "module": "core/ledger.py",
       "owner_step": "S7a",
-      "requirement": "LED-1",
       "codes": [
         "argument_missing",
         "lock_held",
         "schema_refused"
       ],
       "acceptance_test": "core/tests/test_ledger.py::Cas::test_an_illegal_pair_is_refused_before_the_store_is_touched",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, schema_refused through ledger.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, schema_refused through core/ledger.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-ledger-stale-revision",
+      "requirement": "LED-1",
       "module": "core/ledger.py",
       "owner_step": "S7a",
-      "requirement": "LED-1",
       "codes": [
         "stale_revision"
       ],
       "acceptance_test": "core/tests/test_ledger.py::Cas::test_a_stale_expected_revision_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through ledger.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through core/ledger.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-outbound-gate-plumbing",
@@ -1830,93 +1970,93 @@
     },
     {
       "id": "ctl-state-service-answer-not-bound",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "answer_not_bound"
       ],
       "acceptance_test": "core/tests/test_state_service.py::IdentifierTest::test_an_answer_goes_only_to_the_session_that_asked",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses answer_not_bound through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses answer_not_bound through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-state-service-case-collision",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "case_collision"
       ],
       "acceptance_test": "core/tests/test_state_service.py::IdentifierTest::test_a_case_only_collision_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses case_collision through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses case_collision through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-state-service-plumbing",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "argument_missing",
         "lock_held",
         "request_invalid"
       ],
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_without_a_verb_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-state-service-request-id-reused",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "request_id_reused"
       ],
       "acceptance_test": "core/tests/test_state_service.py::IdentifierTest::test_a_reused_request_id_refuses_instead_of_overwriting",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses request_id_reused through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses request_id_reused through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-state-service-request-not-bound",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "request_not_bound"
       ],
       "acceptance_test": "core/tests/test_state_service.py::IdentifierTest::test_a_body_must_be_the_request_its_path_names",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses request_not_bound through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses request_not_bound through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-state-service-snapshot-unreadable",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "snapshot_unreadable"
       ],
       "acceptance_test": "core/tests/test_state_service.py::InitLockTest::test_a_corrupt_snapshot_never_lets_init_take_the_lock",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses snapshot_unreadable through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses snapshot_unreadable through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-state-service-spool-unreadable",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "spool_unreadable"
       ],
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_corrupt_answer_file_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses spool_unreadable through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses spool_unreadable through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-state-service-stale-revision",
+      "requirement": "LED-2",
       "module": "core/state_service.py",
       "owner_step": "S7a",
-      "requirement": "LED-2",
       "codes": [
         "stale_revision"
       ],
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through state_service.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through core/state_service.py.py; the module is a library and its refusal is the code the row names"
     },
     {
       "id": "ctl-sto-1-quota",

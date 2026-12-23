@@ -37,6 +37,7 @@ and its interface methods land with it), so nothing there is checked: this file
 does not make StateService look covered.
 """
 import ast
+import json
 import os
 import sys
 import unittest
@@ -238,6 +239,28 @@ def _lease():
     return lease_store.LeaseStore(tempfile.mkdtemp() + "/l.db", create=True)
 
 
+def _runner_measurement(r, measurement_id, ruling_id, results):
+    """The row and the event a runner writes: a caller's row would not decide."""
+    conn = r.connection()
+    conn.execute(
+        "INSERT INTO measurements(id, definitional_id, attempt_no, script_path, "
+        "script_sha256, script_commit, run_by, started_at, ended_at, results, "
+        "discriminating) VALUES(?, ?, 1, 'scripts/measure.py', 'abc', ?, "
+        "'runner', ?, ?, ?, 1)",
+        (measurement_id, ruling_id, "0" * 40, NOW, NOW,
+         json.dumps(results, sort_keys=True)))
+    r.ledger.append(conn, ifc.Event(
+        event_id="measurement:%s:create:1" % measurement_id,
+        kind="measurement", entity_type="measurement",
+        entity_id=measurement_id, at=NOW,
+        payload={"origin": "runner", "definitional_id": ruling_id,
+                 "attempt_no": 1, "script_path": "scripts/measure.py",
+                 "script_sha256": "abc", "script_commit": "0" * 40,
+                 "inputs_sha256": "i", "names": ["run-1", "run-2"],
+                 "results": {key: json.dumps(value) for key, value
+                             in results.items()}}), 0)
+
+
 def _closed_ruling(r):
     """A ruling whose condition is met, measured and decided: CLOSED."""
     r.record_definitional(ifc.DefinitionalRuling(
@@ -245,8 +268,7 @@ def _closed_ruling(r):
         measurement_script="scripts/measure.py", measurement_script_sha256="abc",
         measurement_script_commit="0" * 40))
     r.record_condition_met("D-TX", NOW, "it landed")
-    r.record_measurement(contract_suite._measurement(
-        measurement_id="M-TX", definitional_id="D-TX"))
+    _runner_measurement(r, "M-TX", "D-TX", {"a": 1, "b": 2})
     return r.decide_definitional("D-TX", "a", "github:comment:1")
 
 
