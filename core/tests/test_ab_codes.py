@@ -40,14 +40,14 @@ def _text(name):
 
 def raised_codes():
     codes = set()
-    for name in ("sprint_ab.py", "ab_git.py", "ab_store.py"):
+    for name in ("sprint_ab.py", "ab_git.py", "ab_store.py", "ab_cli.py"):
         codes |= set(re.findall(r'AbRefused\(\s*"([a-z_]+)"', _text(name)))
     return codes
 
 
 def verdict_reasons():
     reasons = set()
-    for name in ("sprint_ab.py", "ab_store.py"):
+    for name in ("sprint_ab.py", "ab_store.py", "ab_cli.py"):
         reasons |= set(re.findall(r'result\.reason = "([a-z_]+)"', _text(name)))
     return reasons
 
