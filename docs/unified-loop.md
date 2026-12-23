@@ -307,6 +307,15 @@ loop bound to the session fails its own check (Job 0 never ran, is older than it
 `job0_max_age_ms` judged at read time, or a stop is unresolved). A session the
 store does not name is inert. `status` prints which mode it read.
 
+**After the import, every spawn on this machine is blocked while nobody ticks.**
+A missing, unreadable or stale board is a block for *any* session, including one
+no loop names, because a stale snapshot is never a pass. Until S7a's governor
+runs `StateCommands.take()` on its own, run `python loopctl.py tick` (or the
+process that will be the governor) after every crossing and after every batch of
+loop requests; a spawn in between is refused with "no governor is ticking: run
+`loopctl.py tick`". A refusal names its own way out: a stuck queue names the
+unreadable spool file and says to move it away.
+
 ## 10. Follow-ups
 
 - `scripts/install.py` does not yet ship `loop/` (template, spec, loopctl, hook)
