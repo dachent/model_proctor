@@ -1292,50 +1292,6 @@
       "reason": "plan 4.3 S5: the path that ships this control refuses lock_held through outbound_gate.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
-      "id": "ctl-owner-coverage-log-empty",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_empty"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_an_empty_log_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_empty through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-missing",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_missing"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_missing_log_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_missing through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-refused",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_refused"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Reparse::test_a_log_reached_through_a_junction_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_refused through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-unreadable",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_unreadable"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_line_that_is_not_an_object_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_unreadable through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
       "id": "ctl-owner-coverage-record-invalid",
       "module": "core/owner_coverage.py",
       "owner_step": "S7a",
@@ -2655,72 +2611,6 @@
       ]
     },
     {
-      "id": "ctl-owner-input-log-missing",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
-      "reason": "plan 4.3 S7a: the governor's session path reads the host log; a log that is not there refuses rather than capturing nothing. The module is a library with no check CLI, so nothing live names the code yet.",
-      "codes": [
-        "log_missing"
-      ]
-    },
-    {
-      "id": "ctl-owner-input-log-empty",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
-      "reason": "plan 4.3 S7a: an empty log is not a session with no owner messages; it refuses, so an evidence pass can never read it as complete.",
-      "codes": [
-        "log_empty"
-      ]
-    },
-    {
-      "id": "ctl-owner-input-log-unreadable",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
-      "reason": "plan 4.3 S7a: a line that is not a JSON object refuses with its line number; a log that cannot be read is never read as empty.",
-      "codes": [
-        "log_unreadable"
-      ]
-    },
-    {
-      "id": "ctl-owner-input-log-truncated",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_half_last_line_is_named_not_parsed",
-      "reason": "plan 4.3 S7a: a half last line is named as truncated, not parsed into a short count; a log still being written is not a complete log.",
-      "codes": [
-        "log_truncated"
-      ]
-    },
-    {
-      "id": "ctl-owner-input-log-locked",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_locked_log_is_lock_held",
-      "reason": "plan 4.3 S7a (custody, item 5): a log another writer holds open is log_locked, never skipped and never zero messages.",
-      "codes": [
-        "log_locked"
-      ]
-    },
-    {
-      "id": "ctl-owner-input-log-refused",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
-      "reason": "plan 4.3 S7a: a log reached through a reparse point is another tree's log; following it would capture the wrong session's messages.",
-      "codes": [
-        "log_refused"
-      ]
-    },
-    {
       "id": "ctl-owner-input-request-invalid",
       "requirement": "LED-6",
       "module": "core/owner_input.py",
@@ -2985,14 +2875,113 @@
       ]
     },
     {
-      "id": "ctl-owner-coverage-log-locked",
+      "id": "ctl-host-log-log-missing",
       "requirement": "LED-6",
-      "module": "core/owner_coverage.py",
+      "module": "core/host_log.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_locked_log_is_lock_held",
-      "reason": "B8: coverage reads the log with the same reader as the count; a locked log is named, never read as empty.",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-empty",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_unreadable"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-truncated",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_half_last_line_is_named_not_parsed",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_truncated"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-locked",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_locked_log_is_lock_held",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
       "codes": [
         "log_locked"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-refused",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-empty",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-missing",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-refused",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_unreadable"
       ]
     }
   ]
