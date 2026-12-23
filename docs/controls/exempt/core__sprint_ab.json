@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "core/sprint_ab.py",
-  "reason": "S11-inc's sprint A/B compare (AB-1): collect builds a record, compare judges it and store writes through the ledger; it gates its own PR's verdict and nothing else, so it is not a control"
+  "reason": "AB-1's compare gates admission once S10 wires it into the launch path; until then no seed can reach its refusals from a shipped entry point, so it is a control whose registration is pending \u2014 see the ctl-ab-* rows in docs/controls/pending.json, which carry its codes"
 }
