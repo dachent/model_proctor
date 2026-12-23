@@ -1301,8 +1301,63 @@ class RemoteWriter:
                 f"{what} can still be read ({name} answered): reconcile reads "
                 f"it, and an act settles only what is gone")
 
+    def _key_ticket(self, what):
+        """The ticket a key is judged from: the finding's, then its row's.
+
+        A reconcile records where it saw a key stand; that is the ticket whose
+        listing decides whether the object is gone, whatever witness the caller
+        names (r7, c1). Without a finding, a row this store holds names its own
+        target; without either, no act can tell where the object could be.
+        """
+        import resume
+        try:
+            marker = resume.restore_state(self._conn)
+            found = resume.since_restore(
+                self._conn, marker.get("restored_seq") or 0)["found"]
+        except resume.ResumeRefused as exc:
+            raise RemoteWriteRefused(
+                "aside", exc.code,
+                f"the reconciles cannot be read: {exc.detail or ''}") from None
+        for one in reversed(found):
+            if str(one.get("key") or "") == what and one.get("ticket"):
+                return str(one["ticket"])
+        row = self._conn.execute(
+            "SELECT target FROM remote_write_intents WHERE key=?",
+            (what,)).fetchone()
+        if row is not None and row["target"]:
+            return str(row["target"])
+        return None
+
+    def _ticket_reads_refuse(self, adapter, ticket):
+        """True when both of the ticket's own reads refuse (nothing else does)."""
+        try:
+            self._ticket_gone(adapter, ticket)
+        except RemoteWriteRefused as exc:
+            if exc.code == ifc.POLICY_REFUSED:
+                return False           # it can still be read
+            raise
+        return True
+
     def _key_gone(self, adapter, what, witness):
-        """The lookup says missing and the witness's listing does not show it."""
+        """The lookup says missing and the finding's ticket does not carry it."""
+        ticket = self._key_ticket(what)
+        if ticket is None:
+            raise RemoteWriteRefused(
+                "aside", ifc.ARGUMENT_MISSING,
+                f"no ticket is recorded for {what}: reconcile the ticket it may "
+                f"stand on first, so the finding names where it stands")
+        listing = None
+        if self._ticket_reads_refuse(adapter, ticket):
+            listing = None             # its ticket is gone: nothing can carry it
+        else:
+            listing = self._witness_listing(adapter, ticket)
+            twins = [one for one in listing
+                     if getattr(one, "key", None) == what]
+            if len(twins) > 1:
+                raise RemoteWriteRefused(
+                    "aside", ifc.POLICY_REFUSED,
+                    f"{len(twins)} objects carry {what}: delete all but one on "
+                    f"the tracker, then reconcile")
         try:
             found = adapter.lookup_by_key(what)
         except ifc.InterfaceRefused as exc:
@@ -1319,13 +1374,6 @@ class RemoteWriter:
                 f"{type(exc).__name__}): a failure is not an absence, so "
                 f"nothing is set aside") from None
         else:
-            listing = self._witness_listing(adapter, witness)
-            twins = [one for one in listing if getattr(one, "key", None) == what]
-            if len(twins) > 1:
-                raise RemoteWriteRefused(
-                    "aside", ifc.POLICY_REFUSED,
-                    f"{len(twins)} objects carry {what}: delete all but one on "
-                    f"the tracker, then reconcile")
             if not getattr(found, "body_hash", None):
                 raise RemoteWriteRefused(
                     "aside", ifc.ADAPTER_UNKNOWN,
@@ -1337,12 +1385,12 @@ class RemoteWriter:
                 "aside", ifc.POLICY_REFUSED,
                 f"{what} is still there ({getattr(found, 'remote_id', '')}): "
                 f"adopt it, and set_aside is for what is gone")
-        listing = self._witness_listing(adapter, witness)
-        if any(getattr(one, "key", None) == what for one in listing):
+        if listing is not None and any(getattr(one, "key", None) == what
+                                       for one in listing):
             raise RemoteWriteRefused(
                 "aside", ifc.POLICY_REFUSED,
-                f"{what} is in the listing of {witness}: the tracker answers "
-                f"for it, so reconcile reads it instead")
+                f"{what} is in the listing of {ticket}: the tracker answers for "
+                f"it, so reconcile reads it instead")
 
     def set_aside(self, adapter, what, actor, reason, witness=None):
         """One act: this ticket is gone, or this object was deleted on purpose.

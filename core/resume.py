@@ -179,20 +179,34 @@ def restore_state(conn):
     return marker
 
 
+def unaccepted_restore(conn):
+    """The drill id of a restore this store holds unaccepted, or None (LED-1).
+
+    The one question a caller outside this module asks before it trusts anything
+    the restored history says: a gate that lets a verb through does so because
+    this answered None (r7, point 4). A marker that cannot be read refuses.
+    """
+    marker = restore_state(conn)
+    if marker.get("state") != "unaccepted":
+        return None
+    return marker.get("drill")
+
+
 def set_aside(conn):
-    """What an act has settled: a ticket that is gone, or a deleted object.
+    """What an act has settled, and the sequence of the act: {what: seq}.
 
     The acts are ledger events (`RemoteWriter.set_aside` writes one), so a
     settle outlives the process and a later reconcile need not read it again.
     Only an act **later than the latest restore** counts: a later restore is a
-    later history, and an act spent on an older one vouches for nothing (r6).
+    later history, and an act spent on an older one vouches for nothing. The
+    sequence is what lets a later finding override an earlier act (r7, c1).
     """
     marker = restore_state(conn)
     cut = int(marker.get("restored_seq") or 0)
-    out = []
+    out = {}
     try:
         rows = conn.execute(
-            "SELECT payload FROM events WHERE entity_type=? AND seq > ? "
+            "SELECT seq, payload FROM events WHERE entity_type=? AND seq > ? "
             "ORDER BY seq", (SET_ASIDE_ENTITY, cut)).fetchall()
     except sqlite3.Error as exc:
         raise ResumeRefused(
@@ -204,8 +218,8 @@ def set_aside(conn):
             what = (json.loads(row["payload"] or "{}").get("what") or "").strip()
         except ValueError:
             continue
-        if what and what not in out:
-            out.append(what)
+        if what:
+            out[what] = int(row["seq"])
     return out
 
 
@@ -223,8 +237,8 @@ def since_restore(conn, after_seq):
     read, found, reconciles = [], [], 0
     try:
         rows = conn.execute(
-            "SELECT payload FROM events WHERE entity_type='spool_request' AND "
-            "json_extract(payload, '$.verb')='reconcile' AND seq > ? "
+            "SELECT seq, payload FROM events WHERE entity_type='spool_request' "
+            "AND json_extract(payload, '$.verb')='reconcile' AND seq > ? "
             "ORDER BY seq", (int(after_seq),)).fetchall()
     except sqlite3.Error as exc:
         raise ResumeRefused(
@@ -244,9 +258,16 @@ def since_restore(conn, after_seq):
             if not isinstance(one, dict):
                 continue
             seen = (one.get("key"), one.get("why"), one.get("ticket"))
-            if seen not in [(Two.get("key"), Two.get("why"), Two.get("ticket"))
-                            for Two in found]:
-                found.append(one)
+            known = [(Two.get("key"), Two.get("why"), Two.get("ticket"))
+                     for Two in found]
+            entry = dict(one, seq=int(row["seq"]))
+            if seen not in known:
+                found.append(entry)
+            else:
+                at = known.index(seen)
+                found[at] = dict(entry,
+                                 seq=max(int(found[at].get("seq") or 0),
+                                         int(row["seq"])))
     return {"reconciles": reconciles, "read": read, "found": found}
 
 

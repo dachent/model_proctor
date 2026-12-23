@@ -1953,6 +1953,46 @@ class Shared(_Helpers):
         self.tracker.lookup_by_key = real_lookup
 
 
+    # -- round 7, point 3: the finding's ticket decides a key, not the witness -
+    def test_a_key_is_set_aside_only_from_the_ticket_the_finding_names(self):
+        """c1: the lookup lags, so a witness must not hide where the object is."""
+        import remote_writes
+        self.tracker.comment(ISSUE, "x\nbvh:rw-free", "bvh:rw-free")
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        first = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                            tickets=[ISSUE]))
+        self.assertEqual([one["key"] for one in first.payload["found"]],
+                         ["bvh:rw-free"], first.payload)
+        real = self.tracker.lookup_by_key
+
+        def missing(key):
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, key)
+        self.tracker.lookup_by_key = missing
+        writer = self.writer()
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(self.adapter(), "bvh:rw-free", "the-owner", "r",
+                             witness="P-1")
+        self.assertIn("listing of %s" % ISSUE, str(caught.exception))
+        # the object really goes: the same act, and the witness is not the judge
+        self.tracker.comments = [one for one in self.tracker.comments
+                                 if one[1].key != "bvh:rw-free"]
+        self.assertEqual(writer.set_aside(self.adapter(), "bvh:rw-free",
+                                          "the-owner", "it was deleted",
+                                          witness="P-1"), "bvh:rw-free")
+        # ... and an object that comes back is a finding later than the act
+        self.tracker.lookup_by_key = real
+        self.tracker.comment(ISSUE, "x\nbvh:rw-free", "bvh:rw-free")
+        answer = self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                             tickets=[ISSUE]))
+        self.assertEqual([one["key"] for one in answer.payload["unaccounted"]],
+                         ["bvh:rw-free"], answer.payload)
+        self.assertFalse(answer.payload["complete"], answer.payload)
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("bvh:rw-free", refused.payload["detail"])
+
+
 def _raising(key):
     raise OSError("the tracker is down")
 

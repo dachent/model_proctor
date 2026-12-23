@@ -495,13 +495,15 @@ class StateCommands:
                     "unaccounted": [], "missing": []}
         try:
             prior = resume.since_restore(conn, marker.get("restored_seq") or 0)
+            settled = resume.set_aside(conn)
         except resume.ResumeRefused as exc:
             raise CommandsRefused(
                 "apply", exc.code,
                 f"the reconciles since the restore cannot be read: "
                 f"{exc.detail or ''}") from None
         unaccounted = [one for one in prior["found"] if one.get("key") and
-                       one["key"] not in resume.set_aside(conn) and
+                       int(settled.get(one["key"], -1)) <
+                       int(one.get("seq") or 0) and
                        conn.execute("SELECT 1 FROM remote_write_intents WHERE "
                                     "key=?", (one["key"],)).fetchone() is None]
         missing = [one for one in self._required_reads(conn, marker)
@@ -930,12 +932,17 @@ class StateCommands:
         seen = [(one.get("key"), one.get("why"), one.get("ticket"))
                 for one in merged]
         for one in found:
-            if (one.get("key"), one.get("why"), one.get("ticket")) not in seen:
+            seen_key = (one.get("key"), one.get("why"), one.get("ticket"))
+            if seen_key not in seen:
                 merged.append(one)
-                seen.append((one.get("key"), one.get("why"), one.get("ticket")))
+                seen.append(seen_key)
+            else:
+                # this request saw it now, so its own reading is the later one
+                merged[seen.index(seen_key)] = one
         settled = resume.set_aside(self._conn)
         unaccounted = [one for one in merged if one.get("key") and
-                       one["key"] not in settled and
+                       (one.get("seq") is None or
+                        int(settled.get(one["key"], -1)) < int(one["seq"])) and
                        self._conn.execute("SELECT 1 FROM remote_write_intents "
                                           "WHERE key=?",
                                           (one["key"],)).fetchone() is None]
