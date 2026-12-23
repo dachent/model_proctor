@@ -112,6 +112,7 @@ class QueueEntry:
     entry_run: Optional[str] = None
     head_sha: Optional[str] = None
     resolution: Optional[Resolution] = None
+    invalid: str = ""
 
 
 @dataclass(frozen=True)
@@ -265,6 +266,25 @@ def read_derived(repo, base_sha, path=DERIVED_RULE_PATH):
     return tuple(rules)
 
 
+def _chunks(paths, limit=6000):
+    """`paths` in command-line-sized parts: a Windows command line is 32k.
+
+    Two hundred short names fit one `ls-tree`; two hundred long ones do not
+    (WinError 206), so the parts are cut by total length, never by count alone.
+    """
+    parts, current, size = [], [], 0
+    for path in sorted(dict.fromkeys(paths)):
+        step = len(path) + 3
+        if current and (size + step > limit or len(current) >= 200):
+            parts.append(current)
+            current, size = [], 0
+        current.append(path)
+        size += step
+    if current:
+        parts.append(current)
+    return parts
+
+
 def _extended(path):
     """The extended-length absolute path on Windows, for a path over MAX_PATH."""
     text = os.path.abspath(str(path))
@@ -276,15 +296,19 @@ def _extended(path):
 
 def _hash_dir(root):
     """{relative path: sha256 of the plain bytes} for every file under `root`."""
-    root = Path(root)
+    prefix = _extended(root).replace(chr(92), "/").rstrip("/") + "/"
     digests = {}
-    for current, dirs, files in os.walk(root):
+    for current, dirs, files in os.walk(_extended(root)):
         dirs.sort()
         for name in sorted(files):
             full = Path(current) / name
-            rel = full.relative_to(root).as_posix()
+            text = full.as_posix()
+            if not text.startswith(prefix):
+                raise TrainRefused(f"the data folder holds a path outside it: {text}")
+            rel = text[len(prefix):]
             try:
-                digests[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+                with open(_extended(full), "rb") as handle:
+                    digests[rel] = hashlib.sha256(handle.read()).hexdigest()
             except OSError as exc:
                 raise TrainRefused(f"the data folder holds an unreadable {rel}: {exc}")
     return digests
@@ -648,7 +672,7 @@ class _CatFile:
 
     def ask(self, spec):
         """(sha, type, bytes) for a full object id, or None when it is missing."""
-        if not isinstance(spec, str) or not self.SPEC.match(spec):
+        if not isinstance(spec, str) or not self.SPEC.fullmatch(spec):
             raise TrainRefused(f"cat-file takes an object id, not {str(spec)[:60]!r}")
         if self.proc is not None and self.proc.poll() is not None:
             self._kill()
@@ -675,10 +699,10 @@ class _CatFile:
         if len(body) != size or tail != b"\n":
             self._kill()
             raise TrainRefused(f"cat-file's answer to {spec[:12]} is truncated")
-        if self.ID.match(spec) and sha.lower() != spec.lower():
+        if self.ID.fullmatch(spec) and sha.lower() != spec.lower():
             self._kill()
             raise TrainRefused(f"cat-file answered {sha[:12]} to {spec[:12]}")
-        if not self.ID.match(sha):
+        if not self.ID.fullmatch(sha):
             self._kill()
             raise TrainRefused(f"cat-file answered a non-id {sha[:12]!r}")
         return sha, kind, body
@@ -754,13 +778,13 @@ class ScratchRepo:
         branch name or `HEAD` is resolved by `rev-parse` every time: a moved
         HEAD must never answer from the old tree.
         """
-        if isinstance(spec, str) and _CatFile.ID.match(spec):
+        if isinstance(spec, str) and _CatFile.ID.fullmatch(spec):
             return spec
         if not isinstance(spec, str) or not spec:
             return None
         out = self._git(["rev-parse", "--verify", str(spec)], cwd=self.path)
         sha = out.stdout.strip()
-        if out.returncode != 0 or not _CatFile.ID.match(sha):
+        if out.returncode != 0 or not _CatFile.ID.fullmatch(sha):
             return None
         return sha
 
@@ -794,7 +818,7 @@ class ScratchRepo:
         for sha in dict.fromkeys(shas):
             if not sha:
                 continue
-            wanted.append(sha if _CatFile.ID.match(str(sha)) else str(sha))
+            wanted.append(sha if _CatFile.ID.fullmatch(str(sha)) else str(sha))
         pending = [sha for sha in wanted if sha not in self._known]
         if not pending:
             return
@@ -838,12 +862,15 @@ class ScratchRepo:
     def is_ancestor(self, maybe_ancestor, rev):
         """True, False, or None when the question cannot be answered.
 
-        Only exit code 1 of `merge-base --is-ancestor` means "no": 0 is yes and
-        anything else (a missing object, an unreadable repository) is unknown,
-        which a caller must never read as a final "not merged".
+        A commit that is nowhere in the clone after a fetch is None, not an
+        exception: the caller names what it was asking about and goes on. Only
+        exit code 1 of `merge-base --is-ancestor` means "no".
         """
-        self.ensure(maybe_ancestor)
-        self.ensure(rev)
+        for sha in (maybe_ancestor, rev):
+            if not self.has_object(sha):
+                self.fetch()
+                if not self.has_object(sha):
+                    return None
         code = self._git(["merge-base", "--is-ancestor", maybe_ancestor, rev],
                     cwd=self.path).returncode
         if code == 0:
@@ -1049,7 +1076,11 @@ class ScratchRepo:
         return False, (check.stderr or "").strip()[:400]
 
     def conflict_marker_paths(self):
-        """Patched files that still hold a conflict marker (S6)."""
+        """Patched files that still hold the complete set of conflict markers (S6).
+
+        A line `=======` alone is a markdown underline, not a conflict; only a
+        file holding `<<<<<<< `, `=======` and `>>>>>>> ` together is marked.
+        """
         marked = []
         for rel in getattr(self, "_patched", ()):
             path = self.path / rel
@@ -1057,8 +1088,10 @@ class ScratchRepo:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-            if any(line.startswith(("<<<<<<< ", ">>>>>>> ")) or line.rstrip() == "======="
-                   for line in lines):
+            opened = any(line.startswith("<<<<<<< ") for line in lines)
+            closed = any(line.startswith(">>>>>>> ") for line in lines)
+            middle = any(line.rstrip() == "=======" for line in lines)
+            if opened and middle and closed:
                 marked.append(rel)
         return marked
 
@@ -1120,8 +1153,7 @@ class ScratchRepo:
             if not paths:
                 return dest
         listing = []
-        chunks = [None] if paths is None else [
-            paths[start:start + 200] for start in range(0, len(paths), 200)]
+        chunks = [None] if paths is None else _chunks(paths)
         for chunk in chunks:
             args = ["ls-tree", "-r", "-z", "--full-name", rev]
             if chunk is not None:
@@ -1167,8 +1199,8 @@ class ScratchRepo:
             rest = rest[size + 1:]
         for blob, rel in listing:
             target = dest / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
             written = _extended(target)
+            os.makedirs(_extended(target.parent), exist_ok=True)
             with open(written, "wb") as handle:
                 handle.write(bodies[blob])
         return dest
@@ -1177,8 +1209,9 @@ class ScratchRepo:
         target = self.path / rel
         if target.is_symlink() or target.exists():
             target.unlink()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        os.makedirs(_extended(target.parent), exist_ok=True)
+        with open(_extended(target), "wb") as handle:
+            handle.write(data)
         self._dirty = True
 
     def remove_path(self, rel):
@@ -1236,17 +1269,21 @@ class LocalGitHost:
         self.prs = {}
         self.opens = []
         self.merges = []
+        # the host's own empty hooks folder: a hook planted in a shared one must
+        # not run for the host's writes, as it must not for the train's
+        self.hooks = Path(tempfile.mkdtemp(prefix="bvh-host-hooks-"))
 
     def read_head(self, ref):
         out = _git(["rev-parse", "--verify", f"refs/heads/{ref}^{{commit}}"],
-                   git_dir=self.remote)
+                   git_dir=self.remote, hooks=self.hooks)
         sha = out.stdout.strip()
         if out.returncode != 0 or not sha:
             raise HostUnreadable(f"no head for {ref!r} on the host")
         return sha
 
     def tree_of(self, rev):
-        out = _git(["rev-parse", "--verify", f"{rev}^{{tree}}"], git_dir=self.remote)
+        out = _git(["rev-parse", "--verify", f"{rev}^{{tree}}"], git_dir=self.remote,
+                   hooks=self.hooks)
         sha = out.stdout.strip()
         if out.returncode != 0 or not sha:
             raise HostUnreadable(f"no tree for {rev[:12]}")
@@ -1284,11 +1321,11 @@ class LocalGitHost:
         if state.head_sha != expected_head:
             raise BaseMoved(expected_head, state.head_sha)
         out = _git(["update-ref", f"refs/heads/{state.base_ref}", expected_head,
-                    expected_base], git_dir=self.remote)
+                    expected_base], git_dir=self.remote, hooks=self.hooks)
         if out.returncode != 0:
             current = _git(["rev-parse", "--verify",
                             f"refs/heads/{state.base_ref}^{{commit}}"],
-                           git_dir=self.remote).stdout.strip()
+                           git_dir=self.remote, hooks=self.hooks).stdout.strip()
             raise BaseMoved(expected_base, current or "unreadable")
         self.merges.append({"pr": number, "head": expected_head, "base": expected_base,
                             "message": message})
@@ -1458,8 +1495,28 @@ class RecordStore:
     def begin(self, record):
         path = self.dir / f"batch-{record['batch']}-{uuid.uuid4().hex[:8]}.json"
         record["record_path"] = str(path)
+        record["seq"] = self._next_seq()
         self._write(path, record)
         return path
+
+    def _next_seq(self):
+        """One number for the whole folder, growing: the last word is the newest.
+
+        Batch numbers restart in every run, so a record cannot be ordered by
+        them; a creation time is for people. A record written before this
+        number existed has none and sorts first.
+        """
+        highest = 0
+        for path in self.dir.glob("batch-*.json"):
+            doc = self._read(path)
+            seq = doc.get("seq")
+            if seq is None:
+                continue
+            try:
+                highest = max(highest, int(seq))
+            except (TypeError, ValueError):
+                raise TrainRefused(f"the record {path} has no usable seq")
+        return highest + 1
 
     def complete(self, record, **fields):
         if not isinstance(record.get("record_path"), str) or not record["record_path"]:
@@ -1504,12 +1561,25 @@ class RecordStore:
         return out
 
     def all_records(self):
-        """Every record on disk, oldest batch first; an unreadable one refuses."""
-        out = []
-        for path in sorted(self.dir.glob("batch-*.json"),
-                           key=lambda one: (int(one.stem.split("-")[1]), one.name)):
-            out.append(self._read(path))
-        return out
+        """Every record on disk, in the order they were written; unreadable refuses.
+
+        The order is the running `seq` where a record has one -- a record from
+        before that number existed sorts first -- so the last word on a PR and
+        head is the newest record, whatever its batch number.
+        """
+        docs = []
+        for path in sorted(self.dir.glob("batch-*.json")):
+            docs.append((path, self._read(path)))
+
+        def key(item):
+            seq = item[1].get("seq")
+            try:
+                number = int(seq)
+            except (TypeError, ValueError):
+                number = -1
+            return (number, item[0].name)
+
+        return [doc for _path, doc in sorted(docs, key=key)]
 
     def unsettled(self):
         return self.pending()
@@ -1548,6 +1618,7 @@ class Composition:
     derived_scripts: List[str] = field(default_factory=list)
     derived_tool_changed: List[dict] = field(default_factory=list)
     changes: List[Tuple[QueueEntry, str, set]] = field(default_factory=list)
+    statuses: dict = field(default_factory=dict)
 
     @property
     def numbers(self):
@@ -1575,6 +1646,8 @@ class MergeTrain:
         self.gone: set = set()
         self.landed_numbers: set = set()
         self.blocked_bases: set = set()
+        self.held_prs: set = set()
+        self.run_id = uuid.uuid4().hex[:16]
 
     # -- the pass ------------------------------------------------------
 
@@ -1629,6 +1702,8 @@ class MergeTrain:
         heads = {}
         for record in self.records.unsettled():
             base = record.get("base_ref") or self.base_ref
+            if base != self.base_ref:
+                continue  # another base's record is not this run's to settle
             if base not in heads:
                 try:
                     self.repo.fetch()
@@ -1647,19 +1722,26 @@ class MergeTrain:
                 self.blocked_bases.add(base)
                 continue
             composed = record.get("composed_sha")
-            answer = (head == composed) if composed else False
-            if composed and not answer:
-                answer = self.repo.is_ancestor(composed, head)
+            answer = None
+            if composed:
+                answer = (head == composed)
+                if not answer:
+                    answer = self.repo.is_ancestor(composed, head)
+            else:
+                answer = False
             if answer is None:
+                # the record names a commit that is nowhere: name the record,
+                # hold its PRs for this run, and let the others go on
                 self.records.complete(record, state="unconfirmed", recovered=True,
                                       recovered_at=time.time())
                 report["recovered"].append({"record": record.get("record_path"),
                                             "state": "unconfirmed", "base": base,
                                             "composed_sha": composed})
                 report["pages"].append(f"record {record.get('record_path')}: "
-                                       f"whether {composed[:12]} is on {base} cannot "
-                                       f"be decided")
-                self.blocked_bases.add(base)
+                                       f"{str(composed)[:12]} is nowhere, so "
+                                       f"whether it is on {base} cannot be decided")
+                for number in record.get("would_merge") or ():
+                    self.held_prs.add(int(number))
                 continue
             landed = answer
             if not landed:
@@ -1751,11 +1833,14 @@ class MergeTrain:
                             {"number": number, "paths": sorted(paths),
                              "head": by_number.get(number)})
                         self._note(record, number,
-                                   f"left out: change lost: {sorted(paths)} (it lands "
-                                   f"alone)")
+                                   f"left out: change lost: {sorted(paths)} (it needs a "
+                                   f"run of its own)")
                         self.gone.add(number)
-                    remaining = [(entry, head) for entry, head in remaining
-                                 if entry.number not in lost]
+                    before = {entry.number for entry, _head in remaining}
+                    remaining = self._drop_dependents(remaining, set(lost), record,
+                                                      prefix="left out")
+                    self.gone |= before - {entry.number
+                                           for entry, _head in remaining}
                     if not remaining:
                         record["note"] = "every PR lost a change"
                         record["idle"] = True
@@ -1811,8 +1896,15 @@ class MergeTrain:
             row = {"number": entry.number, "ref": entry.ref, "head_sha": None,
                    "entry_run": entry.entry_run, "decision": None}
             rows.append(row)
+            if entry.invalid:
+                row["decision"] = f"not composed: {entry.invalid}"
+                continue
             if entry.number in self.landed_numbers:
                 row["decision"] = "already merged"
+                continue
+            if entry.number in self.held_prs:
+                row["decision"] = ("held: an earlier record of its batch cannot be "
+                                   "settled (see the record in the pages)")
                 continue
             if entry.ready_at > self.clock():
                 row["decision"] = "held: not ready"
@@ -1824,16 +1916,16 @@ class MergeTrain:
                 raise TrainRefused(f"PR {entry.number}: the host's head {head[:12]} is "
                                    f"not the named head {entry.head_sha[:12]}")
             self.repo.ensure(head)
-            merged = self.repo.is_ancestor(head, base_sha)
-            if merged is None:
+            standing = self._stands(entry.number, head, base_sha)
+            if standing is None:
                 raise TrainRefused(f"PR {entry.number}: whether {head[:12]} is on "
                                    f"the base cannot be decided")
-            if merged:
-                if self._lost_by_record(entry.number, head):
-                    row["decision"] = (
-                        "its head is on the base but a record names its change lost "
-                        "for this head: not counted as landed")
-                    continue
+            if standing == "lost":
+                row["decision"] = (
+                    "its head is on the base but a record names its change lost "
+                    "for this head: not counted as landed")
+                continue
+            if standing == "standing":
                 row["decision"] = "already merged"
                 self.landed_numbers.add(entry.number)
                 continue
@@ -1856,15 +1948,22 @@ class MergeTrain:
             eligible.append((entry, head))
         return eligible, rows, heads
 
-    def _lost_by_record(self, number, head):
-        """True when a record names this PR's change lost for this head and no
-        later record says it landed. A record that cannot be read, or a lost
-        row that does not say which head it means, refuses."""
+    def _lost_by_record(self, number, head=None):
+        """True when the newest record on this PR says its change was lost.
+
+        `head` limits the question to rows about that head; without it (a
+        dependency that is not in the queue has no head to ask about) any row
+        naming the PR counts. A row that does not say which head it means
+        refuses, because it cannot be tied to the PR's head.
+        """
         lost = False
         for record in self.records.all_records():
             named = False
             for item in record.get("change_lost") or ():
                 if item.get("number") != number:
+                    continue
+                if head is None:
+                    named = True
                     continue
                 named_head = item.get("head")
                 if named_head is None:
@@ -1881,6 +1980,21 @@ class MergeTrain:
                   and number in (record.get("would_merge") or ())):
                 lost = False
         return lost
+
+    def _stands(self, number, head, base_sha):
+        """Where this PR's change stands: 'standing', 'lost', 'absent', or None.
+
+        One question for every caller, so a PR never counts as landed in one
+        place and lost in another. `lost` is an ancestry answer plus the
+        record's word: the head is on the base but its change is not there.
+        `absent` is a head the base does not hold, and it can still land.
+        """
+        merged = self.repo.is_ancestor(head, base_sha)
+        if merged is None:
+            return None
+        if merged is not True:
+            return "absent"
+        return "lost" if self._lost_by_record(number, head) else "standing"
 
     def _order(self, eligible, heads, base_sha, record):
         """Dependency placement; anything not placed takes its dependents with it.
@@ -1900,7 +2014,10 @@ class MergeTrain:
                 merged[dep] = True
                 return True
             head = heads.get(dep)
-            answer = bool(head) and self.repo.is_ancestor(head, base_sha) is True
+            if head:
+                answer = self._stands(dep, head, base_sha) == "standing"
+            else:
+                answer = False  # no head to ask about: the dependency is unmet
             merged[dep] = answer
             return answer
 
@@ -1975,15 +2092,18 @@ class MergeTrain:
         base_paths = set(base_index)
         while True:
             self.repo.reset(base_sha)
-            casefolded = {path.lower(): path for path in base_paths}
+            casefolded = self._casefolded(base_paths)
             composition.merges = []
             composition.dropped = []
             composition.changes = []
+            composition.statuses = {}
             aborted = None
             self.repo.ensure_many([head for _entry, head in live])
             for entry, head in live:
                 own = self.repo.diff_paths(base_sha, head, three_dot=True)
                 composition.changes.append((entry, head, {path for _status, path in own}))
+                composition.statuses[entry.number] = {path: status
+                                                      for status, path in own}
                 own_added = [path for status, path in own if status.startswith("A")]
                 hit = sorted({path for _status, path in own if path in declared})
                 if hit:
@@ -1998,12 +2118,11 @@ class MergeTrain:
                     aborted = (entry, f"changes a file the derived command runs: "
                                       f"{runs}",
                                "left out: changes a file the derived command runs "
-                               "(it lands alone)")
+                               "(it needs a run of its own)")
                     break
-                twins = sorted({path for status, path in own
-                                if status.startswith("A")
-                                and path.lower() in casefolded
-                                and casefolded[path.lower()] != path})
+                twins = sorted(path for status, path in own
+                               if status.startswith("A")
+                               and self._case_twin(path, casefolded))
                 if twins:
                     aborted = (entry, f"adds {twins}, a case twin of a path the base "
                                       f"already holds",
@@ -2087,8 +2206,8 @@ class MergeTrain:
                 composition.merges.append({"number": entry.number, "head": head,
                                            "merge": self.repo.head(),
                                            "hand_resolved": False})
-                for path in own_added:
-                    casefolded.setdefault(path.lower(), path)
+                if outcome.ok:
+                    casefolded.update(self._casefolded(own_added))
             if aborted is None:
                 break
             entry, reason, decision = aborted
@@ -2167,6 +2286,37 @@ class MergeTrain:
         return keep
 
     @staticmethod
+    def _casefolded(paths):
+        """{lowercase name: its real spelling} for paths and their folders.
+
+        A file `foo` beside a folder `Foo/` is the same collision as two file
+        names differing in case, so every folder on the way counts too.
+        """
+        seen = {}
+        for path in paths:
+            seen.setdefault(path.lower(), path)
+            parts = path.split("/")
+            for index in range(1, len(parts)):
+                folder = "/".join(parts[:index])
+                seen.setdefault(folder.lower(), folder)
+        return seen
+
+    @staticmethod
+    def _case_twin(path, casefolded):
+        """True when `path` or one of its folders is another spelling of a name.
+
+        A file `foo` beside a folder `Foo/`, and a folder `dir/` beside `Dir/`,
+        are both one name on the filesystem this runs on.
+        """
+        parts = path.split("/")
+        for index in range(1, len(parts) + 1):
+            name = "/".join(parts[:index])
+            found = casefolded.get(name.lower())
+            if found is not None and found != name:
+                return True
+        return False
+
+    @staticmethod
     def _matches(patterns, index):
         """The paths of `index` a rule's input patterns name.
 
@@ -2236,20 +2386,67 @@ class MergeTrain:
                 f"changed: nothing lands")
         lost = {}
         forks = {}
-        for number in sorted(set(candidates.values())):
-            forks[number] = self.repo.merge_base(base_sha, heads[number])
+        for number, head in heads.items():
+            forks[number] = self.repo.merge_base(base_sha, head)
         head_index = {}
         for number, head in heads.items():
             head_index[number] = self.repo.blobs(head, sorted(candidates))
         fork_index = {}
         for number, fork in forks.items():
             fork_index[number] = self.repo.blobs(fork, sorted(candidates))
+        renames = self._renames(composition, forks, heads)
         for path, number in sorted(candidates.items()):
             if base_index.get(path) != fork_index[number].get(path):
                 continue  # the base changed it since the PR forked
+            source = renames.get(number, {}).get(path)
+            if source is not None and self._source_touched_elsewhere(
+                    source, number, base_tree, forks, composition.statuses):
+                # a rename target whose source someone else changed: git's
+                # merge decides (part c), but the rename itself must stand and
+                # the other's edit must have been carried, not dropped
+                if (composed_index.get(path) is None
+                        or composed_tree.get(source) is not None
+                        or composed_index.get(path) == head_index[number].get(path)):
+                    lost.setdefault(number, []).append(path)
+                continue
             if head_index[number].get(path) != composed_index.get(path):
                 lost.setdefault(number, []).append(path)
         return lost
+
+    def _renames(self, composition, forks, heads):
+        """{PR: {new path: old path}} for exact renames in that PR's own diff.
+
+        `--no-renames` reports a rename as a delete plus an add; the pair is a
+        rename when the add's blob is the delete's blob at the PR's fork.
+        """
+        out = {}
+        for number, head in heads.items():
+            own = composition.statuses.get(number) or {}
+            deleted = [path for path, status in own.items() if status.startswith("D")]
+            added = [path for path, status in own.items() if status.startswith("A")]
+            if not deleted or not added or number not in forks:
+                continue
+            fork_tree = self.repo.tree_index(forks[number])
+            head_tree = self.repo.tree_index(head)
+            for new in added:
+                blob = head_tree.get(new)
+                if blob is None:
+                    continue
+                for old in deleted:
+                    found = fork_tree.get(old)
+                    if found is not None and found[1] == blob[1]:
+                        out.setdefault(number, {})[new] = old
+        return out
+
+    def _source_touched_elsewhere(self, source, number, base_tree, forks, statuses):
+        """True when the base or another PR of the batch changed `source`."""
+        fork_tree = self.repo.tree_index(forks[number])
+        if base_tree.get(source) != fork_tree.get(source):
+            return True
+        for other, own in statuses.items():
+            if other != number and source in own:
+                return True
+        return False
 
     def _derived(self, rules, composed_sha, base_sha):
         """Run each rule with the base's code and the composed tree's data.
@@ -2343,9 +2540,16 @@ class MergeTrain:
             else:
                 self.repo.remove_path(path)
         new_paths = [path for _rule, path in differing if path not in tree_index]
-        self.repo.commit_all("train: regenerate "
-                             + ", ".join(sorted({path for _rule, path in differing})),
-                             add=bool(new_paths))
+        head = self.repo.commit_all("train: regenerate "
+                                    + ", ".join(sorted({path for _rule, path in
+                                                        differing})),
+                                    add=bool(new_paths))
+        index = self.repo.tree_index(head)
+        hidden = sorted({path for _rule, path in differing if path not in index})
+        if hidden:
+            return (f"the regeneration of {differing[0][0].path} wrote {hidden}, "
+                    f"which .gitignore keeps out of the commit: the base would keep "
+                    f"the stale file", [])
         return None, [path for _rule, path in differing]
 
     def _run_composed(self, sha, label):
@@ -2494,6 +2698,7 @@ class MergeTrain:
                   f"{(composition.composed_sha or '')[:12]}")
         record["intent"] = intent
         record["state"] = "pending"
+        record["run_id"] = self.run_id
         record["pr_heads"] = {str(entry.number): head
                               for entry, head in composition.items}
         self.records.begin(record)
@@ -2595,7 +2800,7 @@ class MergeTrain:
         for changed in record.get("derived_tool_changed") or ():
             lines.append(f"\nPR {changed['number']} changes a file the derived "
                          f"command runs: {changed['paths']}. It is left out and "
-                         f"lands alone.")
+                         f"needs a run of its own.")
         return "\n".join(lines)
 
     @staticmethod
@@ -2627,30 +2832,42 @@ def _load_queue(path):
         raise TrainRefused(f"{path}: no 'prs' list")
     out = []
     for entry in entries:
+        # one bad entry is left out by name; the rest of the queue still runs
         if not isinstance(entry, dict) or "number" not in entry or "ref" not in entry:
-            raise TrainRefused(f"{path}: a queue entry has no number/ref")
+            out.append(QueueEntry("?", "?", invalid="the entry has no number/ref"))
+            continue
+        try:
+            number = int(entry["number"])
+            depends_on = tuple(int(dep) for dep in entry.get("depends_on") or ())
+            ready_at = float(entry.get("ready_at") or 0)
+        except (TypeError, ValueError) as exc:
+            out.append(QueueEntry(str(entry.get("number")), str(entry.get("ref")),
+                                  invalid=f"the entry is not usable: {exc}"))
+            continue
         resolution = entry.get("resolution")
         parsed = None
         if resolution is not None:
             if not isinstance(resolution, dict):
-                raise TrainRefused(f"{path}: PR {entry['number']}: resolution is not "
-                                   f"an object")
+                out.append(QueueEntry(number, str(entry["ref"]),
+                                      invalid="its resolution is not an object"))
+                continue
             unknown = set(resolution) - {"patch", "take", "dropped"}
             if unknown:
-                raise TrainRefused(f"{path}: PR {entry['number']}: unknown resolution "
-                                   f"keys {sorted(unknown)}")
+                out.append(QueueEntry(
+                    number, str(entry["ref"]),
+                    invalid=f"its resolution has unknown keys {sorted(unknown)}"))
+                continue
             take = resolution.get("take") or {}
             if not isinstance(take, dict):
-                raise TrainRefused(f"{path}: PR {entry['number']}: 'take' is not an "
-                                   f"object")
+                out.append(QueueEntry(number, str(entry["ref"]),
+                                      invalid="its resolution 'take' is not an object"))
+                continue
             parsed = Resolution(patch=resolution.get("patch"), take=dict(take),
                                 dropped=dict(resolution.get("dropped") or {}))
         out.append(QueueEntry(
-            number=int(entry["number"]), ref=str(entry["ref"]),
-            depends_on=tuple(int(dep) for dep in entry.get("depends_on") or ()),
-            ready_at=float(entry.get("ready_at") or 0),
-            entry_run=entry.get("entry_run"), head_sha=entry.get("head_sha"),
-            resolution=parsed))
+            number=number, ref=str(entry["ref"]), depends_on=depends_on,
+            ready_at=ready_at, entry_run=entry.get("entry_run"),
+            head_sha=entry.get("head_sha"), resolution=parsed))
     return out
 
 

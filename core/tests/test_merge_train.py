@@ -91,6 +91,14 @@ def _git(args, cwd):
         errors="surrogateescape")
 
 
+def _long(path):
+    """The extended path for a write: a fixture may hold a name over MAX_PATH."""
+    text = os.path.abspath(str(path))
+    if os.name != "nt" or text.startswith(chr(92) * 2 + "?" + chr(92)):
+        return str(path)
+    return chr(92) * 2 + "?" + chr(92) + text
+
+
 class Fixture:
     """A bare remote and a seed clone: one is built per variant and copied."""
 
@@ -111,6 +119,7 @@ class Fixture:
         self.git_ok("init", "--quiet", "--bare", "-b", "main", str(self.remote),
                     cwd=self.root)
         self.git_ok("clone", "--quiet", str(self.remote), str(self.seed), cwd=self.root)
+        self.git_ok("config", "core.longpaths", "true")
         files = {"README.md": "merge-train fixture\n",
                  "inputs/base.txt": "base\n",
                  "ci.py": CI_PY,
@@ -157,8 +166,9 @@ class Fixture:
 
     def write(self, rel, text):
         path = self.seed / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
+        os.makedirs(_long(path.parent), exist_ok=True)
+        with open(_long(path), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
 
     # -- branches ------------------------------------------------------
 
@@ -561,7 +571,10 @@ class TrainCase(unittest.TestCase):
     def queue(self, fx, prs, **extra):
         entries = []
         for pr in prs:
-            options = dict(extra.get(pr["number"], {}))
+            fields = ("depends_on", "ready_at", "entry_run", "head_sha",
+                      "resolution", "invalid")
+            options = {key: value for key, value in pr.items() if key in fields}
+            options.update(extra.get(pr["number"], {}))
             if "entry_run" not in options:
                 options["entry_run"] = self.entry(fx, pr["ref"])
             entries.append(mt.QueueEntry(pr["number"], pr["ref"], **options))
@@ -736,18 +749,21 @@ class PureRuleTest(unittest.TestCase):
             store.complete({"batch": 1, "state": "pending"}, state="landed")
 
     def test_the_cli_refuses_an_unknown_resolution_key(self):
+        # one bad entry is left out by name; the queue still loads
         work = Path(tempfile.mkdtemp(prefix="queue-"))
         self.addCleanup(shutil.rmtree, str(work), True)
         queue = work / "q.json"
         queue.write_text(json.dumps({"prs": [{"number": 1, "ref": "pr/1",
                                               "entry_run": "x",
-                                              "resolution": {"keep": "a"}}]}))
-        with self.assertRaises(mt.TrainRefused):
-            mt._load_queue(queue)
+                                              "resolution": {"keep": "a"}},
+                                             {"number": 2, "ref": "pr/2"}]}))
+        entries = mt._load_queue(queue)
+        self.assertIn("unknown keys", entries[0].invalid)
+        self.assertEqual(entries[1].invalid, "")
 
     def test_an_undecidable_ancestry_leaves_the_record_unconfirmed(self):
-        # an ancestry the clone cannot decide is unconfirmed and blocks the
-        # base: never a final "not landed"
+        # a commit that is nowhere is unconfirmed, names its record and holds
+        # that record's PRs: it never blocks the base, and never says not landed
         work = self.work() / "undecidable"
 
         class Repo:
@@ -771,8 +787,9 @@ class PureRuleTest(unittest.TestCase):
         train._reconcile(report)
         self.assertEqual([doc["state"] for doc in store.all_records()],
                          ["unconfirmed"])
-        self.assertIn(BASE_REF, train.blocked_bases)
+        self.assertNotIn(BASE_REF, train.blocked_bases)
         self.assertIn("cannot be decided", report["pages"][0])
+        self.assertIn("nowhere", report["pages"][0])
 
 
 class TreadmillTest(TrainCase):
@@ -1013,6 +1030,26 @@ class DryRunTest(TrainCase):
         self.assertEqual(host.opens, [])
         self.assertIsNone(batch["run"])
 
+    def test_a_green_dry_run_writes_nothing(self):
+        # a composition that is green still pushes nothing and starts no run
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        base = fx.head(BASE_REF)
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"}])
+        before = fx.remote_digest()
+        train = self.train(fx, land=False)
+        report = train.run(lambda: entries)
+        self.assertEqual(train.pushes, [])
+        self.assertEqual([call for call in self.recorded.calls
+                          if call["label"] != "entry"], [])
+        self.assertEqual(fx.remote_digest(), before)
+        self.assertEqual(report["runs"], 0)
+        batch = self.batch(report)
+        self.assertIsNone(batch["run"])
+        self.assertEqual(batch["would_merge"], [1])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p1.txt"))
+
     def test_landing_needs_the_flag(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
@@ -1075,7 +1112,7 @@ class UntrustedDerivedTest(TrainCase):
                          [{"number": 1, "paths": ["tools/count.py"]}])
         self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
         row = [row for row in batch["prs"] if row["number"] == 1][0]
-        self.assertIn("lands alone", row["decision"])
+        self.assertIn("needs a run of its own", row["decision"])
 
     def test_a_pr_editing_a_script_the_derived_command_runs_is_named(self):
         # the base's script is the one that runs, so such a PR cannot be
@@ -2089,6 +2126,188 @@ class SurvivorTest(TrainCase):
         self.assertTrue(mt._pid_alive(4))
 
 
+NL = chr(10)
+BODY30 = "".join("line %d%s" % (i, NL) for i in range(30))
+
+
+class RenameTest(TrainCase):
+    """R7 part (c): a rename whose source someone else changed."""
+
+    def test_a_rename_target_the_base_edited_lands(self):
+        # the base edited a.txt after the fork; git carries the edit into the
+        # renamed b.txt, and (b) must not call that a lost change
+        fx = self.fixture(base_files={"a.txt": BODY30})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"b.txt": BODY30}, remove=["a.txt"])
+        moved = fx.branch("tmpbase", {"a.txt": BODY30.replace("line 3" + NL,
+                                                              "line three" + NL)})
+        fx.move_base(moved)
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertIsNone(batch.get("change_lost"))
+        landed = fx.head(BASE_REF)
+        self.assertIsNone(fx.show(landed, "a.txt"))
+        self.assertIn("line three", fx.show(landed, "b.txt"))
+
+    def test_a_rename_and_another_prs_edit_of_the_source_land_together(self):
+        fx = self.fixture(base_files={"a.txt": BODY30})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"b.txt": BODY30}, remove=["a.txt"])
+        fx.branch("pr/2", {"a.txt": BODY30.replace("line 3" + NL, "line three" + NL)})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"}]))
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertEqual(sorted(merge["number"] for merge in batch["merges"]), [1, 2])
+        self.assertIsNone(batch.get("change_lost"))
+        landed = fx.head(BASE_REF)
+        self.assertIsNone(fx.show(landed, "a.txt"))
+        self.assertIn("line three", fx.show(landed, "b.txt"))
+
+    def test_a_rename_with_an_unrelated_base_move_lands(self):
+        # control: the source untouched, so (b) applies as it always did
+        fx = self.fixture(base_files={"a.txt": BODY30})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"b.txt": BODY30}, remove=["a.txt"])
+        moved = fx.branch("tmpbase", {"o.txt": "o" + NL})
+        fx.move_base(moved)
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertTrue(self.batch(report)["landed"])
+
+
+class DependencyTest(TrainCase):
+    """A PR never lands without the change of a PR it depends on."""
+
+    def _losing(self, fx):
+        fx.branch("pr/1", {"inputs/1.txt": "a"})
+        fx.git_ok("checkout", "-q", "-B", "pr/2", BASE_REF)
+        fx.git_ok("merge", "-q", "--no-ff", "-m", "m", "pr/1")
+        fx.git_ok("rm", "-q", "inputs/1.txt")
+        fx.write("inputs/2.txt", "b")
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "-qm", "y")
+        fx.git_ok("push", "-qf", "origin", "pr/2")
+        fx.branch("pr/3", {"inputs/3.txt": "c"})
+
+    def test_a_lost_pr_takes_its_dependent_with_it_in_the_same_run(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        self._losing(fx)
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"},
+                 {"number": 3, "ref": "pr/3", "depends_on": (1,)}]))
+        batch = self.batch(report)
+        self.assertEqual([row["number"] for row in batch.get("change_lost") or []], [1])
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertIn("depends on", rows[3])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
+        landed = fx.head(BASE_REF)
+        self.assertIsNone(fx.show(landed, "inputs/1.txt"))
+        self.assertIsNone(fx.show(landed, "inputs/3.txt"))
+
+    def test_a_lost_pr_holds_its_dependent_in_a_later_run(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        self._losing(fx)
+        first = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"}]))
+        self.assertEqual(self.batch(first).get("change_lost")[0]["number"], 1)
+        second = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 3, "ref": "pr/3", "depends_on": (1,)}]))
+        self.assertEqual(second["landed"], [])
+        row = [row for batch in second["batches"] + second["idle"]
+               for row in batch["prs"] if row["number"] == 3][0]
+        self.assertIn("dependency 1", row["decision"])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/3.txt"))
+
+
+class RecordOrderTest(TrainCase):
+    """The last word on a PR and head is the newest record, not the highest batch."""
+
+    def _old_record(self, fx, number=1):
+        records = self.records
+        records.mkdir(parents=True, exist_ok=True)
+        path = records / "batch-9-00000000.json"
+        path.write_text(json.dumps({
+            "batch": 9, "base_ref": BASE_REF, "state": "landed",
+            "readback": {"x": 1}, "composed_sha": "ab" * 20, "would_merge": [2],
+            "change_lost": [{"number": number, "paths": ["x"],
+                             "head": fx.head(f"pr/{number}")}],
+            "record_path": str(path)}), encoding="utf-8")
+
+    def test_a_newer_record_beats_an_older_one_with_a_higher_batch_number(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a" + NL})
+        self._old_record(fx)
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"}])
+        first = self.train(fx).run(lambda: entries)
+        self.assertEqual(first["landed"], [[1]])
+        again = self.train(fx).run(lambda: entries)
+        row = [row for batch in again["batches"] + again["idle"]
+               for row in batch["prs"] if row["number"] == 1][0]
+        self.assertEqual(row["decision"], "already merged")
+
+    def test_each_record_carries_a_run_id_and_a_growing_number(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a" + NL})
+        self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        fx.branch("pr/2", {"inputs/2.txt": "b" + NL})
+        self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 2, "ref": "pr/2"}]))
+        docs = self.record_state(fx)
+        self.assertEqual(len(docs), 2)
+        self.assertEqual(len({doc["run_id"] for doc in docs}), 2)
+        ordered = sorted(docs, key=lambda doc: doc["seq"])
+        self.assertLess(ordered[0]["seq"], ordered[1]["seq"])
+
+
+class MissingCommitTest(TrainCase):
+    """A record naming a commit that is nowhere: name it, hold its PRs, go on."""
+
+    def test_a_missing_composed_commit_holds_its_prs_and_the_others_land(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a" + NL})
+        fx.branch("pr/2", {"inputs/2.txt": "b" + NL})
+        records = self.records
+        records.mkdir(parents=True, exist_ok=True)
+        path = records / "batch-9.json"
+        path.write_text(json.dumps({
+            "batch": 9, "base_ref": BASE_REF, "state": "pending",
+            "composed_sha": "ab" * 20, "would_merge": [2],
+            "pr_heads": {"2": fx.head("pr/2")},
+            "record_path": str(path)}), encoding="utf-8")
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"}]))
+        self.assertIn("batch-9.json", report["pages"][0])
+        self.assertEqual(report["landed"], [[1]])
+        row = [row for batch in report["batches"] + report["idle"]
+               for row in batch["prs"] if row["number"] == 2][0]
+        self.assertIn("cannot be settled", row["decision"])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/2.txt"))
+
+    def test_a_record_of_another_base_is_not_asked(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a" + NL})
+        records = self.records
+        records.mkdir(parents=True, exist_ok=True)
+        path = records / "batch-9.json"
+        path.write_text(json.dumps({
+            "batch": 9, "base_ref": "integration/other", "state": "pending",
+            "composed_sha": "ab" * 20, "would_merge": [1],
+            "record_path": str(path)}), encoding="utf-8")
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertEqual(report["recovered"], [])
+        self.assertEqual(report["landed"], [[1]])
+
 class ResultCheckTest(TrainCase):
     """R7/R8: the result check, on trees."""
 
@@ -2545,6 +2764,71 @@ class StaleHeadTest(TrainCase):
         self.assertEqual(report["landed"], [])
 
 
+class SmallRulesTest(TrainCase):
+    """The small rules of round 10 D."""
+
+    def test_an_underline_is_not_a_conflict_marker(self):
+        # only the complete set (`<<<<<<< `, `=======`, `>>>>>>> `) is a marker
+        fx = self.fixture(base_files={"a.md": "base\n=======\nx\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.md": "one\n=======\nx\n"})
+        head = fx.branch("pr/2", {"a.md": "two\n=======\nx\n"})
+        base = fx.head(BASE_REF)
+        patch = fx.root / "underline.diff"
+        patch.write_text("--- a/a.md\n+++ b/a.md\n@@ -1,7 +1,4 @@\n"
+                         "-<<<<<<< HEAD\n one\n-=======\n two\n"
+                         f"->>>>>>> {head}\n =======\n x\n", newline="\n")
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(patch=str(patch),
+                                                   dropped={"a.md": "both"})),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertEqual(fx.show(fx.head(BASE_REF), "a.md"),
+                         "one\ntwo\n=======\nx\n")
+
+    def test_the_hosts_own_writes_ignore_a_shared_hooks_folder(self):
+        # a hook planted in the shared folder must not fire for the host
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        marker = fx.root / "host-hook-fired"
+        mt.HOOKS_PATH.mkdir(exist_ok=True)
+        hook = mt.HOOKS_PATH / "reference-transaction"
+        hook.write_text('#!/bin/sh\necho x >> "' + marker.as_posix() + '"\n',
+                        newline="\n")
+        try:
+            report = self.train(fx).run(
+                lambda: self.queue(fx, [{"number": 1, "ref": "pr/1"}]))
+            fired = marker.exists()
+        finally:
+            hook.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+        self.assertEqual(report["landed"], [[1]])
+        self.assertFalse(fired, "the host ran a hook from a shared folder")
+
+    def test_an_output_hidden_by_gitignore_is_named_and_refused(self):
+        gen = ("import pathlib\n"
+               "pathlib.Path('counts.txt').write_bytes(b'x\\n')\n"
+               "pathlib.Path('gen.txt').write_bytes(b'1\\n')\n")
+        fx = self.fixture(derived=False, base_files={
+            ".gitignore": "gen.txt\n", "tools/g.py": gen, "counts.txt": "x\n",
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"],
+                "outputs": ["counts.txt", "gen.txt"]}]})})
+        host, runner, repo = self.setup(fx)
+        base = fx.head(BASE_REF)
+        repo.fetch()
+        train = self.train(fx, land=False)
+        red, _regeneration, _scripts = train._derived(
+            mt.read_derived(repo, base), base, base)
+        self.assertIn("gen.txt", red)
+        self.assertIn(".gitignore", red)
+
+
 class CatFileTest(TrainCase):
     """The clone's one cat-file process: ids only, a deadline, checked answers."""
 
@@ -2601,6 +2885,13 @@ class CatFileTest(TrainCase):
         self.assertNotEqual(self.repo.tree_index("HEAD"), first)
         self.assertEqual(self.repo.tree_index("HEAD"), self.repo.tree_index(head))
 
+    def test_an_id_with_a_trailing_line_break_is_refused(self):
+        cat = self.repo._cat()
+        blob = self.repo.tree_index(self.base)["README.md"][1]
+        with self.assertRaises(mt.TrainRefused):
+            cat.ask(blob + chr(10))
+        self.assertEqual(cat.ask(blob)[2], b"merge-train fixture\n")
+
     def test_the_clone_can_be_deleted_after_a_run(self):
         self.fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
         entries = [mt.QueueEntry(1, "pr/1",
@@ -2615,6 +2906,111 @@ class CatFileTest(TrainCase):
         shutil.rmtree(self.repo.path)
         self.assertFalse(self.repo.path.exists())
 
+
+class LandingGuardTest(TrainCase):
+    """The entry rules and the dry-run gate, through a landing train."""
+
+    def test_a_re_pushed_head_does_not_enter(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "old\n"})
+        run_id = self.entry(fx, "pr/1")
+        fx.branch("pr/1", {"inputs/1.txt": "new\n"})
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=run_id)]
+        report = self.train(fx).run(lambda: entries)
+        self.assertEqual(report["landed"], [])
+        row = report["idle"][0]["prs"][0]
+        self.assertIn("another head", row["decision"])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/1.txt"))
+
+    def test_a_red_entry_run_does_not_enter(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        run_id = self.entry(fx, "pr/1")
+        self.force_status(run_id, mt.RED)
+        report = self.train(fx).run(
+            lambda: [mt.QueueEntry(1, "pr/1", entry_run=run_id)])
+        self.assertEqual(report["landed"], [])
+        row = report["idle"][0]["prs"][0]
+        self.assertIn("red on its own head", row["decision"])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/1.txt"))
+
+    def test_an_unreadable_run_refuses_and_lands_nothing(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        base = fx.head(BASE_REF)
+        entries = [mt.QueueEntry(1, "pr/1", entry_run="run-404")]
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("read_run", report["refused"])
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(fx.head(BASE_REF), base)
+
+    def test_an_unreadable_head_refuses_and_lands_nothing(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a\n"})
+        base = fx.head(BASE_REF)
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"}])
+        entries.append(mt.QueueEntry(9, "pr/missing", entry_run="run-1"))
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("read_head", report["refused"])
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(fx.head(BASE_REF), base)
+
+
+class AwkwardInputTest(TrainCase):
+    """One awkward PR is left out by name; the rest of the batch lands."""
+
+    LONG = "inputs/" + ("d" * 240 + "/") * 4 + "e" * 180 + ".txt"
+
+    def test_a_path_over_max_path_does_not_stop_the_train(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {self.LONG: "long\n"})
+        fx.branch("pr/2", {"inputs/2.txt": "b\n"})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"}]))
+        self.assertIsNone(report["refused"], report)
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/2.txt"))
+        self.assertEqual(report["landed"], [[1, 2]])
+
+    def test_two_hundred_long_input_names_do_not_stop_the_train(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        names = {"inputs/" + "d" * 60 + "/%03d" % i + "n" * 105 + ".txt": "x\n"
+                 for i in range(210)}
+        fx.branches({"pr/1": names, "pr/2": {"z.txt": "z\n"}})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"}]))
+        self.assertIsNone(report["refused"], report)
+        self.assertEqual(report["landed"], [[1, 2]])
+
+    def test_a_new_file_beside_a_folder_of_its_case_is_left_out(self):
+        fx = self.fixture(base_files={"Foo/x.txt": "x\n"})
+        host, runner, repo = self.setup(fx)
+        # the worktree cannot hold `foo` beside `Foo/`; the index can, so the
+        # tree gets the exact name a lane on a case-sensitive machine would push
+        fx.git_ok("checkout", "-q", "-B", "pr/2", BASE_REF)
+        blob = fx.git_ok("hash-object", "-w", "--stdin", cwd=fx.seed,
+                         ) if False else fx.git_ok("hash-object", "-w", "README.md")
+        fx.git_ok("update-index", "--add", "--cacheinfo",
+                  "100644," + blob.strip() + ",foo")
+        fx.git_ok("commit", "-qm", "twin")
+        fx.git_ok("push", "-qf", "origin", "pr/2")
+        fx.git_ok("checkout", "-qf", BASE_REF)
+        fx.branches({"pr/3": {"z.txt": "z\n"}})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 2, "ref": "pr/2"}, {"number": 3, "ref": "pr/3"}]))
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 2][0]
+        self.assertIn("case twin", row["decision"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [3])
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "z.txt"))
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "foo"))
 
 class ReadFailTest(TrainCase):
     """A train that cannot read a head, a run or a rule refuses to land."""
@@ -3043,6 +3439,28 @@ class CliTest(TrainCase):
         self.assertIn("would_merge", text)
         self.assertEqual(fx.head(BASE_REF), base)
 
+    def test_a_bad_number_in_the_queue_is_left_out_and_the_rest_lands(self):
+        fx = self.fixture()
+        self.setup(fx)
+        prs = self.derived_prs(fx, (1,))
+        entries = self.queue(fx, prs)
+        queue = fx.root / "bad.json"
+        queue.write_text(json.dumps({"prs": [
+            {"number": "x", "ref": "pr/1"},
+            {"number": 1, "ref": "pr/1", "entry_run": entries[0].entry_run}]}),
+            encoding="utf-8")
+        out = StringIO()
+        with redirect_stdout(out):
+            code = mt.main(["--remote", str(fx.remote),
+                            "--work", str(fx.root / "cli-work"),
+                            "--runs", str(self.runs), "--queue", str(queue),
+                            "--base-ref", BASE_REF, "--run-cmd",
+                            f'"{sys.executable}" ci.py', "--lease",
+                            str(fx.root / "lease.json"), "--land"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("not composed", out.getvalue())
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p1.txt"))
+
     def test_the_cli_lands_on_a_local_remote(self):
         fx = self.fixture()
         self.setup(fx)
@@ -3070,14 +3488,17 @@ class CliTest(TrainCase):
         self.assertEqual(fx.show(fx.head(BASE_REF), "src/a.txt"), "one\n")
 
     def test_the_cli_refuses_an_unknown_resolution_key(self):
+        # one bad entry is left out by name; the queue still loads
         fx = self.fixture()
         self.setup(fx)
         queue = fx.root / "q.json"
         queue.write_text(json.dumps({"prs": [{"number": 1, "ref": "pr/1",
                                               "entry_run": "x",
-                                              "resolution": {"keep": "a"}}]}))
-        with self.assertRaises(mt.TrainRefused):
-            mt._load_queue(queue)
+                                              "resolution": {"keep": "a"}},
+                                             {"number": 2, "ref": "pr/2"}]}))
+        entries = mt._load_queue(queue)
+        self.assertIn("unknown keys", entries[0].invalid)
+        self.assertEqual(entries[1].invalid, "")
 
 
 class OrderingFailClosedTest(TrainCase):
