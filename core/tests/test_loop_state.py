@@ -46,7 +46,7 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def installed(state_dir, session="session-loop"):
+def installed(state_dir, session="session-loop", max_age=600_000):
     jobs = [{"index": 0, "key": "escalate", "title": "ESCALATE",
              "budget_s": 30,
              "outcomes": ["ESCALATED", "NOMINAL", "UNKNOWN", "LOCKED"]},
@@ -56,7 +56,7 @@ def installed(state_dir, session="session-loop"):
             "workspace": str(Path(state_dir).parent / "ws"),
             "state_dir": str(state_dir), "cron_expr": "*/30 * * * *",
             "cadence_minutes": 30, "fire_budget_s": 180,
-            "job0_max_age_ms": 600_000, "prompt_sha256": "a" * 64,
+            "job0_max_age_ms": max_age, "prompt_sha256": "a" * 64,
             "template_sha256": "b" * 64, "spec_sha256": "c" * 64,
             "prompt_bytes": 100, "prompt_lines": 10, "jobs": jobs,
             "outcomes": ["ESCALATED", "NOMINAL", "UNKNOWN", "LOCKED", "DRIFT"],
@@ -114,16 +114,19 @@ class _Base(unittest.TestCase):
         return commands
 
     def request(self, verb, payload, *, rid="r1", sid="sid-loop"):
+        # written a moment after "now", so a hand-built run's finished_at is
+        # the effective time (B3: min(finished_at, the request's own time))
         return ifc.StateRequest(request_id=rid, sid=sid, verb=verb,
                                 register_revision=0, payload=payload,
-                                requested_at="2026-12-23T00:00:00")
+                                requested_at=loop_state.utc_now(time.time() + 1))
 
     def bind(self, commands, *, expected=0, rid="r1", session="session-loop",
-             role="owner", installed_=None):
+             role="owner", installed_=None, sid="sid-loop"):
         return commands.apply(self.request("loop_bind", {
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "installed": installed_ or installed(self.state_dir, session),
-            "expected_revision": expected, "actor_role": role}, rid=rid))
+            "expected_revision": expected, "actor_role": role}, rid=rid,
+            sid=sid))
 
     def job0(self, commands, *, expected=1, rid="r2", verdict="ESCALATED",
              stop_keys=("k1",), finished_at=None, wire_benign=False):
@@ -229,11 +232,21 @@ class BindTest(_Base):
     def test_a_bind_at_the_old_revision_is_stale_and_writes_nothing(self):
         commands = self.commands()
         self.bind(commands)
-        answer = self.bind(commands, expected=0, rid="r2")
+        answer = self.bind(commands, expected=0, rid="r2", sid="another")
         self.assertFalse(answer.ok)
         self.assertEqual(answer.code, ifc.STALE_REVISION)
+        self.assertIn("resubmit with expected_revision", str(answer.payload))
         row = self.rows(commands, "SELECT revision FROM loop_state")[0]
         self.assertEqual(row["revision"], 1)
+
+    def test_the_same_callers_next_bind_takes_the_new_revision(self):
+        """Point 7: one caller's two requests in one tick apply in order."""
+        commands = self.commands()
+        self.bind(commands)                      # sid-loop, 0 -> 1
+        # the same caller's next request still carries the old expectation
+        answer = self.bind(commands, expected=0, rid="r2")
+        self.assertTrue(answer.ok, answer.payload)
+        self.assertEqual(answer.payload["revision"], 2)
 
     def test_a_role_that_is_neither_owner_nor_governor_is_refused(self):
         commands = self.commands()
@@ -332,12 +345,15 @@ class Job0AndGateTest(_Base):
         commands = self.commands()
         self.bind(commands)
         self.job0(commands)
+        # another caller's stale revision is refused (the same caller's next
+        # request would chain to the new revision, which is tested elsewhere)
         answer = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
             "reason": "x", "expected_revision": 0, "actor_role": "owner"},
-            rid="c1"))
+            rid="c1", sid="another-caller"))
         self.assertFalse(answer.ok)
         self.assertEqual(answer.code, ifc.STALE_REVISION)
+        self.assertIn("resubmit with expected_revision", str(answer.payload))
 
 
 class FactsNotEdits(_Base):
@@ -399,45 +415,52 @@ class Job0Order(_Base):
         return self.rows(commands, "SELECT job0_verdict, stop_keys, finished_at "
                                    "FROM loop_state")[0]
 
-    def test_newer_then_older_in_one_tick_keeps_the_newer(self):
+    def test_newer_then_older_in_one_tick_keeps_the_stop(self):
+        """B3: the older clean run is recorded but does not lift the stop."""
         commands = self.commands()
         self.bind(commands)
         at = now_ms()
         newer = self.apply(commands, "a", at, "ESCALATED", ["k1"])
         older = self.apply(commands, "b", at - 5_000, "NOMINAL", [])
         self.assertTrue(newer.ok, newer.payload)
-        self.assertTrue(older.ok, older.payload)      # journalled
-        self.assertFalse(older.payload.get("applied", True))
+        self.assertTrue(older.ok, older.payload)
         row = self.row(commands)
-        self.assertEqual(row["job0_verdict"], "ESCALATED")
         self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
         payloads = [json.loads(row["payload"]) for row in self.rows(
             commands, "SELECT payload FROM events WHERE entity_type='loop' AND "
                       "kind='decision'")]
         applied = [one.get("applied") for one in payloads
                    if one.get("verb") == "loop_job0"]
-        self.assertEqual(applied, [True, False])      # both are facts on record
+        self.assertEqual(applied, [True, True])       # both are facts on record
+        self.assertFalse(loop_state.gate(store=self.state / "control.db")[0])
 
-    def test_older_over_two_ticks_never_overwrites(self):
+    def test_older_over_two_ticks_never_lifts_the_stop(self):
         commands = self.commands()
         self.bind(commands)
         at = now_ms()
         self.apply(commands, "a", at, "ESCALATED", ["k1"])
         commands.take()
-        # a late older line arrives on a later tick and is applied then
         self.apply(commands, "b", at - 9_000, "NOMINAL", [])
         commands.take()
         row = self.row(commands)
-        self.assertEqual(row["job0_verdict"], "ESCALATED")
         self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
 
-    def test_an_equal_finished_at_from_another_run_changes_nothing(self):
+    def test_at_equal_times_a_later_clean_run_lifts_the_stop(self):
         commands = self.commands()
         self.bind(commands)
         at = now_ms()
         self.apply(commands, "a", at, "ESCALATED", ["k1"])
-        equal = self.apply(commands, "b", at, "NOMINAL", [])
-        self.assertFalse(equal.payload.get("applied", True))
+        clean = self.apply(commands, "b", at, "NOMINAL", [])
+        self.assertTrue(clean.payload.get("applied", True))
+        self.assertEqual(self.row(commands)["job0_verdict"], "NOMINAL")
+
+    def test_at_equal_times_a_later_stop_run_stands(self):
+        commands = self.commands()
+        self.bind(commands)
+        at = now_ms()
+        self.apply(commands, "a", at, "NOMINAL", [])
+        stop = self.apply(commands, "b", at, "ESCALATED", ["k1"])
+        self.assertTrue(stop.payload.get("applied", True))
         self.assertEqual(self.row(commands)["job0_verdict"], "ESCALATED")
 
     def test_after_a_lock_error_on_the_older_one(self):
@@ -463,7 +486,7 @@ class Job0Order(_Base):
         with self.assertRaises(Exception):
             self.apply(commands, "b", at - 5_000, "NOMINAL", [])
         self.apply(commands, "b", at - 5_000, "NOMINAL", [])
-        self.assertEqual(self.row(commands)["job0_verdict"], "ESCALATED")
+        self.assertEqual(json.loads(self.row(commands)["stop_keys"]), ["k1"])
 
 
 class HandlerErrors(_Base):
@@ -547,6 +570,111 @@ class HandlerErrors(_Base):
         state = self.rows(commands, "SELECT state FROM spool_requests "
                                     "WHERE request_id='q1'")[0]["state"]
         self.assertEqual(state, "refused")
+
+    def test_open_readonly_and_memory_errors_are_repeated(self):
+        import sqlite3
+        for error in (sqlite3.OperationalError("unable to open database file"),
+                      MemoryError(),
+                      sqlite3.OperationalError(
+                          "attempt to write a readonly database")):
+            with self.subTest(error=repr(error)):
+                self.setUp()
+                real = loop_state.LoopHandlers()
+                calls = []
+
+                def flaky(conn, ledger, request):
+                    calls.append(1)
+                    if len(calls) == 1:
+                        raise error
+                    return real.journal_append(conn, ledger, request)
+
+                commands = self._commands_with(flaky)
+                self.put(commands)
+                answers, named = commands.take()
+                self.assertEqual(answers, [])
+                row = self.rows(commands, "SELECT state FROM spool_requests"
+                                )[0]
+                self.assertEqual(row["state"], "received")
+                answers, named = commands.take()
+                self.assertEqual(len(answers), 1)
+                self.assertTrue(answers[0].ok, answers[0].payload)
+
+    def test_a_disk_full_schema_refusal_is_repeated(self):
+        real = loop_state.LoopHandlers()
+        calls = []
+
+        def flaky(conn, ledger, request):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ifc.InterfaceRefused(
+                    "Store", "write", ifc.SCHEMA_REFUSED,
+                    "the store's write failed on disk; the transaction was "
+                    "rolled back and nothing of it is visible")
+            return real.journal_append(conn, ledger, request)
+
+        commands = self._commands_with(flaky)
+        self.put(commands)
+        answers, named = commands.take()
+        self.assertEqual(answers, [])
+        answers, named = commands.take()
+        self.assertEqual(len(answers), 1)
+        self.assertTrue(answers[0].ok, answers[0].payload)
+
+    def test_a_folder_that_cannot_be_listed_blocks(self):
+        commands = self.commands()
+        self.bind(commands)
+        commands.take()
+        (commands.spool_root / "other").mkdir(parents=True)
+        real = loop_state.os.scandir
+
+        def bad(path):
+            if Path(path).name == "other":
+                raise OSError("no access to that folder")
+            return real(path)
+
+        loop_state.os.scandir = bad
+        try:
+            allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                              session="session-loop")
+        finally:
+            loop_state.os.scandir = real
+        self.assertFalse(allowed)
+        self.assertIn("spool_unreadable", reason)
+
+    def test_a_good_request_behind_201_failing_is_reached_in_one_tick(self):
+        import sqlite3
+        store = self.create()
+        handlers = loop_state.LoopHandlers().mapping()
+        real = handlers["journal_append"]
+
+        def bad(conn, ledger, request):
+            if request.payload.get("bad"):
+                raise sqlite3.OperationalError("database or disk is full")
+            return real(conn, ledger, request)
+
+        handlers["journal_append"] = bad
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root, handlers=handlers,
+            snapshot_parts={"loop": loop_state.LoopHandlers().snapshot_part})
+        self.addCleanup(commands.close)
+        for index in range(201):
+            state_service.write_request(commands.spool_root, ifc.StateRequest(
+                request_id="bad%03d" % index, sid="s1",
+                verb="journal_append", register_revision=0,
+                payload={"source": "runner", "journal_id": "bad",
+                         "record": {"event": "e"}, "bad": 1,
+                         "actor_role": "governor"},
+                requested_at=loop_state.utc_now(time.time() + 1)))
+        state_service.write_request(commands.spool_root, ifc.StateRequest(
+            request_id="good", sid="s1", verb="loop_bind", register_revision=0,
+            payload={"loop_id": loop_state.loop_id_of(self.state_dir),
+                     "installed": installed(self.state_dir),
+                     "expected_revision": 0, "actor_role": "owner"},
+            requested_at=loop_state.utc_now(time.time() + 1)))
+        answers, named = commands.take()
+        self.assertIn("good", [one.request_id for one in answers if one.ok])
+        allowed, reason = loop_state.gate(store=store.db, session="session-loop")
+        self.assertIn("job0_never_ran", str(reason))
 
     def test_a_failing_request_does_not_starve_the_one_behind_it(self):
         """Review R10: repeated ones wait behind the new ones in a tick."""
@@ -795,10 +923,12 @@ class ThroughStateCommands(_Base):
         self.assertEqual(snapshot.payload["parts"]["loop"]["journals"], {})
 
 
-class ImportTest(_Base):
-    def write_sources(self, journal_dir=None):
+class _Sources:
+    def write_sources(self, journal_dir=None, session="session-loop",
+                      max_age=600_000):
         (self.state_dir / "installed.json").write_text(
-            json.dumps(installed(self.state_dir)), encoding="utf-8")
+            json.dumps(installed(self.state_dir, session=session,
+                                 max_age=max_age)), encoding="utf-8")
         (self.state_dir / "delivered.jsonl").write_text(
             json.dumps({"kind": "pending", "key": "k1", "first_seen": NOW_AT,
                         "trigger": "T2", "severity": "stop",
@@ -839,6 +969,8 @@ class ImportTest(_Base):
                             "heartbeats": 1}) + "\n",
                 encoding="utf-8")
 
+
+class ImportTest(_Sources, _Base):
     def test_every_field_of_the_files_is_a_row_or_a_named_key(self):
         runner = self.tmp / "runner-state"
         runner.mkdir()
@@ -1290,6 +1422,305 @@ class RestoreAfterPR178(_Base):
         self.assertFalse(allowed)
         self.assertIn("accept_restored", reason)
 
+
+
+class Ownership(_Sources, _Base):
+    """B1: the binding owns session_id and job0_max_age_ms; a run never does."""
+
+    def test_a_job0_never_writes_the_bindings_session_or_max_age(self):
+        commands = self.commands()
+        self.bind(commands, session="bound-session")
+        before = self.rows(commands, "SELECT session_id, job0_max_age_ms FROM "
+                                     "loop_state")[0]
+        answer = commands.apply(self.request("loop_job0", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "actor_role": "owner",
+            "run": {"finished_at": now_ms(), "verdict": "NOMINAL",
+                    "stop_keys": [], "session_id": "other-session",
+                    "job0_max_age_ms": 1000}}, rid="j-own"))
+        self.assertTrue(answer.ok, answer.payload)
+        after = self.rows(commands, "SELECT session_id, job0_max_age_ms FROM "
+                                    "loop_state")[0]
+        self.assertEqual((after["session_id"], after["job0_max_age_ms"]),
+                         (before["session_id"], before["job0_max_age_ms"]))
+
+    def test_the_import_keeps_the_bindings_session_and_max_age(self):
+        self.write_sources(session="bound-session", max_age=30_000)
+        run_path = self.state_dir / "job0" / "last_run.json"
+        run = json.loads(run_path.read_text("utf-8"))
+        run.update({"session_id": "stale-session", "job0_max_age_ms": 600_000})
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        row = self.conn().execute("SELECT session_id, job0_max_age_ms FROM "
+                                  "loop_state").fetchone()
+        self.assertEqual((row["session_id"], row["job0_max_age_ms"]),
+                         ("bound-session", 30_000))
+
+
+class ImportTakesOver(_Sources, _Base):
+    """B2: the import reads the same fallbacks and refuses a different answer."""
+
+    def test_the_escalations_fallback_survives_the_import(self):
+        self.write_sources()
+        run_path = self.state_dir / "job0" / "last_run.json"
+        run = json.loads(run_path.read_text("utf-8"))
+        run.pop("stop_keys")
+        run.update({"verdict": "NOMINAL", "stops": 1})
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+        (self.state_dir / "wirewatch").mkdir()
+        (self.state_dir / "wirewatch" / "escalations.jsonl").write_text(
+            json.dumps({"severity": "stop", "key": "KESC"}) + "\n",
+            encoding="utf-8")
+        row, cleared = loop_state._files_row(self.state_dir)
+        before = loop_state._decide(row, cleared, loop_state.now_ms())
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        store = loop_state.Store(loop_state.MODE_CONTROL, self.loop_root,
+                                 self.state / "control.db")
+        commands = self.commands(store)
+        commands.publish()
+        after = loop_state.gate(store=store.db, session="session-loop")
+        self.assertEqual(before[0], after[0], (before, after))
+        self.assertIn("KESC", after[1])
+
+    def test_a_different_store_answer_refuses_the_import(self):
+        self.write_sources()
+        original = loop_state._files_row
+        loop_state._files_row = lambda state_dir: (
+            {"finished_at": now_ms(), "job0_max_age_ms": 600_000,
+             "job0_verdict": "ESCALATED", "job0_reason": None,
+             "stop_keys": ["ONLY-IN-FILES"]}, set())
+        try:
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db")
+        finally:
+            loop_state._files_row = original
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("files mode answered", str(caught.exception))
+        self.assertFalse((self.loop_root / "store.json").exists())
+
+
+class EffectiveTime(_Base):
+    """B3: min(finished_at, the request's own time); a stop is never dropped."""
+
+    def run_at(self, commands, rid, finished, verdict="NOMINAL", keys=()):
+        return commands.apply(self.request("loop_job0", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "actor_role": "owner",
+            "run": {"finished_at": finished, "verdict": verdict,
+                    "stops": len(keys), "stop_keys": list(keys)}}, rid=rid))
+
+    def test_a_future_stamp_is_clamped_to_the_request_time(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.run_at(commands, "a", now_ms() + 3_600_000)
+        commands.take()
+        row = self.rows(commands, "SELECT finished_at FROM loop_state")[0]
+        self.assertLessEqual(row["finished_at"], now_ms())
+        self.assertTrue(loop_state.gate(store=self.state / "control.db",
+                                        session="session-loop")[0])
+
+    def test_a_clean_run_older_than_the_stored_run_does_not_lift(self):
+        commands = self.commands()
+        self.bind(commands)
+        at = now_ms()
+        self.run_at(commands, "a", at, "ESCALATED", ["K1"])
+        self.run_at(commands, "b", at - 5000)
+        commands.take()
+        row = self.rows(commands, "SELECT stop_keys FROM loop_state")[0]
+        self.assertEqual(json.loads(row["stop_keys"]), ["K1"])
+        self.assertFalse(loop_state.gate(store=self.state / "control.db",
+                                         session="session-loop")[0])
+
+    def test_two_stops_from_two_runs_are_both_kept(self):
+        commands = self.commands()
+        self.bind(commands)
+        at = now_ms()
+        self.run_at(commands, "a", at, "ESCALATED", ["K1"])
+        self.run_at(commands, "b", at + 1, "ESCALATED", ["K2"])
+        commands.take()
+        row = self.rows(commands, "SELECT stop_keys FROM loop_state")[0]
+        self.assertEqual(sorted(json.loads(row["stop_keys"])), ["K1", "K2"])
+
+    def test_a_non_clean_run_is_never_dropped(self):
+        commands = self.commands()
+        self.bind(commands)
+        at = now_ms()
+        self.run_at(commands, "a", at)
+        self.run_at(commands, "b", at - 60_000, "DRIFT")
+        commands.take()
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          session="session-loop")
+        self.assertFalse(allowed)
+        self.assertIn("job0_drift", reason)
+
+
+class AnswersAfterBoard(_Base):
+    """B4: apply, publish, then answers; a failed publish leaves them pending."""
+
+    def test_a_failed_publish_writes_no_answer_and_the_repeat_answers(self):
+        store = self.create()
+        commands = self.commands(store)
+        commands.take()                       # one good board first
+        cursor = self.conn().execute("SELECT COUNT(*) FROM events")
+        before = cursor.fetchone()[0]
+        cursor.close()
+        # a bind request, then a publish that fails
+        self.bind(commands)                   # applied and answered by apply()
+        # put the request through the queue for the publish-order test
+        import state_service as service
+        service.write_request(commands.spool_root, ifc.StateRequest(
+            request_id="q-b4", sid="s1", verb="loop_job0", register_revision=0,
+            payload={"loop_id": loop_state.loop_id_of(self.state_dir),
+                     "actor_role": "owner",
+                     "run": {"finished_at": now_ms(), "verdict": "ESCALATED",
+                             "stops": 1, "stop_keys": ["KB4"]}},
+            requested_at=loop_state.utc_now(time.time() + 1)))
+        real = commands.publish
+        commands.publish = lambda: (_ for _ in ()).throw(RuntimeError("no board"))
+        try:
+            commands.take()
+        except Exception:
+            pass
+        finally:
+            commands.publish = real
+        self.assertFalse(service.answer_path(commands.spool_root, "s1",
+                                             "q-b4").is_file())
+        commands.close()
+        # the board is the old one; the gate sees the unanswered request
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          state_dir=self.state_dir)
+        self.assertFalse(allowed)
+        self.assertIn("pending:loop_job0", reason)
+        # the next tick answers from the stored result, no second effect
+        fresh = self.commands(store)
+        fresh.take()
+        decisions = self.conn().execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='loop' AND "
+            "kind='decision'").fetchone()[0]
+        self.assertEqual(decisions, 1)        # the job0 happened exactly once
+        self.assertTrue(service.answer_path(fresh.spool_root, "s1",
+                                            "q-b4").is_file())
+
+
+class AnswerFiles(_Base):
+    """B5: an answer counts only if it parses and carries the request's id."""
+
+    def test_an_empty_or_foreign_answer_does_not_count(self):
+        import state_service as service
+        for text in ("", json.dumps({"request_id": "other"})):
+            self.setUp()
+            commands = self.commands()
+            self.bind(commands)
+            commands.take()
+            service.write_request(commands.spool_root, ifc.StateRequest(
+                request_id="q-b5", sid="s1", verb="loop_job0",
+                register_revision=0,
+                payload={"loop_id": loop_state.loop_id_of(self.state_dir),
+                         "actor_role": "owner",
+                         "run": {"finished_at": now_ms(), "verdict": "NOMINAL",
+                                 "stop_keys": []}},
+                requested_at=loop_state.utc_now(time.time() + 1)))
+            service.answer_path(commands.spool_root, "s1", "q-b5").write_text(
+                text, encoding="utf-8")
+            allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                              session="session-loop")
+            self.assertFalse(allowed, (text, reason))
+            self.assertIn("pending:loop_job0", reason)
+            commands.take()
+            allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                              session="session-loop")
+            self.assertTrue(allowed, reason)
+
+
+class RestoreResume(_Base):
+    """B6: resume.unaccepted_restore, exceptions, and the restored snapshot."""
+
+    def test_resume_answers_and_an_exception_blocks(self):
+        import types
+        commands = self.commands()
+        commands.publish()
+        module = types.ModuleType("resume")
+        module.unaccepted_restore = lambda conn: "drill-9"
+        saved = sys.modules.get("resume")
+        sys.modules["resume"] = module
+        try:
+            self.assertIn("accept_restored",
+                          loop_state.restore_block(conn=self.conn()))
+            module.unaccepted_restore = lambda conn: 1 / 0
+            self.assertIn("accept_restored",
+                          loop_state.restore_block(conn=self.conn()))
+        finally:
+            if saved is None:
+                sys.modules.pop("resume", None)
+            else:
+                sys.modules["resume"] = saved
+
+    def test_the_snapshot_part_carries_the_restore(self):
+        import types
+        module = types.ModuleType("resume")
+        module.unaccepted_restore = lambda conn: "drill-9"
+        saved = sys.modules.get("resume")
+        sys.modules["resume"] = module
+        try:
+            commands = self.commands()
+            commands.publish()
+            snapshot = state_service.read_snapshot(self.state)
+            part = snapshot.payload["parts"]["loop"]
+            self.assertIn("drill-9", str(part.get("unaccepted_restore")))
+            allowed, reason = loop_state.gate(store=self.state / "control.db")
+            self.assertFalse(allowed)
+            self.assertIn("accept_restored", reason)
+        finally:
+            if saved is None:
+                sys.modules.pop("resume", None)
+            else:
+                sys.modules["resume"] = saved
+
+    def test_a_module_without_the_name_blocks_when_a_restore_row_exists(self):
+        import types
+        commands = self.commands()
+        conn = self.conn()
+        conn.execute("INSERT OR REPLACE INTO restore_drills(id, at, outcome) "
+                     "VALUES('r1', '2026-01-01T00:00:00', 'not_run')")
+        conn.commit()
+        module = types.ModuleType("resume")
+        saved = sys.modules.get("resume")
+        sys.modules["resume"] = module
+        try:
+            self.assertIn("accept_restored",
+                          loop_state.restore_block(conn=self.conn()))
+        finally:
+            if saved is None:
+                sys.modules.pop("resume", None)
+            else:
+                sys.modules["resume"] = saved
+
+
+class WaysOut(_Base):
+    """B7: each reason has its own text; only a stop says to clear a finding."""
+
+    def test_every_reason_has_its_own_way_out(self):
+        stop = loop_state.way_out("stops_unresolved:1:k")
+        self.assertIn("clear", stop)
+        for reason in ("snapshot_stale:tick=2", "job0_stale:age=1ms>max=2ms",
+                       "spool_unreadable: C:/x/req.json", "pending:loop_job0:x",
+                       "loop_unknown:C:/d", "store_missing",
+                       "loop_part_unreadable:x", "bind_refused:sess:stale_revision",
+                       "something_else:x"):
+            text = loop_state.way_out(reason)
+            self.assertTrue(text, reason)
+            self.assertNotIn("clear the finding", text.lower(), reason)
+
+    def test_a_store_gone_names_the_file_and_the_backups(self):
+        text = loop_state.way_out(
+            "C:/loop/store.json names the store C:/s/control.db and it is not "
+            "there: nothing is read as files")
+        self.assertIn("put it back or restore a backup", text)
+        self.assertIn(".imported", text)
 
 
 if __name__ == "__main__":

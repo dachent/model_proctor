@@ -38,6 +38,7 @@ is shared, so a direct write to the store is `possible` and is recorded as such
 Stdlib only, Python 3.10. The governor side imports `ledger` and `state_commands`
 lazily, so the client half needs only `state_service`.
 """
+import calendar
 import hashlib
 import json
 import os
@@ -128,6 +129,36 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+def _request_ms(request):
+    """When the request was written, in ms.
+
+    `LoopClient` puts `time_ns` at the front of the request id, which is the
+    order the requests were written in; a request built by hand falls back to
+    its `requested_at` (UTC), and a value nobody can read is "now".
+    """
+    rid = str(getattr(request, "request_id", "") or "")
+    prefix = rid.split("-", 1)[0]
+    if len(prefix) >= 16 and prefix.isdigit():
+        return int(prefix) // 1_000_000
+    text = str(getattr(request, "requested_at", "") or "")
+    try:
+        return int(calendar.timegm(time.strptime(
+            text, "%Y-%m-%dT%H:%M:%S")) * 1000)
+    except (ValueError, OverflowError):
+        return now_ms()
+
+
+def _effective_ms(finished, written):
+    """A run's effective time: the smaller of its stamp and its request (B3).
+
+    A missing or non-numeric `finished_at` is the request's own time; a stamp
+    in the future cannot outrank the moment the request was written.
+    """
+    if isinstance(finished, bool) or not isinstance(finished, (int, float)):
+        return int(written)
+    return int(min(finished, written))
+
+
 def _refuse(call, code, detail=None):
     raise ifc.InterfaceRefused(INTERFACE, call, code, detail)
 
@@ -204,7 +235,11 @@ def marker_path(loop_root):
 
 
 def read_marker(loop_root):
-    """The mode the import wrote down, or None when there is none."""
+    """The mode the import wrote down, or None when there is none.
+
+    A marker with a missing or wrong-typed field is a named refusal: a mode
+    that cannot be read completely is never treated as files (review B7).
+    """
     path = marker_path(loop_root)
     if not path.is_file():
         return None
@@ -214,10 +249,18 @@ def read_marker(loop_root):
         _refuse("mode", ifc.SCHEMA_REFUSED,
                 f"{path} cannot be read ({type(exc).__name__}); the mode is "
                 f"unknown, which is never files")
-    if not isinstance(body, dict) or not isinstance(body.get("store"), str) \
-            or not body["store"]:
+    if not isinstance(body, dict):
         _refuse("mode", ifc.SCHEMA_REFUSED,
-                f"{path} is not a store marker: it names no store")
+                f"{path} is not a store marker: it is not an object")
+    for name in ("schema", "store", "import_id"):
+        value = body.get(name)
+        if not isinstance(value, str) or not value:
+            _refuse("mode", ifc.SCHEMA_REFUSED,
+                    f"{path} is not a store marker: the field {name!r} is "
+                    f"missing or not text")
+    if body["schema"] != MARKER_SCHEMA:
+        _refuse("mode", ifc.SCHEMA_REFUSED,
+                f"{path} has schema {body['schema']!r}, not {MARKER_SCHEMA!r}")
     return body
 
 
@@ -267,7 +310,8 @@ def store_for(loop_root, *, control_db=None):
     if not path.exists():
         _refuse("open", ifc.SCHEMA_REFUSED,
                 f"{marker_path(root)} names the store {path} and it is not "
-                f"there; nothing is read as files")
+                f"there: put it back or restore a backup; the original files "
+                f"are the *{IMPORT_SUFFIX} beside it")
     return Store(MODE_CONTROL, root, path)
 
 
@@ -275,10 +319,15 @@ def mode_of(loop_root, *, control_db=None):
     return store_for(loop_root, control_db=control_db).mode
 
 
-def write_marker(loop_root, db, import_id, at=None):
-    """Write the mode down, atomically, before any file is renamed."""
+def write_marker(loop_root, db, import_id, at=None, loopctl=None):
+    """Write the mode down, atomically, before any file is renamed.
+
+    `loopctl` is the full path of the tool that did the crossing: a stale board
+    tells the reader the exact command that can tick it (review B7).
+    """
     body = {"schema": MARKER_SCHEMA, "store": str(Path(db)),
-            "import_id": str(import_id), "at": utc_now(at)}
+            "import_id": str(import_id), "at": utc_now(at),
+            "loopctl": str(loopctl) if loopctl else ""}
     # the frozen module's one atomic writer (temp + fsync + rename); the mode
     # must never be a half-written file
     state_service._atomic_write(marker_path(loop_root),
@@ -395,6 +444,11 @@ def _job0_is_newer(stored, incoming):
     return incoming > stored
 
 
+def _reason_head(reason):
+    """The class of an advancement reason: the words before the first colon."""
+    return str(reason).split(":", 1)[0]
+
+
 def _stale_job0(row, at_ms):
     if row is None or not isinstance(row["finished_at"], (int, float)):
         return True
@@ -437,13 +491,17 @@ class LoopHandlers:
 
     def __init__(self, clock=None):
         self._clock = clock or utc_now
+        # the last edit this governor applied per loop: (request sid, revision),
+        # so a same-caller next request chains to the new revision (point 7)
+        self._last_edit = {}
 
     def mapping(self):
         return {verb: getattr(self, verb) for verb in HANDLER_VERBS}
 
     def snapshot_part(self, conn):
-        """One named part of the board: the loops and their journals."""
-        return {"loops": self._loops(conn), "journals": self._journals(conn)}
+        """One named part of the board: the loops, their journals, a restore."""
+        return {"loops": self._loops(conn), "journals": self._journals(conn),
+                "unaccepted_restore": restore_block(conn=conn)}
 
     # -- the verbs ---------------------------------------------------------
     def loop_bind(self, conn, ledger, request):
@@ -458,7 +516,8 @@ class LoopHandlers:
             _refuse("loop_bind", ifc.REQUEST_INVALID,
                     "the installed document names no session_id")
         expected = self._expected(payload, "loop_bind")
-        current = self._cas(conn, ledger, loop_id, expected, "loop_bind")
+        current = self._cas(conn, ledger, loop_id, expected, "loop_bind",
+                            request)
         unnamed = sorted(set(installed) - set(INSTALLED_COLUMNS))
         spec_hash = installed.get("spec_sha256") or state_hash(
             installed.get("spec") if isinstance(installed.get("spec"), dict)
@@ -495,6 +554,7 @@ class LoopHandlers:
                          tuple(columns.values()) + (loop_id,))
         self._jobs(conn, loop_id, installed.get("jobs") or [])
         self._gate(conn, loop_id)
+        self._last_edit[loop_id] = (str(request.sid), current + 1)
         return {"verb": "loop_bind", "loop_id": loop_id,
                 "revision": current + 1, "unnamed": unnamed}
 
@@ -511,40 +571,50 @@ class LoopHandlers:
                     f"loop {loop_id} is not bound in this store")
         # a fact, not an edit (review B10): no expected revision, so a stop
         # found between two ticks is never a lost update. It does not move the
-        # register bind/clear compare with (review R7).
+        # register bind/clear compare with (review R7). The binding owns
+        # `session_id` and `job0_max_age_ms`; a run never writes them (B1/B2).
         verdict = _storable(run.get("verdict"))
         current = int(row["revision"] or 0)
-        incoming = run.get("finished_at")
-        take = _job0_is_newer(row["finished_at"], incoming)
+        keys = [key for key in _as_list(run.get("stop_keys")) if key]
+        written = _request_ms(request)
+        effective = _effective_ms(run.get("finished_at"), written)
+        stored = row["finished_at"]
+        prev = stored if isinstance(stored, (int, float)) and not \
+            isinstance(stored, bool) else None
+        stored_keys = [key for key in _as_list(row["stop_keys"]) if key]
+        clean = (verdict == "NOMINAL") and not keys
+        # the last request written is the record (verdict, stamp), as in files;
+        # what a clean run may not do is lift stops that were set after it (B3)
+        if clean:
+            new_keys = [] if (prev is None or effective >= prev) else stored_keys
+        else:
+            new_keys = sorted(set(stored_keys) | set(keys))
+        stamp = min(effective, now_ms())
         self._append(conn, ledger, request, "job0", "decision", "loop", loop_id,
                      {"verb": "loop_job0", "verdict": verdict,
-                      "stops": run.get("stops"),
-                      "stop_keys": _as_list(run.get("stop_keys")),
-                      "applied": take,
-                      **({} if take else {"why": "older_or_equal_run"})})
-        if not take:
-            # journalled, and no state changes: a run that finished no later
-            # than the stored one (an older line applied late, or an equal
-            # stamp from another run) never overwrites the newer facts
-            return {"verb": "loop_job0", "loop_id": loop_id,
-                    "revision": current, "applied": False,
-                    "why": "older_or_equal_run", "unnamed": [], "new": 0}
+                      "stops": run.get("stops"), "stop_keys": keys,
+                      "effective_ms": effective, "applied": True})
         columns, unknown = {}, []
         for name, value in run.items():
             column = JOB0_COLUMNS.get(name)
             if column is None:
                 unknown.append(name)
                 continue
+            if column in ("session_id", "job0_max_age_ms"):
+                unknown.append(name)          # the binding's, never the run's
+                continue
             if column in JOB0_JSON_COLUMNS:
                 value = _json_text(value)
             columns[column] = value
+        columns["stop_keys"] = _json_text(new_keys)
+        columns["job0_stops"] = len(new_keys)
+        columns["finished_at"] = int(stamp) if stamp is not None else None
         columns["updated_at"] = utc_now(self._clock())
         columns["state"] = "drifted" if verdict == "DRIFT" else LOOP_STATE
         assignments = ", ".join("%s=?" % name for name in columns)
         conn.execute(f"UPDATE loop_state SET {assignments} WHERE loop_id=?",
                      tuple(columns.values()) + (loop_id,))
-        new = self._deliver(conn, loop_id, payload.get("deliver"),
-                            run.get("finished_at"))
+        new = self._deliver(conn, loop_id, payload.get("deliver"), stamp)
         conn.execute("UPDATE loop_jobs SET state=?, outcome=?, reason=?, at=? "
                      "WHERE loop_id=? AND job_no=0",
                      ("failed" if verdict in UNKNOWN_VERDICTS else "done",
@@ -574,7 +644,8 @@ class LoopHandlers:
             _refuse("loop_clear", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
         expected = self._expected(payload, "loop_clear")
-        current = self._cas(conn, ledger, loop_id, expected, "loop_clear")
+        current = self._cas(conn, ledger, loop_id, expected, "loop_clear",
+                            request)
         known = {one["key"] for one in conn.execute(
             "SELECT DISTINCT key FROM loop_findings WHERE loop_id=?",
             (loop_id,))}
@@ -605,6 +676,7 @@ class LoopHandlers:
                      "loop_id=?", (current + 1, utc_now(self._clock()),
                                    loop_id))
         self._gate(conn, loop_id)
+        self._last_edit[loop_id] = (str(request.sid), current + 1)
         return {"verb": "loop_clear", "loop_id": loop_id, "cleared": True,
                 "key": key, "clear_count": count, "finding_id": finding_id,
                 "revision": current + 1}
@@ -773,19 +845,25 @@ class LoopHandlers:
                     "expected_revision is a whole number a store can hold")
         return value
 
-    def _cas(self, conn, ledger, loop_id, expected, call):
+    def _cas(self, conn, ledger, loop_id, expected, call, request=None):
         """The register an edit compares with: the row's revision.
 
-        Facts append events and never move this value (review R7), so a job0
-        that lands between a bind and the tick that applies the bind does not
-        make the bind look stale.
+        Facts append events and never move this value (review R7). A second edit
+        from the same caller in one tick chains to the revision its own previous
+        request made, so a clear/clear or bind/bind pair applies in order; any
+        other stale request is refused with the revision to resubmit (point 7).
         """
         row = self._row(conn, loop_id)
         current = int(row["revision"] or 0) if row is not None else 0
-        if expected != current:
-            _refuse(call, ifc.STALE_REVISION,
-                    f"expected revision {expected}, the store is at {current} "
-                    f"for loop {loop_id}")
+        if expected == current:
+            return current
+        last = self._last_edit.get(loop_id)
+        if (request is not None and expected == current - 1 and last is not None
+                and last[0] == str(getattr(request, "sid", ""))):
+            return current
+        _refuse(call, ifc.STALE_REVISION,
+                f"expected revision {expected}, the store is at {current} for "
+                f"loop {loop_id}; resubmit with expected_revision {current}")
         return current
 
     @staticmethod
@@ -1107,10 +1185,12 @@ def _resume_module():
 
 
 def _restore_from_snapshot(snapshot):
-    """A restore the board names (a drill id or an object) blocks; else None."""
+    """A restore the board names (a reason, a drill id or an object) blocks."""
     if not isinstance(snapshot, dict):
         return None
     drill = snapshot.get("unaccepted_restore")
+    if isinstance(drill, str) and drill.startswith("a restore is not accepted"):
+        return drill
     if isinstance(drill, dict):
         drill = drill.get("drill_id") or drill.get("id") or "unnamed"
     if drill:
@@ -1118,26 +1198,49 @@ def _restore_from_snapshot(snapshot):
     return None
 
 
+def _restore_drills(conn):
+    """True when the store holds a restore drill row (PR 178's table), or it
+    cannot be told — both block."""
+    try:
+        row = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                           "name='restore_drills'").fetchone()
+        if row is None:
+            return False
+        return conn.execute("SELECT 1 FROM restore_drills LIMIT 1"
+                            ).fetchone() is not None
+    except Exception:
+        return True
+
+
 def restore_block(conn=None, snapshot=None):
     """The one seam for PR 178's restore: None, or the way out, `accept_restored`.
 
-    PR 178 brings `resume.unaccepted_restore(conn)` -> None or the drill id, and
-    its `_claim` holds handler verbs in the spool (received, not refused) while
-    a restore is not accepted, to run after `accept_restored`. With a store
-    connection this asks that one function; without one it reads what the board
-    names (`unaccepted_restore`). Neither is in this base today, so the answer
-    is None and nothing is blocked; `gate` and `import` already call this, and
-    the lead connects the two at the merge.
+    PR 178 brings `resume.unaccepted_restore(conn)` -> None or the drill id. An
+    exception is a block; a resume module without the name blocks once a
+    `restore_drills` row exists. Without a connection the board's own
+    `unaccepted_restore` answers. `snapshot_part` writes it into `parts.loop`,
+    `gate` blocks with it, and `import` refuses while it is open.
     """
     if conn is not None:
         module = _resume_module()
         if module is not None:
-            try:
-                drill = module.unaccepted_restore(conn)
-            except Exception:
-                drill = None
-            if drill:
-                return "a restore is not accepted: accept_restored (%s)" % drill
+            function = getattr(module, "unaccepted_restore", None)
+            if function is None:
+                if _restore_drills(conn):
+                    return ("a restore is not accepted: accept_restored "
+                            "(resume has no unaccepted_restore)")
+            else:
+                try:
+                    drill = function(conn)
+                except Exception as exc:
+                    return ("a restore is not accepted: accept_restored "
+                            "(unreadable: %s)" % type(exc).__name__)
+                if drill:
+                    return ("a restore is not accepted: accept_restored (%s)"
+                            % drill)
+        elif _restore_drills(conn):
+            return ("a restore is not accepted: accept_restored "
+                    "(resume is not installed)")
     return _restore_from_snapshot(snapshot)
 
 
@@ -1169,12 +1272,54 @@ def _decide_entry(entry, at_ms):
     return _decide(row, set(cleared), at_ms)
 
 
-def _pending_reason(spool_root, session, loop_ids):
-    """(ok, reason): an unanswered loop_bind or loop_job0 is never a clear.
+def _store_answers(db):
+    """(answered {request_id: (ok, code)}, None) from the store, read-only.
 
-    Reads the one queue: a request file without its answer file, of a verb that
-    writes the loop's state, for this session or one of these loops. A queue that
-    cannot be listed refuses.
+    This is "what the board knows": an answered request whose answer file is
+    there is settled without opening it (the 10,000 case). A store that cannot
+    be read is a block, never an empty answer set.
+    """
+    import state_schema
+    try:
+        conn, temporary = state_schema._open_readonly(Path(db))
+    except Exception as exc:
+        return None, "store_unreadable: %s" % type(exc).__name__
+    try:
+        out = {}
+        for row in conn.execute("SELECT request_id, state, answer FROM "
+                                "spool_requests"):
+            if row["state"] == "received":
+                continue
+            body = _loads(row["answer"]) or {}
+            out[str(row["request_id"])] = (bool(body.get("ok")),
+                                           body.get("code"))
+        return out, None
+    except Exception as exc:
+        return None, "store_unreadable: %s" % type(exc).__name__
+    finally:
+        conn.close()
+        if temporary is not None:
+            import shutil
+            shutil.rmtree(temporary, ignore_errors=True)
+
+
+def _bind_session(body):
+    payload = body.get("payload") if isinstance(body.get("payload"),
+                                                 dict) else {}
+    installed = payload.get("installed") if isinstance(payload.get("installed"),
+                                                        dict) else {}
+    return str(installed.get("session_id") or payload.get("session_id") or "")
+
+
+def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
+    """(ok, reason): an unanswered or refused edit is never a clear.
+
+    A request whose answer file is there and whose result the store knows is
+    settled without opening anything. Anything else is read: an answer that
+    does not parse or does not carry the request's id does not count (B5), a
+    request applied without an answer file is pending (B4, a failed publish),
+    and the newest `loop_bind` for the session decides whether the session is
+    unbound for good (a refused bind blocks until a later one applies).
     """
     root = Path(spool_root)
     if not root.is_dir():
@@ -1184,70 +1329,177 @@ def _pending_reason(spool_root, session, loop_ids):
     except OSError as exc:
         return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
     wanted_loops = {os.path.normcase(str(one)) for one in loop_ids if one}
+    wanted_norm = os.path.normcase(str(wanted_dir)) if wanted_dir else None
+    last_bind = None
     for folder in folders:
         if not folder.is_dir():
             continue
         try:
-            # one listing per folder; an answer is matched by name without
-            # opening either file, so the gate's cost does not grow with the
-            # answered queue (D)
-            names = [one.name for one in folder.iterdir()]
+            # one scan gives each entry's size from the directory read itself,
+            # so the 10,000 answered case costs no per-file open or stat (B5)
+            with os.scandir(folder) as scan:
+                sizes = {one.name: one.stat(follow_symlinks=False).st_size
+                         for one in scan}
         except OSError as exc:
             return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
-        answered = {name[4:-5] for name in names
-                    if name.startswith("ans-") and name.endswith(".json")}
-        pending = [name for name in names
-                   if name.startswith("req-") and name.endswith(".json")
-                   and name[4:-5] not in answered]
-        for name in sorted(pending):
+        answers = {name[4:-5] for name in sizes
+                   if name.startswith("ans-") and name.endswith(".json")}
+        requests = sorted(name for name in sizes
+                          if name.startswith("req-") and name.endswith(".json"))
+        for name in requests:
+            rid = name[4:-5]
             path = folder / name
-            try:
-                body = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, UnicodeDecodeError):
-                return False, "spool_unreadable: %s" % path
-            if not isinstance(body, dict):
+            answer_exists = rid in answers
+            known_state = known.get(rid) if known is not None else None
+            if known_state is not None and answer_exists:
+                body = _read_request(path)      # only a bind still matters
+                if body is not None and body.get("verb") == "loop_bind" \
+                        and _bind_matches(_bind_session(body), body, session,
+                                          wanted_norm) \
+                        and (last_bind is None or rid > last_bind[0]):
+                    last_bind = (rid, path, answer_exists, known_state)
+                continue
+            if answer_exists and known_state is None:
+                # the store does not know it: a tiny file cannot be a request,
+                # so it is skipped without an open (the 10,000 case, B5)
+                if sizes.get(name, 3) <= 2:
+                    continue
+                body = _read_request(path)
+                if body is None:
+                    return False, "spool_unreadable: %s" % path
+                verb = body.get("verb")
+                if verb in ("loop_bind", "loop_job0", "loop_clear"):
+                    answer = _read_answer(path.with_name("ans-" + name[4:]))
+                    if answer is not None and answer.get("request_id") == rid:
+                        known_state = (bool(answer.get("ok")),
+                                       answer.get("code"))
+                if known_state is not None:
+                    if verb == "loop_bind" and _bind_matches(
+                            _bind_session(body), body, session, wanted_norm) \
+                            and (last_bind is None or rid > last_bind[0]):
+                        last_bind = (rid, path, answer_exists, known_state)
+                    continue
+                if verb in ("loop_bind", "loop_job0", "loop_clear"):
+                    if verb == "loop_bind":
+                        if _bind_matches(_bind_session(body), body, session,
+                                         wanted_norm) \
+                                and (last_bind is None or rid > last_bind[0]):
+                            last_bind = (rid, path, answer_exists, None)
+                        continue
+                    if verb == "loop_job0":
+                        payload = body.get("payload") if isinstance(
+                            body.get("payload"), dict) else {}
+                        loop_id = os.path.normcase(str(payload.get("loop_id")
+                                                       or ""))
+                        if loop_id and loop_id in wanted_loops:
+                            return False, "pending:loop_job0:%s" % name
+                        continue
+                    payload = body.get("payload") if isinstance(
+                        body.get("payload"), dict) else {}
+                    if os.path.normcase(str(payload.get("loop_id") or "")) \
+                            in wanted_loops:
+                        return False, "pending:loop_clear:%s" % name
+                    continue
+                continue
+            body = _read_request(path)
+            if body is None:
                 return False, "spool_unreadable: %s" % path
             verb = body.get("verb")
             payload = body.get("payload") if isinstance(body.get("payload"),
                                                          dict) else {}
             if verb == "loop_bind":
-                who = str(payload.get("installed", {}).get("session_id")
-                          if isinstance(payload.get("installed"), dict)
-                          else payload.get("session_id") or "")
-                if session and who.casefold() == str(session).casefold():
-                    return False, "pending:loop_bind:%s" % path.name
+                if _bind_matches(_bind_session(body), body, session,
+                                 wanted_norm) \
+                        and (last_bind is None or rid > last_bind[0]):
+                    last_bind = (rid, path, answer_exists, known_state)
                 continue
+            # not settled (no answer file, or one that does not count)
             if verb == "loop_job0":
                 loop_id = os.path.normcase(str(payload.get("loop_id") or ""))
                 if loop_id and loop_id in wanted_loops:
-                    return False, "pending:loop_job0:%s" % path.name
+                    return False, "pending:loop_job0:%s" % name
                 continue
-            if verb in ("loop_clear", "loop_notify", "journal_append"):
-                loop_id = os.path.normcase(str(payload.get("loop_id") or ""))
-                if verb == "loop_clear" and loop_id in wanted_loops:
-                    return False, "pending:loop_clear:%s" % path.name
+            if verb == "loop_clear" and os.path.normcase(
+                    str(payload.get("loop_id") or "")) in wanted_loops:
+                return False, "pending:loop_clear:%s" % name
+    if last_bind is not None:
+        rid, path, answer_exists, known_state = last_bind
+        if not answer_exists or known_state is None:
+            return False, "pending:loop_bind:%s" % path.name
+        if not known_state[0]:
+            return False, ("bind_refused:%s:%s"
+                           % (session or "", known_state[1] or "refused"))
     return True, None
 
 
-def way_out(reason):
+def _bind_matches(who, body, session, wanted_norm):
+    if session and who.casefold() == str(session).casefold():
+        return True
+    if wanted_norm is not None:
+        payload = body.get("payload") if isinstance(body.get("payload"),
+                                                     dict) else {}
+        installed = payload.get("installed") if isinstance(
+            payload.get("installed"), dict) else {}
+        state_dir = installed.get("state_dir") or payload.get("loop_id")
+        if state_dir and os.path.normcase(str(state_dir)) == wanted_norm:
+            return True
+    return False
+
+
+def _read_request(path):
+    try:
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _read_answer(path):
+    try:
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _tick_command(marker=None, store=None):
+    """The full command a reader can run literally to tick this store."""
+    candidate = str((marker or {}).get("loopctl") or "")
+    if not candidate or not Path(candidate).is_file():
+        here = Path(__file__).resolve()
+        for base in (here.parents[1] if len(here.parents) > 1 else here.parent,
+                     here.parent):
+            lit = base / "harnesses" / "kimi-code" / "loop" / "loopctl.py"
+            if lit.is_file():
+                candidate = str(lit)
+                break
+    db = store or (marker or {}).get("store") or "<the store>"
+    return "`python %s tick --control-db %s`" % (candidate or "loopctl.py", db)
+
+
+def way_out(reason, *, marker=None, store=None):
     """The one sentence a refusal must carry: how the reader gets unstuck.
 
-    A snapshot nobody ticks is not a stop to clear, and a broken spool file is
-    not a finding to clear either; each refusal names its own way out (D).
+    Every reason has its own text; only a stop finding says to clear a finding
+    (review B7). A stale board names the full command that can tick it.
     """
     text = str(reason)
     if text.startswith(("snapshot_missing", "snapshot_unreadable",
                         "snapshot_no_payload", "snapshot_future",
                         "snapshot_stale")):
-        return ("no governor is ticking: run `python loopctl.py tick "
-                "--control-db <the store>`, then retry")
+        return ("no governor is ticking: run %s, then retry"
+                % _tick_command(marker, store))
     if text.startswith("spool_unreadable:"):
         path = text.split(":", 1)[1].strip()
         return ("the queue holds a file that cannot be read: %s — move it away "
                 "(rename it out of the spool), then retry" % path)
     if text.startswith("pending:"):
-        return ("a request is still unanswered: run `python loopctl.py tick` so "
-                "the governor applies it, then retry")
+        return ("a request is still unanswered: run %s so the governor applies "
+                "it, then retry" % _tick_command(marker, store))
+    if text.startswith("bind_refused:"):
+        return ("the bind was refused stale: resubmit it with the revision the "
+                "answer names (`expected_revision`), then retry; the session "
+                "stays blocked until a bind applies")
     if text.startswith("loop_unknown:"):
         return ("the store does not know that state dir: name a bound dir, or "
                 "cross it with `python loopctl.py import --state-dir <dir>`")
@@ -1261,12 +1513,21 @@ def way_out(reason):
                 "then retry")
     if text.startswith("a restore is not accepted"):
         return text
-    if text.startswith("restore_not_accepted"):
-        return "a restore is in the store: run `accept_restored` for it, then retry"
-    if "never reads as files" in text or text.startswith(
-            ("loop_part", "store_missing")):
-        return "the store cannot be trusted: run `python loopctl.py tick` and retry"
-    return None
+    if "put it back or restore a backup" in text:
+        return text
+    if text.startswith(("store_missing", "store_unreadable")):
+        return ("the store cannot be read: put it back or restore a backup; the "
+                "original files are the *%s beside it" % IMPORT_SUFFIX)
+    if ("never reads as files" in text or "names the store" in text
+            or "not a store marker" in text or "cannot be read" in text):
+        return ("restore the marker or the store it names: put it back or "
+                "restore a backup; the original files are the *%s beside it"
+                % IMPORT_SUFFIX)
+    if text.startswith(("loop_part", "root_unreadable", "installed_unreadable",
+                        "files_decision_unavailable")):
+        return ("the loop root cannot be read completely: run %s and retry"
+                % _tick_command(marker, store))
+    return "the advancement gate is blocked; the reason above names the rule"
 
 
 def gate(root=None, session=None, state_dir=None, *, store=None):
@@ -1322,6 +1583,10 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
     if blocked:
         return False, blocked
 
+    known, why = _store_answers(found.db)
+    if known is None:
+        return False, why
+
     wanted = (os.path.normcase(str(Path(state_dir).expanduser().resolve()))
               if state_dir else None)
     matches = []
@@ -1337,9 +1602,10 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
         if wanted and (os.path.normcase(str(loop_id)) == wanted
                        or entry_dir == wanted):
             matches.append(entry)
-    ok, reason = _pending_reason(found.spool, session,
-                                 [entry.get("loop_id") for entry in matches]
-                                 or [state_dir])
+    ok, reason = _pending_reason(
+        found.spool, session,
+        [entry.get("loop_id") for entry in matches] or [state_dir],
+        known=known, wanted_dir=state_dir)
     if not ok:
         return False, reason
     if not matches:
@@ -1428,7 +1694,7 @@ def _gate_files(root, session, state_dir=None):
 # ---------------------------------------------------------------------------
 
 def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
-                 rename=True, commands=None):
+                 rename=True, commands=None, source_loopctl=None):
     """Move a loop root's files onto the one store, in one unit, once.
 
     Everything is read and parsed before any write; then ONE `BEGIN IMMEDIATE`
@@ -1498,7 +1764,7 @@ def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
     # renames keeps the marker the killed run wrote (review R6, "a repeat only
     # renames")
     if dirs and marker is None:
-        write_marker(root, db, import_id)
+        write_marker(root, db, import_id, loopctl=source_loopctl)
     if rename:
         for source in plan:
             _rename_imported(Path(source.path))
@@ -1740,12 +2006,15 @@ class _Importer:
                 unnamed = self._h.import_job0(
                     self._conn, source.entity_id, source.document,
                     self._ledger.current_revision(self._conn, "loop",
-                                                  source.entity_id))
+                                                  source.entity_id),
+                    state_dir=source.state_dir)
             else:
                 unnamed = self._h.import_journal_file(
                     self._conn, Path(source.path), source.raw, source.sha256)
             if unnamed:
                 source.unnamed = sorted(set(source.unnamed) | set(unnamed))
+        directories = {source.entity_id: source.state_dir for source in plan
+                       if source.kind != "journal"}
         for loop_id in sorted({source.entity_id for source in plan
                                if source.entity_type == "loop"}):
             current = self._ledger.current_revision(self._conn, "loop", loop_id)
@@ -1753,6 +2022,24 @@ class _Importer:
                 "UPDATE loop_state SET revision=?, updated_at=? WHERE loop_id=?",
                 (current, utc_now(), loop_id))
             self._h._gate(self._conn, loop_id)
+            if loop_id in directories:
+                self._same_answer(loop_id, Path(directories[loop_id]))
+
+    def _same_answer(self, loop_id, state_dir):
+        """The import must not change the answer files_decision gave (B2)."""
+        row = self._h._row(self._conn, loop_id)
+        if row is None:
+            return
+        cleared = set(self._h._cleared_keys(self._conn, loop_id))
+        at_ms = now_ms()
+        files_row, files_cleared = _files_row(state_dir)
+        was = _decide(files_row, files_cleared, at_ms)
+        now = _decide(row, cleared, at_ms)
+        if was[0] != now[0] or _reason_head(was[1]) != _reason_head(now[1]):
+            _refuse("import", ifc.REQUEST_INVALID,
+                    f"{state_dir}: files mode answered {was[1]!r} and the "
+                    f"imported store answers {now[1]!r}; the import takes over "
+                    f"what files mode used, or it refuses")
 
     def _event(self, source):
         current = self._ledger.current_revision(self._conn, source.entity_type,
@@ -1915,6 +2202,69 @@ def _import_findings(self, conn, loop_id, rows):
     return unspecified
 
 
+def _base_read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return default
+
+
+def _base_read_jsonl(path):
+    """The base's reader: a line that does not parse is skipped, not fatal."""
+    rows = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        return []
+    return rows
+
+
+def finding_key(finding):
+    """The base's identity key, so the escalations fallback hashes the same."""
+    payload = json.dumps(
+        {"trigger": finding.get("trigger"), "wire": finding.get("wire"),
+         "evidence": finding.get("evidence") or {}},
+        sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _files_stop_keys(state_dir, run):
+    """Stop keys exactly as `files_decision` reads them (review B2)."""
+    if isinstance(run, dict) and "stop_keys" in run:
+        return [key for key in _as_list(run.get("stop_keys")) if key]
+    keys = []
+    for row in _base_read_jsonl(Path(state_dir) / "wirewatch" /
+                                "escalations.jsonl"):
+        if row.get("severity") == "stop":
+            keys.append(row.get("key") or finding_key(row))
+    return keys
+
+
+def _files_row(state_dir):
+    """(row, cleared) as files mode would read them, before the rename."""
+    state = Path(state_dir)
+    installed = _base_read_json(state / "installed.json", {}) or {}
+    run = _base_read_json(state / "job0" / "last_run.json", {}) or {}
+    row = {"finished_at": run.get("finished_at"),
+           "job0_max_age_ms": installed.get("job0_max_age_ms") or 600_000,
+           "job0_verdict": run.get("verdict"),
+           "job0_reason": run.get("reason"),
+           "stop_keys": _files_stop_keys(state, run)}
+    cleared = {one.get("key") for one in _base_read_jsonl(
+        state / "delivered.jsonl") if one.get("kind") == "clear"}
+    return row, cleared
+
+
 def _insert_unparseable(conn, loop_id, row, index):
     """A finding-ish row nothing can classify: kept whole, named by what it is.
 
@@ -1962,16 +2312,21 @@ def _import_inbox(self, conn, loop_id, rows):
     return unspecified
 
 
-def _import_job0(self, conn, loop_id, run, current):
+def _import_job0(self, conn, loop_id, run, current, state_dir=None):
     if not isinstance(run, dict):
         _refuse("import", ifc.REQUEST_INVALID,
                 "job0/last_run.json is not an object")
     columns, unnamed, kept = {}, [], {}
+    stop_keys_given = "stop_keys" in run
     for name, value in run.items():
         column = JOB0_COLUMNS.get(name)
         if column is None:
             kept[name] = value
             unnamed.append(name)
+            continue
+        if column in ("session_id", "job0_max_age_ms"):
+            # the binding owns these; the run's copy never wins and is not a
+            # lost value (B1/B2)
             continue
         if column in JOB0_JSON_COLUMNS:
             columns[column] = _json_text(value)
@@ -1980,6 +2335,12 @@ def _import_job0(self, conn, loop_id, run, current):
         else:
             kept[name] = value        # a wrong-typed value is kept, not cut
             unnamed.append(name)
+    if not stop_keys_given and state_dir is not None:
+        # what files_decision would have used: the escalations file's stops
+        columns["stop_keys"] = _json_text(_files_stop_keys(state_dir, run))
+    finished = columns.get("finished_at")
+    if isinstance(finished, (int, float)) and not isinstance(finished, bool):
+        columns["finished_at"] = int(min(finished, now_ms()))
     columns["revision"] = current
     columns["updated_at"] = utc_now()
     assignments = ", ".join("%s=?" % name for name in columns)
