@@ -1620,6 +1620,25 @@ class Invariant(_Registered):
         self.assertEqual(result["added"], ["y-1"])
         self.assertIn("y-1", self.stored())
 
+    def test_an_id_held_by_a_file_with_another_text_is_not_in_the_store(self):
+        """q2: the store is judged by the id AND the text's hash, never by the id."""
+        self.capture([prompt("m-9", "nine", at=self.A)])
+        self.close([prompt("m-9", "nine", at=self.A)])
+        self.tconn.execute(
+            "INSERT INTO owner_messages(message_id, session_id, at, "
+            "turn_position, text_hash, prompt_id, attribution, lane, source, "
+            "unread_reason) VALUES('m-1', ?, '1970-01-01T00:00:00+00:00', NULL, ?, "
+            "NULL, 'unattributed', NULL, 'host_log', NULL)",
+            (SESSION, sha("hello")))
+        self.tconn.commit()
+        body = (json.dumps(prompt("m-1", "HELLO", at=self.A)) + "\n").encode()
+        path = (self.custody / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.write_bytes(body)
+        result = self.pass_over(["m-9", "m-1"])
+        self.assertIn("m-1 is in %s and not in the store: capture that file" % path,
+                      " ".join(result["reasons"]))
+
     def test_the_same_id_with_two_texts_in_two_files_is_a_decision(self):
         """Small: two texts for one id across the files; a person must decide."""
         hello = [prompt("m-1", "hello", at=self.A)]
