@@ -399,8 +399,9 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
         if verdict == "no-time":
             report.unattributed.append({
                 "id": message.id, "at_ms": message.at_ms,
-                "reason": "the message carries no time, so no recorded prompt "
-                          "can be shown to precede it"})
+                "reason": "the message carries no time, or the recorded time "
+                          "cannot be read, so no recorded prompt can be shown to "
+                          "precede it"})
             continue
         if message.reason:
             report.unattributed.append({"id": message.id,

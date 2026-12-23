@@ -175,6 +175,20 @@ class Count(_Temp):
         self.assertIn("no time",
                       " ".join(item["reason"] for item in report.unattributed))
 
+    def test_a_stored_time_that_cannot_be_read_attributes_nothing(self):
+        """S4 in the coverage: an unreadable recorded time is never the governor's."""
+        import hashlib
+        digest = hashlib.sha256(b"go").hexdigest()
+        report = self.check([prompt("msg_1", "go", at=1000)],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"],
+                            governor_prompts=[{"id": "msg_1",
+                                               "text_sha256": digest,
+                                               "session": SESSION,
+                                               "at": "yesterday"}])
+        self.assertEqual(report.governor, [])
+        self.assertIn("no time",
+                      " ".join(item["reason"] for item in report.unattributed))
+
     def test_a_prompt_of_another_session_attributes_nothing_here(self):
         """B5: coverage reads this session's prompts only."""
         import hashlib

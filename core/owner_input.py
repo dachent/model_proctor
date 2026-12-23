@@ -94,8 +94,33 @@ def _text(value, call, name):
     return value
 
 
-def _now(at=None):
-    return at or datetime.now(timezone.utc).strftime(UTC_FORMAT)
+def _now(at=None, call="capture"):
+    if at is None:
+        return datetime.now(timezone.utc).strftime(UTC_FORMAT)
+    return _at_stamp(at, call)
+
+
+def _at_stamp(value, call):
+    """One spelling for one readable time; a time that cannot be read refuses."""
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            raise CaptureRefused(
+                ifc.REQUEST_INVALID, call,
+                f"the time cannot be read; write {UTC_FORMAT}") from None
+    else:
+        raise CaptureRefused(
+            ifc.REQUEST_INVALID, call,
+            f"the time is not a string; write {UTC_FORMAT}")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).strftime(UTC_FORMAT)
 
 
 def _seconds(milliseconds):
@@ -115,12 +140,13 @@ def text_hash(text):
 
 
 def _parse_at(value):
+    """The whole seconds of a stored time, or None when it is not one spelling."""
     try:
         parsed = datetime.strptime(str(value), UTC_FORMAT).replace(
             tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return None
-    return int(parsed.timestamp() * 1000)
+    return int(parsed.timestamp())
 
 
 def _first_use(kinds):
@@ -134,7 +160,9 @@ def _attribution(msg_id, digest, hashes, kinds, first_time_only, recorded,
     if len(hashes) > 1:
         return "unattributed", "two-texts"
     if msg_id in recorded:
-        recorded_hash, recorded_at = recorded[msg_id]
+        recorded_hash, recorded_at, readable = recorded[msg_id]
+        if not readable:
+            return "unattributed", "time-unreadable"
         if at_seconds is None:
             return "unattributed", "no-time"
         if recorded_at is not None and recorded_at > at_seconds:
@@ -267,7 +295,7 @@ def record_prompt(conn, prompt_id, session_id, text, kind, *, at=None):
         raise CaptureRefused(ifc.REQUEST_INVALID, "record_prompt",
                              f"kind is one of {PROMPT_KINDS}")
     digest = text_hash(_text(text, "record_prompt", "text"))
-    stamp = _now(at)
+    stamp = _now(at, "record_prompt")
     already = conflict = False
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -315,8 +343,8 @@ def _stored_prompts(conn, session):
     out = {}
     for row in conn.execute("SELECT prompt_id, text_hash, at FROM governor_prompts "
                             "WHERE session_id=?", (session,)):
-        parsed = _parse_at(row["at"])
-        out[row["prompt_id"]] = (row["text_hash"], _seconds(parsed))
+        seconds = _parse_at(row["at"])
+        out[row["prompt_id"]] = (row["text_hash"], seconds, seconds is not None)
     return out
 
 

@@ -593,6 +593,42 @@ class Attribution(_Base):
         self.capture([prompt("p-gov-1", "go", at=None)])
         self.assertEqual(self.rows()["p-gov-1"]["attribution"], "unattributed")
 
+    def test_record_prompt_refuses_a_time_it_cannot_read(self):
+        """S4: one spelling is written; anything else is refused, not stored."""
+        for at in ("yesterday", "2026-13-01T00:00:00", "2026-01-01T00:00:00+99:00",
+                   5, ""):
+            with self.subTest(repr(at)):
+                with self.assertRaises(owner_input.CaptureRefused) as caught:
+                    self.record("p-gov-1", "go", at=at)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM governor_prompts").fetchone()[0], 0)
+
+    def test_the_three_spellings_of_a_time_are_one_stored_spelling(self):
+        """S4: each readable spelling is stored the one way, same second."""
+        spellings = ("2099-01-01T00:00:00.000000", "2099-01-01T00:00:00Z",
+                     "2099-01-01 00:00:00")
+        for number, at in enumerate(spellings):
+            with self.subTest(at):
+                prompt_id = "p-gov-%d" % number
+                self.record(prompt_id, "go", at=at)
+                stored = self.conn.execute(
+                    "SELECT at FROM governor_prompts WHERE prompt_id=?",
+                    (prompt_id,)).fetchone()["at"]
+                self.assertEqual(stored, "2099-01-01T00:00:00")
+                self.capture([prompt(prompt_id, "go", at=1000)])
+                self.assertEqual(self.rows()[prompt_id]["attribution"],
+                                 "unattributed", "recorded later: not governor")
+
+    def test_a_stored_time_that_cannot_be_read_attributes_nothing(self):
+        """S4: a row whose time cannot be read is never the governor's."""
+        self.conn.execute(
+            "INSERT INTO governor_prompts(prompt_id, session_id, at, text_hash, "
+            "kind) VALUES(?, ?, ?, ?, 'prompt')",
+            ("p-gov-1", SESSION, "yesterday", sha("go")))
+        self.capture([prompt("p-gov-1", "go", at=1000)])
+        self.assertEqual(self.rows()["p-gov-1"]["attribution"], "unattributed")
+
     def test_mark_unread_names_an_unknown_id(self):
         self.capture([prompt("m-1")])
         owner_input.mark_unread(self.conn, SESSION, ["m-1"], "no lane input read it")
