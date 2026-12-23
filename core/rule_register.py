@@ -397,7 +397,10 @@ def evaluate_ci(document):
                 problems.append({"code": "ci_command_not_alone",
                                  "detail": f"{command!r} shares its step with "
                                            f"{[line for line in lines if line != command]}"})
-            if command == REQUIRED_COMMANDS[0]:
+            # Every required command that reads the base — the registry's own
+            # check and anything that expands $env:BVH_BASE_SHA — needs the
+            # pinned value on its own step, not a value it happens to inherit.
+            if command == REQUIRED_COMMANDS[0] or "BVH_BASE_SHA" in command:
                 env = step.get("env")
                 if not isinstance(env, dict) or "BVH_BASE_SHA" not in env:
                     problems.append({"code": "ci_base_env_missing",
@@ -405,12 +408,17 @@ def evaluate_ci(document):
                                                f"its step"})
                 else:
                     for key, value in BASE_ENV.items():
-                        actual = env.get(key)
-                        if actual != value:
+                        if key not in env:
+                            if key == "BVH_BASE_SHA":
+                                problems.append({"code": "ci_base_env_missing",
+                                                 "detail": f"{command!r} needs "
+                                                           f"{key} on its step"})
+                            continue
+                        if env[key] != value:
                             problems.append({
                                 "code": "ci_base_env_value", "detail":
                                 f"{key} must be exactly {value!r}, found "
-                                f"{actual!r}"})
+                                f"{env[key]!r} on the step of {command!r}"})
             values.setdefault("_found", set()).add(command)
     found = values.pop("_found", set())
     missing = [command for command in REQUIRED_COMMANDS if command not in found]

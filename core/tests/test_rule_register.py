@@ -105,7 +105,7 @@ def rules():
 def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-latest",
             comment_version=None, comment_runs_on=None, drop=None,
             conditional=None, comment_out_baseline=False, trigger=True,
-            command_shape=None):
+            command_shape=None, freeze_env="pinned"):
     """A workflow in the required shape: one command per step, two lines each."""
     suites = suite_list or SUITES
     suite_lines = chr(10).join('            "%s",' % s for s in suites)
@@ -152,11 +152,12 @@ def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-lat
             out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
                     + chr(10))
             out += "          BVH_BASE_SHA_PUSH: ${{ github.event.before }}" + chr(10)
-        elif wants_base == "freeze":
+        elif wants_base == "freeze" and freeze_env != "none":
             # The freeze step carries the base alone: it reads it as an argument.
             out += "        env:" + chr(10)
-            out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
-                    + chr(10))
+            value = ("${{ github.event.pull_request.base.sha }}"
+                     if freeze_env == "pinned" else freeze_env)
+            out += "          BVH_BASE_SHA: %s" % value + chr(10)
         if command == conditional:
             out += "        if: always()" + chr(10)
         out += "        run: |" + chr(10)
@@ -293,6 +294,18 @@ class Workflow(Base):
             "          BVH_BASE_SHA: ${{ github.event.before }}", 1)
         report = self.check(ci=text)
         self.assertEqual(report["code"], "ci_base_env_value")
+
+    def test_the_freeze_step_pins_the_base_expression(self):
+        text = ci_text(freeze_env="${{ github.sha }}")
+        self.assertEqual(self.check(ci=text)["code"], "ci_base_env_value")
+
+    def test_the_freeze_step_may_not_carry_an_empty_base(self):
+        text = ci_text(freeze_env="")
+        self.assertEqual(self.check(ci=text)["code"], "ci_base_env_value")
+
+    def test_every_step_that_reads_the_base_needs_the_env_block(self):
+        text = ci_text(freeze_env="none")
+        self.assertEqual(self.check(ci=text)["code"], "ci_base_env_missing")
 
     def test_a_registry_file_without_an_id_is_refused_by_name(self):
         self.write()

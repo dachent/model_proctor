@@ -7,8 +7,8 @@
       "requirement": "AUT-1",
       "module": "core/grant_register.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_grant_register.py::Clock::test_an_expiry_two_hours_ago_in_utc_is_refused_when_the_clock_is_utc",
-      "reason": "plan 4.3 S7a: the governor evaluates hold predicates each tick (AUT-1); the register is a library"
+      "acceptance_test": "core/tests/test_grant_register.py::Source::test_a_hold_whose_scope_moved_is_refused_before_the_filter",
+      "reason": "plan 4.3 S7a: the governor evaluates hold predicates each tick (AUT-1); a hold whose scope moved is refused before the caller's filter, and the register is a library with no shipped CLI"
     },
     {
       "id": "ctl-count-floor",
@@ -24,7 +24,7 @@
       "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
       "owner_step": "S7a",
       "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
-      "reason": "plan 4.3 S7a installs the host hook; it is a PowerShell PreToolUse gate, not a python module with a __main__ guard, so the seed runner cannot enter through it"
+      "reason": "plan 4.3 S7a: per-lane durable sessions through the SessionHost adapter; the advancement gate is the PreToolUse hook that host runs, a PowerShell script and not a python module with a __main__ guard"
     },
     {
       "id": "ctl-gov-6-floor",
@@ -49,6 +49,14 @@
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_state_schema.py::VersionTest::test_a_newer_file_refuses_to_open",
       "reason": "plan 4.3 S7a: a governor of another schema version refuses to start; the file is frozen at S2-IF, so no CONTROLS marker can be added to it"
+    },
+    {
+      "id": "ctl-led-2-state-service",
+      "requirement": "LED-2",
+      "module": "core/state_service.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
+      "reason": "plan 4.3 S7a: the state service refuses a request carrying an older revision before the governor acts on it; the service is a library with no check CLI"
     },
     {
       "id": "ctl-led-3-receipts",
@@ -115,6 +123,14 @@
       "reason": "plan 4.3 S7a: the child home is seeded at dispatch; the module is a library"
     },
     {
+      "id": "ctl-run-4-verifier-env-allowlist",
+      "requirement": "STO-4",
+      "module": "harnesses/kimi-code/runner/runner.py",
+      "owner_step": "S7a",
+      "acceptance_test": "harnesses/kimi-code/runner/tests/test_m1_lite.py::A05bVerifierEnvAllowlist::test_an_inherited_variable_does_not_reach_the_verifier",
+      "reason": "plan 4.3 S7a wires the runner and its verifier; the verifier gets an allowlist, not os.environ, but the runner has no check CLI that prints a code a seed could name"
+    },
+    {
       "id": "ctl-s2-if-closed-codes",
       "requirement": "S2-IF",
       "module": "core/interfaces.py",
@@ -129,6 +145,14 @@
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_contract_suite.py::StubModeTest::test_every_stub_refuses_in_stub_mode",
       "reason": "plan 4.3 S7a: the suite is run by the governor against every adapter it loads; the module is a library"
+    },
+    {
+      "id": "ctl-scope-gate",
+      "requirement": "S0",
+      "module": "scripts/scope_gate.sh",
+      "owner_step": "S4",
+      "acceptance_test": "core/tests/test_control_registration.py::ScopeGate::test_it_passes_the_tree_and_refuses_a_planted_string",
+      "reason": "a shell check the scan now sees (it ends `exit $fail`): the gate refuses an org-specific or other-harness string. A registry entry is a python module with a __main__ guard, so the row waits on a wrapper or a code; CI runs it as its step"
     },
     {
       "id": "ctl-sto-1-quota",
@@ -187,11 +211,35 @@
       "reason": "plan 4.3 S7a: custody writes are refused on the governor's and the state service's write path, which S7a ships as the only writer"
     },
     {
+      "id": "ctl-sto-4-child-home-credentials",
+      "requirement": "STO-4",
+      "module": "harnesses/kimi-code/delegate/delegate.py",
+      "owner_step": "S7a",
+      "acceptance_test": "harnesses/kimi-code/delegate/tests/test_delegate.py::TestCredentialSeed::test_credentials_are_not_copied",
+      "reason": "plan 4.3 S7a seeds the child home at dispatch; operator credentials are left out and the seed records that, but the delegate CLI prints no refusal code for a seed to name"
+    },
+    {
+      "id": "ctl-sto-4-detached-spec-secret",
+      "requirement": "STO-4",
+      "module": "harnesses/kimi-code/delegate/delegate.py",
+      "owner_step": "S7a",
+      "acceptance_test": "harnesses/kimi-code/delegate/tests/test_delegate.py::TestDetachSpecEnv::test_a_secret_in_the_child_env_refuses_the_detached_dispatch",
+      "reason": "plan 4.3 S7a wires the delegate's dispatch; the child env is scanned before detach_spec.json is written and a hit refuses the dispatch, but the delegate CLI prints no refusal code and a seed cannot enter through it"
+    },
+    {
+      "id": "ctl-sto-4-incident-store",
+      "requirement": "STO-4",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::MigratedTest::test_custody_for_a_blocked_lane_is_refused",
+      "reason": "plan 4.3 S7a: the incident store refuses a second close on the governor's path; the store is a library with no shipped CLI"
+    },
+    {
       "id": "ctl-sto-4-incidents",
       "requirement": "STO-4",
       "module": "core/incidents.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_incidents.py::IncidentLifecycleTest::test_a_key_in_a_transcript_opens_an_incident",
+      "acceptance_test": "core/tests/test_incidents.py::IncidentLifecycleTest::test_custody_for_the_blocked_lane_is_refused",
       "reason": "plan 4.3 S7a: the incident blocks custody on the governor's path; the store is a library with no shipped CLI"
     },
     {

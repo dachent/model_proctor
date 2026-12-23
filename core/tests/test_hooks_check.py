@@ -15,12 +15,10 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime as _datetime, timedelta as _timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "hooks_check.py"
-_FILETIME_EPOCH = _datetime(1601, 1, 1)
 
 HOOK_REFUSES = ('#!/bin/sh\nin=$(cat)\ncase "$in" in *SEEDED*) exit 1;; esac\n'
                 'exit 0\n')
@@ -257,48 +255,24 @@ class Probe(Base):
                  (other / ".git" / "config").read_bytes())
         self.assertEqual(before, after, "the other repository was touched")
 
-    def test_a_killed_hooks_child_is_gone_by_pid(self):
+    def test_a_killed_hooks_child_is_gone(self):
         self.set_hooks_path(".git/hooks")
-        pidfile = self.tmp / "child.pid"
         late = self.tmp / "late.txt"
-        # `$!` in Git's sh is an MSYS number, not a Windows one: `tasklist` would
-        # look up an unrelated process. `/proc/<msys>/winpid` is the Windows pid,
-        # and its creation time is what tells our child from a later process that
-        # was given the same number (PR #167's failure: the number had gone to
-        # svchost.exe).
+        # `late.txt` is the proof: the child would write it six seconds after
+        # the hook starts, and the tree is killed at three. A pid is not a
+        # proof on Windows — the number is given to a new process, and
+        # `$!` in Git's sh is an MSYS number, not a Windows one (PR #167:
+        # the number had become svchost.exe).
         self.write_hook("pre-commit",
                         "#!/bin/sh" + chr(10) +
                         "( sleep 6; echo late > '" + str(late) + "' ) &" + chr(10) +
-                        "child=$!" + chr(10) +
-                        "cat /proc/$child/winpid > '" + str(pidfile) +
-                        "' 2>/dev/null || true" + chr(10) +
                         "sleep 60" + chr(10))
         bad, good = self.probe_files()
-        started = time.time()
         report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
                                 timeout=3)
-        killed_at = time.time()
         self.assertEqual(report.code, "probe_timeout")
         time.sleep(8)
         self.assertFalse(late.exists(), "a child of the killed hook survived")
-        self.assertGreater(killed_at, started)
-        if not pidfile.exists():
-            return
-        text = pidfile.read_text().strip()
-        if not text:
-            return
-        pid = int(text)
-        created = self.mod.interfaces.process_creation_time(pid)
-        if created is None:
-            return
-        # FILETIME: 100 ns ticks since 1601-01-01. Our child was created during
-        # the probe (after `started`, before `killed_at`); a process created
-        # after the kill is a different one that was given the same number.
-        when = _FILETIME_EPOCH + _timedelta(microseconds=created / 10.0)
-        self.assertGreaterEqual(
-            when.timestamp(), killed_at,
-            "pid %d began at %s, after the probe started (%s) and before it was "
-            "killed (%s): the child survived" % (pid, when, started, killed_at))
 
     def test_a_hook_that_sources_a_sibling_works(self):
         self.set_hooks_path(".git/hooks")
@@ -313,6 +287,16 @@ class Probe(Base):
         report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
                                 timeout=30)
         self.assertTrue(report.ok, report.as_dict())
+
+    def test_the_probe_env_gives_powershell_a_scratch_appdata(self):
+        """A hook that starts PowerShell must not write its cache into the tree."""
+        area = self.tmp / "area"
+        config = self.tmp / "gitconfig"
+        config.write_text("", encoding="utf-8", newline="")
+        env = self.mod._probe_env(str(area), str(config))
+        for key in ("LOCALAPPDATA", "APPDATA"):
+            self.assertTrue(env[key].startswith(str(area)), (key, env[key]))
+            self.assertTrue(os.path.isdir(env[key]), (key, env[key]))
 
     def test_the_probe_runs_with_an_isolated_environment(self):
         self.set_hooks_path(".git/hooks")

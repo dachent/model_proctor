@@ -1254,6 +1254,15 @@ def wmi_spawn_detached(command_line, working_dir, timeout_s=30):
     env["APPDATA"] = appdata
     env["MP_DETACH_CL"] = command_line
     env["MP_DETACH_CWD"] = working_dir
+    try:
+        return _launch_through_wmi(env, timeout_s)
+    finally:
+        # Every path out, a refusal or Ctrl-C included, drops the scratch folder.
+        shutil.rmtree(appdata, ignore_errors=True)
+
+
+def _launch_through_wmi(env, timeout_s):
+    """The attempts, and the pid PowerShell's Win32_Process.Create returned."""
     last_err = None
     for attempt in range(_WMI_SPAWN_ATTEMPTS):
         if attempt:
@@ -1279,9 +1288,7 @@ def wmi_spawn_detached(command_line, working_dir, timeout_s=30):
             continue
         if rv != 0 or pid <= 0:
             raise CustodyError(f"Win32_Process.Create failed: ReturnValue={rv}")
-        shutil.rmtree(appdata, ignore_errors=True)
         return pid
-    shutil.rmtree(appdata, ignore_errors=True)
     raise last_err
 
 

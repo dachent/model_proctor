@@ -192,9 +192,8 @@ class StrayPowerShell(unittest.TestCase):
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef):
                 continue
-            names = {inner.id for inner in ast.walk(node)
-                     if isinstance(inner, ast.Name)}
-            if "_WMI_CREATE_PS" in names:
+            segment = ast.get_source_segment(source, node) or ""
+            if "mp-wmi-appdata-" in segment:
                 launcher = node
                 break
         self.assertIsNotNone(launcher, "the WMI launcher is not in the module")
@@ -208,6 +207,51 @@ class StrayPowerShell(unittest.TestCase):
                     assigned.add(target.slice.value)
         self.assertIn("LOCALAPPDATA", assigned)
         self.assertIn("APPDATA", assigned)
+        # ... and it is removed on every path out, `finally` included.
+        cleaned = False
+        for inner in ast.walk(launcher):
+            if not isinstance(inner, ast.Try) or not inner.finalbody:
+                continue
+            for statement in ast.walk(ast.Module(body=inner.finalbody,
+                                                 type_ignores=[])):
+                if isinstance(statement, ast.Call) and \
+                        isinstance(statement.func, ast.Attribute) and \
+                        statement.func.attr in ("rmtree", "rmdir", "unlink"):
+                    cleaned = True
+        self.assertTrue(cleaned, "the launcher does not remove its scratch appdata "
+                                 "in a finally")
+
+
+class ScopeGate(unittest.TestCase):
+    """scripts/scope_gate.sh: the one shell check the scan must see.
+
+    It ends `exit $fail`, so a scan that looks only for `exit 1` misses it. Its
+    rule: this repo is Kimi Code only and carries no org-specific string.
+    """
+
+    SCRIPT = ROOT / "scripts" / "scope_gate.sh"
+
+    def test_it_passes_the_tree_and_refuses_a_planted_string(self):
+        run = subprocess.run(["bash", str(self.SCRIPT)], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        temporary = Path(tempfile.mkdtemp(prefix="w2a-scope-"))
+        try:
+            subprocess.run(["git", "init", "-q", str(temporary)], check=True,
+                           capture_output=True)
+            # Assembled, so this file does not carry the string it plants.
+            (temporary / "notes.txt").write_text(
+                "we moved to " + "Fert" + "ility" + " last week\n",
+                encoding="utf-8")
+            subprocess.run(["git", "-C", str(temporary), "add", "-A"], check=True,
+                           capture_output=True)
+            planted = subprocess.run(["bash", str(self.SCRIPT)], cwd=str(temporary),
+                                     capture_output=True, text=True, timeout=300)
+            self.assertEqual(planted.returncode, 1,
+                             planted.stdout + planted.stderr)
+            self.assertIn("org-specific", planted.stdout)
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
 
 
 if __name__ == "__main__":

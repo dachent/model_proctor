@@ -44,7 +44,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-import interfaces  # noqa: E402  (the pid-plus-creation-time reader)
 
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = (

@@ -231,7 +231,9 @@ def scan_modules(root):
                     continue
                 with open(path, encoding="utf-8", errors="replace") as handle:
                     text = handle.read()
-                if re.search(r"(?m)^\s*exit\s+[1-9]", text):
+                # A shell check may end `exit 1`/`exit 2`, or `exit $fail`:
+                # the status is still a refusal, and the scan must see it.
+                if re.search(r"(?m)^\s*exit\s+(?:[1-9]|\$)", text):
                     check_clis.append(rel)
                 continue
             if not name.endswith(".py"):
@@ -627,18 +629,36 @@ def _test_exists(path, cls, method):
     return False
 
 
-def _load_pending(root):
+def _no_duplicate_keys(pairs):
+    """json object_pairs_hook: a duplicate key is a refusal, not a last-wins."""
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def _load_pending(root, release=False):
     """Every pending control, from `docs/controls/pending.json`.
 
-    A file that is there but unreadable, wrongly shaped or short a field is a
-    refusal: a pending row that cannot be read would let a control be forgotten.
+    A file that is there but unreadable, wrongly shaped, a duplicate key or short
+    a field is a refusal: a pending row that cannot be read would let a control
+    be forgotten. Under `--release` the file itself is required: a tree that
+    carries no pending rows must say so with an empty list, not by omitting the
+    file.
     """
     path = os.path.join(repo_root(root), *PENDING_PATH.split("/"))
     if not os.path.isfile(path):
+        if release:
+            raise RegistryRefused("pending_unreadable",
+                                  f"{PENDING_PATH} is missing; --release needs it "
+                                  f"present, empty when nothing is pending")
         return []
     try:
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
+        with open(path, "rb") as handle:
+            document = json.loads(handle.read().decode("utf-8"),
+                                  object_pairs_hook=_no_duplicate_keys)
     except (OSError, ValueError) as exc:
         raise RegistryRefused("pending_unreadable",
                               f"{PENDING_PATH}: {type(exc).__name__}: {exc}") \
@@ -725,27 +745,66 @@ def _pending_problems(rows, registered, root):
 
 
 def _pending_at_base(root, base):
-    """The pending ids the base commit has, or None when it has none."""
+    """The pending ids the base commit has; None when the base has no such file.
+
+    `git ls-tree` is what tells "the base predates the pending file" (None) from
+    everything else, and everything else is `base_unreadable`: a git error, a
+    timeout, bytes that are not UTF-8, JSON that does not parse (a duplicate key
+    included) or a shape that is not this schema. A base file that is broken
+    cannot be produced by a merged PR — the head refuses to add one — so this
+    never blocks a repair.
+    """
     if not base:
         return None
     try:
-        run = subprocess.run(["git", "-C", root, "show",
-                              f"{base}:{PENDING_PATH}"],
-                             capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if run.returncode != 0:
+        listing = subprocess.run(
+            ["git", "-C", root, "ls-tree", "-r", "--name-only", base, "--",
+             PENDING_PATH], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"ls-tree at {base}: {type(exc).__name__}: {exc}") \
+            from None
+    if listing.returncode != 0:
+        raise RegistryRefused("base_unreadable",
+                              f"ls-tree at {base}: "
+                              f"{(listing.stderr or '').strip()[-200:]}")
+    if not (listing.stdout or "").strip():
         return None
     try:
-        document = json.loads(run.stdout)
-    except ValueError:
-        return None
-    if not isinstance(document, dict):
-        return None
+        run = subprocess.run(["git", "-C", root, "show", f"{base}:{PENDING_PATH}"],
+                             capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: {type(exc).__name__}: {exc}") \
+            from None
+    if run.returncode != 0:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH} cannot be read")
+    try:
+        text = (run.stdout or b"").decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: not UTF-8: {exc}") from None
+    try:
+        document = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except ValueError as exc:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: {exc}") from None
+    if not isinstance(document, dict) or document.get("schema") != PENDING_SCHEMA:
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: not a "
+                              f"{PENDING_SCHEMA!r} document")
     rows = document.get("controls")
     if not isinstance(rows, list):
-        return None
-    return {row.get("id") for row in rows if isinstance(row, dict)}
+        raise RegistryRefused("base_unreadable",
+                              f"{base}:{PENDING_PATH}: controls is not an array")
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            raise RegistryRefused("base_unreadable",
+                                  f"{base}:{PENDING_PATH}: a row names no id")
+        ids.add(row["id"])
+    return ids
 
 
 
@@ -815,7 +874,7 @@ def check(root=None, path=None, base=None, local=False, release=False):
         entries, notes = load(root, path, strict=False)
         exempt = _load_exempt(root)
         retired = _load_retired(root)
-        pending = _load_pending(root)
+        pending = _load_pending(root, release=release)
     except gate_base.InputRefused as exc:
         # An absent or unreadable exempt/retired file is a refusal with its
         # code, never a traceback out of the CLI.
@@ -917,9 +976,18 @@ def check(root=None, path=None, base=None, local=False, release=False):
 
     # A pending row the base had, that is gone here and is not live here, was
     # dropped rather than resolved: forgetting a control is a refusal.
-    base_pending = _pending_at_base(root, base)
+    try:
+        base_pending = _pending_at_base(root, base)
+    except RegistryRefused as exc:
+        report.update(code=exc.code, detail=exc.detail)
+        return report
     if base_pending is not None:
-        here = {row.get("id") for row in pending} | set(registered_state)
+        # Only a control that is live here resolves a pending row; a deferred
+        # entry does not, so a row demoted into the registry and then dropped
+        # still counts as vanished.
+        here = {row.get("id") for row in pending
+                if isinstance(row.get("id"), str)} | {
+            entry.id for entry in entries if entry.state == "live"}
         for control in sorted(base_pending - here):
             report["problems"].append({
                 "code": "pending_vanished", "id": control,

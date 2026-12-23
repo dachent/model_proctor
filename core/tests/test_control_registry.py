@@ -639,9 +639,122 @@ class Pending(Base):
         self.assertFalse(report["ok"])
         self.assertEqual(report["code"], "release_refused")
 
+    def test_release_refuses_a_deferred_row(self):
+        self.write_registry([entry(state="deferred",
+                                   defer_reason="its owner lands it in wave 2")])
+        self.write_pending([])
+        report = self.mod.check(root=self.tmp, local=True, release=True)
+        self.assertEqual(report["code"], "release_refused")
+
     def test_release_is_green_when_nothing_is_pending(self):
+        # The file is present and empty: --release needs it said, not omitted.
+        self.write_pending([])
         report = self.mod.check(root=self.tmp, local=True, release=True)
         self.assertTrue(report["ok"], report)
+
+    def test_release_without_the_pending_file_is_a_refusal(self):
+        report = self.mod.check(root=self.tmp, local=True, release=True)
+        self.assertEqual(report["code"], "pending_unreadable")
+
+    def test_without_release_an_absent_file_is_no_rows(self):
+        report = self.mod.check(root=self.tmp, local=True)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["pending"], 0)
+
+    def test_a_duplicate_key_is_refused(self):
+        path = self.tmp / "docs" / "controls" / "pending.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"schema": "bvh.controls.pending/1", '
+                        '"schema": "bvh.controls.pending/1", "controls": []}',
+                        encoding="utf-8", newline="")
+        self.assertEqual(self.check()["code"], "pending_unreadable")
+
+    def test_a_truncated_file_is_refused_not_read_as_empty(self):
+        path = self.tmp / "docs" / "controls" / "pending.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"schema": "bvh.controls.pending/1", "controls": [',
+                        encoding="utf-8", newline="")
+        self.assertEqual(self.check()["code"], "pending_unreadable")
+
+    def test_a_curly_quote_in_a_reason_passes(self):
+        # The file is UTF-8; reading it as the console's code page would fail.
+        self.write_pending([dict(self.ROW, reason=(
+            "the plan says \u201cone path\u201d and this row names it, which needs "
+            "twenty characters at least"))])
+        report = self.check()
+        self.assertTrue(report["ok"], report)
+
+    def test_two_rows_with_one_id_are_refused(self):
+        self.write_pending([self.ROW, dict(self.ROW)])
+        self.assertEqual(self.check()["code"], "pending_shape")
+
+    def test_a_reason_that_is_not_a_sentence_is_pending_shape(self):
+        self.write_pending([dict(self.ROW, reason="later")])
+        self.assertEqual(self.check()["code"], "pending_shape")
+
+    def test_a_row_id_that_is_not_a_string_is_pending_shape(self):
+        self.write_pending([dict(self.ROW, id=["ctl-x-pending"])])
+        report = self.check()
+        self.assertEqual(report["code"], "pending_shape")
+
+    def test_an_unbuilt_row_that_names_a_test_is_refused(self):
+        self.write_pending([dict(self.ROW, module=None)])
+        self.assertEqual(self.check()["code"], "pending_test_missing")
+
+    def test_a_nested_class_is_not_a_test_in_the_tree(self):
+        self.module("core/tests/test_stub.py",
+                    "import unittest\n\n\nclass Outer:\n"
+                    "    class Stub(unittest.TestCase):\n"
+                    "        def test_ok(self):\n            pass\n")
+        self.write_pending([self.ROW])
+        self.assertEqual(self.check()["code"], "pending_test_missing")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_deferred_registration_does_not_resolve_a_pending_row(self):
+        self.write_pending([self.ROW])
+        self.commit_tree("with the row")
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        # The row's control is now registered, but only as deferred.
+        self.module("tool.py", MODULE_TEXT.replace(
+            'CONTROLS = ("ctl-x-one",)',
+            'CONTROLS = ("ctl-x-one", "ctl-x-pending")'))
+        self.write_registry([entry(),
+                             entry(entry_id="ctl-x-pending",
+                                   state="deferred",
+                                   defer_reason="its owner lands it in wave 2")])
+        self.write_pending([])
+        self.assertEqual(self.check(base=base)["code"], "pending_vanished")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_pending_file_without_rows_at_the_base_is_no_rows(self):
+        self.commit_tree("no pending file")
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        self.write_pending([self.ROW])
+        report = self.check(base=base)
+        self.assertTrue(report["ok"], report)
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_broken_pending_file_at_the_base_is_base_unreadable(self):
+        path = self.tmp / "docs" / "controls" / "pending.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8", newline="")
+        self.commit_tree("broken at the base")
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        self.write_pending([self.ROW])
+        self.assertEqual(self.check(base=base)["code"], "base_unreadable")
+
+    def commit_tree(self, message):
+        subprocess.run(["git", "init", "-q", str(self.tmp)], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(self.tmp), "-c", "user.name=t", "-c",
+                        "user.email=t@e", "add", "-A"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(self.tmp), "-c", "user.name=t", "-c",
+                        "user.email=t@e", "commit", "-qm", message],
+                       check=True, capture_output=True)
 
 
 class RealRegistry(unittest.TestCase):
