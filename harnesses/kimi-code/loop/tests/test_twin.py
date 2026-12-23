@@ -285,7 +285,10 @@ def run_sequence(seed, steps=STEPS, tmp=None):
                 else:
                     os.environ[name] = value
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        if os.environ.get("TWIN_KEEP_TMP"):
+            print("kept", base)
+        else:
+            shutil.rmtree(base, ignore_errors=True)
 
 
 WIRE = HERE.parents[2] / "wirewatch" / "tests" / "fixtures" / "wire"

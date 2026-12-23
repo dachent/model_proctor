@@ -2015,6 +2015,10 @@ class _Importer:
                 source.unnamed = sorted(set(source.unnamed) | set(unnamed))
         directories = {source.entity_id: source.state_dir for source in plan
                        if source.kind != "journal"}
+        # only a run that reads the binding can compare with files mode; a
+        # repeat that just finishes the renames has no binding to read
+        binding = {source.entity_id for source in plan
+                   if source.kind == "installed"}
         for loop_id in sorted({source.entity_id for source in plan
                                if source.entity_type == "loop"}):
             current = self._ledger.current_revision(self._conn, "loop", loop_id)
@@ -2022,7 +2026,7 @@ class _Importer:
                 "UPDATE loop_state SET revision=?, updated_at=? WHERE loop_id=?",
                 (current, utc_now(), loop_id))
             self._h._gate(self._conn, loop_id)
-            if loop_id in directories:
+            if loop_id in directories and loop_id in binding:
                 self._same_answer(loop_id, Path(directories[loop_id]))
 
     def _same_answer(self, loop_id, state_dir):
