@@ -1075,11 +1075,24 @@ class Store(LeaseCase):
     """A store of the wrong shape refuses; it is never read as 'no leases'."""
 
     def test_a_store_without_the_lease_tables_refuses(self):
+        path = self.tmp / "control.db"
+        conn = state_schema.open_control(path, create=True)
+        for table in ("lease_processes", "slot_leases", "leases"):
+            conn.execute("DROP TABLE %s" % table)
+        conn.close()
+        with self.assertRaises(state_schema.SchemaRefused) as caught:
+            lease_store.LeaseStore(path)
+        self.assertEqual(caught.exception.code, "schema_incomplete")
+
+    def test_a_trace_store_is_not_read_as_a_control_store(self):
         trace = self.tmp / "trace.db"
         state_schema.open_trace(trace, create=True).close()
         with self.assertRaises(state_schema.SchemaRefused) as caught:
             lease_store.LeaseStore(trace)
-        self.assertEqual(caught.exception.code, "schema_incomplete")
+        # it is another schema: refused as not this shape, or as the older
+        # control version it claims to be — never opened, never read as empty
+        self.assertIn(caught.exception.code,
+                      ("schema_incomplete", "upgrade_required"))
 
     def test_an_unreadable_file_refuses(self):
         empty = self.tmp / "empty.db"
