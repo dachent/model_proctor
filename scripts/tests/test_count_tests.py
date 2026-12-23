@@ -133,6 +133,49 @@ MINE = {
                          'with contextlib.suppress(Exception):\n'
                          '    class Z(unittest.TestCase):\n'
                          '        def test_z(self): pass\n',),
+    "while block": ('import unittest\nwhile True:\n'
+                    '    class Z(unittest.TestCase):\n'
+                    '        def test_z(self): pass\n    break\n',),
+    "class in a function": ('import unittest\ndef f():\n'
+                            '    class Z(unittest.TestCase):\n'
+                            '        def test_z(self): pass\n',),
+    "capital Test method": ('class A(unittest.TestCase):\n'
+                            '    def Test_a(self): pass\n'
+                            '    def test_a(self): pass\n',),
+    "testdata attribute": ('class A(unittest.TestCase):\n'
+                           '    testdata = [1]\n    def test_a(self): pass\n',),
+    "test attribute bound to a call": ('import unittest\ndef mk(): return lambda s: None\n'
+                                       'class A(unittest.TestCase):\n'
+                                       '    test_x = mk()\n'
+                                       '    def test_a(self): pass\n',),
+    "own metaclass": ('import unittest\nclass M(type):\n'
+                      '    def __new__(m, n, b, d):\n'
+                      '        d["test_n"] = lambda s: None\n'
+                      '        return type.__new__(m, n, b, d)\n'
+                      'class A(unittest.TestCase, metaclass=M):\n    pass\n',),
+    "module __getattr__": ('import unittest\ndef __getattr__(n): raise AttributeError(n)\n'
+                           'class A(unittest.TestCase):\n    def test_a(self): pass\n',),
+    "module __dir__": ('import unittest\nclass A(unittest.TestCase):\n'
+                       '    def test_a(self): pass\n'
+                       'def __dir__(): return []\n',),
+    "tuple assignment": ('import unittest\nclass A(unittest.TestCase):\n'
+                         '    def test_a(self): pass\n    def test_b(self): pass\n'
+                         'B, C = A, A\n',),
+    "chain assignment": ('import unittest\nclass A(unittest.TestCase):\n'
+                         '    def test_a(self): pass\n    def test_b(self): pass\n'
+                         'B = C = A\n',),
+    "attribute of a class": ('import unittest\nclass A(unittest.TestCase):\n'
+                             '    def test_a(self): pass\n    def test_b(self): pass\n'
+                             'A.x = 1\n',),
+    "import shadows a class": ('class A(unittest.TestCase):\n    def test_a(self): pass\n'
+                               'import os as A\n',),
+    "function shadows a class": ('class A(unittest.TestCase):\n    def test_a(self): pass\n'
+                                 'def A(): pass\n',),
+    "FunctionTestCase": ('import unittest\nx = unittest.FunctionTestCase(lambda: None)\n'
+                         'class A(unittest.TestCase):\n    def test_a(self): pass\n',),
+    "subTest loop": ('class A(unittest.TestCase):\n    def test_a(self):\n'
+                     '        for i in range(3):\n'
+                     '            with self.subTest(i=i): pass\n',),
 }
 
 

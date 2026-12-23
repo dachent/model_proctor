@@ -9,17 +9,16 @@ re-derives that number without importing a byte of the tree it merges (plan
 A **closed list of understood forms**; anything else that can touch a test class
 or a test name is refused with file and line (`count_undecidable`): module-level
 class statements, imports, functions and plain assignments in order (the later
-binding wins), `A = B`, a star import of a module of this tree, `del`, and a
-class or import under a constant condition (`if __name__ == "__main__":` is
-skipped); a class body of def/assignments/docstring/nested class, where a
+binding wins), `A = B`, a star import of a module of this tree, `del`, a class or
+import under a constant condition (`if __name__ == "__main__":` is skipped), and
+a class body of def/assignments/docstring/nested class, where a
 constant `test_x` hides an inherited method and `del test_x` removes a name
 bound there, methods resolved by C3 MRO; unittest's decorators, `mock.patch`,
 `staticmethod`/`classmethod`; bases that are builtins, the standard library or
 classes of this tree (read by the suite's import path). `setattr`,
 `type(a, b, c)`, `globals()`, `locals()`, `vars()`, `exec`, `eval`, an attribute
-write or del outside a function, `load_tests`, a module-level SkipTest, a syntax
-error and a bad encoding are refused.
-It never imports. `--check` prints the counts and exits 1 with `count_changed`;
+write or del outside a function, a `__dir__`, `load_tests`, a module-level
+SkipTest, a syntax error and a bad encoding are refused. It never imports. `--check` prints the counts and exits 1 with `count_changed`;
 `--write` rewrites `docs/baseline/baseline.json` and the number columns of
 `docs/baseline/TEST_BASELINE.md`, keeping key order, row order and
 `skipped`/`failed` (a lower `ran` needs `--allow-lower <reason>`). A tests
@@ -63,14 +62,11 @@ def _guarded(node, where, why):
             binds = inner.target.id
         if isinstance(inner, (ast.ClassDef, ast.Import, ast.ImportFrom)) or (
                 binds and binds.startswith(PREFIX)):
-            _refuse("count_undecidable", where, node.lineno,
-                    f"{why}: a {type(node).__name__} statement binds {binds!r}")
-
+            _refuse("count_undecidable", where, node.lineno, "%s: a %s binds %r"
+                    % (why, type(node).__name__, binds))
 def _dangerous_in(node):
-    return next((_dangerous(i) for i in ast.walk(node) if isinstance(i, ast.Call)
-                 and _dangerous(i)), None)
-
-
+    return next((_dangerous(i) for i in ast.walk(node)
+                 if isinstance(i, ast.Call) and _dangerous(i)), None)
 def _dotted(node):
     if isinstance(node, ast.Name): return node.id
     if isinstance(node, ast.Attribute):
@@ -118,10 +114,15 @@ class Klass:
         elif isinstance(item, ast.Assign):
             for target in item.targets:
                 if isinstance(target, ast.Name) and _is_test(target.id):
-                    self.own[target.id] = isinstance(item.value, ast.Lambda)
+                    if isinstance(item.value, ast.Constant): self.own[target.id] = False
+                    elif isinstance(item.value, ast.Lambda): self.own[target.id] = True
+                    else: self.hazards.append((item.lineno, "a test name bound to a call"))
         elif isinstance(item, ast.AnnAssign):
             if isinstance(item.target, ast.Name) and _is_test(item.target.id):
-                self.own[item.target.id] = isinstance(item.value, ast.Lambda)
+                if item.value is None or isinstance(item.value, ast.Constant):
+                    self.own[item.target.id] = False
+                elif isinstance(item.value, ast.Lambda): self.own[item.target.id] = True
+                else: self.hazards.append((item.lineno, "a test name bound to a call"))
         elif isinstance(item, ast.Delete):
             for target in item.targets:
                 if isinstance(target, ast.Name) and _is_test(target.id):
@@ -167,6 +168,8 @@ class Module:
             for alias in node.names:
                 self.bindings[alias.asname or alias.name] = ( "ref", node.module, alias.name)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name == "__dir__":
+                _refuse("count_undecidable", where, node.lineno, "a module-level __dir__")
             self.bindings[node.name] = ("plain",)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -194,8 +197,9 @@ class Module:
                     continue
                 if not isinstance(target, ast.Name):
                     _refuse("count_undecidable", where, node.lineno,
-                            "an assignment outside a function that could add a "
-                            "test")
+                            "an assignment outside a function that could add a test")
+                if target.id == "__dir__":
+                    _refuse("count_undecidable", where, node.lineno, "an assigned __dir__")
                 self.bindings[target.id] = self._value(node.value)
         elif isinstance(node, ast.Delete):
             for target in node.targets:
