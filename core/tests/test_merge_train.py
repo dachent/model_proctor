@@ -685,6 +685,32 @@ class PureRuleTest(unittest.TestCase):
         with self.assertRaises(mt.TrainRefused):
             mt._load_queue(queue)
 
+    def test_an_undecidable_ancestry_leaves_the_record_unconfirmed(self):
+        # an ancestry the clone cannot decide is unconfirmed and blocks the
+        # base: never a final "not landed"
+        work = self.work() / "undecidable"
+
+        class Repo:
+            path = work
+
+            def fetch(self):
+                return None
+
+            def is_ancestor(self, maybe, rev):
+                return None
+
+        store = mt.RecordStore(work)
+        store.begin({"batch": 1, "base_ref": BASE_REF, "state": "pending",
+                     "composed_sha": "c" * 40})
+        train = mt.MergeTrain(StubHost(heads={BASE_REF: "h" * 40}), StubHost(),
+                              Repo(), BASE_REF, land=False, records_dir=work)
+        report = {"pages": [], "recovered": []}
+        train._reconcile(report)
+        self.assertEqual([doc["state"] for doc in store.all_records()],
+                         ["unconfirmed"])
+        self.assertIn(BASE_REF, train.blocked_bases)
+        self.assertIn("cannot be decided", report["pages"][0])
+
 
 class TreadmillTest(TrainCase):
     """Rules 2, 3, 4, 5: the composed tree is the tested tree, once."""
@@ -1146,6 +1172,58 @@ class UntrustedDerivedTest(TrainCase):
         self.assertEqual(mt._refs_of(repo.path), before)
         self.assertEqual(repo.status_paths(), [])
         self.assertFalse((fx.root / "marker.txt").exists())
+
+    def test_only_base_code_runs_when_the_composed_tree_changes_it(self):
+        # A.1, the real mutant: with T exported from the composed tree, this
+        # PR's own script runs and leaves a marker in the data folder
+        nl = chr(10)
+        base_gen = ("import pathlib" + nl
+                    + "pathlib.Path('counts.txt').write_bytes(b'base' + bytes([10]))"
+                    + nl)
+        evil = ("import pathlib" + nl
+                + "pathlib.Path('marker.txt').write_text('the PR ran')" + nl
+                + "pathlib.Path('counts.txt').write_bytes(b'pr' + bytes([10]))" + nl)
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": base_gen, "counts.txt": "base" + nl,
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "inputs": ["inputs/"],
+                "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"tools/g.py": evil})
+        base = fx.head(BASE_REF)
+        head = fx.head("pr/1")
+        repo.ensure(head)
+        repo.reset(head)
+        rules = mt.read_derived(repo, base)
+        train = self.train(fx, land=False)
+        red, regeneration, scripts = train._derived(rules, head, base)
+        self.assertIsNone(red)
+        self.assertIsNone(regeneration)
+        self.assertEqual(scripts, ["tools/g.py"])
+
+    def test_the_derived_run_gets_an_isolated_interpreter(self):
+        # -I: the child's sys.path does not carry the script's own folder, so
+        # base code cannot be imported into the run by accident
+        nl = chr(10)
+        probe = ("import pathlib, sys" + nl
+                 + "here = pathlib.Path(__file__).resolve().parent" + nl
+                 + "seen = any(pathlib.Path(p).resolve() == here"
+                 + " for p in sys.path if p)" + nl
+                 + "pathlib.Path('counts.txt').write_text(" + nl
+                 + "    '%d|%s' % (sys.flags.isolated, seen) + chr(10),"
+                 + " newline=chr(10))" + nl)
+        fx = self.fixture(derived=False, base_files={
+            "tools/g.py": probe, "counts.txt": "1|False" + nl,
+            "derived.json": json.dumps({"derived": [{
+                "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
+        host, runner, repo = self.setup(fx)
+        base = fx.head(BASE_REF)
+        rules = mt.read_derived(repo, base)
+        train = self.train(fx, land=False)
+        red, regeneration, scripts = train._derived(rules, base, base)
+        self.assertIsNone(red)
+        self.assertIsNone(regeneration)
+        self.assertEqual(scripts, ["tools/g.py"])
 
 class DerivedDesignTest(TrainCase):
     """A.2, A.3 and the reviewers' derived shapes: one command form, two folders."""
@@ -1930,6 +2008,31 @@ class DropTest(TrainCase):
         with self.assertRaises(mt.TrainRefused):
             mt.dropped_changes(repo, "0" * 40, base, base)
 
+    def test_a_patch_that_leaves_a_conflict_marker_is_left_out(self):
+        # S6: a marker at the start of a line the PR did not have itself stops
+        # that PR; the other one still lands
+        fx = self.fixture(base_files={"a.txt": "base\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one\n"})
+        head = fx.branch("pr/2", {"a.txt": "two\n"})
+        base = fx.head(BASE_REF)
+        patch = fx.root / "keeps-marks.diff"
+        patch.write_text("--- a/a.txt\n+++ b/a.txt\n@@ -1,5 +1,6 @@\n"
+                         " <<<<<<< HEAD\n one\n =======\n two\n"
+                         f" >>>>>>> {head}\n+left in\n", newline="\n")
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(patch=str(patch),
+                                                   dropped={"a.txt": "ruled"})),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 2][0]
+        self.assertIn("conflict markers", row["decision"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "a.txt"), "one\n")
+
     def test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
@@ -2061,6 +2164,40 @@ class SurvivorTest(TrainCase):
                                            base_ref=BASE_REF)).run(lambda: entries)
         self.assertIn("integration/other", report["pages"][0])
         self.assertTrue(report["landed"], report)
+        states = [doc["state"] for doc in self.record_state(fx) if doc.get("batch") == 9]
+        self.assertEqual(states, ["unconfirmed"], "an unreadable base is not a verdict")
+
+    def test_a_record_whose_base_cannot_be_read_blocks_the_landing(self):
+        # an unsettled record whose base could not be read blocks landings on
+        # that base for this run, even after the host answers again
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a" + chr(10)})
+        base = fx.head(BASE_REF)
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"}])
+        records = fx.root / "records"
+        records.mkdir(exist_ok=True)
+        fx.branch("pr/9", {"inputs/p9.txt": "x" + chr(10)})
+        (records / "batch-7.json").write_text(json.dumps({
+            "batch": 7, "base_ref": BASE_REF, "state": "pending",
+            "composed_sha": fx.head("pr/9"),
+            "record_path": str(records / "batch-7.json")}))
+
+        class OnceBlind(mt.LocalGitHost):
+            blind = True
+
+            def read_head(self, ref):
+                if self.blind:
+                    self.blind = False
+                    raise mt.HostUnreadable("503")
+                return super().read_head(ref)
+
+        report = self.train(fx, host=OnceBlind(fx.remote, runs_dir=self.runs,
+                                               base_ref=BASE_REF)).run(lambda: entries)
+        self.assertIsNotNone(report["refused"])
+        self.assertIn("unsettled", report["refused"])
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(fx.head(BASE_REF), base)
 
     def test_reconcile_against_its_own_base(self):
         fx = self.fixture()
@@ -2841,6 +2978,35 @@ class RecordTest(TrainCase):
         self.assertEqual(len(docs), 1)
         self.assertIn(docs[0]["state"], ("merged", "landed"))
         self.assertEqual(docs[0]["composed_sha"], fx.head(BASE_REF))
+
+    def test_a_merge_followed_by_another_landing_is_reconciled_as_landed(self):
+        # the record is settled on ancestry, not on the head being equal: a
+        # person landed on top of the batch, and the batch is still landed
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/p1.txt": "a" + chr(10)})
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"}])
+
+        class Kill(BaseException):
+            pass
+
+        class After(mt.LocalGitHost):
+            def merge(self, *args, **kwargs):
+                out = super().merge(*args, **kwargs)
+                raise Kill()
+
+        try:
+            self.train(fx, host=After(fx.remote, runs_dir=self.runs,
+                                      base_ref=BASE_REF)).run(lambda: entries)
+        except Kill:
+            pass
+        composed = fx.head(BASE_REF)
+        later = fx.branch("later", {"later.txt": "z" + chr(10)})
+        fx.move_base(later)
+        report = self.train(fx).run(lambda: [])
+        self.assertEqual([row["state"] for row in report["recovered"]], ["landed"])
+        self.assertEqual([doc["state"] for doc in self.record_state(fx)], ["landed"])
+        self.assertTrue(fx.is_ancestor(composed, fx.head(BASE_REF)))
 
     def _crash(self, fx, point):
         driver = fx.root / "crash_driver.py"
