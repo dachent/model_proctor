@@ -48,6 +48,8 @@ SCRIPTS = {
             + 'print(json.dumps(p["parameters"]))' + NL,
     "exit": 'import sys' + NL + 'sys.exit(3)' + NL,
     "nan": 'print("NaN")' + NL,
+    # not UTF-8 on stdout: refused, never repaired
+    "utf8": 'import sys' + NL + 'sys.stdout.buffer.write(b"\\xff\\n")' + NL,
     "inf": 'print("Infinity")' + NL,
     "two": 'print(1)' + NL + 'print(2)' + NL,
     "sleep": 'import time' + NL + 'time.sleep(5)' + NL,
@@ -117,7 +119,7 @@ class Base(unittest.TestCase):
             json.dumps({"long": {"word": "gr" + chr(0xf6) + chr(0xdf) + "e"}},
                        ensure_ascii=False).encode("utf-8"))
         for key in ("honest", "constant", "keyed", "echo", "exit", "two",
-                    "sleep", "maker", "nan", "inf"):
+                    "sleep", "maker", "nan", "inf", "utf8"):
             path = cls.repo / ("one_%s.py" % key)
             path.write_text(SCRIPTS[key], encoding="utf-8")
             (cls.repo / (path.name + definitional.CANDIDATES_SUFFIX)).write_text(
@@ -558,6 +560,14 @@ class Measurement(Base):
                                      name=name, candidates=("long",))
                 self.assertRefused(ifc.MEASUREMENT_REFUSED,
                                    self.runner().measure, ruling_id)
+
+    def test_bad_utf8_from_the_run_is_refused(self):
+        """S9: output that is not UTF-8 is refused, not repaired."""
+        self.register_ruling(condition=None, name="one_utf8.py",
+                             candidates=("long",))
+        refused = self.assertRefused(ifc.MEASUREMENT_REFUSED,
+                                     self.runner().measure, self.dd())
+        self.assertIn("not UTF-8", str(refused))
 
     def test_a_measurement_without_its_event_does_not_decide(self):
         """B2: the frozen fixture is the only row with no event that counts."""
