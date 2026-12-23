@@ -64,6 +64,72 @@ ONE = ("import unittest\n\n\nclass One(unittest.TestCase):\n"
        "    def test_one(self):\n        pass\n")
 
 
+BASE_FILES = {
+    "core/tests/test_alpha.py": ALPHA,
+    "core/tests/test_beta.py": BETA,
+    "core/tests/test_skip.py": SKIP,
+    "scripts/tests/test_one.py": ONE,
+    "docs/baseline/baseline.json":
+        '{"core/tests": {"ran": 4, "failed": 0, "skipped": 1},'
+        ' "scripts/tests": {"ran": 1, "failed": 0, "skipped": 0}}',
+    "docs/ab/manifest.json": '{"suites": ["core/tests", "scripts/tests"],\n'
+                             ' "commands": ["python -m unittest discover"],\n'
+                             ' "environment": {"python": "3.10"}}',
+    "docs/ab/derived.json": '{"paths": ["docs/baseline/baseline.json"]}',
+    "out/score.json": '{"score": 1}\n',
+    "out/other.json": '{"other": 2}\n',
+}
+STEP_FILES = {
+    "core/tests/test_beta.py": BETA + "\n    def test_two(self):\n        pass\n",
+    "core/tests/test_gamma.py": GAMMA,
+    "docs/ab/declarations/149.json": json.dumps([
+        {"test": "core/tests/test_beta.py::Beta.test_one", "kind": "changed"},
+        {"test": "core/tests/test_beta.py::Beta.test_two", "kind": "added"},
+        {"test": "core/tests/test_gamma.py", "kind": "added"}]),
+}
+LATER_FILES = {
+    "docs/baseline/baseline.json":
+        '{"core/tests": {"ran": 6, "failed": 0, "skipped": 1},'
+        ' "scripts/tests": {"ran": 1, "failed": 0, "skipped": 0}}',
+}
+
+
+def _stream():
+    """One git fast-import stream: its blobs first, then base, step, merge, later."""
+    nl = chr(10)
+    texts = {}
+    for files in (BASE_FILES, STEP_FILES, LATER_FILES):
+        for text in files.values():
+            texts.setdefault(text, None)
+    blobs, out = {}, []
+    for number, text in enumerate(sorted(texts), 1):
+        blobs[text] = number
+        body = text.encode('utf-8')
+        head = nl.join(['blob', 'mark :%d' % number, 'data %d' % len(body)])
+        out.append(head + nl + text + nl)
+
+    def commit(ref, message, files, number, parent=None, second=None):
+        body = (message + nl).encode('utf-8')
+        block = ['commit %s' % ref, 'mark :%d' % (100 + number),
+                 'author t <t@e> 1000000000 +0000',
+                 'committer t <t@e> 1000000000 +0000',
+                 'data %d' % len(body), message]
+        if parent:
+            block.append('from :%d' % (100 + parent))
+        if second:
+            block.append('merge :%d' % (100 + second))
+        for path, text in sorted(files.items()):
+            block.append('M 100644 :%d %s' % (blobs[text], path))
+        out.append(nl.join(block) + nl + nl)
+
+    commit('refs/heads/master', 'base', BASE_FILES, 1)
+    commit('refs/heads/step', 'the step', STEP_FILES, 2, parent=1)
+    commit('refs/heads/master', 'Merge step',
+           dict(BASE_FILES, **STEP_FILES), 3, parent=1, second=2)
+    commit('refs/heads/master', 'raise the baseline', LATER_FILES, 4, parent=3)
+    out.append('done' + nl)
+    return ''.join(out)
+
 def setUpModule():
     global TMP, REPO, OUT, BASE, MERGE, HEAD, STEP, LATER
     TMP = Path(tempfile.mkdtemp(prefix="s11-abB-"))
@@ -73,52 +139,16 @@ def setUpModule():
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
     subprocess.run(["git", "init", "-q", "."], cwd=REPO, check=True, env=env)
-    for key, value in (("user.email", "t@e"), ("user.name", "t")):
-        subprocess.run(["git", "-C", str(REPO), "config", key, value], check=True,
-                       env=env)
-
-    def commit(message):
-        subprocess.run(["git", "add", "-A"], cwd=REPO, check=True, env=env)
-        subprocess.run(["git", "commit", "-qm", message], cwd=REPO, check=True,
-                       env=env)
-        return _git(REPO, "rev-parse", "HEAD")
-
-    _write(REPO / "core/tests/test_alpha.py", ALPHA)
-    _write(REPO / "core/tests/test_beta.py", BETA)
-    _write(REPO / "core/tests/test_skip.py", SKIP)
-    _write(REPO / "scripts/tests/test_one.py", ONE)
-    _write(REPO / "docs/baseline/baseline.json",
-           '{"core/tests": {"ran": 4, "failed": 0, "skipped": 1},'
-           ' "scripts/tests": {"ran": 1, "failed": 0, "skipped": 0}}')
-    _write(REPO / "docs/ab/manifest.json",
-           '{"suites": ["core/tests", "scripts/tests"],\n'
-           ' "commands": ["python -m unittest discover"],\n'
-           ' "environment": {"python": "3.10"}}')
-    _write(REPO / "docs/ab/derived.json", '{"paths": ["docs/baseline/baseline.json"]}')
-    _write(REPO / "out/score.json", '{"score": 1}\n')
-    _write(REPO / "out/other.json", '{"other": 2}\n')
-    BASE = commit("base")
-
-    subprocess.run(["git", "-C", str(REPO), "checkout", "-q", "-b", "step"],
+    stream = REPO / ".git" / "fixture.stream"
+    stream.write_bytes(_stream().encode("utf-8"))
+    subprocess.run(["git", "-C", str(REPO), "fast-import", "--quiet",
+                    "--done"], stdin=open(stream, "rb"), check=True, env=env)
+    subprocess.run(["git", "-C", str(REPO), "checkout", "-q", "-f", "master"],
                    check=True, env=env)
-    _write(REPO / "core/tests/test_beta.py",
-           BETA + "\n    def test_two(self):\n        pass\n")
-    _write(REPO / "core/tests/test_gamma.py", GAMMA)
-    _write(REPO / "docs/ab/declarations/149.json", json.dumps([
-        {"test": "core/tests/test_beta.py::Beta.test_one", "kind": "changed"},
-        {"test": "core/tests/test_beta.py::Beta.test_two", "kind": "added"},
-        {"test": "core/tests/test_gamma.py", "kind": "added"}]))
-    STEP = commit("a changed test and a new file, with its declarations")
-    subprocess.run(["git", "-C", str(REPO), "checkout", "-q", "master"],
-                   check=True, env=env)
-    subprocess.run(["git", "-C", str(REPO), "merge", "--no-ff", "-q", "step",
-                    "-m", "Merge step"], check=True, env=env)
-    MERGE = _git(REPO, "rev-parse", "HEAD")
-    _write(REPO / "docs/baseline/baseline.json",
-           '{"core/tests": {"ran": 6, "failed": 0, "skipped": 1},'
-           ' "scripts/tests": {"ran": 1, "failed": 0, "skipped": 0}}')
-    LATER = commit("raise the baseline")
-    HEAD = LATER
+    BASE = _git(REPO, "rev-parse", "master~2")
+    STEP = _git(REPO, "rev-parse", "step")
+    MERGE = _git(REPO, "rev-parse", "master~1")
+    LATER = HEAD = _git(REPO, "rev-parse", "master")
 
     for arm in ("reference", "repeat", "candidate"):
         for name, text in (("score.json", '{"score": 1}\n'),
