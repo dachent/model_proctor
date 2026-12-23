@@ -560,6 +560,66 @@ class LandingGate:
             raise TrainRefused(f"no remote-write holder for the run {label}")
 
 
+class _CatFile:
+    """One long-lived `git cat-file --batch` per clone: no process per question.
+
+    It answers object existence, a blob, a tree's id and a whole commit; a
+    dead process is started again once, and a second failure refuses. Only the
+    clone's own reads go through it, so nothing it returns is trusted beyond
+    what git stored.
+    """
+
+    def __init__(self, cwd):
+        self.cwd = str(cwd)
+        self.proc = None
+
+    def _start(self):
+        self.proc = subprocess.Popen(["git", "cat-file", "--batch"], cwd=self.cwd,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL)
+
+    def ask(self, spec):
+        """(sha, type, bytes) for `spec`, or None when the object is missing."""
+        for attempt in (1, 2):
+            if self.proc is None or self.proc.poll() is not None:
+                self._start()
+            try:
+                self.proc.stdin.write(spec.encode("utf-8", "surrogateescape")
+                                      + b"\n")
+                self.proc.stdin.flush()
+                header = self.proc.stdout.readline()
+                fields = header.split()
+                if len(fields) == 3:
+                    body = self.proc.stdout.read(int(fields[2]))
+                    self.proc.stdout.read(1)
+                    return (fields[0].decode(), fields[1].decode(), body)
+                if fields and fields[-1] == b"missing":
+                    return None
+                raise OSError(f"cat-file answered {header[:60]!r}")
+            except (OSError, ValueError):
+                self.proc = None
+                if attempt == 2:
+                    raise TrainRefused(f"the clone cannot be read: {spec[:60]}")
+        return None
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+
+
 class ScratchRepo:
     """The train's own clone: composition, the derived commands and the push."""
 
@@ -568,6 +628,7 @@ class ScratchRepo:
         self.path = Path(path)
         self._index_cache = {}
         self._known = set()
+        self._cats = None
         self._dirty = True  # a new process cleans its clone before it works
         # one fresh empty folder for this train's git calls (S1)
         self.hooks = Path(tempfile.mkdtemp(prefix="bvh-train-hooks-"))
@@ -592,33 +653,40 @@ class ScratchRepo:
     def has_object(self, sha):
         if sha in self._known:
             return True
-        return self._have([sha])
+        return bool(self._cat().ask(f"{sha}^{{commit}}"))
 
-    def _have(self, shas):
-        """Every one of `shas` present as a commit, in one `cat-file` process."""
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-        payload = "".join(sha + "^{commit}" + chr(10) for sha in shas).encode()
-        proc = subprocess.run(["git", "cat-file", "--batch-check"], cwd=str(self.path),
-                              input=payload, capture_output=True, env=env)
-        if proc.returncode != 0:
-            raise TrainRefused("the scratch clone cannot be read")
-        for line in proc.stdout.decode("utf-8", "replace").splitlines():
-            fields = line.split()
-            if len(fields) != 3 or fields[1] != "commit":
-                return False
-        return True
+    def _cat(self):
+        if self._cats is None:
+            self._cats = _CatFile(self.path)
+        return self._cats
+
+    def close(self):
+        if self._cats is not None:
+            self._cats.close()
+            self._cats = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def _present(self, shas):
+        """Every one of `shas` present as a commit: one question each, no process."""
+        cat = self._cat()
+        return all(cat.ask(f"{sha}^{{commit}}") is not None for sha in shas)
 
     def ensure(self, sha):
         self.ensure_many([sha])
 
     def ensure_many(self, shas):
-        """One process for every head a composition needs, not one per head."""
+        """One batch for every head a composition needs, not one process per head."""
         pending = [sha for sha in dict.fromkeys(shas) if sha and sha not in self._known]
         if not pending:
             return
-        if not self._have(pending):
+        if not self._present(pending):
             self.fetch()
-            if not self._have(pending):
+            if not self._present(pending):
                 raise TrainRefused(f"head {pending[0][:12]} is not on the host")
         self._known.update(pending)
 
@@ -633,10 +701,10 @@ class ScratchRepo:
         return self._git(["rev-parse", "HEAD"], cwd=self.path).stdout.strip()
 
     def tree(self, rev="HEAD"):
-        out = self._git(["rev-parse", f"{rev}^{{tree}}"], cwd=self.path)
-        if out.returncode != 0:
+        found = self._cat().ask(f"{rev}^{{tree}}")
+        if found is None:
             raise TrainRefused(f"tree of {str(rev)[:12]} cannot be read")
-        return out.stdout.strip()
+        return found[0]
 
     def merge_base(self, left, right):
         out = self._git(["merge-base", left, right], cwd=self.path)
@@ -664,25 +732,18 @@ class ScratchRepo:
     def read(self, rev, path):
         """The bytes of `path` at `rev`, or None only when the path is absent.
 
-        One `cat-file --batch` call: it answers "missing" for an absent path
-        and the content otherwise, so the common case costs one process.
+        One question to the clone's own `cat-file` process: it answers
+        "missing" for an absent path and the content otherwise.
         """
         if not self.has_object(rev):
             self.fetch()
             if not self.has_object(rev):
                 raise TrainRefused(f"commit {rev[:12]} cannot be read")
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-        proc = subprocess.run(["git", "cat-file", "--batch"], cwd=str(self.path),
-                              input=f"{rev}:{path}\n".encode("utf-8", "surrogateescape"),
-                              capture_output=True, env=env)
-        if proc.returncode != 0:
-            raise TrainRefused(f"the tree at {rev[:12]} cannot be read: "
-                               f"{proc.stderr.decode('utf-8', 'replace')[:200]}")
-        header, _, body = proc.stdout.partition(b"\n")
-        fields = header.decode("utf-8", "surrogateescape").split()
-        if len(fields) >= 2 and fields[-1] == "missing":
+        found = self._cat().ask(f"{rev}:{path}")
+        if found is None:
             return None
-        if len(fields) != 3 or fields[1] != "blob":
+        _sha, kind, body = found
+        if kind != "blob":
             raise TrainRefused(f"{path} at {rev[:12]} is not a blob")
         return body
 
@@ -716,36 +777,22 @@ class ScratchRepo:
         """{path: (mode, blob)} for the paths present at `rev`; absent ones left out.
 
         Mode and blob together, because a change of mode alone is a change
-        (B4). One `ls-tree` per 200 paths, so comparing a whole candidate set
-        costs one process. A tree that cannot be read refuses: an empty answer
-        would read as "every path is absent there", which is also what a tree
-        that lost them looks like.
+        (B4). The tree is read once and cached by its id, so asking for a few
+        paths costs nothing more than asking for one. A tree that cannot be
+        read refuses: an empty answer would read as "every path is absent
+        there", which is also what a tree that lost them looks like.
         """
         paths = [p for p in dict.fromkeys(paths) if p]
         if not paths:
             return {}
-        self.ensure(rev)
-        found = {}
-        for start in range(0, len(paths), 200):
-            chunk = paths[start:start + 200]
-            out = self._git(["ls-tree", "-r", "-z", "--full-name", rev, "--"] + chunk,
-                       cwd=self.path)
-            if out.returncode != 0:
-                raise TrainRefused(f"the tree at {rev[:12]} cannot be read: "
-                                   f"{out.stderr.strip()[:200]}")
-            for record in out.stdout.split("\0"):
-                if not record:
-                    continue
-                meta, _, path = record.partition("\t")
-                parts = meta.split()
-                if len(parts) == 3:
-                    found[path] = (parts[0], parts[2])
-        return found
+        index = self.tree_index(rev)
+        return {path: index[path] for path in paths if path in index}
 
     def tree_index(self, rev):
         """{path: (mode, blob sha)} over the whole tree at `rev`."""
         if rev in self._index_cache:
             return self._index_cache[rev]
+        self.ensure(rev)
         out = self._git(["ls-tree", "-r", "-z", "--full-name", rev], cwd=self.path)
         if out.returncode != 0:
             raise TrainRefused(f"the tree at {rev[:12]} cannot be read")

@@ -92,15 +92,15 @@ def _git(args, cwd):
 
 
 class Fixture:
-    """A bare remote and a seed clone; built once per class and copied."""
+    """A bare remote and a seed clone: one is built per variant and copied."""
 
-    def __init__(self, case, derived=True, base_files=None):
+    def __init__(self, case, derived=True, base_files=None, template=None):
         self.root = Path(tempfile.mkdtemp(prefix="merge-train-"))
         case.addCleanup(shutil.rmtree, str(self.root), True)
         self.remote = self.root / "remote.git"
         self.seed = self.root / "seed"
-        template = getattr(case, "template", None)
-        if template is not None and derived and not base_files:
+        template = template or getattr(case, "template", None)
+        if template is not None:
             shutil.copytree(Path(template["remote"]), self.remote)
             shutil.copytree(Path(template["seed"]), self.seed, symlinks=True)
             self.git_ok("remote", "set-url", "origin", str(self.remote))
@@ -163,11 +163,26 @@ class Fixture:
     # -- branches ------------------------------------------------------
 
     def head(self, ref):
-        out = self.git("rev-parse", "--verify", f"refs/heads/{ref}^{{commit}}",
-                       git_dir=self.remote)
-        if out.returncode != 0:
-            raise AssertionError(f"no head for {ref}: {out.stderr}")
-        return out.stdout.strip()
+        # the bare remote's own ref files: what `rev-parse` would answer, with
+        # no process; a loose ref wins over packed-refs, as in git
+        name = f"refs/heads/{ref}"
+        try:
+            text = (self.remote / name).read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if text:
+            return text
+        try:
+            packed = (self.remote / "packed-refs").read_text(encoding="utf-8")
+        except OSError:
+            packed = ""
+        for line in packed.splitlines():
+            if not line or line[0] in "#^":
+                continue
+            sha, _, found = line.partition(" ")
+            if found == name:
+                return sha
+        raise AssertionError(f"no head for {ref}")
 
     def tree(self, ref):
         return self.git_ok("rev-parse", "--verify", f"{ref}^{{tree}}",
@@ -179,6 +194,41 @@ class Fixture:
     def is_ancestor(self, maybe, rev):
         return self.git("merge-base", "--is-ancestor", maybe, rev,
                         git_dir=self.remote).returncode == 0
+
+    def branches(self, specs, base=None):
+        """Several PR branches, one commit each, in one `fast-import` process.
+
+        A plain fixture branch is six git calls (checkout, reset, clean, add,
+        commit, push); a batch of four is one fast-import and one push. The
+        seed's work tree is not touched, so a caller that wants to edit files
+        afterwards uses `branch()`.
+        """
+        base = self.head(base or BASE_REF)
+        stream = []
+        for name in sorted(specs):
+            files = specs[name]
+            stream.append(f"commit refs/heads/{name}")
+            stream.append("committer fixture <fixture@example.invalid> 1700000000 +0000")
+            message = f"{name}: change".encode("utf-8")
+            stream.append(f"data {len(message)}")
+            stream.append(message.decode("utf-8"))
+            stream.append(f"from {base}")
+            for rel, text in files.items():
+                body = text.encode("utf-8")
+                stream.append(f"M 100644 inline {rel}")
+                stream.append(f"data {len(body)}")
+                stream.append(text if text.endswith("\n") else text + "\n")
+            stream.append("")
+        proc = subprocess.run(["git", "fast-import", "--quiet", "--force"],
+                              cwd=str(self.seed),
+                              input=("\n".join(stream) + "\n").encode("utf-8"),
+                              capture_output=True)
+        if proc.returncode != 0:
+            raise AssertionError("fast-import failed: "
+                                 + proc.stderr.decode("utf-8", "replace"))
+        self.git_ok("push", "--quiet", "--force", "origin",
+                    *[(f"{name}:refs/heads/{name}") for name in sorted(specs)])
+        return {name: self.head(name) for name in specs}
 
     def branch(self, name, files=None, remove=(), base=None, commit_derived=False,
                push=True):
@@ -434,24 +484,24 @@ class NoTreeHost(mt.LocalGitHost):
 
 
 class TrainCase(unittest.TestCase):
-    template = None
-    # One seed repository for the whole module: every test copies it, so the
-    # build (a bare remote, a clone and the commits) is paid once, not once
-    # per class. `tearDownModule` removes it.
-    shared = None
-
-    @classmethod
-    def setUpClass(cls):
-        if TrainCase.shared is None:
-            holder = type("Holder", (object,), {})()
-            holder.addCleanup = lambda *args, **kwargs: None
-            root = Fixture(holder)
-            TrainCase.shared = {"remote": str(root.remote), "seed": str(root.seed),
-                                "root": str(root.root)}
-        cls.template = TrainCase.shared
+    # One repository per fixture variant (the default one, and each base_files
+    # set), built once and copied by every test that wants it: the build -- a
+    # bare remote, a clone, the commits and their pushes -- is paid once per
+    # variant. `tearDownModule` removes them.
+    templates = {}
 
     def fixture(self, **kwargs):
-        return Fixture(self, **kwargs)
+        derived = bool(kwargs.get("derived", True))
+        base_files = dict(kwargs.get("base_files") or {})
+        key = (derived, tuple(sorted(base_files.items())))
+        if key not in TrainCase.templates:
+            holder = type("Holder", (object,), {})()
+            holder.addCleanup = lambda *args, **kwargs: None
+            built = Fixture(holder, derived=derived, base_files=base_files)
+            TrainCase.templates[key] = {"remote": str(built.remote),
+                                        "seed": str(built.seed),
+                                        "root": str(built.root)}
+        return Fixture(self, template=TrainCase.templates[key])
 
     def setup(self, fx):
         self.runs = fx.root / "runs"
@@ -491,6 +541,12 @@ class TrainCase(unittest.TestCase):
         path.write_text(json.dumps(doc), encoding="utf-8")
 
     def derived_prs(self, fx, numbers=(1, 2, 3, 4), commit_derived=False):
+        if not commit_derived:
+            specs = {f"pr/{number}": {f"inputs/p{number}.txt": f"input {number}\n"}
+                     for number in numbers}
+            heads = fx.branches(specs)
+            return [{"number": number, "ref": f"pr/{number}",
+                     "head": heads[f"pr/{number}"]} for number in numbers]
         out = []
         for number in numbers:
             head = fx.branch(f"pr/{number}", {f"inputs/p{number}.txt":
@@ -2896,10 +2952,10 @@ class OrderingFailClosedTest(TrainCase):
 
 
 def tearDownModule():
-    """Remove the one seed repository the module built for its tests."""
-    if TrainCase.shared is not None:
-        shutil.rmtree(TrainCase.shared["root"], True)
-        TrainCase.shared = None
+    """Remove the fixture repositories the module built for its tests."""
+    for template in TrainCase.templates.values():
+        shutil.rmtree(template["root"], True)
+    TrainCase.templates.clear()
 
 
 if __name__ == "__main__":
