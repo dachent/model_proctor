@@ -102,8 +102,11 @@ Read at the base; a manifest the sprint itself brings is read at the head, and
 the brief says so. It names `suites` (every suite of the baseline), `workflows`
 (the counted workflows), `test_steps` (the name of each workflow's test step),
 `commands`, and `outputs` (one path per replay fixture, relative to an arm's
-outputs folder). S10 writes the four output files; until it does, every one is
-`missing` in both arms and the verdict is NOT_MEASURED.
+outputs folder). A base manifest written before `test_steps` existed is
+completed by the head's step names, never by a guess: a wrong name only turns
+every attempt into a lost one, so no sprint gains by it. S10 writes the four
+output files; until it does, every one is `missing` in both arms and the verdict
+is NOT_MEASURED.
 
 ## Collecting one sprint's input files, step by step (sprint 1)
 

@@ -483,6 +483,22 @@ def _manifest(objs: Objects, base_blobs: Dict[str, str],
             isinstance(key, str) and isinstance(value, str) and value
             for key, value in steps.items()):
         raise AbRefused("manifest_invalid", "test_steps is not a name per workflow")
+    steps = dict(steps)
+    if source == "base":
+        # A base manifest written before this field existed is completed by the
+        # head's names, never by a guess: a wrong step name only turns every
+        # attempt into a lost one, so the sprint cannot gain by it.
+        short = [one for one in workflows if not steps.get(one)]
+        if short:
+            other = objs.get(head_blobs.get(MANIFEST_PATH) or "")
+            if other is not None:
+                try:
+                    more = (json.loads(text_of(other[2])) or {}).get("test_steps") or {}
+                except (ValueError, AttributeError):
+                    more = {}
+                for workflow in short:
+                    if isinstance(more.get(workflow), str) and more[workflow]:
+                        steps[workflow] = more[workflow]
     return {"path": MANIFEST_PATH, "source": source,
             "sha256": hashlib.sha256(given[2]).hexdigest(),
             "suites": list(suites), "workflows": list(workflows),
