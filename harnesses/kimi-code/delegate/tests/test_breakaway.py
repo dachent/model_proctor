@@ -474,17 +474,58 @@ class TestLaunchBudget(unittest.TestCase):
         self.assertEqual(pid, 4343, "the claim's pid, not the junk line's")
         self.assertEqual(len(runner.timeouts), 1, "no second launch")
 
-    def test_a_zero_pid_answer_is_refused_without_a_retry(self):
-        """ReturnValue 0 with no pid is WMI's answer, and it is not usable."""
-        class NoPid:
-            stdout = json.dumps({"ProcessId": 0, "ReturnValue": 0})
-            stderr = ""
-        runner = FakeRun(self.clock, lambda: NoPid())
-        with self.assertRaises(delegate.CustodyError) as caught:
-            self.spawn(runner)
-        self.assertEqual(len(runner.timeouts), 1,
-                         "pid <= 0 is not retried: WMI answered definitively")
-        self.assertIn("pid 0", str(caught.exception))
+    def test_a_zero_or_null_pid_with_the_claim_won_is_retried(self):
+        """ReturnValue 0 says a process may exist: the claim decides.
+
+        The launcher takes the claim, so that attempt can start nothing and
+        the retry is safe — this is not a final answer.
+        """
+        for answer in ({"ProcessId": 0, "ReturnValue": 0},
+                       {"ProcessId": None, "ReturnValue": 0},
+                       {"ReturnValue": 0}):
+            with self.subTest(answer=answer):
+                prefix = os.path.join(
+                    tempfile.mkdtemp(dir=self.tmpdir), "claim")
+
+                class NoPid:
+                    stdout = json.dumps(answer)
+                    stderr = ""
+
+                runner = FakeRun(self.clock, lambda: NoPid(), cost=10.0)
+                with self.assertRaises(delegate.CustodyError):
+                    self.spawn(runner, claim_prefix=prefix)
+                self.assertEqual(
+                    len(runner.timeouts), delegate._WMI_SPAWN_ATTEMPTS,
+                    "no usable pid is an UNCLEAR answer: every attempt's "
+                    "claim was the launcher's, so each one was retried")
+
+    def test_a_zero_or_null_pid_adopts_the_child_whose_claim_holds_a_pid(self):
+        """An unclear answer with the child's claim on disk: adopt that child."""
+        for answer in ({"ProcessId": 0, "ReturnValue": 0},
+                       {"ProcessId": None, "ReturnValue": 0},
+                       {"ReturnValue": 0}):
+            with self.subTest(answer=answer):
+                prefix = os.path.join(
+                    tempfile.mkdtemp(dir=self.tmpdir), "claim")
+
+                class NoPid:
+                    stdout = json.dumps(answer)
+                    stderr = ""
+
+                def child_claimed():
+                    with open(delegate._claim_file(prefix, 1), "w",
+                              encoding="utf-8") as handle:
+                        handle.write("4242")
+                    return NoPid()
+
+                runner = FakeRun(self.clock, child_claimed, cost=10.0)
+                with unittest.mock.patch.object(
+                        delegate, "open_waitable_process",
+                        lambda pid: ("handle", pid)):
+                    pid, handle, ended = self.spawn(runner, claim_prefix=prefix)
+                self.assertEqual(pid, 4242, "the child's pid, from its claim")
+                self.assertEqual(len(runner.timeouts), 1,
+                                 "one payload: the child that claimed it")
 
     def test_no_launch_after_an_interrupt(self):
         runner = FakeRun(self.clock, lambda: None)

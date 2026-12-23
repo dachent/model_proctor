@@ -1462,11 +1462,16 @@ def _backoff(deadline, attempts):
 def _one_wmi_call(env, command_line, remaining):
     """One PowerShell call: (pid, None) on a clear answer, else (None, error).
 
-    WMI's own answer decides first: any `ReturnValue` but 0 is definitive and
-    is raised, never retried — including the answer a missing exe gets,
-    `{"ReturnValue": 9, "ProcessId": null}`, where the pid is read only after
-    the code says there is one. A `ProcessId` that is null or not positive is
-    definitive too: the call was made, and no process came out of it.
+    Only a `ReturnValue` other than 0 is final (raised, never retried): WMI
+    says no process was made — a missing exe gets
+    `{"ReturnValue": 9, "ProcessId": null}`.
+
+    `ReturnValue` 0 says a process WAS made. When its `ProcessId` is null,
+    missing or not positive, the answer is unclear: the bootstrap may be
+    running and may have started the payload, so this returns
+    `(None, CustodyError(...))` and the attempt's **claim** decides — the
+    launcher won it, so nothing started and a retry is safe; a child owns it,
+    so that child's pid is adopted. Never final, never a second payload.
     """
     call_env = dict(env)
     call_env["MP_DETACH_CL"] = command_line
@@ -1494,11 +1499,12 @@ def _one_wmi_call(env, command_line, remaining):
     try:
         pid = int(payload["ProcessId"])
     except (KeyError, TypeError, ValueError):
-        raise CustodyError(
-            "Win32_Process.Create answered with no usable pid: "
-            f"stdout={(out.stdout or '')[-200:]!r}") from None
+        return None, CustodyError(
+            "Win32_Process.Create answered 0 with no usable pid: "
+            f"stdout={(out.stdout or '')[-200:]!r}")
     if pid <= 0:
-        raise CustodyError(f"Win32_Process.Create returned pid {pid}")
+        return None, CustodyError(
+            f"Win32_Process.Create answered 0 with pid {pid}")
     return pid, None
 
 

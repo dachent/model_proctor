@@ -9,13 +9,13 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | packages/arguspilot/tests | 34 | 0 | 0 |
 | core/tests | 1855 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
-| harnesses/kimi-code/delegate/tests | 281 | 0 | 0 |
+| harnesses/kimi-code/delegate/tests | 282 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
 | harnesses/kimi-code/replay/tests | 145 | 1 | 0 |
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-| **Total** | 2701 | **4** | **0** |
+| **Total** | 2702 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
@@ -28,4 +28,4 @@ row was added by S-IMP and the total was not, which is corrected here.)
 ## Notes
 - No pre-existing failures at first measurement.
 - Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Each raise was recounted on the merged head rather than taken from either side; the latest is S4 wave 2 part A round 4 at 1849 for `core/tests` on the tree that carries `integration/s1` 86d1d45, from discovery's own count and CI's `Ran N tests`: the pending file and its twenty-four tests, the coded CLIs with their seeds, the killed-child test's `late.txt` rule (a pid is not evidence on Windows), and round 4's four base-reader cases with the registry's two pinned keys.
-- Recounted at S-FAST round 4 on the tree that merges `integration/s1` a6139e9 (delegate/tests 259 → 281, core/tests taken from the base at 1855): the claim per attempt, its patched and real-process cases, the Ctrl-C settlement, the zero-pid answer, the dispatch's one budget, plus the child-claim and retry cases; round 5 adds the proofs that the launcher TAKES a claim before a retry (with the real bootstrap run on it), the PowerShell appdata, a stale report under a reused run folder, the Ctrl-C envelope, a payload that could not start, and a bootstrap that arrives 9 s late (275 → 281).
+- Recounted at S-FAST round 4 on the tree that merges `integration/s1` a6139e9 (delegate/tests 259 → 282, core/tests taken from the base at 1855): the claim per attempt, its patched and real-process cases, the Ctrl-C settlement, the zero-pid answer, the dispatch's one budget, plus the child-claim and retry cases; round 5 adds the proofs that the launcher TAKES a claim before a retry (with the real bootstrap run on it), the PowerShell appdata, a stale report under a reused run folder, the Ctrl-C envelope, a payload that could not start, and a bootstrap that arrives 9 s late (275 → 281); round 6 splits the zero/null-pid answer into claim-won (retried) and child-claim (adopted) (281 → 282).
