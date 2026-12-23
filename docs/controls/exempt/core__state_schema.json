@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "core/state_schema.py",
-  "reason": "frozen at S2-IF; the schema-version refusal is S2's"
+  "reason": "the file is frozen at S2-IF, so no CONTROLS marker can be added to it; the schema-version refusal is a pending row (ctl-led-1-schema-version) that ships when the governor opens the store"
 }

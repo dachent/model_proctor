@@ -44,6 +44,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = (
     "ctl-4-hooks-path-unset",
@@ -150,6 +151,10 @@ def _job_kill_tree(process):
 
 def _kill_tree(process):
     if _job_kill_tree(process):
+        return
+    if process.poll() is not None:
+        # It ended on its own: its number may already belong to a new process,
+        # and `taskkill /T` would kill that one's tree instead.
         return
     try:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
@@ -283,10 +288,16 @@ def _probe_env(area, config):
     env = _without_git()
     env["HOME"] = area
     env["USERPROFILE"] = area
+    # A hook that starts PowerShell keeps its module cache under LOCALAPPDATA;
+    # with none it writes `Microsoft\Windows\PowerShell` beside its working
+    # directory. Both point into the throwaway area, which is removed after.
+    env["LOCALAPPDATA"] = os.path.join(area, "localappdata")
+    env["APPDATA"] = os.path.join(area, "appdata")
     env["XDG_CONFIG_HOME"] = os.path.join(area, "xdg")
     env["GIT_CONFIG_GLOBAL"] = config
     env["GIT_CONFIG_NOSYSTEM"] = "1"
-    os.makedirs(env["XDG_CONFIG_HOME"], exist_ok=True)
+    for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
+        os.makedirs(env[key], exist_ok=True)
     return env
 
 
