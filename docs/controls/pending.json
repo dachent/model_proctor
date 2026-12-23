@@ -1820,6 +1820,18 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing through core/resume.py; the module is a library and its refusal is the code the row names"
     },
     {
+      "id": "ctl-resume-restore-unreadable",
+      "requirement": "LED-1",
+      "module": "core/resume.py",
+      "owner_step": "S7a",
+      "codes": [
+        "schema_refused",
+        "spool_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_resume.py::Restore::test_a_backup_restores_and_resumes",
+      "reason": "plan 4.3 S2 R11 / S7a: a restore marker or a spool that cannot be read refuses through core/resume.py (restore_state, the pack's spool part) rather than reading as 'never restored' or empty; the governor path that sees those codes at start-up is S7a's"
+    },
+    {
       "id": "ctl-retroactive-audit-record-invalid",
       "module": "core/retroactive_audit.py",
       "owner_step": "S7a",

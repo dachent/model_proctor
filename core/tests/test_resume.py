@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """P01: the resume pack and the one next action (LED-2, AUT-1, R3, R7, R9).
 
-The restore items (`led-1-restore-drill`, `led-1-restore-older-than-remote-write`)
-belong to `core/backup.py`, which is PR #167 and not merged; they are NOT_DONE in
-the lane report and no test stands in for them here.
+`Restore` carries the two items that need `core/backup.py` (4.3 S2 R11): the drill
+restores a backup older than a remote write, the resume finds the remote object by
+its key, no duplicate is made, and a grant used after the backup is held.
 
 Run: python -m unittest discover -s core/tests -v
 """
@@ -23,6 +23,7 @@ import incidents_migrate  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import lease_store  # noqa: E402
 import ledger as ledger_module  # noqa: E402
+import remote_writes  # noqa: E402
 import resume  # noqa: E402
 
 # The 24-hour grant of plan row 5 #60, in the shape the B fixture carries: a
@@ -35,7 +36,60 @@ GRANT_FIXTURE = {
     "expires_at": "2026-12-23T10:00:00",
 }
 AT = "2026-12-22T10:00:00"
+LATER = "2026-12-22T15:00:00"
 TEN_MINUTES = 600.0
+ISSUE = "ISSUE-1"
+#: the anchor's own issue: `drift` reads intent keys per issue, and an anchor
+#: comment is not a remote write of this ticket
+ANCHOR_ISSUE = "ISSUE-99"
+POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
+
+
+class _Double:
+    """A tracker double: a comment carries the key it was written under.
+
+    `anchor` reads its comments back by issue and by author;
+    `remote_writes.drift` reads them by intent key. Both legs of the drill use
+    the same recorded object, so the double keeps each comment under the issue
+    it was written to.
+    """
+
+    def __init__(self, author="governor-bot"):
+        self.comments = []
+        self.author = author
+
+    @property
+    def writes(self):
+        return len(self.comments)
+
+    def count(self, issue):
+        return len([one for holder, one in self.comments if holder == issue])
+
+    def comment(self, key, body, intent_key):
+        comment = ifc.Comment("c%d" % (len(self.comments) + 1), self.author,
+                             AT, body, intent_key)
+        self.comments.append((key, comment))
+        return ifc.Delivery("written", remote_id=comment.comment_id,
+                            key=intent_key, read_back=body)
+
+    def read_comments(self, key):
+        return [one for holder, one in self.comments if holder == key]
+
+    def lookup_by_key(self, intent_key):
+        for _holder, one in self.comments:
+            if one.key == intent_key:
+                return ifc.Found(intent_key, one.comment_id, "comment")
+        raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                   ifc.KEY_LOOKUP_MISSING, intent_key)
+
+    def read_ticket(self, key):
+        return ifc.TicketView(key=key, state="CODING", revision=0)
+
+    def list_ready(self, query):
+        return []
+
+    def validate_delivery(self, key, expected):
+        return expected
 
 
 class _Base(unittest.TestCase):
@@ -321,6 +375,275 @@ class Hold(_Base):
                 self.assertEqual(answer.payload["action"]["ticket"], "P-2")
                 self.assertFalse(answer.payload["action"]["gated"])
         self.assertEqual(hold.state, "held")
+
+
+class Restore(_Base):
+    """4.3 S2 R11: a backup older than a remote write, restored and resumed.
+
+    The restore puts a marker in the store it produces (`restore_drills` plus a
+    `restore` event), and `anchor.accept_restored` is the only act that sets a
+    restored, shorter history aside. Until that act, no work is handed out and
+    the pack names what the backup did not know.
+    """
+
+    def setUp(self):
+        super().setUp()
+        import session_import
+        self.spool = self.tmp / "spool"
+        self.spool.mkdir()
+        self.state_root = self.tmp / "sr"
+        self.state_root.mkdir()
+        session_import.import_bootstrap(
+            self.conn, [{"name": ">> s1/a", "host_session_id": "S-1"}],
+            lambda i: {"session_id": i, "name": ">> s1/a"})
+        self.ledger.create_ticket(self.conn, "P-1", "a ticket", at=AT)
+        for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING"):
+            self.ledger.advance_ticket(
+                self.conn, "P-1", step,
+                self.ledger.current_revision(self.conn, "ticket", "P-1"),
+                at=AT)
+        self.backup_path = self.tmp / "backups" / "drill.db"
+        self.tracker = _Double()
+
+    def commands(self, **options):
+        import state_commands
+        options.setdefault("register", self.register)
+        made = state_commands.StateCommands(
+            self.db, self.spool, self.state_root, ledger=self.ledger,
+            **options)
+        self.addCleanup(made.close)
+        return made
+
+    def put(self, *, rid, verb="next", tickets=None, ticket=None,
+            revision=None, resume_hash=None):
+        """One request file in the spool, as the caller writes it."""
+        import state_service
+        request = ifc.StateRequest(
+            request_id=rid, sid="S-1", verb=verb,
+            register_revision=(self.register.revision(ticket)
+                               if revision is None else revision),
+            ticket_key=ticket,
+            payload={} if tickets is None else {"tickets": list(tickets)},
+            requested_at=AT, resume_hash=resume_hash)
+        state_service.write_request(self.spool, request)
+        return request
+
+    def ask(self, commands, request):
+        import state_service
+        commands.take()
+        return state_service.read_answer(self.spool, request.sid,
+                                         request.request_id)
+
+    def drill(self):
+        """Take one backup of the store as it stands."""
+        import backup
+        return backup.take(self.ledger, self.backup_path, at=AT)
+
+    def restore(self):
+        """Close what holds the file, restore, and reopen on the copy.
+
+        `backup.restore` replaces the file, so every handle on the old one is
+        closed first; the register and the leases are rebuilt on the new file
+        because a restored store is a different store.
+        """
+        import backup
+        for handle in (self.leases, self.ledger):
+            handle.close()
+        backup.restore(self.backup_path, self.db, at=LATER, replace=True)
+        self.ledger = ledger_module.Ledger.open(self.db)
+        self.addCleanup(self.ledger.close)
+        self.conn = self.ledger.connection()
+        self.register = grant_register.AuthorityRegister(self.ledger)
+        self.leases = lease_store.LeaseStore(self.db)
+        self.addCleanup(self.leases.close)
+        return resume.restore_state(self.conn)
+
+    def issued_hash(self):
+        row = self.conn.execute(
+            "SELECT resume_issued_hash FROM sessions WHERE sid='S-1'"
+        ).fetchone()
+        return row["resume_issued_hash"]
+
+    def test_a_backup_restores_and_resumes(self):
+        import anchor
+        import state_service
+        commands = self.commands()
+        # the session's resume text comes first, and the request carries it;
+        # then the state at the backup: an open request file, a held lease,
+        # and the anchor that is the record outside this machine
+        self.leases.acquire("session", "s1/a", "S-1",
+                            (ifc.ProcessIdentity.current(),), 3600)
+        first = anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=AT,
+                            author="governor-bot")
+        self.assertEqual(first.state, "confirmed", first)
+        issued = resume.build(self.conn, register=self.register,
+                              leases=self.leases, at=AT, session_sid="S-1")
+        opened = self.put(rid="R-open", resume_hash=issued.sha256)
+        self.drill()
+
+        # work after the backup: the request is applied and answered, a second
+        # lease is taken, and the anchor posts the longer head
+        answered = self.ask(commands, opened)
+        self.assertTrue(answered.ok, answered.code)
+        self.leases.acquire("session", "s1/b", "S-2",
+                            (ifc.ProcessIdentity.current(),), 3600)
+        second = anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=LATER,
+                             author="governor-bot")
+        self.assertEqual(second.state, "confirmed", second)
+        self.assertGreater(second.seq, first.seq)
+
+        marker = self.restore()
+        self.assertEqual(marker["state"], "unaccepted", marker)
+        commands = self.commands()
+        # the resume text issued before the restore was kept in the copy ...
+        self.assertEqual(self.issued_hash(), issued.sha256)
+
+        # the request answered after the backup is not applied a second time:
+        # the answer file is the only record of it, so it is named, not re-run
+        answers, named = commands.take()
+        self.assertEqual(answers, [])
+        self.assertTrue(any(opened.request_id in json.dumps(one)
+                            for one in named), named)
+        again = state_service.read_answer(self.spool, "S-1",
+                                          opened.request_id)
+        self.assertEqual((again.ok, again.payload),
+                         (answered.ok, answered.payload))
+
+        # ... and the text is refused, because the state behind it moved
+        old = self.put(rid="R-old", verb="reconcile",
+                       resume_hash=issued.sha256)
+        self.assertEqual(self.ask(commands, old).code, "stale_revision")
+
+        # the anchor reports the shorter ledger and withholds the post
+        withheld = anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=LATER,
+                               author="governor-bot")
+        self.assertEqual(withheld.state, "withheld", withheld)
+        self.assertIn("restored or rewritten", withheld.detail)
+
+        # the pack names the restore and what the backup did not know
+        pack = resume.build(self.conn, register=self.register,
+                            leases=self.leases, at=LATER, session_sid="S-1",
+                            spool_root=self.spool)
+        restore_lines = [one for one in pack.entries if one.kind == "restore"]
+        self.assertEqual(len(restore_lines), 1, pack.text)
+        self.assertEqual(restore_lines[0].state, "unaccepted")
+        self.assertIn(marker["drill"], pack.text)
+        later = [one for one in pack.entries if one.kind == "later_request"]
+        self.assertEqual([one.id for one in later],
+                         ["S-1/" + opened.request_id], pack.text)
+        # the lease taken after the backup is gone, the one in it is shown
+        held = [one for one in pack.entries if one.kind == "lease"]
+        self.assertEqual(len(held), 1, pack.text)
+        self.assertIn("s1/a", held[0].line())
+        self.assertNotIn("s1/b", pack.text)
+
+        # no work is handed out while the restore is unaccepted
+        nxt = self.put(rid="R-next", tickets=["P-1"],
+                       resume_hash=pack.sha256)
+        refused = self.ask(commands, nxt)
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn(marker["drill"], refused.payload["detail"])
+
+        # the act, and then work goes on
+        anchor.accept_restored(self.ledger, withheld, "the-owner",
+                               "the drill restored an older copy")
+        marker = resume.restore_state(self.conn)
+        self.assertEqual(marker["state"], "accepted")
+        self.assertEqual(marker["accepted_by"], "the-owner")
+        after = resume.build(self.conn, register=self.register,
+                             leases=self.leases, at=LATER, session_sid="S-1")
+        self.assertNotEqual(after.sha256, pack.sha256)
+        self.assertIn("state=accepted", after.text)
+        nxt = self.put(rid="R-next2", tickets=["P-1"],
+                       resume_hash=after.sha256)
+        handed = self.ask(commands, nxt)
+        self.assertTrue(handed.ok, handed.code)
+        self.assertEqual(handed.payload["action"]["ticket"], "P-1")
+
+    def test_a_write_after_the_backup_makes_no_duplicate_and_holds_the_grant(self):
+        import anchor
+        import remote_writes
+        # a grant that is live today: the fixture's own expiry has passed by
+        # now, and an expired grant cannot be spent by the drill
+        self.grant(expires_at="2099-01-01T00:00:00")
+        first = anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=AT,
+                            author="governor-bot")
+        self.assertEqual(first.state, "confirmed", first)
+        self.drill()
+
+        # the governor writes a comment after the backup: one object on the
+        # tracker, one intent row in this store, and the grant is spent by it
+        writer = self.writer()
+        outcome = writer.send(
+            self.adapter(), lambda gated, key: gated.comment(
+                ISSUE, remote_writes.body_with_key("the drill", key), key),
+            kind="comment", target=ISSUE, body="the drill", key="bvh:rw-drill")
+        self.assertIsNotNone(outcome.result, outcome.why)
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+        self.register.consume_grant("G-24H", "act-drill", "grant-use:drill:1")
+        self.assertEqual(self.register.grants("merge"), [])
+        second = anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=LATER,
+                             author="governor-bot")
+        self.assertEqual(second.state, "confirmed", second)
+        writer.close()
+
+        marker = self.restore()
+        self.assertEqual(marker["state"], "unaccepted", marker)
+
+        # the pack shows the grant as OUTCOME_UNKNOWN rather than as usable
+        pack = resume.build(self.conn, register=self.register,
+                            leases=self.leases, at=LATER)
+        grants = [one for one in pack.entries if one.kind == "grant"]
+        self.assertEqual(len(grants), 1, pack.text)
+        self.assertEqual(grants[0].state, "OUTCOME_UNKNOWN")
+        self.assertIn("state=OUTCOME_UNKNOWN", pack.text)
+        # the register itself still answers `active`: its writer is P07's
+        self.assertEqual([one.grant_id for one in self.register.grants("merge")],
+                         ["G-24H"])
+
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        # reconcile finds the object by its key and settles nothing as complete
+        found = self.ask(commands, self.put(rid="R-rec", verb="reconcile",
+                                            tickets=[ISSUE]))
+        self.assertTrue(found.ok, found.code)
+        self.assertEqual([one["key"] for one in found.payload["found"]],
+                         ["bvh:rw-drill"])
+        self.assertFalse(found.payload["complete"])
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+        import state_service
+        snapshot = state_service.read_snapshot(self.state_root)
+        self.assertEqual([one["key"] for one in snapshot.payload["found"]],
+                         ["bvh:rw-drill"])
+
+        # the owner sets the restored history aside; the object is still
+        # unaccounted for, so no action is handed out and the write cannot be
+        # made twice and the spent grant cannot pass another merge
+        withheld = anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE,
+                               at=LATER, author="governor-bot")
+        self.assertEqual(withheld.state, "withheld", withheld)
+        anchor.accept_restored(self.ledger, withheld, "the-owner",
+                               "the drill restored an older copy")
+        self.assertEqual(resume.restore_state(self.conn)["state"], "accepted")
+        refused = self.ask(commands, self.put(rid="R-next", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("bvh:rw-drill", refused.payload["detail"])
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+
+    def writer(self):
+        import remote_writes
+        # the writer's own lease store would keep the file open; the store this
+        # test already holds is the one it uses, and the restore closes it
+        made = remote_writes.RemoteWriter(self.db, lane="s1/a", policy=POLICY,
+                                          repo="example/repo",
+                                          lease_store=self.leases)
+        self.addCleanup(made.close)
+        return made
+
+    def adapter(self):
+        import outbound_gate
+        gate = outbound_gate.OutboundGate(conn=self.conn, lane="s1/a",
+                                          policy=POLICY)
+        return gate.gated_tracker(self.tracker)
 
 
 if __name__ == "__main__":

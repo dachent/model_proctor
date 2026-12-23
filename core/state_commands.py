@@ -35,6 +35,7 @@ import grant_register
 import incidents_store
 import interfaces as ifc
 import ledger as ledger_module
+import resume
 import state_service
 
 INTERFACE = "StateCommands"
@@ -285,6 +286,16 @@ class StateCommands:
         row = self._row(sid, request_id)
         if row is not None and row["state"] != "received":
             return                      # final; settle handles the file
+        if row is None and self._answered_on_disk(sid, request_id):
+            # the spool is not in a restore: an answer file with no row is work
+            # a store did and the restore undid. The file is its only record, so
+            # it is named and left alone, never applied a second time.
+            named.append({"sid": sid, "request_id": request_id,
+                          "why": "an answer file exists and the store has no "
+                                 "row for it: answered before a restore, not "
+                                 "applied again"})
+            self.unsettled.discard((sid, request_id))
+            return
         try:
             raw = Path(path).read_bytes()
         except FileNotFoundError:
@@ -401,6 +412,17 @@ class StateCommands:
                         f"{request.request_id} was used by another request")
                 if stored["state"] != "received":
                     return None
+            marker = self._restore(conn)
+            if marker["state"] == "unaccepted" and (
+                    request.verb == "next" or request.ticket_key is not None):
+                # the restored ledger is not the history the outside world holds
+                # until `anchor.accept_restored` records the act (LED-1)
+                raise CommandsRefused(
+                    "apply", ifc.POLICY_REFUSED,
+                    f"the store holds a restore that has not been accepted "
+                    f"({marker.get('drill')}); nothing that depends on the "
+                    f"restored ledger is handed out until accept_restored "
+                    f"records the act")
             current = self._revision(request.ticket_key)
             if request.register_revision > current:
                 raise CommandsRefused(
@@ -414,12 +436,29 @@ class StateCommands:
                     f"the request carries revision "
                     f"{request.register_revision}; the register is at "
                     f"{current}")
-            resumed = self._issued_resume(conn, request.sid)
+            resumed, resumed_at = self._issued_resume(conn, request.sid)
             if resumed is not None and request.resume_hash != resumed:
                 raise CommandsRefused(
                     "apply", ifc.STALE_REVISION,
                     "the request does not carry the resume hash this session "
                     "was issued")
+            if (resumed is not None and resumed_at and marker.get("state")
+                    not in (None, "none")
+                    and str(resumed_at) < str(marker.get("restored_at") or "")):
+                # a text issued before the restore describes a state the
+                # restore moved; it is not the text this store issued
+                raise CommandsRefused(
+                    "apply", ifc.STALE_REVISION,
+                    f"the resume text was issued at {resumed_at}, before the "
+                    f"restore at {marker.get('restored_at')}: issue a new one")
+            if request.verb == "next":
+                unaccounted = self._unaccounted(conn, marker)
+                if unaccounted:
+                    raise CommandsRefused(
+                        "apply", ifc.POLICY_REFUSED,
+                        f"the remote holds object(s) this store has no intent "
+                        f"for ({', '.join(unaccounted[:3])}); no action is "
+                        f"handed out until they are settled")
             if stored is None:
                 conn.execute(
                     "INSERT INTO spool_requests(request_id, sid, verb, "
@@ -430,6 +469,23 @@ class StateCommands:
                            request.resume_hash, _utc(self._clock()),
                            json.dumps({"request_sha256": digest})))
             return current
+
+    def _unaccounted(self, conn, marker):
+        """Keys the last reconcile found with no intent row, after a restore.
+
+        Without a restore a drift finding is reported by `reconcile` and gates
+        nothing; with one it means the store lost the row of a write the remote
+        already holds, so an action could write it twice.
+        """
+        if marker.get("state") in (None, "none"):
+            return []
+        try:
+            return resume.unaccounted_keys(conn)
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused(
+                "apply", exc.code,
+                f"the last reconcile cannot be read: {exc.detail or ''}"
+            ) from None
 
     def _finish(self, request, answer, digest, event=None):
         """The one writer of final rows (B5): a final row is changed by nobody."""
@@ -547,6 +603,17 @@ class StateCommands:
         except Exception:
             raise           # a failed write is named and the id stays (B7)
 
+    def _answered_on_disk(self, sid, request_id):
+        """An answer file exists for this id, with no row to vouch for it."""
+        if not LANE_SHAPE.match(str(sid)) or not LANE_SHAPE.match(
+                str(request_id)):
+            return False
+        try:
+            return (self.spool_root / str(sid)
+                    / ("ans-%s.json" % request_id)).is_file()
+        except OSError:
+            return False
+
     @staticmethod
     def _same_file(path, answer):
         try:
@@ -606,8 +673,8 @@ class StateCommands:
             register_revision=request.register_revision,
             payload={"verb": request.verb, "ok": ok,
                      "answer": {k: payload.get(k) for k in
-                                ("intents", "deviations", "action", "reason",
-                                 "complete") if k in payload}})
+                                ("intents", "deviations", "found", "action",
+                                 "reason", "complete") if k in payload}})
         self._ledger.append(conn, event,
                             self._ledger.current_revision(
                                 conn, "spool_request", entity))
@@ -617,10 +684,24 @@ class StateCommands:
             return 0
         return int(self._register.revision(ticket_key))
 
+    def _restore(self, conn):
+        """The restore marker, or a refusal: a marker that cannot be read is
+        not "never restored" (fail closed)."""
+        try:
+            return resume.restore_state(conn)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            raise CommandsRefused(
+                "apply", code if code in ifc.CODES else ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}"
+            ) from None
+
     def _issued_resume(self, conn, sid):
-        row = conn.execute("SELECT resume_issued_hash FROM sessions WHERE "
-                           "sid=?", (sid,)).fetchone()
-        return row["resume_issued_hash"] if row is not None else None
+        row = conn.execute("SELECT resume_issued_hash, resume_issued_at FROM "
+                           "sessions WHERE sid=?", (sid,)).fetchone()
+        if row is None:
+            return None, None
+        return row["resume_issued_hash"], row["resume_issued_at"]
 
     # -- the verbs ---------------------------------------------------------
     def _dispatch(self, request):
@@ -647,7 +728,7 @@ class StateCommands:
     def _reconcile(self, request):
         """Phase (b) of a reconcile: no transaction is open here (R6)."""
         payload = {"intents": [], "leases": _part(), "deviations": [],
-                   "settled": True, "complete": False}
+                   "found": [], "settled": True, "complete": False}
         open_intents = self._conn.execute(
             "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
             "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0]
@@ -684,13 +765,40 @@ class StateCommands:
             payload["leases"] = _part()
         for key in (request.payload or {}).get("tickets") or ():
             payload["deviations"].extend(self._deviations(key))
+            payload["found"].extend(self._drift(key))
         tracker_failed = any("unreadable" in str(one.get("tracker"))
                              for one in payload["deviations"])
+        unaccounted = any(one["key"] for one in payload["found"])
         payload["complete"] = (bool(payload["settled"])
                                and self._writer is not None
                                and self._adapter is not None
-                               and not tracker_failed)
+                               and not tracker_failed
+                               and not unaccounted)
         return payload
+
+    def _drift(self, ticket_key):
+        """Objects on the remote this store has no intent row for (P03's drift).
+
+        One remote object, one key: a restore can remove the intent row of a
+        write that landed, and then the key is the only thing that finds it
+        again. `complete` stays false while one is unaccounted for.
+        """
+        if self._writer is None or self._adapter is None:
+            return []
+        try:
+            findings = self._writer.drift(self._adapter, ticket_key)
+        except Exception as exc:
+            return [{"key": "", "ticket": str(ticket_key),
+                     "remote_id": "", "why": "unreadable",
+                     "detail": f"{type(exc).__name__}: {exc}"}]
+        out = []
+        for one in findings:
+            out.append({"key": getattr(one, "key", "") or "",
+                        "ticket": str(ticket_key),
+                        "remote_id": getattr(one, "remote_id", "") or "",
+                        "why": getattr(one, "kind", "") or "",
+                        "detail": getattr(one, "why", "") or ""})
+        return out
 
     def _deviations(self, ticket_key):
         if not isinstance(ticket_key, str):
@@ -992,18 +1100,27 @@ class StateCommands:
             "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
             "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0]
         deviations = []
+        found = []
         for event in self._conn.execute(
                 "SELECT payload FROM events WHERE entity_type='spool_request' "
                 "AND json_extract(payload, '$.verb')='reconcile' "
                 "ORDER BY seq DESC LIMIT 1"):
             try:
-                deviations = (json.loads(event["payload"] or "{}").get(
-                    "answer") or {}).get("deviations") or []
+                answer = (json.loads(event["payload"] or "{}").get(
+                    "answer") or {})
+                deviations = answer.get("deviations") or []
+                found = answer.get("found") or []
             except ValueError:
                 deviations = [{"unreadable": "the last reconcile event"}]
+                found = [{"key": "", "why": "the last reconcile event"}]
         leases_part = self._held_leases()[0]
         unknown_holds = self._unknown_hold_scopes(
             active_holds, [key for key in tickets], None)
+        try:
+            restored = _part(True, value=resume.restore_state(self._conn))
+        except Exception as exc:
+            restored = _part(unreadable=getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED)
         return {
             "tickets": tickets,
             "register_revision": self._revision(None),
@@ -1011,6 +1128,8 @@ class StateCommands:
             "incidents": incidents_part,
             "grants": grants_part,
             "leases": leases_part,
+            "restored": restored,
+            "found": found,
             "hold_scope_unknown": unknown_holds,
             "open_remote_writes": int(pending),
             "deviations": deviations,

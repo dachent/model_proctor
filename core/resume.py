@@ -9,14 +9,28 @@ full text and reason. The pack states the register revision the next request
 has to carry. A row that cannot be read is named; the readable ones stay.
 
 Time is injected (`at=`), and a grant past its expiry reads `expired` (R9).
+
+The restore (4.3 S2 R11) is the one state the pack cannot read as ordinary:
+`backup.restore` leaves a marker in the store it produces, so the pack says the
+store was restored and whether `anchor.accept_restored` has set that aside. While
+it has not, a fingerprint of the pre-restore state can be missing, so an `active`
+grant is shown as `OUTCOME_UNKNOWN` — the store cannot tell whether it was spent
+— and a `next` hands out nothing (see `state_commands`).
 """
 import hashlib
 import json
+import os
+import sqlite3
+from pathlib import Path
 
 import interfaces as ifc
 
 INTERFACE = "Resume"
 WORK_TICKET_STATES = ("CODING", "VERIFY", "REVIEW", "INTEGRATE")
+RESTORE_ENTITY = "restore_drill"
+ACCEPTANCE_ENTITY = "anchor_acceptance"
+#: `state_schema.GRANT_STATES`, the state a grant used after a restore is held in
+GRANT_UNKNOWN = "OUTCOME_UNKNOWN"
 
 
 class ResumeRefused(RuntimeError):
@@ -98,12 +112,149 @@ def _expired(expires_at, at):
     return bool(expires_at) and str(expires_at) <= str(at)
 
 
-def _grant_entries(register, conn, at):
+def restore_state(conn):
+    """Was this store restored, and has that restore been accepted? (LED-1)
+
+    `backup.restore` writes its own `restore_drills` row *and* a `restore` event
+    into the copy it produces, so a restored store says of itself that it was
+    restored. `anchor.accept_restored` is the only act that sets a restored,
+    shorter history aside, and it records an `acceptance:` decision on
+    `anchor_acceptance`; an act recorded before the latest restore does not
+    cover it, because a later restore is a later history.
+
+    `"none"` is a store that was never restored; a store whose marker cannot be
+    read refuses instead (never "none").
+    """
+    try:
+        row = conn.execute(
+            "SELECT id, at, seq FROM events WHERE entity_type=? AND "
+            "kind='restore' ORDER BY seq DESC LIMIT 1",
+            (RESTORE_ENTITY,)).fetchone()
+        if row is None:
+            return {"state": "none"}
+        marker = {"state": "unaccepted", "drill": row["id"],
+                  "restored_at": row["at"] or "", "restored_seq": int(row["seq"])}
+        act = conn.execute(
+            "SELECT payload, seq, at FROM events WHERE entity_type=? AND "
+            "kind='decision' AND id LIKE 'acceptance:%' AND seq > ? "
+            "ORDER BY seq DESC LIMIT 1",
+            (ACCEPTANCE_ENTITY, marker["restored_seq"])).fetchone()
+    except sqlite3.Error as exc:
+        raise ResumeRefused(
+            "restore", ifc.SCHEMA_REFUSED,
+            f"the restore marker cannot be read: {type(exc).__name__}: {exc}"
+        ) from None
+    if act is None:
+        return marker
+    try:
+        body = json.loads(act["payload"] or "{}")
+    except ValueError:
+        body = {}
+    marker.update({"state": "accepted", "accepted_seq": int(act["seq"]),
+                   "accepted_at": act["at"] or body.get("at") or "",
+                   "accepted_by": body.get("actor") or ""})
+    return marker
+
+
+def unaccounted_keys(conn):
+    """Remote objects the last reconcile found with no intent row (drift, P03).
+
+    A restore can remove the intent row of a write the tracker already holds, so
+    the object is known only by its key. They are named here, and nothing that
+    could write them again is handed out until they are settled.
+    """
+    try:
+        row = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='spool_request' AND "
+            "json_extract(payload, '$.verb')='reconcile' ORDER BY seq DESC "
+            "LIMIT 1").fetchone()
+    except sqlite3.Error as exc:
+        raise ResumeRefused(
+            "unaccounted", ifc.SCHEMA_REFUSED,
+            f"the last reconcile cannot be read: {type(exc).__name__}: {exc}"
+        ) from None
+    if row is None:
+        return []
+    try:
+        body = json.loads(row["payload"] or "{}")
+    except ValueError:
+        return []
+    found = (body.get("answer") or {}).get("found") or []
+    keys = []
+    for one in found:
+        if isinstance(one, dict) and one.get("key"):
+            keys.append(str(one["key"]))
+    return keys
+
+
+def _restore_entries(marker):
+    if not marker or marker.get("state") in (None, "none"):
+        return []
+    if marker.get("state") == "accepted":
+        detail = "at=%s accepted_by=%s accepted_at=%s" % (
+            marker.get("restored_at"), marker.get("accepted_by"),
+            marker.get("accepted_at"))
+    else:
+        detail = ("at=%s no acceptance after it: no work is handed out"
+                  % marker.get("restored_at"))
+    return [Entry("restore", marker.get("drill") or "restore", "backup", 0,
+                  marker.get("state"), detail)]
+
+
+def _later_request_entries(conn, spool_root):
+    """Answer files whose request row the store no longer holds (a restore).
+
+    The spool is not in the restore, so a request answered between the backup and
+    the restore has an answer file and no row. The file is the only record of it:
+    it is named here, and `state_commands` does not apply it a second time.
+    """
+    root = Path(spool_root)
+    try:
+        with os.scandir(root) as scan:
+            folders = sorted(scan, key=lambda one: one.name)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ResumeRefused(
+            "build", ifc.SPOOL_UNREADABLE,
+            f"the spool cannot be listed: {type(exc).__name__}: {exc}"
+        ) from None
+    out = []
+    for folder in folders:
+        if not folder.is_dir(follow_symlinks=False):
+            continue
+        try:
+            names = sorted(os.listdir(folder.path))
+        except OSError as exc:
+            raise ResumeRefused(
+                "build", ifc.SPOOL_UNREADABLE,
+                f"the spool folder {folder.name!r} cannot be listed: {exc}"
+            ) from None
+        for name in names:
+            if not (name.startswith("ans-") and name.endswith(".json")):
+                continue
+            request_id = name[len("ans-"):-len(".json")]
+            row = conn.execute(
+                "SELECT 1 FROM spool_requests WHERE sid=? AND request_id=?",
+                (folder.name, request_id)).fetchone()
+            if row is None:
+                out.append(Entry(
+                    "later_request", "%s/%s" % (folder.name, request_id),
+                    "spool", 0, "answered",
+                    "the store holds no row for it: answered after the backup"))
+    return out
+
+
+def _grant_entries(register, conn, at, held=None):
     """Grants by id, each read through the register (R7); expired stays shown.
 
     `register.grant(id)` verifies the row against its events and does not filter
     by expiry, so an expired grant is shown with its state (N6c), and a row whose
     event is gone is named instead of vanishing (N6a).
+
+    `held` is the reason a live grant cannot be trusted (a restore, an
+    unaccounted remote object): it is then shown as `OUTCOME_UNKNOWN`, never as
+    `active`, because the store cannot tell whether it was already spent.
     """
     ids = [row[0] for row in conn.execute("SELECT id FROM grants ORDER BY id")]
     for row in conn.execute("SELECT entity_id FROM events WHERE "
@@ -122,11 +273,14 @@ def _grant_entries(register, conn, at):
                                    getattr(exc, "code", None)
                                    or type(exc).__name__, exc)})
             continue
+        state = "expired" if _expired(one.expires_at, at) else one.state
+        detail = f"scope={one.scope} expires={one.expires_at}"
+        if held and state == "active":
+            state = GRANT_UNKNOWN
+            detail += "; the store cannot tell whether it was spent: " + held
         entries.append(Entry(
             "grant", one.grant_id, f"{one.source_kind}:{one.source_id}",
-            _revision(conn, "grant", one.grant_id),
-            "expired" if _expired(one.expires_at, at) else one.state,
-            f"scope={one.scope} expires={one.expires_at}"))
+            _revision(conn, "grant", one.grant_id), state, detail))
     return entries, unreadable
 
 
@@ -239,10 +393,33 @@ def _incident_entries(conn):
     return out
 
 
-def build(conn, *, register=None, leases=None, at=None, session_sid=None):
+def build(conn, *, register=None, leases=None, at=None, session_sid=None,
+          spool_root=None):
     """The pack, read again from the stores; unreadable parts are named (R3)."""
     at = _utc(at)
     entries, unreadable = [], []
+    try:
+        marker = restore_state(conn)
+    except ResumeRefused as exc:
+        marker = {"state": "unreadable"}
+        unreadable.append({"kind": "restore",
+                           "why": f"{exc.code}: {exc.detail or ''}"})
+    entries.extend(_restore_entries(marker))
+    # what makes a live grant untrustworthy: an unaccepted restore, or an object
+    # on the remote that the store has no intent row for (P03 drift)
+    held = None
+    if marker.get("state") == "unaccepted":
+        held = "a restore has not been accepted yet"
+    elif marker.get("state") == "accepted":
+        try:
+            keys = unaccounted_keys(conn)
+        except ResumeRefused as exc:
+            keys = []
+            unreadable.append({"kind": "found",
+                               "why": f"{exc.code}: {exc.detail or ''}"})
+        if keys:
+            held = "%d remote object(s) with no intent row (%s)" % (
+                len(keys), ", ".join(keys[:3]))
 
     def collect(kind, reader, *args):
         try:
@@ -262,11 +439,15 @@ def build(conn, *, register=None, leases=None, at=None, session_sid=None):
     if register is None:
         unreadable.append({"kind": "register", "why": "not_given"})
     else:
-        collect("grants", _grant_entries, register, conn, at)
+        collect("grants", _grant_entries, register, conn, at, held)
         collect("holds", _hold_entries, register, at)
         collect("relay_conflicts", _conflict_entries, register, conn)
     collect("directives", _directive_entries, conn)
     collect("commitments", _commitment_entries, conn, register)
+    if spool_root is not None:
+        collect("spool", _later_request_entries, conn, spool_root)
+    elif marker.get("state") not in (None, "none"):
+        unreadable.append({"kind": "spool", "why": "not_given"})
     if leases is None:
         unreadable.append({"kind": "leases", "why": "not_given"})
     else:
