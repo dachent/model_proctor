@@ -604,7 +604,7 @@
         "duplicate_event",
         "key_lookup_missing"
       ],
-      "acceptance_test": "core/tests/test_restore.py::Restore::test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row",
+      "acceptance_test": "core/tests/test_restore.py::Shared::test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row",
       "reason": "plan 4.3 S2 R11 / S7a: adopt is the way out of a restore that removed an intent row. It refuses a key with no object (key_lookup_missing), two objects (duplicate_event) and an object whose hash was not read or a listing that failed (adapter_unknown). The governor path that offers it is S7a's"
     },
     {
