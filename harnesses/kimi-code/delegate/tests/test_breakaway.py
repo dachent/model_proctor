@@ -588,11 +588,13 @@ class TestDetachCustodyRetry(DelegateTestBase):
         e.winerror = winerror
         return e
 
-    def _dispatch(self, answers, open_side_effect, child_claim=None):
+    def _dispatch(self, answers, open_side_effect, child_claim=None,
+                  payload_rc=None):
         """One detached dispatch; `answers` are the launch calls' results.
 
         `child_claim` writes a claim the way the bootstrap does BEFORE the
-        launch call, as if the child had taken it first.
+        launch call, as if the child had taken it first; `payload_rc` writes
+        the exit code a payload that ended before custody leaves behind.
         """
         run_dir, acl_warning = delegate.create_run_dir()
         calls = []
@@ -606,6 +608,10 @@ class TestDetachCustodyRetry(DelegateTestBase):
                     os.path.join(run_dir, "claim"), 1)
                 with open(claim, "w", encoding="utf-8") as handle:
                     handle.write(str(child_claim))
+            if payload_rc is not None:
+                with open(os.path.join(run_dir, "payload.rc"), "w",
+                          encoding="utf-8") as handle:
+                    handle.write(str(payload_rc))
 
             with unittest.mock.patch.object(
                     delegate, "_one_wmi_call", one_wmi_call), \
@@ -651,7 +657,7 @@ class TestDetachCustodyRetry(DelegateTestBase):
         self.assertIn("attempt(s)", result["error"])
 
     def test_a_childs_claim_at_open_is_never_respawned(self):
-        """The child owns the claim: a second launch could be a second payload."""
+        """The child owns the claim and left no exit code: a refusal, no retry."""
         result, code, calls = self._dispatch(
             [(4321, None), (4322, None)],
             [self._gone(), ("handle", 4322)], child_claim=4343)
@@ -659,6 +665,39 @@ class TestDetachCustodyRetry(DelegateTestBase):
         self.assertEqual(code, delegate.EXIT_INTERNAL)
         self.assertEqual(len(calls), 1, "no second launch")
         self.assertIn("ran and ended before custody", result["error"])
+
+    def test_a_child_that_ended_before_custody_is_reported(self):
+        """A short payload is done before custody; its own code reports it."""
+        result, code, calls = self._dispatch(
+            [(4321, None), (4322, None)],
+            [self._gone(), ("handle", 4322)], child_claim=4343, payload_rc=0)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(code, delegate.EXIT_OK)
+        self.assertEqual(result["child_exit_code"], 0)
+        self.assertEqual(len(calls), 1, "no second launch of a payload that ran")
+
+    def test_a_child_that_ended_with_a_failure_is_reported_as_failed(self):
+        """The payload's own nonzero code is the dispatch's answer too."""
+        result, code, calls = self._dispatch(
+            [(4321, None), (4322, None)],
+            [self._gone(), ("handle", 4322)], child_claim=4343, payload_rc=3)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(code, delegate.EXIT_OK)
+        self.assertEqual(result["child_exit_code"], 3)
+        self.assertEqual(len(calls), 1, "no second launch")
+
+    def test_a_report_without_a_number_is_a_refusal(self):
+        """An empty or unreadable payload.rc proves nothing: refuse, no retry."""
+        for broken in ("", "boom", "-"):
+            with self.subTest(payload_rc=broken):
+                result, code, calls = self._dispatch(
+                    [(4321, None), (4322, None)],
+                    [self._gone(), ("handle", 4322)], child_claim=4343,
+                    payload_rc=broken)
+                self.assertEqual(result["status"], "internal_error")
+                self.assertEqual(code, delegate.EXIT_INTERNAL)
+                self.assertIn("ran and ended before custody", result["error"])
+                self.assertEqual(len(calls), 1, "no second launch")
 
     def test_live_but_unopenable_process_is_never_retried(self):
         result, code, calls = self._dispatch([(4321, None)], [self._gone(5)])
@@ -760,6 +799,34 @@ class TestClaimRealProcesses(DelegateTestBase):
             for proc in started:
                 proc.poll()     # reaped through the handle; keep Popen quiet
             delegate.close_process_handle(handle)
+
+    @unittest.skipUnless(_IS_WINDOWS, "custody needs OpenProcess (Windows-only)")
+    def test_a_payload_that_ended_before_custody_is_reported_not_refused(self):
+        """A short payload is over before custody: its own code reports it."""
+        run_dir = tempfile.mkdtemp(prefix="claim-ended-")
+        self.addCleanup(shutil.rmtree, run_dir, ignore_errors=True)
+        counter = os.path.join(run_dir, "started.txt")
+        spec_path = os.path.join(run_dir, "detach_spec.json")
+        delegate.write_detach_spec(spec_path, self._spec(run_dir, counter))
+        prefix = os.path.join(run_dir, "claim")
+        subprocess.run(
+            [sys.executable, "-c", delegate._DETACH_BOOTSTRAP, spec_path,
+             delegate._claim_file(prefix, 1)],
+            env=dict(_CHILD_ENV), timeout=60)   # its handle is closed with it
+        with open(delegate._claim_file(prefix, 1), encoding="utf-8") as stream:
+            claim_pid = int(stream.read().strip())
+        with unittest.mock.patch.object(
+                delegate, "_one_wmi_call", lambda *a: (claim_pid, None)):
+            pid, handle = delegate._spawn_detached_payload(
+                spec_path, run_dir, time.monotonic() + 60)
+        self.assertEqual(pid, claim_pid, "the pid WMI answered with")
+        self.assertIsNone(handle, "a payload that ended has no handle to wait on")
+        self.assertEqual(
+            delegate._read_payload_rc(delegate._payload_rc_path(prefix)), 0,
+            "the bootstrap's report carries the payload's own exit code")
+        with open(counter, encoding="utf-8") as stream:
+            self.assertEqual(stream.read().split(), ["started"],
+                             "exactly one payload ran")
 
     def test_the_bootstrap_starts_nothing_when_the_claim_exists(self):
         """A claim already created is the child's: the bootstrap exits at once."""

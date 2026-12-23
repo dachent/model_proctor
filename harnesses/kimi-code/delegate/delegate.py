@@ -1288,6 +1288,21 @@ def _ran_and_ended(detail, pid=None):
         f"exists, so it is not launched again{': ' + str(detail) if detail else ''}")
 
 
+def _payload_rc_path(claim_prefix):
+    """Where the bootstrap writes the payload's own exit code when it ends."""
+    return os.path.join(os.path.dirname(claim_prefix), "payload.rc")
+
+
+def _read_payload_rc(path):
+    """The exit code a payload that ended before custody reported, or None."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read().strip()
+    except OSError:
+        return None
+    return int(text) if text.lstrip("-").isdigit() else None
+
+
 def _settle_interrupt(claim):
     """Ctrl-C mid-call: settle the claim, then hand the child over, owned.
 
@@ -1342,6 +1357,12 @@ def wmi_spawn_detached(command_line, working_dir, deadline=None,
 
     What this cannot cover: a pid reused between the claim and OpenProcess (the
     claim's pid is right, the process behind it is another one).
+
+    Returns `(pid, handle)`. A payload that is already over when custody would
+    be taken has no handle to wait on: the bootstrap writes the payload's own
+    exit code to `payload.rc` in the run folder before it exits, and the
+    return is `(claim's pid, None)` — an honest run reported from that code,
+    never a second launch.
     """
     if not _IS_WINDOWS:
         raise CustodyError("WMI detached launch is Windows-only")
@@ -1404,6 +1425,12 @@ def _launch_through_wmi(env, deadline, command_line, claim_prefix=None):
             if owner == "launcher":
                 _backoff(deadline, attempts)
                 continue
+            # A short payload is done before custody can be taken; the bootstrap
+            # writes its exit code before it exits, so an honest run is
+            # reported rather than refused — and it is never launched twice.
+            if claim_prefix and _read_payload_rc(
+                    _payload_rc_path(claim_prefix)) is not None:
+                return claim_pid or pid, None
             raise _ran_and_ended(error, pid or claim_pid) from None
     if deadline - time.monotonic() >= _WMI_MIN_ATTEMPT_S:
         raise _attempts_spent(attempts, last_err)
@@ -1476,6 +1503,9 @@ _DETACH_BOOTSTRAP = (
     "with open(spec['stdout_log'], 'wb') as out, open(spec['stderr_log'], 'wb') as err:\n"
     "    rc = subprocess.call(spec['argv'], cwd=spec['cwd'], env=spec['env'],"
     " stdin=subprocess.DEVNULL, stdout=out, stderr=err)\n"
+    "if claim:\n"
+    "    with open(os.path.join(os.path.dirname(claim), 'payload.rc'), 'w') as done:\n"
+    "        done.write(str(rc))\n"
     "sys.exit(rc)\n"
 )
 
@@ -1613,6 +1643,31 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
         return _make_result("internal_error", agent=agent_name, run_dir=run_dir,
                             acl_warning=acl_warning, child_home=child_home,
                             error=f"detached custody unavailable: {e}"), EXIT_INTERNAL
+
+    if handle is None:
+        # The payload ended before custody could be taken; the bootstrap wrote
+        # its own exit code before it exited, so this is an honest run reported
+        # from that code — never a second launch and never a refusal.
+        rc = _read_payload_rc(_payload_rc_path(os.path.join(run_dir, "claim")))
+        if rc is None:
+            return _make_result(
+                "internal_error", agent=agent_name, run_dir=run_dir,
+                acl_warning=acl_warning, child_home=child_home,
+                error="detached custody unavailable: the payload ended before "
+                      "custody and left no exit code"), EXIT_INTERNAL
+        stdout_text, stdout_trunc = _read_log_capped(
+            spec["stdout_log"], cfg["max_stdout_bytes"])
+        stderr_text, stderr_trunc = _read_log_capped(
+            spec["stderr_log"], cfg["max_stderr_bytes"])
+        return _make_result(
+            "completed" if rc == 0 else "failed", agent=agent_name,
+            child_exit_code=rc, duration=time.monotonic() - start_time,
+            stdout_text=stdout_text, stderr_text=stderr_text,
+            stdout_trunc=stdout_trunc, stderr_trunc=stderr_trunc,
+            run_dir=run_dir, acl_warning=acl_warning,
+            child_session_id=extract_child_session_id(stdout_text, stderr_text),
+            child_home=child_home,
+        ), EXIT_OK
 
     # TOOL-036: the delegate is the sole kill authority for the detached tree
     # too. The authority owns the bootstrap pid only — the waitable handle
