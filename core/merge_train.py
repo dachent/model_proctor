@@ -1757,7 +1757,7 @@ class MergeTrain:
                 twins = sorted({path for status, path in own
                                 if status.startswith("A")
                                 and path.lower() in casefolded
-                                and path not in base_paths})
+                                and casefolded[path.lower()] != path})
                 if twins:
                     aborted = (entry, f"adds {twins}, a case twin of a path the base "
                                       f"already holds",
@@ -1924,29 +1924,40 @@ class MergeTrain:
     def _result_check(self, composition, base_sha, rules, record, report):
         """Compare the composed tree with what the batch says it should be (R7).
 
-        (a) Every changed path must be one a PR of the batch changed, a
-        declared derived output, or a path a resolution names; anything else
-        refuses the batch and names the paths. (b) A path exactly one PR
-        changed, that is no output and no resolution, whose base blob equals
-        the blob at that PR's merge base, must carry the PR's own version:
-        otherwise the PR is named with the path as `change_lost` and left out.
-        (c) A path two PRs changed, or the base changed since, is git's text
-        merge; what is lost there is not found (S2-MT.md, S8).
+        (a) Every path the composed tree changes must be one a PR of the batch
+        changed, a declared derived output, or a path a resolution names;
+        anything else refuses the batch and names the paths. (b) A path exactly
+        one PR changed, that is no output and no resolution, whose base blob
+        equals the blob at that PR's merge base, must carry the PR's own
+        version, mode and presence: otherwise the PR is named with the path as
+        `change_lost` and left out. (c) A path two PRs changed, or the base
+        changed since, is git's text merge; what is lost there is not found
+        (`docs/steps/S2-MT.md`, S8). Both sides are read from the trees, never
+        from the diff: a deletion is an absence, not an empty entry.
         """
-        changes = self.repo.diff_tree_raw(base_sha, composition.composed_sha)
-        if not changes:
-            return {}
+        composed_sha = composition.composed_sha
         outputs = {path for rule in rules for path in rule.outputs}
         resolved = {item["path"] for item in composition.dropped}
         by_pr = {}
-        entries = {}
+        heads = {}
         for entry, head, own in composition.changes:
-            entries[entry.number] = (entry, head)
-            by_pr[entry.number] = own
+            by_pr[entry.number] = set(own)
+            heads[entry.number] = head
         allowed = set(outputs) | resolved
         for own in by_pr.values():
             allowed |= own
-        stray = sorted(path for path in changes if path not in allowed)
+        counts = {}
+        for number, own in by_pr.items():
+            for path in own:
+                counts.setdefault(path, set()).add(number)
+        candidates = {path: next(iter(numbers)) for path, numbers in counts.items()
+                      if len(numbers) == 1 and path not in outputs
+                      and path not in resolved}
+        base_index = self.repo.blobs(base_sha, sorted(counts))
+        composed_index = self.repo.blobs(composed_sha, sorted(counts))
+        changed = {path for path in counts
+                   if base_index.get(path) != composed_index.get(path)}
+        stray = sorted(path for path in changed if path not in allowed)
         if stray:
             record["pages"].append(f"result check: the composed tree changes "
                                    f"{stray}, which no PR of the batch changed")
@@ -1954,26 +1965,20 @@ class MergeTrain:
             raise TrainRefused(
                 f"the composed tree changes {stray}, which no PR of the batch "
                 f"changed: nothing lands")
-        counts = {}
-        for number, own in by_pr.items():
-            for path in own:
-                counts.setdefault(path, set()).add(number)
         lost = {}
-        for path, numbers in counts.items():
-            if len(numbers) != 1 or path in outputs or path in resolved:
-                continue
-            number = next(iter(numbers))
-            entry, head = entries[number]
-            fork = self.repo.merge_base(base_sha, head)
-            base_blob = self.repo.blobs(base_sha, [path]).get(path)
-            if base_blob != self.repo.blobs(fork, [path]).get(path):
+        forks = {}
+        for number in sorted(set(candidates.values())):
+            forks[number] = self.repo.merge_base(base_sha, heads[number])
+        head_index = {}
+        for number, head in heads.items():
+            head_index[number] = self.repo.blobs(head, sorted(candidates))
+        fork_index = {}
+        for number, fork in forks.items():
+            fork_index[number] = self.repo.blobs(fork, sorted(candidates))
+        for path, number in sorted(candidates.items()):
+            if base_index.get(path) != fork_index[number].get(path):
                 continue  # the base changed it since the PR forked
-            mine = self.repo.blobs(head, [path]).get(path)
-            final = changes.get(path)
-            if final and final[1] == "000000":
-                final = None  # a deletion, not an entry with an empty mode
-            composed = (final[1], final[3]) if final else None
-            if composed != mine:
+            if head_index[number].get(path) != composed_index.get(path):
                 lost.setdefault(number, []).append(path)
         return lost
 

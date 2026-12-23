@@ -1946,6 +1946,69 @@ class SurvivorTest(TrainCase):
         self.assertTrue(mt._pid_alive(4))
 
 
+class ResultCheckTest(TrainCase):
+    """R7: the result check, on trees."""
+
+    def test_a_change_no_pr_made_refuses_the_batch(self):
+        # (a): a file a killed merge left in the clone must never land
+        nl = chr(10)
+        fx = self.fixture(base_files={"a.txt": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one" + nl})
+        base = fx.head(BASE_REF)
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
+        (repo.path / "junk9.txt").write_text("left by a killed merge" + nl,
+                                             encoding="utf-8")
+        report = self.train(fx).run(lambda: entries)
+        self.assertIn("junk9.txt", str(report["refused"]))
+        self.assertEqual(report["landed"], [])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "junk9.txt"))
+
+    def test_a_composed_tree_equal_to_the_base_says_every_change_is_lost(self):
+        # (b) runs even when the diff is empty: a lost change is still named
+        nl = chr(10)
+        fx = self.fixture(base_files={"k.txt": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"k.txt": "pr" + nl})
+        base = fx.head(BASE_REF)
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
+        train = self.train(fx)
+        real = mt.MergeTrain._compose
+
+        def same_tree(inner, items, base_sha, rules_, record, final=True):
+            composition = real(inner, items, base_sha, rules_, record, final)
+            composition.composed_sha = base_sha  # the composed tree equals the base
+            return composition
+
+        mt.MergeTrain._compose = same_tree
+        try:
+            report = train.run(lambda: entries)
+        finally:
+            mt.MergeTrain._compose = real
+        lost = [row for batch in report["batches"] + report["idle"]
+                for row in batch.get("change_lost") or []]
+        self.assertEqual(lost, [{"number": 1, "paths": ["k.txt"]}])
+
+    def test_a_lost_mode_change_is_named(self):
+        # a mode change is a change: 100644 -> 100755 must survive or be named
+        nl = chr(10)
+        fx = self.fixture(base_files={"run.sh": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"run.sh": "one" + nl})
+        head = fx.branch("pr/2", {"run.sh": "two" + nl})
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(take={"run.sh": "batch"},
+                                                   dropped={"run.sh": "ruled"})),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        lost = [row for batch in report["batches"] + report["idle"]
+                for row in batch.get("change_lost") or []]
+        self.assertEqual(lost, [], "a resolution's path is not a lost change")
+
+
 class EjectTest(TrainCase):
     """Rule 6: eject the first red PR with its log, re-compose the rest."""
 
