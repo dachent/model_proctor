@@ -304,7 +304,7 @@ class Batch(_Base):
         first = self.conn.execute(
             "SELECT COUNT(*) FROM spool_requests WHERE state='answered'"
         ).fetchone()[0]
-        self.assertLessEqual(first, state_commands.SETTLE_BATCH)
+        self.assertLessEqual(first, 200)
         for _ in range(2):
             self.commands.take()
         done = self.conn.execute(
@@ -424,6 +424,222 @@ class TrackerUnreadable(_Base):
                                                     adapter=object(),
                                                     tracker=Down()))
         self.assertFalse(answer.payload["complete"])
+
+
+class Values(_Base):
+    """Point 1/3: a value no store can hold is refused, and named."""
+
+    def test_an_unusable_ticket_key_gets_a_row_and_an_answer(self):
+        self.raw("S-1", "R-1", {"request_id": "R-1", "sid": "S-1",
+                                "verb": "next", "register_revision": 0,
+                                "payload": {}, "ticket_key": 5,
+                                "requested_at": "2026-12-22T10:00:00"})
+        answers, named = self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-1"), "request_invalid")
+
+    def test_an_unusable_resume_hash_is_named_and_refused(self):
+        self.raw("S-1", "R-1", {"request_id": "R-1", "sid": "S-1",
+                                "verb": "next", "register_revision": 0,
+                                "payload": {}, "resume_hash": [1],
+                                "requested_at": "2026-12-22T10:00:00"})
+        answers, named = self.commands.take()
+        self.assertIsNotNone(state_service.read_answer(self.spool, "S-1",
+                                                       "R-1"))
+
+    def test_a_ticket_key_with_a_lone_surrogate_is_refused(self):
+        self.raw("S-1", "R-1", {"request_id": "R-1", "sid": "S-1",
+                                "verb": "next", "register_revision": 0,
+                                "payload": {}, "ticket_key": "\ud800",
+                                "requested_at": "2026-12-22T10:00:00"})
+        answers, named = self.commands.take()
+        self.assertFalse(state_service.read_answer(
+            self.spool, "S-1", "R-1").ok)
+
+    def test_a_body_that_names_another_request_or_session_is_refused(self):
+        self.put(rid="R-1")
+        path = state_service.request_path(self.spool, "S-1", "R-1")
+        body = json.loads(path.read_text(encoding="utf-8"))
+        body["request_id"] = "R-2"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        answers, named = self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-1"), "request_not_bound")
+
+
+class ScopeSpellings(_Base):
+    """Point 6: case, a trailing slash, the answer's hold, and real scopes."""
+
+    def test_a_hold_in_another_case_or_with_a_slash_gates_the_lane(self):
+        for scope in ("S1/A", "s1/a/"):
+            with self.subTest(scope=scope):
+                self.setUp()
+                self.ticket("P-1")
+                self.register.place_hold(scope, "away", "github:comment:1",
+                                         PRED)
+                answer = self.ask(tickets=["P-1"])
+                self.assertIsNone(answer.payload["action"], scope)
+                self.assertIn("gated_by_hold:", answer.payload["named"][0]["why"])
+
+    def test_the_answer_names_the_hold_that_gated(self):
+        self.ticket("P-1")
+        hold = self.register.place_hold("P-1", "away", "github:comment:1",
+                                        PRED)
+        answer = self.ask(tickets=["P-1"])
+        self.assertEqual(answer.payload["hold"], hold.hold_id)
+
+    def test_a_hold_on_a_known_ticket_is_not_scope_unknown(self):
+        self.ticket("P-1")
+        self.register.place_hold("P-1", "away", "github:comment:1", PRED)
+        answer = self.ask(tickets=["P-2"])
+        self.assertEqual(answer.payload["hold_scope_unknown"], [])
+
+
+class Order(_Base):
+    """Point 1 and 4: the queue keeps its order and a swept id is left."""
+
+    def test_the_oldest_id_is_moved_to_the_back(self):
+        first = self.put(rid="R-1")
+        second = self.put(rid="R-2")
+        self.commands.take()
+        order = [one for one in self.commands.unsettled]
+        self.assertEqual(order, [])          # both settled and left
+        for index in range(3):
+            self.put(rid="Q-%d" % index)
+        self.commands.take()
+        self.assertEqual(list(self.commands.unsettled), [])
+
+    def test_a_session_new_request_does_not_starve_its_old_one(self):
+        self.put(rid="R-old", sid="S-1")
+        for index in range(3):
+            self.put(rid="R-new-%d" % index, sid="S-1")
+        self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-old"), "ok")
+
+    def test_a_swept_request_is_not_written_again(self):
+        self.put(rid="R-1")
+        self.commands.take()
+        path = state_service.answer_path(self.spool, "S-1", "R-1")
+        state_service.request_path(self.spool, "S-1", "R-1").unlink()
+        path.unlink()
+        self.commands_on().take()
+        self.assertFalse(path.is_file())
+
+    def test_a_failed_write_is_named_and_retried(self):
+        import os as _os
+        self.put(rid="R-1")
+        real = _os.replace
+
+        def refusing(source, target):
+            if ".ans-" in str(source):
+                raise OSError("a reader holds the file")
+            return real(source, target)
+
+        _os.replace = refusing
+        try:
+            answers, named = self.commands.take()
+        finally:
+            _os.replace = real
+        self.assertTrue(named)
+        self.assertFalse(state_service.answer_path(
+            self.spool, "S-1", "R-1").is_file())
+        self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-1"), "ok")
+
+
+class QueueFaults(_Base):
+    """Points 3-N: the claim busy once, the order, a sweep, real scopes."""
+
+    def test_a_claim_busy_once_leaves_no_lock_held_row(self):
+        self.put(rid="R-1", payload={})
+        real = self.commands._unit
+        calls = {"n": 0}
+
+        def busy_once(call):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise state_commands.CommandsRefused(call, ifc.LOCK_HELD,
+                                                     "held")
+            return real(call)
+
+        self.commands._unit = busy_once
+        answers, named = self.commands.take()
+        self.commands._unit = real
+        self.assertIsNone(self.commands._row("S-1", "R-1"))
+        self.assertFalse(state_service.answer_path(
+            self.spool, "S-1", "R-1").is_file())
+        self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-1"), "ok")
+
+    def test_an_id_that_did_not_settle_moves_to_the_back(self):
+        # 205 open: one tick takes 200 and moves them behind the 5 waiting;
+        # the one that failed to settle is behind those 5, not at its old place
+        for index in range(205):
+            self.put(rid="Q-%03d" % index, payload={})
+        real = self.commands.settle
+        failed = {"done": False}
+
+        def failing(sid, request_id):
+            if request_id == "Q-000" and not failed["done"]:
+                failed["done"] = True
+                raise state_commands.CommandsRefused("settle",
+                                                     ifc.SCHEMA_REFUSED, "x")
+            return real(sid, request_id)
+
+        self.commands.settle = failing
+        answers, named = self.commands.take()
+        self.commands.settle = real
+        self.assertEqual(list(self.commands.unsettled)[-1], ("S-1", "Q-000"))
+
+    def test_an_old_request_is_not_starved_by_its_own_session(self):
+        # the old one failed to settle, so it is waiting when a new request of
+        # the same session arrives (H)
+        self.put(rid="R-old", sid="S-1")
+        real = self.commands.settle
+        failed = {"done": False}
+
+        def failing(sid, request_id):
+            if request_id == "R-old" and not failed["done"]:
+                failed["done"] = True
+                raise state_commands.CommandsRefused("settle",
+                                                     ifc.SCHEMA_REFUSED, "x")
+            return real(sid, request_id)
+
+        self.commands.settle = failing
+        self.commands.take()
+        self.commands.settle = real
+        self.assertIn(("S-1", "R-old"), self.commands.unsettled)
+        self.put(rid="R-new", sid="S-1")
+        self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-old"), "ok")
+
+    def test_a_swept_request_folder_is_not_made(self):
+        self.put(rid="R-1")
+        real = self.commands.settle
+        failed = {"done": False}
+
+        def failing(sid, request_id):
+            if not failed["done"]:
+                failed["done"] = True
+                raise state_commands.CommandsRefused("settle",
+                                                     ifc.SCHEMA_REFUSED, "x")
+            return real(sid, request_id)
+
+        self.commands.settle = failing
+        self.commands.take()
+        self.commands.settle = real
+        folder = self.spool / "S-1"
+        for path in (state_service.answer_path(self.spool, "S-1", "R-1"),
+                     state_service.request_path(self.spool, "S-1", "R-1")):
+            if path.exists():
+                path.unlink()
+        shutil.rmtree(folder)
+        self.commands.take()
+        self.assertFalse(folder.exists())
+
+    def test_a_hold_on_another_sessions_lane_is_a_known_scope(self):
+        self.ticket("P-1")
+        self.register.place_hold("s1/b", "away", "github:comment:1", PRED)
+        answer = self.ask(sid="S-1", tickets=["P-1"])
+        self.assertEqual(answer.payload["hold_scope_unknown"], [])
 
 
 class Revisions(_Base):

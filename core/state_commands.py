@@ -21,6 +21,7 @@ holds (R4). Incidents are read from `incidents_store` on this connection, never
 the JSON file (R5). Rows and events are UTC; the snapshot file keeps the shape
 `state_service` parses (R9).
 """
+import dataclasses
 import hashlib
 import json
 import os
@@ -48,6 +49,7 @@ WORK_STATES = tuple(ACTION_OF)
 ACTIONS = tuple(sorted(set(ACTION_OF.values())))
 LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SETTLE_BATCH = 200
+TICK_SECONDS = 20.0
 
 
 def _utc(at=None):
@@ -77,6 +79,14 @@ def _fields_without_time(request):
     body = state_service.request_body(request)
     body.pop("requested_at", None)
     return json.dumps(body, sort_keys=True, separators=(",", ":"))
+
+
+def _storable(value):
+    """The text as sent, or None when no store can hold it."""
+    try:
+        return value if value.strip() and value.encode("utf-8") else None
+    except (AttributeError, UnicodeEncodeError):
+        return None
 
 
 def _digest_of(body_text):
@@ -111,11 +121,9 @@ class StateCommands:
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
         self.incidents_dir = incidents_dir
-        self._checked = False
         self._seen = set()
         self._new = []
         self.unsettled = _Queue()
-        self._retry = []
         self._misses = {}
         self._paths = {}
 
@@ -179,7 +187,10 @@ class StateCommands:
         have = set(todo)
         todo += [one for one in self.unsettled if one not in have][
             :SETTLE_BATCH - len(todo)]
-        for sid, request_id in todo:
+        started = time.monotonic()
+        for done, (sid, request_id) in enumerate(todo):
+            if done and time.monotonic() - started > TICK_SECONDS:
+                break       # the rest stays queued, in its order (3)
             path = self._paths.get((sid, request_id))
             if path is None:
                 continue
@@ -193,14 +204,13 @@ class StateCommands:
             except Exception as exc:
                 named.append({"path": str(path),
                               "why": "%s: %s" % (type(exc).__name__, exc)})
-        self._settle_all(named, todo)
+        self._settle_all(named, todo[:done + 1 if todo else 0])
         try:
             self.publish()
         except Exception as exc:
             named.append({"path": str(self.state_root),
                           "why": "the snapshot was not written: %s: %s"
                                  % (type(exc).__name__, exc)})
-        self._checked = True
         return answers, named
 
     def _scan(self, named):
@@ -255,7 +265,11 @@ class StateCommands:
                 if not first:
                     self._new.append(key)
         for key in list(self._paths):
-            if not self._paths[key].is_file():
+            try:
+                gone = not self._paths[key].is_file()
+            except OSError:
+                gone = False        # unreadable is not gone
+            if gone:
                 self._paths.pop(key, None)
                 self._seen.discard(key)
 
@@ -312,11 +326,8 @@ class StateCommands:
         except CommandsRefused as exc:
             if exc.code == ifc.LOCK_HELD:
                 raise
-            self._record_refusal(request.sid, request.request_id, exc.code,
-                                 digest, exc.detail, request)
-            return self._answer(request, ok=False, code=exc.code,
-                                payload={"detail": exc.detail or "",
-                                         "sid": request.sid})
+            return self._record_refusal(request.sid, request.request_id,
+                                        exc.code, digest, exc.detail, request)
         try:
             payload = self._dispatch(request)
             ok, code = True, None
@@ -480,14 +491,13 @@ class StateCommands:
             request = ifc.StateRequest(request_id=request_id, sid=sid,
                                        verb="next", register_revision=0,
                                        payload={}, requested_at="")
+        request = dataclasses.replace(
+            request, verb=_storable(request.verb) or "next",
+            ticket_key=_storable(request.ticket_key),
+            resume_hash=_storable(request.resume_hash))
         answer = self._answer(request, ok=False, code=code,
                               payload={"detail": detail or "", "sid": sid})
-        try:
-            return self._finish(request, answer, digest)
-        except CommandsRefused:
-            raise
-        except sqlite3.Error:
-            return None
+        return self._finish(request, answer, digest)
 
     # -- the one answer writer ---------------------------------------------
     def settle(self, sid, request_id):
@@ -546,14 +556,20 @@ class StateCommands:
     def _settle_all(self, named, order):
         """New ids first, then at most SETTLE_BATCH old ones (A3)."""
         for sid, request_id in order:
+            row = self._row(sid, request_id)
+            file_gone = not (self.spool_root / str(sid)
+                             / ("req-%s.json" % request_id)).is_file()
+            if row is not None and row["state"] == "received" and file_gone:
+                named.append({"sid": sid, "request_id": request_id,
+                              "why": "claimed, but the request file is gone"})
+                self.unsettled.discard((sid, request_id))
+                continue
             if (sid, request_id) in self.unsettled:   # to the back
                 self.unsettled.discard((sid, request_id))
                 self.unsettled.add((sid, request_id))
             try:
                 if self.settle(sid, request_id):
                     self.unsettled.discard((sid, request_id))
-                    self._retry = [one for one in self._retry
-                                   if one != (sid, request_id)]
             except Exception as exc:
                 named.append({"path": "%s/%s" % (sid, request_id),
                               "why": "%s: %s" % (type(exc).__name__, exc)})
@@ -708,7 +724,7 @@ class StateCommands:
         if not isinstance(asks, (list, tuple)):
             raise CommandsRefused("next", ifc.REQUEST_INVALID,
                                   "tickets is a list of keys")
-        answered_tickets = [one for one in
+        answered_tickets = [one for one, in
                             self._conn.execute(
                                 "SELECT DISTINCT entity_id FROM events WHERE "
                                 "entity_type='ticket'")]
@@ -791,7 +807,6 @@ class StateCommands:
             lane = f"{row['sprint']}/{lane}"
         return lane, None
 
-    @staticmethod
     @staticmethod
     def _norm(text):
         """One spelling for a scope or a lane: lower case, no trailing slash."""
