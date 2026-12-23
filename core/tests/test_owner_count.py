@@ -157,9 +157,9 @@ class _Base(unittest.TestCase):
     def log(self, records):
         return write_log(self.log_path, records)
 
-    def capture(self, records, owners=(), session=SESSION):
-        owner_input.capture(self.tconn, session, self.log(records), owners=owners)
-        return self.log_path
+    def capture(self, records, owners=(), session=SESSION, **kwargs):
+        return owner_input.capture(self.tconn, session, self.log(records),
+                                   owners=owners, **kwargs)
 
     def stored(self, session=SESSION):
         return {row["message_id"]: row["text_hash"] for row in self.tconn.execute(
@@ -1061,7 +1061,52 @@ class Pass(_Registered):
             owner_count.evidence_pass(self.control, [{"trace": self.trace}])
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
-    def test_a_rewrite_is_unsettled_until_a_close_settles_it(self):
+    def test_a_late_notice_keeps_the_row_and_the_pass_leaves_it_out(self):
+        """S2: a task steer stored at the close, whose notice comes after a
+        resume: an event says so, the row stays, count and pass name it."""
+        a = 1700000000000
+        stored = [prompt("m-1", at=a), steer("task:a", "done", at=a + 10)]
+        self.capture(stored)
+        self.close(stored)                       # final: task:a is a message
+        self.assertEqual(self.counts()[-1]["mismatch"], 1,
+                         "the store does not hold it yet")
+        self.capture(stored, final=True)
+        self.assertIn("task:a", self.stored())
+
+        resumed = stored + [
+            prompt("task:a", "done", origin="task", at=a + 11),
+            appended("task:a", "done", origin="task", at=a + 12),
+            prompt("m-2", "next", at=a + 99)]
+        result = self.capture(resumed)
+        self.assertEqual(result["late_notices"], ["task:a"])
+        self.assertIn("task:a", self.stored(), "the row stays")
+        self.assertTrue(any(event["ref"] == "notice-after-close"
+                            for event in self.tconn.execute(
+                                "SELECT * FROM host_events")
+                            if event["message_id"] == "task:a"))
+
+        closed = self.close(resumed)
+        self.assertTrue(closed["comparison"]["match"], closed["comparison"])
+        self.assertEqual(closed["comparison"]["late_notices"], ["task:a"])
+        self.assertEqual(self.counts()[-1]["mismatch"], 0)
+
+        done = self.pass_over(["m-1", "task:a", "m-2"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_late_notice_with_other_text_is_never_excused(self):
+        """S2: the id **and** the hash place it; other text is a text change."""
+        a = 1700000000000
+        self.capture([prompt("m-1", at=a), steer("task:a", "done", at=a + 10)],
+                     final=True)
+        resumed = [prompt("m-1", at=a), steer("task:a", "other", at=a + 10),
+                   prompt("task:a", "done", origin="task", at=a + 11)]
+        info = owner_count.read_log(self.log(resumed), final=True)
+        comparison = owner_count.compare(info, self.stored())
+        self.assertEqual(comparison["late_notices"], [])
+        self.assertEqual(comparison["text_changed"], ["task:a"])
+        self.assertFalse(comparison["match"])
+
+    def test_a_rewrite_is_unsettled_until_a_person_settles_it(self):
         """R7: a later pass is incomplete after a refused rewrite."""
         self.capture([prompt("m-1", at=1000)])
         self.close()

@@ -418,6 +418,19 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
 
     captured = set(_ids(entry, "captured_ids"))
     covered = set(_ids(entry, "covered_ids"))
+    certified_notices = set()
+    late = entry.get("late_notices") or {}
+    if isinstance(late, dict):
+        for key, digest in late.items():
+            if (str(key), str(digest)) in read_log.notices:
+                certified_notices.add(str(key))
+                report.notes.append(
+                    "the message %s was stored as a message before its notice "
+                    "arrived; the row stays and the host's notice is read" % key)
+            else:
+                report.notes.append(
+                    "the record names %s as a message whose notice arrived late, "
+                    "and the log holds no notice with its hash" % key)
     unread = {}
     for item in entry.get("unread") or []:
         if not isinstance(item, dict) or not item.get("id"):
@@ -447,6 +460,7 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
         item["uncovered"] = not (msg_id and (msg_id in covered or msg_id in unread))
     report.unknown_coverage = sorted(covered - set(report.owner_ids)
                                      - set(report.governor)
+                                     - certified_notices
                                      - {item.get("id") for item in
                                         report.unattributed if item.get("id")})
     uncovered_ids = {item["id"] for item in report.uncovered}

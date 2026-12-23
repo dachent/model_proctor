@@ -539,8 +539,12 @@ def compare(log, stored):
                (stored.items() if isinstance(stored, dict) else
                 ((one, None) for one in stored))}
     logged = set(log["ids"])
+    notices = {tuple(pair) for pair in log.get("notices") or ()}
+    late_notices = sorted(
+        key for key, value in counted.items()
+        if value is not None and key not in logged and (key, value) in notices)
     missing_in_store = sorted(logged - set(counted))
-    missing_in_log = sorted(set(counted) - logged)
+    missing_in_log = sorted(set(counted) - logged - set(late_notices))
     text_changed = sorted(
         key for key, value in counted.items()
         if value is not None and key in log["ids"]
@@ -553,6 +557,7 @@ def compare(log, stored):
             "missing_in_log": missing_in_log,
             "text_changed": text_changed, "double": double,
             "without_id": without_id, "problems": problems, "pending": pending,
+            "late_notices": late_notices,
             "records": log["user_records"], "distinct": log["count"],
             "log_count": log["count"], "store_count": len(counted),
             "match": not (missing_in_store or missing_in_log or text_changed
@@ -849,6 +854,7 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
     """
     ignored = []
     reasons: list = []
+    notes: list = []
     for key in sorted(unexpected):
         if key == "log":
             ignored.append("log")
@@ -928,6 +934,13 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
                 f"session {session}: {copy['path']} does not hash to the copy "
                 f"recorded at {copy['copied_at']}")
         comparison = compare(info, stored)
+        if comparison["late_notices"]:
+            entry["late_notices"] = {one: stored.get(one)
+                                     for one in comparison["late_notices"]}
+            notes.append("session %s: %s was stored as a message before its "
+                         "notice arrived; the row stays and the host's notice "
+                         "is read" % (session,
+                                      ", ".join(comparison["late_notices"])))
         specs.append({"log": copy["path"], "session": session})
         counts[session] = dict(counts[session] or {},
                                custody_copy=copy["id"],
@@ -980,7 +993,7 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
     return {"complete": complete,
             "sessions": [report.as_dict() for report in result["sessions"]],
             "unmatched_sessions": result["unmatched_sessions"],
-            "counts": counts, "reasons": reasons,
+            "counts": counts, "reasons": reasons, "notes": notes,
             "ignored": sorted(set(ignored))}
 
 
