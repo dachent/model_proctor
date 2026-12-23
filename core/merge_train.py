@@ -27,7 +27,11 @@ from typing import Iterable, List, Mapping, Optional, Tuple
 DERIVED_RULE_PATH = "derived.json"
 KNOWN_LIMITS = {"rename_edit": (
     "a rename plus an edit of the same file can be named as a lost change for the "
-    "wrong PR, and a path two PRs changed is git's merge (docs/steps/S2-MT.md, S8)")}
+    "wrong PR, because the comparison is per path and a renamed path has two"),
+    "shared_path": (
+        "a path two or more PRs changed, or one the base changed since a PR forked, "
+        "is git's text merge: a change it drops is not found and not named "
+        "(docs/steps/S2-MT.md, S8)")}
 ATTRIBUTE_FILE = ".gitattributes"
 GREEN = "success"
 RED = "failure"
@@ -709,7 +713,14 @@ class ScratchRepo:
         return out.stdout.strip()
 
     def blobs(self, rev, paths):
-        """{path: (mode, blob)} for the paths present at `rev`, one call each 200."""
+        """{path: (mode, blob)} for the paths present at `rev`; absent ones left out.
+
+        Mode and blob together, because a change of mode alone is a change
+        (B4). One `ls-tree` per 200 paths, so comparing a whole candidate set
+        costs one process. A tree that cannot be read refuses: an empty answer
+        would read as "every path is absent there", which is also what a tree
+        that lost them looks like.
+        """
         paths = [p for p in dict.fromkeys(paths) if p]
         if not paths:
             return {}
@@ -911,8 +922,17 @@ class ScratchRepo:
         return sorted(set(paths))
 
     def export(self, rev, dest, paths=None):
-        """Write `rev`'s files into `dest` as their stored bytes: no index, no
-        attributes; a link is refused, a gitlink is skipped."""
+        """Write `rev`'s files into `dest` as their stored bytes.
+
+        A raw read of the tree's blobs: no checkout, no index, no attributes,
+        no filters, so what lands on disk is exactly what git stores, and the
+        composed tree's `.gitattributes` cannot change the bytes the sandbox
+        sees. `paths` limits it to those paths (a declared input set); a link
+        (`120000`) among them is refused, because a link is code that points
+        somewhere else, and a link in a whole-tree export is skipped; a
+        gitlink (`160000`) is skipped either way, since a submodule's content
+        is not in this repository.
+        """
         dest = Path(dest)
         dest.mkdir(parents=True, exist_ok=True)
         if paths is not None:
@@ -1492,7 +1512,8 @@ class MergeTrain:
                   "attempts": [], "state": None, "derived_scripts": [],
                   "derived_tool_changed": [], "base_red": False, "flake": None,
                   "derived_workdir": None,
-                  "known_limits": [KNOWN_LIMITS["rename_edit"]]}
+                  "known_limits": [KNOWN_LIMITS["rename_edit"],
+                                   KNOWN_LIMITS["shared_path"]]}
         eligible, rows, heads = self._eligible(entries, base_sha)
         record["prs"] = rows
         ordered = self._order(eligible, heads, base_sha, record) if eligible else []
@@ -1787,15 +1808,18 @@ class MergeTrain:
                                       f"already holds",
                                "left out: a case twin of a base path")
                     break
-                added = [path for status, path in own if status.startswith("A")]
-                if added and declared_inputs:
-                    modes = self.repo.blobs(head, added)
-                    links = sorted(path for path in added
-                                   if (modes.get(path) or ("", ""))[0] == "120000"
-                                   and any(_overlaps(path, item)
-                                           for item in declared_inputs))
+                # every changed path, whatever its status: a PR that turns an
+                # existing declared input into a link (T) or rewrites one (M)
+                # hands the sandbox a link just as an added one would
+                under_inputs = sorted({path for _status, path in own
+                                       if any(_overlaps(path, item)
+                                              for item in declared_inputs)})
+                if under_inputs:
+                    modes = self.repo.blobs(head, under_inputs)
+                    links = [path for path in under_inputs
+                             if (modes.get(path) or ("", ""))[0] == "120000"]
                     if links:
-                        aborted = (entry, f"adds a link under a declared input: {links}",
+                        aborted = (entry, f"a link under a declared input: {links}",
                                    "left out: a link under a declared input")
                         break
                 attr = sorted({path for _status, path in own if _is_attribute_path(path)})
@@ -1959,10 +1983,23 @@ class MergeTrain:
     def _result_check(self, composition, base_sha, rules, record, report):
         """Compare the composed tree with what the batch says it should be (R7).
 
-        (a) every changed path must be a PR's, a declared output or a
-        resolution's; (b) a path exactly one PR changed must carry its own
-        version, else `change_lost`; (c) a path two PRs changed is git's
-        merge and its loss is not found (`docs/steps/S2-MT.md`, S8).
+        Both sides are trees, read with `ls-tree`, and the PRs' diffs never
+        decide anything here: a diff says what a PR meant to change, a tree
+        says what is there now, and only the tree can show a change a merge,
+        a hook or a killed process dropped or left behind.
+
+        (a) every path whose (mode, blob) differs between the base tree and
+        the composed tree must be a path a PR of the batch changed, a declared
+        derived output, or one a hand resolution dropped; any other path is a
+        change no PR made, and the train refuses and lands nothing.
+        (b) a path exactly one PR of the batch changed, that is no derived
+        output and no resolution, and whose base blob is the same as at that
+        PR's merge base: the composed tree's (mode, blob) must be that PR's
+        own. If not, the merger lost the change: the PR is named with the path
+        as `change_lost` and left out, and the batch is composed again.
+        (c) a path two or more PRs changed, or one the base changed since the
+        PR forked, is git's text merge; a loss there is not found (S8, and
+        `docs/steps/S2-MT.md` says so).
         """
         composed_sha = composition.composed_sha
         outputs = {path for rule in rules for path in rule.outputs}

@@ -1983,14 +1983,15 @@ class SurvivorTest(TrainCase):
         self.assertTrue(batch["landed"], batch)
         self.assertEqual(fx.show(fx.head(BASE_REF), "counts.txt"), "base.txt" + nl)
 
-    def test_a_declared_input_that_is_a_link_is_refused(self):
+    def test_a_declared_input_turned_into_a_link_is_left_out(self):
+        # B4: the status is T (a file becomes a link), not A; the mode at the
+        # PR's head decides, the PR is named and left out, the other lands
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         fx.git_ok("checkout", "-q", "-B", "pr/1", BASE_REF)
-        blob = fx.git_ok("hash-object", "-w", "--stdin", cwd=fx.seed,
-                         ) if False else fx.git_ok("hash-object", "-w", "README.md")
+        blob = fx.git_ok("hash-object", "-w", "README.md").strip()
         fx.git_ok("update-index", "--add", "--cacheinfo",
-                  "120000," + blob.strip() + ",inputs/l.txt")
+                  "120000," + blob.strip() + ",inputs/base.txt")
         fx.git_ok("commit", "-qm", "link")
         fx.git_ok("push", "-qf", "origin", "pr/1")
         fx.git_ok("checkout", "-qf", BASE_REF)
@@ -1998,9 +1999,12 @@ class SurvivorTest(TrainCase):
         entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
                                   {"number": 2, "ref": "pr/2"}])
         report = self.train(fx).run(lambda: entries)
-        self.assertIn("inputs/l.txt", str(report["refused"]))
-        self.assertIn("link", str(report["refused"]))
-        self.assertEqual(report["landed"], [])
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 1][0]
+        self.assertIn("a link under a declared input", row["decision"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
+        self.assertTrue(batch["landed"])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "inputs/base.txt"), "base\n")
 
     def test_an_output_written_as_a_link_is_read_as_bytes(self):
         nl = chr(10)

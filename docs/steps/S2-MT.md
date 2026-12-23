@@ -22,7 +22,7 @@ Rule numbers are MRG-3's R15 (plan 2, row MRG-3).
 | 3 Compose | The train merges the queued heads onto the current integration head in its own scratch clone, one merge commit per PR. A PR that conflicts is left out at once and spends no CI run; its dependents are left out with it. No lane rebases or re-pushes. Merge behaviour comes from the base: a PR whose own diff edits `.gitattributes` is left out and named. |
 | 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration, a declared file or any declared output is left out. Each declared command runs as `python -I T/<script>` with the base tree as its code and the composed tree's declared inputs as its data, and only its declared outputs are read back; then the command runs again on the committed tree: a difference is red. A PR that changes a file the base's command runs is named in the record (`derived_tool_changed`) and left out of a batch with a derived run: it lands alone. |
 | 5 Test | The composed head is pushed to one batch branch, one run is started for **exactly that SHA** with the base ref pointing at that SHA, the run result is re-read from the host, and only `success` for that SHA lands. A dry run starts no run at all. |
-| 6 Red | A red composition merges nothing as composed. The base is probed once when the first prefix is red (a red base ejects nobody); the train bisects over the order, ejects the first PR at which the composition turns red with its log, ejects every PR that declared a dependency on it, and re-composes and re-tests the rest. A red-then-green tree is a flake: recorded, nobody ejected, the batch stops. A clean merge that takes out another PR's change is named. |
+| 6 Red | A red composition merges nothing as composed. The base is probed once when the first prefix is red (a red base ejects nobody); the train bisects over the order, ejects the first PR at which the composition turns red with its log, ejects every PR that declared a dependency on it, and re-composes and re-tests the rest. A red-then-green tree is a flake: recorded, nobody ejected, the batch stops. A clean merge that takes out another PR's change is named and that PR is left out, where the result check can see it (a path exactly one PR changed; see S8 below). |
 | 7 No stale head | The merge is a compare-and-swap (`update-ref <ref> <new> <old>`), the PR heads and the run are re-read immediately before it, and after it the integration head tree must equal the tested tree or the train pages. |
 
 Not success, ever: `pending`, `cancelled`, `unknown`, `error`, a missing run,
@@ -48,12 +48,31 @@ dry run that meets a red composition reports it and does not probe.
 unfinished record and completes it as landed or not landed against the remote,
 and an error after the merge never drops the record.
 
-**The derived command is code from the composed tree and is treated as
-untrusted**: a disposable export with no `.git` and no remote, an allowlisted
-environment (no credential, no SSH agent, no inherited git config), a timeout
-whose process tree is killed, and only declared outputs copied back. The
-train's own git calls ignore repository hooks. **What this does not stop:** the
-process still runs as the same Windows user and can read what that user can
+**A stale `index.lock` stops the train by name.** A killed process can leave one
+in the train's own scratch clone; the next `checkout` then refuses with the full
+path (`fatal: Unable to create '<clone>/.git/index.lock': File exists`) and
+nothing lands. The train does not delete a lock it did not make. The reader
+first makes sure no train is running in that clone, then deletes the lock file,
+or deletes the whole clone: it is disposable, and the next start clones it again
+from the host. A killed `MERGE_HEAD` or a half-finished merge in the same clone
+is cleaned by the next run itself, since the clone is the train's own.
+
+**Two more stated limits (S7, S10).** S7: a `patch` resolution names its paths
+in the diff headers, and git may quote a non-ASCII name there while a name with
+a space is split; such a resolution can stage the wrong set, so keep patches to
+plain paths. S10: path normalisation (`_safe_repo_path`) covers the derived
+declaration, not the paths a PR brings, which are compared exactly as git
+reports them; a path that is a case twin of a base path is refused by name
+rather than merged, and a name Windows cannot write is a refusal of that PR, not
+a rewrite of the name.
+
+**The derived run is untrusted end to end.** Its code comes only from the base
+tree exported whole, its data only from the composed tree's declared inputs, and
+it runs as a disposable process: an export with no `.git` and no remote, an
+allowlisted environment (no credential, no SSH agent, no inherited git config),
+a timeout whose process tree is killed, and only declared outputs copied back.
+The train's own git calls ignore repository hooks. **What this does not stop:**
+the process still runs as the same Windows user and can read what that user can
 read; the real isolation is the runner's or S7a's.
 
 **The derived run, two folders (round 6 design).** `T` is the base tree
@@ -80,11 +99,18 @@ code from the base; an input is data written over that code. A rule that lists
 a script, a module or any other executable file as an input would hand a PR's
 code to the run, which is the one thing this design keeps out.
 
-**A stated limit (S8).** A rename plus an edit of the same file can be named
-as a lost change for the wrong PR: the lost-change comparison is per path, and a
-renamed path has two. The batch record carries the same sentence in
-`known_limits`, so the limit is visible where the finding is read. Every other
-lost change is named by the PR that made it.
+**What the result check does not find (S8).** The check runs on trees, and its
+part (c) stops at a path **two or more PRs of the batch changed**, or one the
+base changed since the PR forked: there git's text merge decides, and a change
+one of those PRs made that the merge dropped is **not found and not named**. On
+such a path the only report is the older `lost_changes` list, and it names a PR
+only when the path ends exactly as the base held it; any other loss on a shared
+path is silent. A rename plus an edit of the same file can likewise be named
+for the wrong PR, because the comparison is per path and a renamed path has
+two. The batch record carries both sentences in `known_limits`, so the limits
+are visible where the finding is read. Every lost change on a path exactly one
+PR changed and the base did not is named by that PR (`change_lost`), and the PR
+is left out.
 
 **Run budget.** A deterministic ejection costs at most `2 + 2*ceil(log2 n)`
 runs. Three cases cost one more and are stated rather than hidden: a red prefix
@@ -154,7 +180,7 @@ the round-2 review items (B1-B7, S1-S11, N1-N2).
 | A.4: a CRLF blob under `text=auto` is no change | `DerivedDesignTest.test_a_crlf_blob_output_is_no_change` |
 | A.4: a gitlink in the base is skipped | `DerivedDesignTest.test_a_submodule_entry_in_the_base_is_skipped` |
 | A.1: a T taken from the composed tree is red (the mutant) | `DerivedDesignTest.test_a_sandbox_from_the_composed_tree_is_red` |
-| S8 (stated limit): a rename plus an edit may be named for the wrong PR | the limit is in the record's `known_limits` and in this file |
+| S8 (stated limit): a rename plus an edit may be named for the wrong PR; a path two PRs changed is git's merge and a loss there is not named | both limits are in the record's `known_limits` and in this file |
 | Sandbox: the whole base tree is there and only declared inputs come from the composed tree; a PR's module is never run; a sibling import works | `UntrustedDerivedTest.test_only_the_declared_inputs_come_from_the_composed_tree` |
 | The result is compared as git stores it: a CRLF output under `text=auto` is no change, a file left beside the outputs is ignored | `DerivedTest.test_an_output_is_compared_as_git_stores_it`, `test_a_file_the_command_leaves_beside_the_outputs_is_ignored` |
 | The base's own inputs give the base's own outputs: eol, export-ignore, text=auto and sibling-import fixtures | `DerivedTest.test_the_base_run_is_green_on_the_bases_own_fixtures` |
@@ -187,6 +213,12 @@ the round-2 review items (B1-B7, S1-S11, N1-N2).
 | The store that exists but cannot be read refuses | `OrderingFailClosedTest.test_a_corrupt_record_refuses` |
 | Dry run by default; a local landing with `--land` | `CliTest.test_the_cli_dry_run_is_the_default`, `test_the_cli_lands_on_a_local_remote` |
 | N1: a dependency cycle holds only the PRs in it | `TreadmillTest.test_a_cycle_holds_only_its_prs` |
+| R7 result check (a): a composed commit holding a path no PR changed refuses, and the path never reaches the base | `ResultCheckTest.test_a_change_no_pr_made_refuses_the_batch` |
+| R7 result check (b): a lost change (content, mode or deletion) names the PR `change_lost` and leaves it out; an honest chain through a landed PR lands | `ResultCheckTest.test_a_composed_tree_equal_to_the_base_names_its_change`, `test_a_lost_mode_change_is_named`, `test_a_lost_deletion_is_named`, `test_a_landed_pr_whose_file_another_pr_changes_still_depends` |
+| R7 result check (c), stated limit: a path two PRs changed is git's merge and a loss there is not named | the S8 paragraph here and `KNOWN_LIMITS["shared_path"]` |
+| B5: an ancestor head counts as landed unless a record names this PR `change_lost` for the same head and no later record says it landed; a PR of three commits counts | `ResultCheckTest.test_a_pr_named_lost_by_a_record_is_not_counted_as_landed`, `test_a_pr_of_three_commits_counts_as_landed` |
+| B1: a new process cleans its own clone (junk, `MERGE_HEAD`, conflicted index); a stale `index.lock` refuses by name and the reader clears it | `ResultCheckTest.test_a_killed_merge_is_cleaned_and_the_pr_lands`; the lock is the generic checkout refusal, stated in this file |
+| B4: a PR that turns a declared input into a link (status T) or rewrites one is left out by name, not only one that adds (`A`) | `SurvivorTest.test_a_declared_input_turned_into_a_link_is_left_out`, `ResultCheckTest.test_a_pr_that_adds_a_link_under_an_input_is_left_out` |
 
 ## Method
 
