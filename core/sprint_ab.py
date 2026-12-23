@@ -716,6 +716,20 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return result
     attempts = host_attempts(record)
     states = [attempt_state(one) for one in attempts]
+    # R3: each counted workflow is judged on its own, and both need a success
+    by_workflow: Dict[str, List[str]] = {}
+    for one, state in zip(attempts, states):
+        by_workflow.setdefault(str(one.get("name") or ""), []).append(state)
+    if by_workflow and any("success" not in group for group in by_workflow.values()):
+        if any("failed" in group for group in by_workflow.values()):
+            pass                                   # the failure rows decide below
+        else:
+            result.verdict = INCOMPLETE
+            result.reason = "runner_lost"
+            result.notes.append("no success on: " + ", ".join(
+                sorted(name or "(unnamed)" for name, group in by_workflow.items()
+                       if "success" not in group)))
+            return result
     lost = [one for one, state in zip(attempts, states) if state == "lost"]
     failed = [one for one, state in zip(attempts, states) if state == "failed"]
     if len(lost) > MAX_LOST_ATTEMPTS:

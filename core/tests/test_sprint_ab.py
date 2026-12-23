@@ -66,7 +66,7 @@ class Repo:
     """A real repository with a base, one step PR and its merge, as a dict of files."""
 
     def __init__(self, files=None, suites=("core/tests",), outputs=("out.json",),
-                 declarations=None):
+                 declarations=None, workflows=("CI",)):
         self.dir = Path(tempfile.mkdtemp(prefix="s11-s1-"))
         self.path = self.dir / "repo"
         self.path.mkdir()
@@ -75,7 +75,7 @@ class Repo:
         self.files = dict(files or BASE_FILES)
         self.files["docs/ab/manifest.json"] = json.dumps(
             {"suites": self.suites, "outputs": self.outputs,
-             "workflows": ["CI"]})
+             "workflows": list(workflows)})
         self.files["docs/ab/derived.json"] = json.dumps(
             {"paths": ["docs/baseline/baseline.json"]})
         git(self.path, "init", "-q", "-b", "main", ".")
@@ -660,6 +660,34 @@ class Point17(Base):
         ids = [row[0] for row in conn.execute(
             "SELECT id FROM ab_runs ORDER BY id").fetchall()]
         self.assertEqual(sorted(ids), ["A-1", "A-2", "R-1#1", "R-2#1"])
+
+
+class Workflows(Base):
+    """R3: each counted workflow is judged on its own; both need a success."""
+
+    def test_a_pinned_check_failure_beside_a_green_ci_is_a_fail(self):
+        repo = Repo(workflows=("CI", "Pinned check"))
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        spec = repo.spec(host=[
+            {"run_id": "R-1", "name": "CI", "run_attempt": 1,
+             "conclusion": "success", "completed_test_step": True},
+            {"run_id": "R-2", "name": "Pinned check", "run_attempt": 1,
+             "conclusion": "failure", "completed_test_step": True}])
+        result = sprint_ab.compare(sprint_ab.collect(spec))
+        self.assertEqual(result.verdict, sprint_ab.FAIL, result.brief())
+
+    def test_a_workflow_with_no_success_is_incomplete(self):
+        repo = Repo(workflows=("CI", "Pinned check"))
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        spec = repo.spec(host=[
+            {"run_id": "R-1", "name": "CI", "run_attempt": 1,
+             "conclusion": "success", "completed_test_step": True},
+            {"run_id": "R-2", "name": "Pinned check", "run_attempt": 1,
+             "conclusion": "cancelled", "completed_test_step": False}])
+        result = sprint_ab.compare(sprint_ab.collect(spec))
+        self.assertEqual(result.verdict, sprint_ab.INCOMPLETE, result.brief())
 
 
 class Waivers(Base):
