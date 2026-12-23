@@ -539,9 +539,19 @@ class StateCommands:
                 with self._ledger.unit(conn):     # the handler's savepoint
                     payload = handler(conn, self._ledger, request) or {}
             except ifc.InterfaceRefused as exc:
-                payload, ok, code = {"detail": exc.detail or str(exc)}, False, \
-                    exc.code
+                # a busy or unwritable store is not the handler's judgement:
+                # the unit is rolled back, no answer is written, and the next
+                # tick repeats the request (review B11)
+                if exc.code in (ifc.LOCK_HELD, ifc.SCHEMA_REFUSED):
+                    raise CommandsRefused("apply", exc.code, str(exc)) from None
+                payload, ok, code = ({"detail": exc.detail or str(exc)},
+                                     False, exc.code)
+            except (sqlite3.Error, OSError) as exc:
+                # a locked, full or vanished disk: retried, never a final answer
+                raise CommandsRefused("apply", ifc.LOCK_HELD,
+                                      "%s: %s" % (type(exc).__name__, exc)) from None
             except Exception as exc:
+                # a programming error is final, and it names its type
                 payload = {"detail": "%s: %s" % (type(exc).__name__, exc)}
                 ok, code = False, ifc.REQUEST_INVALID
             try:

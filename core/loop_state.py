@@ -503,8 +503,9 @@ class LoopHandlers:
         if row is None:
             _refuse("loop_job0", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
-        expected = self._expected(payload, "loop_job0")
-        current = self._cas(conn, ledger, loop_id, expected, "loop_job0")
+        # a fact, not an edit (review B10): no expected revision, so a stop
+        # found between two ticks is never a lost update
+        current = ledger.current_revision(conn, "loop", loop_id)
         verdict = _storable(run.get("verdict"))
         self._append(conn, ledger, request, "job0", "decision", "loop", loop_id,
                      {"verb": "loop_job0", "verdict": verdict,
@@ -605,8 +606,7 @@ class LoopHandlers:
         if row is None:
             _refuse("loop_notify", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
-        expected = self._expected(payload, "loop_notify")
-        current = self._cas(conn, ledger, loop_id, expected, "loop_notify")
+        current = ledger.current_revision(conn, "loop", loop_id)
         last = {}
         for one in conn.execute("SELECT key, at FROM loop_findings WHERE "
                                 "loop_id=? AND kind='toast'", (loop_id,)):
@@ -1026,12 +1026,10 @@ class LoopClient:
             sid = sid_for(body.get("loop_id") or body.get("journal_id") or verb)
         if not SID_SHAPE.match(str(sid)):
             sid = sid_for(sid)
-        request_id = "%s-%s" % (time.strftime("%Y%m%dT%H%M%S", time.gmtime()),
-                                uuid.uuid4().hex[:8])
-        expected = body.get("expected_revision", 0)
-        if isinstance(expected, bool) or not isinstance(expected, int) \
-                or expected < 0:
-            expected = 0
+        # a fixed-width nanosecond clock then the random part, so request ids
+        # sort in the order they were written (review B12), also inside one
+        # second and between two processes as far as the clock allows
+        request_id = "%020d-%s" % (time.time_ns(), uuid.uuid4().hex[:8])
         # the spool's register revision is the tickets' and rulings' one; a
         # loop has none, so the request carries 0 and its own CAS travels in
         # the payload as expected_revision
@@ -1055,7 +1053,7 @@ class LoopClient:
             return result
         result.update({"state": "applied" if answer.ok else "refused",
                        "code": answer.code, "payload": answer.payload,
-                       "revision": answer.register_revision,
+                       "revision": (answer.payload or {}).get("revision"),
                        "answered_at": answer.answered_at})
         return result
 

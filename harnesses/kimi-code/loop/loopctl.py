@@ -744,8 +744,7 @@ class _Recorder:
         expected = int(entry.get("revision") or 0) if entry else 0
         result = self._client().submit("loop_job0", {
             "loop_id": loop_id_of(self.state_dir), "run": run,
-            "deliver": list(delivered or []), "expected_revision": expected,
-            "actor_role": "owner"})
+            "deliver": list(delivered or []), "actor_role": "owner"})
         answer = result.get("payload") or {}
         out = _store_result(result, self.store.mode)
         if answer.get("revision") is not None:
@@ -1055,7 +1054,6 @@ def _notify_store(store, payload, toast, at, repeat_ms, dry_run, *,
                 "loop_id": entry.get("loop_id"), "findings": findings,
                 "session_id": payload.get("session_id"),
                 "cwd": payload.get("cwd"), "at": at, "repeat_ms": repeat_ms,
-                "expected_revision": int(entry.get("revision") or 0),
                 "actor_role": "owner"}, timeout=wait_seconds)
             requests.append({"key": key, "state": result.get("state"),
                              "request": result.get("request")})

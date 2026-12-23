@@ -481,12 +481,37 @@ class ControlDbJournalTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertEqual(out["error"], "journal_not_applied")
         self.assertIn("governor", out["requires"])
+        self.assertEqual(out["journal_state"], "pending", out)
         self.assertFalse((self.sdir / "journal.jsonl").exists(),
                          "store mode wrote a journal.jsonl")
         state = json.loads((self.sdir / "state.json").read_text("utf-8"))
         self.assertEqual(state["dispatches"], [], "a spawn happened unjournaled")
         self.assertEqual((Path(self.ws) / "math_utils.py")
                          .read_text("utf-8"), BUGGY)
+        # B13: the closing line for the same dispatch id is in the queue, so the
+        # open line is closed when the governor applies both
+        requests = [json.loads(p.read_text("utf-8"))
+                    for p in self.spool.rglob("req-*.json")]
+        opened = [r["payload"]["record"] for r in requests
+                  if r["payload"]["record"].get("event") == "dispatch_open"]
+        closed = [r["payload"]["record"] for r in requests
+                  if r["payload"]["record"].get("event") == "dispatch_finished"]
+        self.assertEqual(len(opened), 1, requests)
+        self.assertEqual(len(closed), 1, requests)
+        self.assertEqual(closed[0].get("status"), "not_started")
+        self.assertEqual(opened[0]["dispatch_id"], closed[0]["dispatch_id"])
+        commands = self.commands()
+        try:
+            commands.take()
+        finally:
+            commands.close()
+        rows = self._rows("SELECT event, dispatch_id, payload FROM "
+                          "journal_entries WHERE event LIKE 'dispatch%%' "
+                          "ORDER BY seq")
+        self.assertEqual([row["event"] for row in rows],
+                         ["dispatch_open", "dispatch_finished"], rows)
+        self.assertEqual(len({row["dispatch_id"] for row in rows}), 1)
+        self.assertIn("not_started", rows[-1]["payload"] or "")
 
     def test_the_journal_lands_in_the_store_and_status_reads_it(self):
         stop, thread, errors = self._ticker()

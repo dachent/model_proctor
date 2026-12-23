@@ -677,6 +677,15 @@ def _receipt_path(root, task_id):
 
 
 JOURNAL_WAIT_S = 2.0
+
+
+class JournalUnreadable(Exception):
+    """The store's journal cannot be read: the state, and what it said."""
+
+    def __init__(self, state, view):
+        self.state = state
+        self.view = view
+        super().__init__("journal_%s: %r" % (state, view))
 _LOOP_STATE = "unset"
 _JOURNAL_CLIENTS = {}
 
@@ -824,18 +833,24 @@ def _journal_append(root, rec, *, strict=False):
             timeout=JOURNAL_WAIT_S if strict else 0.0)
     except Exception as exc:
         if strict:
+            _close_unopened(root, rec, store, f"{type(exc).__name__}: {exc}")
             _refuse(root, "dispatch", {
                 "error": "journal_not_applied",
+                "journal_state": "unreadable",
                 "detail": f"{type(exc).__name__}: {exc}",
                 "requires": "the store takes the open line before a spawn"})
         return {"journal_seq": None, "journal_state": "refused",
                 "detail": f"{type(exc).__name__}: {exc}", **record}
     state = result.get("state")
     if strict and state != "applied":
+        _close_unopened(root, rec, store,
+                        result.get("detail") or result.get("code"))
         _refuse(root, "dispatch", {
             "error": "journal_not_applied",
-            "detail": result.get("detail") or result.get("code"),
+            "journal_state": state,
+            "code": result.get("code"),
             "request": result.get("request"),
+            "detail": result.get("detail") or result.get("code"),
             "requires": "a governor tick applies the open line before a spawn"})
     out = {"journal_seq": (result.get("payload") or {}).get("seq"),
            "journal_state": state, "at": record.get("at"), **rec}
@@ -858,11 +873,28 @@ def _refuse(sroot, action, obj, code=1):
     raise SystemExit(_emit(obj, code))
 
 
+def _close_unopened(root, record, store, why):
+    """Close an open line that was never applied, in the queue it went to.
+
+    The open line may be applied later (the request stays in the spool), so the
+    same dispatch id gets a closing line behind it — `status` has no column of
+    its own for `not_started`, so the word travels in the row's payload
+    (review B13/B14). Best-effort: a failed close never masks the refusal.
+    """
+    try:
+        _journal_append(root, {"event": "dispatch_finished",
+                               "dispatch_id": record.get("dispatch_id"),
+                               "task_id": record.get("task_id"),
+                               "status": "not_started",
+                               "detail": str(why)[:200]})
+    except Exception:
+        pass
+
+
 def _journal_entries(root):
     state, view = _journal_view(root)
     if state in ("stale", "unreadable"):
-        raise SystemExit(_emit({"error": "journal_unreadable",
-                                "detail": view, "journal_state": state}, 1))
+        raise JournalUnreadable(state, view)
     if state in ("ok", "absent"):
         return list((view or {}).get("tail") or [])
     out = []
@@ -920,8 +952,7 @@ def _journal_open(root):
         opened = (view or {}).get("open") or []
         return {row.get("dispatch_id"): row for row in opened}
     if state in ("stale", "unreadable"):
-        raise SystemExit(_emit({"error": "journal_unreadable",
-                                "detail": view, "journal_state": state}, 1))
+        raise JournalUnreadable(state, view)
     last = {}
     for e in _journal_entries(root):
         if e.get("event") == "dispatch_ack":
@@ -1576,11 +1607,9 @@ def cmd_dispatch(args):
     orphans = []
     try:
         journal_open = _journal_open(sroot)
-    except SystemExit as exc:
-        if _journal_store(sroot) is None:
-            raise
+    except JournalUnreadable as exc:
         journal_open = {}          # advisory only; the state is named below
-        journal_state = json.loads(str(exc.code)).get("journal_state")
+        journal_state = exc.state
     for did, e in sorted(journal_open.items()):
         started = _ts_to_epoch(e.get("at"))
         if started is not None and time.time() - started > journal_ceiling:

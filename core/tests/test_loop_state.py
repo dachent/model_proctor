@@ -126,7 +126,9 @@ class _Base(unittest.TestCase):
             "expected_revision": expected, "actor_role": role}, rid=rid))
 
     def job0(self, commands, *, expected=1, rid="r2", verdict="ESCALATED",
-             stop_keys=("k1",), finished_at=None):
+             stop_keys=("k1",), finished_at=None, wire_benign=False):
+        if wire_benign:
+            verdict, stop_keys = "NOMINAL", ()
         return commands.apply(self.request("loop_job0", {
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "expected_revision": expected, "actor_role": "owner",
@@ -326,6 +328,118 @@ class Job0AndGateTest(_Base):
             rid="c1"))
         self.assertFalse(answer.ok)
         self.assertEqual(answer.code, ifc.STALE_REVISION)
+
+
+class FactsNotEdits(_Base):
+    """Review B10: job0, notify and journal lines are facts, not edits."""
+
+    def test_two_job0_between_one_tick_both_apply(self):
+        commands = self.commands()
+        self.bind(commands)
+        first = self.job0(commands, rid="j-a", wire_benign=True)
+        second = self.job0(commands, rid="j-b")
+        self.assertTrue(first.ok, first.payload)
+        self.assertTrue(second.ok, second.payload)
+        row = self.rows(commands, "SELECT job0_verdict, revision FROM loop_state"
+                       )[0]
+        self.assertEqual(row["job0_verdict"], "ESCALATED")
+        gate = self.rows(commands, "SELECT allowed FROM advancement_gate")[0]
+        self.assertEqual(gate["allowed"], 0)
+        self.assertEqual(len(self.rows(commands, "SELECT id FROM events WHERE "
+                                                 "entity_type='loop'")), 3)
+
+    def test_a_clear_after_a_job0_needs_only_its_own_revision(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.job0(commands)
+        answer = commands.apply(self.request("loop_clear", {
+            "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
+            "reason": "owner", "expected_revision": 2,
+            "actor_role": "owner"}, rid="c1"))
+        self.assertTrue(answer.payload["cleared"], answer.payload)
+
+
+class HandlerErrors(_Base):
+    """Review B11: a store error is retried; a programming error is final."""
+
+    def _commands_with(self, handler):
+        store = self.create()
+        handlers = loop_state.LoopHandlers().mapping()
+        handlers["journal_append"] = handler
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root, handlers=handlers)
+        self.addCleanup(commands.close)
+        return commands
+
+    def put(self, commands, rid="r1"):
+        state_service.write_request(commands.spool_root, ifc.StateRequest(
+            request_id=rid, sid="s1", verb="journal_append",
+            register_revision=0,
+            payload={"source": "runner", "journal_id": "j",
+                     "record": {"event": "dispatch_finished"},
+                     "actor_role": "governor"},
+            requested_at="2026-12-23T00:00:00"))
+
+    def test_a_busy_store_is_retried_and_the_next_tick_applies_it(self):
+        real = loop_state.LoopHandlers()
+        calls = []
+
+        def flaky(conn, ledger, request):
+            calls.append(1)
+            if len(calls) == 1:
+                raise __import__("sqlite3").OperationalError(
+                    "database is locked")
+            return real.journal_append(conn, ledger, request)
+
+        commands = self._commands_with(flaky)
+        self.put(commands)
+        answers, named = commands.take()
+        self.assertEqual((answers, named), ([], []))
+        self.assertFalse(state_service.answer_path(commands.spool_root, "s1",
+                                                   "r1").is_file())
+        row = self.rows(commands, "SELECT state FROM spool_requests")[0]
+        self.assertEqual(row["state"], "received")
+        self.assertEqual(self.rows(commands, "SELECT id FROM journal_entries"), [])
+        answers, named = commands.take()
+        self.assertEqual(len(answers), 1)
+        self.assertTrue(answers[0].ok, answers[0].payload)
+        self.assertEqual(self.rows(commands, "SELECT state FROM spool_requests"
+                                   )[0]["state"], "answered")
+        self.assertEqual(len(self.rows(commands, "SELECT id FROM "
+                                                 "journal_entries")), 1)
+
+    def test_a_programming_error_is_final_and_names_its_type(self):
+        def broken(conn, ledger, request):
+            raise ValueError("boom")
+
+        commands = self._commands_with(broken)
+        self.put(commands)
+        answers, named = commands.take()
+        self.assertEqual(len(answers), 1)
+        self.assertFalse(answers[0].ok)
+        self.assertEqual(answers[0].code, ifc.REQUEST_INVALID)
+        self.assertIn("ValueError", answers[0].payload["detail"])
+        self.assertEqual(self.rows(commands, "SELECT id FROM "
+                                             "journal_entries"), [])
+
+
+class Ordering(_Base):
+    """Review B12: request ids sort in the order the lines were written."""
+
+    def test_twelve_lines_in_one_second_land_in_order(self):
+        store = self.create()
+        client = loop_state.LoopClient(store)
+        for index in range(12):
+            client.submit("journal_append",
+                          {"source": "runner", "journal_id": "ord",
+                           "record": {"event": "e%d" % index, "at": "x"},
+                           "actor_role": "governor"}, timeout=0)
+        commands = self.commands(store)
+        commands.take()
+        events = [row["event"] for row in self.rows(
+            commands, "SELECT event FROM journal_entries WHERE "
+                      "journal_id='ord' ORDER BY seq")]
+        self.assertEqual(events, ["e%d" % index for index in range(12)])
 
 
 class JournalTest(_Base):
