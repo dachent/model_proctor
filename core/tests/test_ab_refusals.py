@@ -298,8 +298,8 @@ class Store(Base):
 
     def test_alias_run_missing_an_alias_of_a_run_that_was_never_stored(self):
         record = json.loads(json.dumps(self.records["first"]))
-        record["spec"]["runs"]["reference"]["alias_of"] = "4242#1"
-        record["facts"]["runs"]["reference"]["alias_of"] = "4242#1"
+        record["spec"]["runs"]["reference"]["alias_of"] = "5001#1"
+        record["facts"]["runs"]["reference"]["alias_of"] = "5001#1"
         self.refuses("alias_run_missing", self.store, record, self.database())
 
     def test_lock_held_another_writer_holds_the_store(self):

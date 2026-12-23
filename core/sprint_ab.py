@@ -35,6 +35,7 @@ if _HERE not in sys.path:
 
 import ab_git  # noqa: E402
 from ab_files import _load, files_under, plant, sha256_file  # noqa: E402
+from ab_host import attempt_state, results_short  # noqa: E402
 import ab_table  # noqa: E402
 from ab_git import AbRefused  # noqa: E402
 from ab_table import (ADDED, CHANGED, GONE, ITEM_RESULTS, MISSING,
@@ -72,14 +73,6 @@ TRUSTED = (
 
 def _is_sha(value) -> bool:
     return isinstance(value, str) and bool(ab_git.SHA40.match(value))
-
-
-def _suite_of(path: str) -> str:
-    if "/tests/" in path:
-        return path.rsplit("/tests/", 1)[0] + "/tests"
-    if path.startswith("tests/"):
-        return "tests"
-    return ""
 
 
 def _waivers(spec) -> Dict[str, str]:
@@ -450,55 +443,6 @@ def _first_difference(record: Dict[str, Any], again: Dict[str, Any]) -> str:
     return ""
 
 
-def _results_short(arm: str, run: Dict[str, Any], files: Dict[str, str],
-                   counts: Dict[str, int], manifest: Dict[str, Any],
-                   with_tests: Sequence[str]) -> List[str]:
-    """What this arm's own tree says the run must hold (G1).
-
-    The suites are the manifest's plus that arm's baseline's, and a suite the
-    baseline does not have is expected with 0. Every test file that has a test
-    needs a result in it.
-    """
-    out: List[str] = []
-    tests = results_of(run)
-    seen = {name.split("::", 1)[0] for name in tests}
-    for name in sorted(tests):
-        path = name.split("::", 1)[0]
-        if path not in files:
-            out.append("%s: `%s` is not at this arm's revision" % (arm, path))
-    for path in with_tests:
-        if path not in seen:
-            out.append("%s: `%s` has no result in this arm" % (arm, path))
-    for suite in sorted(set(manifest.get("suites") or []) | set(counts)):
-        expected = counts.get(suite, 0)
-        got = sum(1 for name in tests
-                  if _suite_of(name.split("::", 1)[0]) == suite)
-        if got != expected:
-            out.append("%s: suite `%s` has %d results, its tree expects %d"
-                       % (arm, suite, got, expected))
-    return out
-
-
-def _attempt_state(one: Dict[str, Any]) -> str:
-    """success / failed / lost / unfinished, from the host's own facts (R3, G4)."""
-    status = one.get("status")
-    conclusion = one.get("conclusion")
-    step_ok = one.get("step_status") == "completed" and \
-        one.get("step_conclusion") in ("success", "failure")
-    if status != "completed":
-        return "unfinished"
-    if one.get("step_conclusion") == "failure" and step_ok:
-        return "failed"                 # a red test step in any job is red
-    if conclusion is None:
-        return "lost"
-    if conclusion == "success":
-        return "success" if (one.get("step_status") == "completed"
-                             and one.get("step_conclusion") == "success") else "lost"
-    if conclusion == "failure":
-        return "failed" if step_ok else "lost"
-    return "lost"
-
-
 def _declared_added(path: str, declared) -> bool:
     """Is this output path the subject of a preregistered `added` row?"""
     for row in declared.names():
@@ -516,7 +460,8 @@ def _moved_name(name: str, moved: Dict[str, str]) -> bool:
     return any(one.startswith(name + "::") for one in moved)
 
 
-def _row_fits(kind: str, test: str, moved: Dict[str, str]) -> bool:
+def _row_fits(kind: str, test: str, moved: Dict[str, str],
+              edited: Sequence[str] = ()) -> bool:
     """A declaration row names what really happened to exactly that id or file."""
     is_id = "::" in test
     path = test.split("::", 1)[0] if is_id else test
@@ -525,6 +470,8 @@ def _row_fits(kind: str, test: str, moved: Dict[str, str]) -> bool:
     if kind == "changed":
         if state == CHANGED or file_state == CHANGED:
             return True
+        if test in edited:
+            return True          # the new path of a move whose bytes changed
         if not is_id and any(moved.get(one) == CHANGED
                              for one in moved if one.startswith(test + "::")):
             return True
@@ -604,7 +551,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     short = []
     for arm, side in (("reference", "base"), ("repeat", "base"),
                       ("candidate", "head")):
-        short += _results_short(arm, runs[arm], runs[arm]["files"],
+        short += results_short(arm, runs[arm], runs[arm]["files"],
                                 (facts.get("baseline") or {}).get(side) or {},
                                 manifest, (facts.get("test_files") or {}).get(side) or [])
     if short:
@@ -648,85 +595,97 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return _stop(result, NOT_MEASURED, "unattributed_commit",
                      "commits outside every pull request", unattributed)
 
-    # what the host says
-    counted = manifest.get("workflows") or []
-    listed = (facts.get("host") or {}).get("runs") or []
-    on_head = [one for one in listed if one.get("head_sha") == git.get("head_sha")]
-    missing = [name for name in counted
-               if not any(one.get("name") == name for one in on_head)]
-    if missing:
-        return _stop(result, INCOMPLETE, "workflow_not_run",
-                     "no run of these workflows on the frozen head", missing)
-    attempts = [one for one in facts["host"]["counted"]
-                if one.get("name") in counted]
-    states = [(_attempt_state(one), one) for one in attempts]
-    by_workflow: Dict[str, List[str]] = {}
-    for state, one in states:
-        by_workflow.setdefault(one.get("name") or "", []).append(state)
-    flips = sorted(name for name, group in by_workflow.items()
-                   if "failed" in group and "success" in group)
-    reds = sorted(name for name, group in by_workflow.items() if "failed" in group)
-    if reds:
-        if flips:
-            return _stop(result, FAIL, "same_tree_flip",
-                         "a success beside a failure on one head", flips)
-        return _stop(result, FAIL, "b_failed",
-                     "a counted run failed on the frozen head", reds)
-    if any(state == "unfinished" for state, _one in states):
-        return _stop(result, INCOMPLETE, "run_not_finished",
-                     "a counted run has not finished")
-    lost = [one for state, one in states if state == "lost"]
-    if len(lost) > MAX_LOST_ATTEMPTS:
-        return _stop(result, NOT_MEASURED, "attempts_exhausted",
-                     "%d lost runs, more than the %d allowed"
-                     % (len(lost), MAX_LOST_ATTEMPTS))
-    starved = sorted(name for name, group in by_workflow.items()
-                     if "success" not in group)
-    if starved:
-        return _stop(result, INCOMPLETE, "runner_lost",
-                     "no attempt of these workflows completed", starved)
-    named = [one for one in attempts
-             if one.get("run_id") == b["run_id"]
-             and int(one.get("attempt") or 0) == int(b["attempt"])]
-    if not named:
-        return _stop(result, NOT_MEASURED, "candidate_not_listed",
-                     "the candidate names run %s attempt %s, which is no counted "
-                     "workflow's run on the frozen head"
-                     % (b["run_id"], b["attempt"]))
-    cand_run = next((one for one in on_head if one.get("id") == b["run_id"]), None)
-    if cand_run is not None:
-        done = sorted((one for state, one in states
-                       if state == "success" and one.get("name") == cand_run["name"]),
-                      key=lambda one: (one.get("started_at") or "",
-                                       one.get("run_id"), one.get("attempt")))
-        if done and (done[0].get("run_id") != b["run_id"]
-                     or int(done[0].get("attempt") or 0) != b["attempt"]):
-            return _stop(result, NOT_MEASURED, "candidate_not_first",
-                         "the candidate names run %s attempt %s; the first complete "
-                         "one is run %s attempt %s"
-                         % (b["run_id"], b["attempt"], done[0].get("run_id"),
-                            done[0].get("attempt")))
+    def early_verdict():
+        """What the host and the pinned check say, or None (G4, R2)."""
+        counted = manifest.get("workflows") or []
+        listed = (facts.get("host") or {}).get("runs") or []
+        on_head = [one for one in listed if one.get("head_sha") == git.get("head_sha")]
+        missing = [name for name in counted
+                   if not any(one.get("name") == name for one in on_head)]
+        if missing:
+            return (INCOMPLETE, "workflow_not_run",
+                         "no run of these workflows on the frozen head", missing)
+        attempts = [one for one in facts["host"]["counted"]
+                    if one.get("name") in counted]
+        states = [(attempt_state(one), one) for one in attempts]
+        by_workflow: Dict[str, List[str]] = {}
+        for state, one in states:
+            by_workflow.setdefault(one.get("name") or "", []).append(state)
+        flips = sorted(name for name, group in by_workflow.items()
+                       if "failed" in group and "success" in group)
+        reds = sorted(name for name, group in by_workflow.items() if "failed" in group)
+        if reds:
+            if flips:
+                return (FAIL, "same_tree_flip",
+                             "a success beside a failure on one head", flips)
+            return (FAIL, "b_failed",
+                         "a counted run failed on the frozen head", reds)
+        if any(state == "unfinished" for state, _one in states):
+            return (INCOMPLETE, "run_not_finished",
+                         "a counted run has not finished")
+        lost = [one for state, one in states if state == "lost"]
+        if len(lost) > MAX_LOST_ATTEMPTS:
+            return (NOT_MEASURED, "attempts_exhausted",
+                         "%d lost runs, more than the %d allowed"
+                         % (len(lost), MAX_LOST_ATTEMPTS))
+        starved = sorted(name for name, group in by_workflow.items()
+                         if "success" not in group)
+        if starved:
+            return (INCOMPLETE, "runner_lost",
+                         "no attempt of these workflows completed", starved)
+        named = [one for one in attempts
+                 if one.get("run_id") == b["run_id"]
+                 and int(one.get("attempt") or 0) == int(b["attempt"])]
+        if not named:
+            return (NOT_MEASURED, "candidate_not_listed",
+                    "the candidate names run %s attempt %s, which is no counted "
+                    "workflow's run on the frozen head"
+                    % (b["run_id"], b["attempt"]))
+        if named[0].get("name") == "Pinned check":
+            return (NOT_MEASURED, "candidate_is_pinned",
+                    "B is the pinned check, which runs only main's suites; the "
+                    "candidate must be the sprint's own test run")
+        cand_run = next((one for one in on_head if one.get("id") == b["run_id"]), None)
+        if cand_run is not None:
+            done = sorted((one for state, one in states
+                           if state == "success" and one.get("name") == cand_run["name"]),
+                          key=lambda one: (one.get("started_at") or "",
+                                           one.get("run_id"), one.get("attempt")))
+            if done and (done[0].get("run_id") != b["run_id"]
+                         or int(done[0].get("attempt") or 0) != b["attempt"]):
+                return (NOT_MEASURED, "candidate_not_first",
+                             "the candidate names run %s attempt %s; the first complete "
+                             "one is run %s attempt %s"
+                             % (b["run_id"], b["attempt"], done[0].get("run_id"),
+                                done[0].get("attempt")))
 
-    # the pinned check
-    pinned = facts.get("pinned") or {}
-    known = [one for one in on_head
-             if one.get("id") == pinned.get("run_id")
-             and int(one.get("run_attempt") or 1) == int(pinned.get("run_attempt") or 1)]
-    if pinned.get("head_sha") != git.get("head_sha") or not known \
-            or known[0].get("name") != "Pinned check":
-        return _stop(result, NOT_MEASURED, "pinned_summary_foreign",
-                     "the saved summary is not the pinned check's run on this head")
-    ours = [[status, path] for status, path in git.get("pinned_diff") or []
-            if status in ("M", "D")]
-    theirs = [[status, path] for status, path in pinned.get("changed") or []]
-    if sorted(ours) != sorted(theirs):
-        apart = sorted({path for _status, path in ours} ^
-                       {path for _status, path in theirs})
-        return _stop(result, FAIL, "pinned_disagreement",
-                     "the pinned check printed another list of changed tests", apart)
-    if pinned.get("conclusion") != "success":
-        return _stop(result, FAIL, "pinned_failed",
-                     "the pinned check on main did not pass on this head")
+        # the pinned check
+        pinned = facts.get("pinned") or {}
+        known = [one for one in on_head
+                 if one.get("id") == pinned.get("run_id")
+                 and int(one.get("run_attempt") or 1) == int(pinned.get("run_attempt") or 1)]
+        if pinned.get("head_sha") != git.get("head_sha") or not known \
+                or known[0].get("name") != "Pinned check" \
+                or known[0].get("conclusion") != pinned.get("conclusion"):
+            return (NOT_MEASURED, "pinned_summary_foreign",
+                         "the saved summary is not the pinned check's run on this head")
+        ours = [[status, path] for status, path in git.get("pinned_diff") or []
+                if status in ("M", "D")]
+        # a typechange (git's T on a file that became a link) is a change of that
+        # file; our own diff says M, so the two lists are compared in those words
+        theirs = [[("M" if status == "T" else status), path]
+                  for status, path in pinned.get("changed") or []]
+        if sorted(ours) != sorted(theirs):
+            apart = sorted({path for _status, path in ours} ^
+                           {path for _status, path in theirs})
+            return (FAIL, "pinned_disagreement",
+                         "the pinned check printed another list of changed tests", apart)
+        if pinned.get("conclusion") != "success":
+            return (FAIL, "pinned_failed",
+                         "the pinned check on main did not pass on this head")
+        return None
+
+    early = early_verdict()
 
     # the items
     outputs = list(manifest.get("outputs") or [])
@@ -754,33 +713,33 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                 return True
         return False
 
-    # G3: every effective row must name what really happened to exactly that id
-    # or file, and a name is claimed by one row only.
-    missing_declared, used, renames_to = [], set(), {}
-    for row in declared.names():
-        if row.get("kind") == "renamed":
-            old, new = row["from"], row["to"]
-            if old in renames_to or new in renames_to.values():
-                missing_declared.append(old)
-                continue
-            if not _moved_name(old, moved) or not _moved_name(new, moved):
-                missing_declared.append(old if not _moved_name(old, moved) else new)
-                continue
-            renames_to[old] = new
+    # G3: the rows for one item are joined per step (see ab_table.Declared), then
+    # the joined kind must be true for exactly that id or file; a rename must have
+    # both sides moved and be one-from-per-to.
+    missing_declared, renames_to = [], {}
+    a_files, b_files = a.get("files") or {}, b.get("files") or {}
+    edited_paths = sorted(new for old, new in declared.renames()
+                          if new in moved and a_files.get(old) != b_files.get(new))
+    for old, new in declared.renames():
+        if old in renames_to or new in renames_to.values():
+            missing_declared.append(old)
             continue
-        test = row["test"]
-        if test in used:
-            missing_declared.append(test)
+        if not _moved_name(old, moved) or not _moved_name(new, moved):
+            missing_declared.append(old if not _moved_name(old, moved) else new)
             continue
-        if _row_fits(row["kind"], test, moved):
-            used.add(test)
-        else:
+        renames_to[old] = new
+    for test in declared.declared_names():
+        kind = declared.joined.get(test)
+        if not kind:
+            continue
+        if not _row_fits(kind, test, moved, edited_paths):
             missing_declared.append(test)
     missing_declared = sorted(set(missing_declared))
 
     late_hit = set()
     undeclared: List[str] = []
     before, after = results_of(a), results_of(b)
+    edits: List[str] = []
     for name, state in sorted(moved.items()):
         if name in repeats:
             continue
@@ -791,23 +750,33 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         is_output = name in outputs
         kinds, rename = declared.kinds(name)
         was, now = before.get(name), after.get(name)
+        other = declared.counterpart(name) if rename else ""
+        if rename and state == ADDED and other:
+            was = before.get(other)
+        if rename and state not in (GONE, ADDED):
+            rename = False                 # a moved file's ids of the same name
         if rename:
-            other = declared.counterpart(name)
-            if state == GONE and other:
-                now = after.get(other)
-            elif state == ADDED and other:
-                was = before.get(other)
-        if rename and state in (GONE, ADDED) and (
-                (was == "pass" and now == "skipped")
-                or (was == "skipped" and now == "pass")):
-            happened = ("changed_to_skip" if was == "pass"
-                        else "changed_from_skip")
-        elif rename and state in (GONE, ADDED) and now not in ("fail", "error"):
-            happened = "renamed"
+            edited = False
+            if state == ADDED and other and "::" not in name:
+                edited = a_files.get(other) != b_files.get(name)
+                if edited:
+                    edits.append(name)
+            if state == GONE:
+                happened = "renamed"
+            elif now in ("fail", "error"):
+                happened = "red_in_b"
+            elif was == "pass" and now == "skipped":
+                happened = "changed_to_skip"
+            elif was == "skipped" and now == "pass":
+                happened = "changed_from_skip"
+            elif edited and "changed" not in kinds:
+                happened = "moved_edited"
+            else:
+                happened = "renamed"
         else:
             happened = happening(state, was, now, is_output)
-        if now in ("fail", "error"):
-            happened = "red_in_b"
+            if now in ("fail", "error"):
+                happened = "red_in_b"
         item, effect = judge_item(happened, kinds)
         if item not in ITEM_RESULTS:
             item = CHANGED
@@ -816,6 +785,16 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             undeclared.append(name)
             result.suggest[name] = (ADDED if state == ADDED else
                                     "dropped" if state == GONE else CHANGED)
+    # the edit of a moved file is named only when no undeclared id of it names it
+    moved_pair = {}
+    for old, new in declared.renames():
+        moved_pair[new] = old
+    for path in list(edits):
+        old = moved_pair.get(path, "")
+        if path in undeclared and any(
+                one.startswith(path + "::") or (old and one.startswith(old + "::"))
+                for one in undeclared if one != path):
+            undeclared.remove(path)
     for name in sorted(late_hit):
         result.notes.append("the late declaration of `%s` leaves it not measured; "
                             "waive it by this name, or declare it inside its own "
@@ -835,28 +814,12 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     result.undeclared = sorted(undeclared)
     result.missing_declared = missing_declared
 
-    # G6: every output path A has gets a planted difference; a path added by a
-    # declaration or missing under a waiver is handled and named; a path neither
-    # handled nor tried is no verdict, before PASS or NO OUTPUT CHANGE.
     if not outputs:
         return _stop(result, NOT_MEASURED, "no_outputs",
                      "the manifest names no output, so nothing is planted")
     in_a = [path for path in outputs if path in (a.get("outputs") or {})]
     handled = [path for path in outputs if path not in (a.get("outputs") or {})
                and (path in result.waived or _declared_added(path, declared))]
-    work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
-    try:
-        planted, untried = plant(a, in_a, work, compare_arms)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    tried = [path for path in in_a if path not in untried]
-    result.planted = sorted(tried)
-    result.planted_checked = planted and not any(
-        path not in tried and path not in handled for path in outputs)
-    for path in sorted(handled):
-        result.notes.append("`%s` is not in A and is handled: %s; it is not planted"
-                            % (path, "waived" if path in result.waived
-                               else "declared added"))
 
     if missing_declared:
         return _stop(result, FAIL, "declared_change_missing",
@@ -875,10 +838,28 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                          "covers it", unwaived)
         return _stop(result, NOT_MEASURED, "not_measured",
                      "an item is not measured and no waiver covers it", unwaived)
+    # G6: a report that may still be a good verdict must plant every output path A
+    # has; a path added by a declaration or missing under a waiver is handled and
+    # named, and a path neither planted nor handled is no verdict.
+    work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
+    try:
+        planted, untried = plant(a, in_a, work, compare_arms)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    tried = [path for path in in_a if path not in untried]
+    result.planted = sorted(tried)
+    result.planted_checked = bool(planted) and not any(
+        path not in tried and path not in handled for path in outputs)
+    for path in sorted(handled):
+        result.notes.append("`%s` is not in A and is handled: %s; it is not planted"
+                            % (path, "waived" if path in result.waived
+                               else "declared added"))
     if not result.planted_checked:
         return _stop(result, NOT_MEASURED, "planted_not_tried",
                      "an output path of the manifest was neither planted nor "
                      "handled", sorted(set(outputs) - set(tried) - set(handled)))
+    if early:
+        return _stop(result, *early)
     result.compared = sorted(set(results_of(a)) | set(results_of(b))
                              | set(a.get("files") or {}) | set(b.get("files") or {})
                              | set(outputs))

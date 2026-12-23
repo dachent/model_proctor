@@ -38,8 +38,11 @@ def raised_codes():
 def verdict_reasons():
     reasons = set()
     for name in MODULES:
-        reasons |= set(re.findall(r'_stop\(\s*result\s*,\s*[A-Z_]+\s*,\s*"([a-z_]+)"',
-                                  _text(name)))
+        text = _text(name)
+        reasons |= set(re.findall(
+            r'_stop\(\s*result\s*,\s*[A-Z_]+\s*,\s*"([a-z_]+)"', text))
+        reasons |= set(re.findall(
+            r'return \(\s*[A-Z_]+\s*,\s*"([a-z_]+)"', text))
     return reasons
 
 

@@ -158,8 +158,13 @@ repository:
    `{"run_id", "run_attempt", "head_sha", "conclusion", "summary"}` to
    `pinned.json`.
 5. **Run the three arms.** On the base tree, run every suite twice (A and its
-   repeat — two different runs) and on the head tree once. Each run writes one
-   report file in the format above.
+   repeat — two different runs; their ids may be the workflow's own or two
+   attempts of one run) and on the head tree once. Each run writes one report
+   file in the format above; **B's `run_id` and `attempt` are the host's own**
+   run on the frozen head (the id in `actions/runs`), never a local number, and
+   its `sha` is the frozen head. A and its repeat may be local runs or two
+   attempts of one run. B is never the pinned check's run: that one runs only
+   main's suites.
 6. **Write the spec, with the owner's waivers already in it** (waive first, then
    store), and run `collect`:
 
@@ -195,7 +200,8 @@ Unusable input first: the record's own collect (`record_disagrees`), the range
 (`run_elsewhere`, `candidate_not_complete`, `alias_mismatch`), the branch
 (`unattributed_commit`). Then what the host says: `workflow_not_run`,
 `b_failed` / `same_tree_flip`, `run_not_finished`, `attempts_exhausted`,
-`runner_lost`, `candidate_not_listed`, `candidate_not_first`. Then the pinned
+`runner_lost`, `candidate_not_listed`, `candidate_is_pinned`,
+`candidate_not_first`. Then the pinned
 summary (`pinned_summary_foreign`, `pinned_disagreement`, `pinned_failed`). Then
 the items: a red test in B (`item_failed`), the declarations
 (`declared_change_missing`, `undeclared_change`), the waivers
@@ -222,7 +228,8 @@ Refusal codes, each answered with exit 2 and `{"refused": code}`:
 - `core/ab_cli.py`: `store_missing`, `waiver_invalid`.
 
 Verdict reasons, in the result and the brief: `alias_mismatch`,
-`attempts_exhausted`, `b_failed`, `base_not_contained`, `candidate_not_complete`,
+`attempts_exhausted`, `b_failed`, `base_not_contained`, `candidate_is_pinned`,
+`candidate_not_complete`,
 `candidate_not_first`, `candidate_not_listed`, `declared_change_missing`,
 `declared_changes_present`, `invalid_waiver`, `item_failed`,
 `manifest_incomplete`, `no_output_change_or_none_declared`, `no_outputs`,
@@ -252,6 +259,14 @@ here and a stale one cannot linger.
   compared with it, and it is made against the base of the PR it ran on.
 - `declare` cannot see skips, and a move is recognised only when the content and
   the mode are identical; a moved-and-edited test file is a drop plus an add.
+- A typechange (git's `T`, a file that became a link) is compared as a change of
+  that file, the same as `M`; the pinned check's own list is read in those words
+  too. No test makes one: on Windows a symlink needs a privilege the runner does
+  not have, so this path is reasoned, not exercised.
+- B's run id is the host's; an A or repeat run that was local leaves a row with
+  its own id, and a store of the same sprint twice finds it equal. A run row that
+  is `incomplete` may reach `complete` through the ledger's `advance_ab_run`
+  (incomplete → running → complete); it never goes back or sideways.
 - This verdict gates admission, and its refusal codes are rows of
   `docs/controls/pending.json`, with one test per code in
   `core/tests/test_ab_refusals.py`. No seed can carry a repository, the host's

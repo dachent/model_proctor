@@ -28,6 +28,7 @@ FILE_KINDS = ("added", "changed", "dropped")
 #: effect if they are not. Read in this order; the first row for a happening wins.
 R5_TABLE = (
     ("renamed", "changed", (("renamed",),), "ok", "fail"),
+    ("moved_edited", "changed", (("changed",),), "ok", "fail"),
     ("gone", "changed", (("dropped", "renamed"),), "ok", "fail"),
     ("changed", "changed", (("changed", "renamed"),), "ok", "fail"),
     ("changed_to_skip", "changed", (("newly_skipped",),), "ok", "fail"),
@@ -81,7 +82,22 @@ def judge_item(happening_: str, kinds: set) -> Tuple[str, str]:
 
 
 class Declared:
-    """The effective declarations of one record, and what each names."""
+    """The effective declarations of one record, joined per item in merge order.
+
+    Two steps may both declare one file (`changed` and `changed`, or a file added
+    by one and changed by the next): their rows for one item are joined before
+    they are judged — added + changed = added, added + dropped = nothing,
+    changed + dropped = dropped. A merged declaration cannot be repaired, so
+    without the join every sprint whose steps touch one file twice would fail.
+    """
+
+    #: the net kind of two rows for one item, whichever order the merges came in
+    JOIN = {
+        ("added", "changed"): "added", ("added", "dropped"): "",
+        ("changed", "dropped"): "dropped", ("added", "added"): "added",
+        ("changed", "changed"): "changed", ("dropped", "dropped"): "dropped",
+        ("newly_skipped", "newly_skipped"): "newly_skipped",
+    }
 
     def __init__(self, facts: Dict[str, Any]):
         self.rows: List[Dict[str, Any]] = []
@@ -95,6 +111,18 @@ class Declared:
         runs = facts.get("runs") or {}
         self.before = set(results_of(runs.get("reference") or {}))
         self.after = set(results_of(runs.get("candidate") or {}))
+        self.joined: Dict[str, str] = {}
+        for row in self.rows:
+            if row.get("kind") == "renamed":
+                continue
+            test, kind = row["test"], row["kind"]
+            was = self.joined.get(test, "")
+            if not was:
+                self.joined[test] = kind
+                continue
+            key = (was, kind) if (was, kind) in self.JOIN else (kind, was)
+            pair = self.JOIN.get(key)
+            self.joined[test] = kind if pair is None else pair
 
     def counterpart(self, name: str) -> str:
         """The id on the other side of a rename that names this one, or ""."""
@@ -127,36 +155,52 @@ class Declared:
         path = name.split("::", 1)[0] if is_id else name
         kinds, rename = set(), False
         for row in self.rows:
-            if row.get("kind") == "renamed":
-                old, new = row["from"], row["to"]
-                if is_id:
-                    method = name.split("::", 1)[1]
-                    moved_to = new if "::" in new else "%s::%s" % (new, method)
-                    moved_from = old if "::" in old else "%s::%s" % (old, method)
-                    if name == old and moved_to in self.after:
-                        rename = True
-                    elif name == new and moved_from in self.before:
-                        rename = True
-                    elif "::" not in old and path == old and moved_to in self.after:
-                        rename = True
-                    elif "::" not in new and path == new and moved_from in self.before:
-                        rename = True
-                elif name in (old, new) and "::" not in old and "::" not in new:
-                    rename = True
+            if row.get("kind") != "renamed":
                 continue
-            test = row["test"]
-            if test == name:
-                kinds.add(row["kind"])
-            elif is_id and test == path:
-                if row["kind"] in FILE_KINDS:
-                    kinds.add(row["kind"])
-            elif not is_id and test.startswith(name + "::") \
-                    and row["kind"] in FILE_KINDS:
-                kinds.add(row["kind"])
+            old, new = row["from"], row["to"]
+            if is_id:
+                method = name.split("::", 1)[1]
+                moved_to = new if "::" in new else "%s::%s" % (new, method)
+                moved_from = old if "::" in old else "%s::%s" % (old, method)
+                if name == old and moved_to in self.after:
+                    rename = True
+                elif name == new and moved_from in self.before:
+                    rename = True
+                elif "::" not in old and path == old and moved_to in self.after:
+                    rename = True
+                elif "::" not in new and path == new and moved_from in self.before:
+                    rename = True
+            elif name in (old, new) and "::" not in old and "::" not in new:
+                rename = True
+        own = self.joined.get(name)
+        if own:
+            kinds.add(own)
+        if is_id:
+            file_kind = self.joined.get(path)
+            if file_kind in FILE_KINDS:
+                kinds.add(file_kind)
+        else:
+            for test, kind in self.joined.items():
+                if test.startswith(name + "::") and kind in FILE_KINDS:
+                    kinds.add(kind)
         return (kinds | {"renamed"}) if rename else kinds, rename
 
     def names(self) -> List[Dict[str, Any]]:
         return list(self.rows)
+
+    def declared_names(self) -> List[str]:
+        """Every item any effective row names, a rename counted on both sides."""
+        out: List[str] = []
+        for row in self.rows:
+            if row.get("kind") == "renamed":
+                out.extend([row["from"], row["to"]])
+            else:
+                out.append(row["test"])
+        return sorted({one for one in out if isinstance(one, str) and one})
+
+    def renames(self) -> List[Tuple[str, str]]:
+        return [(row["from"], row["to"]) for row in self.rows
+                if row.get("kind") == "renamed"]
 
     def late_names(self) -> List[str]:
         """The items a late declaration names, both sides of a rename."""
@@ -167,3 +211,10 @@ class Declared:
             else:
                 out.append(row.get("test"))
         return [one for one in out if isinstance(one, str) and one]
+
+
+def judge_item(happening_: str, kinds: set) -> Tuple[str, str]:
+    """(ledger item, effect) for one item, read from the one table."""
+    _name, item, groups, effect, otherwise = row_for(happening_)
+    met = all(any(one in kinds for one in group) for group in groups)
+    return item, (effect if met else otherwise)

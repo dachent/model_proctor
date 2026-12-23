@@ -180,6 +180,11 @@ MINE = {
                              'B, C = A, A\n'
                              'class T(unittest.TestCase):\n'
                              '    def test_a(self): pass\n',),
+    "tuple of a name bound to a tuple": ('import unittest\n'
+                                         'class A(unittest.TestCase):\n'
+                                         '    def test_a(self): pass\n'
+                                         'PAIR = (A, A)\n'
+                                         'B, C = PAIR\n',),
     "tuple of text built from a name": ('import unittest\n'
                                         'BASE = "x"\n'
                                         'A, B = BASE + ".a", BASE + ".b"\n'

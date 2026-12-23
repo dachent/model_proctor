@@ -25,19 +25,20 @@ import json
 import sqlite3
 from typing import Any, Dict, List, Optional
 
+import ab_host as host
 import interfaces as ifc
 import sprint_ab as ab
 
-#: A reason that means the input is unusable: the command refuses instead of
-#: storing a verdict that says the sprint was judged.
-REFUSED = frozenset({
-    "record_disagrees", "invalid_waiver", "manifest_incomplete", "results_short",
-    "stale_a", "restore_failed", "reference_not_complete", "reference_not_green",
-    "repeat_is_reference", "unattributed_commit", "attempts_exhausted",
-    "pinned_summary_foreign", "run_incomplete",
-})
+#: The reasons a store refuses instead of writing a row: the evidence cannot be
+#: judged at all (an edited record, a waiver nobody owns, an alias that is not A).
+#: Everything else is stored as compare said it (G6): a short run is a fact.
+REFUSED = frozenset({"record_disagrees", "invalid_waiver", "alias_mismatch"})
 STATUS = {"success": "complete", "failed": "failed", "lost": "incomplete",
           "unfinished": "incomplete"}
+
+
+def _storable(result) -> bool:
+    return result.reason not in REFUSED
 
 
 def _exists(conn, run_id: str) -> Optional[Dict[str, Any]]:
@@ -54,11 +55,15 @@ def _attempt_rows(record) -> List[Dict[str, Any]]:
     for one in (facts["host"] or {}).get("counted") or []:
         if one.get("name") not in counted:
             continue
-        rows.append({"id": "%s#%s" % (one["run_id"], one["attempt"]), "arm": "B",
+        row_id = "%s#%s" % (one["run_id"], one["attempt"])
+        status = STATUS.get(host.attempt_state(one), "incomplete")
+        if row_id == "%s#%s" % (candidate["run_id"], candidate.get("attempt")) \
+                and candidate["status"] == "complete":
+            status = "complete"      # B's own report is complete: a finished red run
+        rows.append({"id": row_id, "arm": "B",
                      "tree_sha": candidate["tree_sha"],
                      "manifest_hash": candidate["manifest_sha256"],
-                     "status": STATUS.get(ab._attempt_state(one), "incomplete"),
-                     "attempt_no": int(one["attempt"])})
+                     "status": status, "attempt_no": int(one["attempt"])})
     reference, repeat = facts["runs"]["reference"], facts["runs"]["repeat"]
     if not reference.get("alias_of"):
         rows.append({"id": "%s#%s" % (reference["run_id"],
@@ -108,7 +113,7 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
     if not isinstance(sprint, str) or not sprint.strip():
         raise ab.AbRefused("sprint_missing", "the record names no sprint")
     result = ab.compare(record, waivers=waivers)
-    if result.reason in REFUSED:
+    if not _storable(result):
         raise ab.AbRefused(result.reason,
                            "; ".join(result.problems) or "the record is not usable")
     record = result.record
@@ -148,8 +153,9 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
                         and (seen["arm"], seen["tree_sha"], seen["manifest_hash"]) == \
                         (row["arm"], row["tree_sha"], row["manifest_hash"]):
                     revision = ledger.current_revision(conn, "ab_run", row["id"])
-                    revision = ledger.advance_ab_run(conn, row["id"], "running",
-                                                     expected_revision=revision, at=at)
+                    ledger.advance_ab_run(conn, row["id"], "running",
+                                          expected_revision=revision, at=at)
+                    revision = ledger.current_revision(conn, "ab_run", row["id"])
                     ledger.advance_ab_run(conn, row["id"], row["status"],
                                           expected_revision=revision, at=at)
                     continue

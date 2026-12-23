@@ -188,10 +188,11 @@ class Survivors(unittest.TestCase):
         self.assertEqual(one.compare().reason, "pinned_summary_foreign")
 
     def test_a_pinned_summary_that_says_failure_is_a_fail(self):
-        """m4: the pinned check's own conclusion is ignored."""
+        """m4: the pinned check's own conclusion is not the host's."""
         one = self.quiet()
         one.pinned["conclusion"] = "failure"
-        self.assertEqual(self.verdict(one.go()), ("FAIL", "pinned_failed"))
+        self.assertEqual(self.verdict(one.go()), ("NOT_MEASURED",
+                                                  "pinned_summary_foreign"))
 
     def test_a_run_row_never_changes_its_status(self):
         """m8: a stored run row takes another status quietly."""
@@ -201,16 +202,16 @@ class Survivors(unittest.TestCase):
             lib.host_run(7001, lib.CI, "success"),
             lib.host_run(8001, lib.PINNED, "success", start=1))
         green.b["attempt"] = 1
-        red = lib.Evidence(line).host(
-            lib.host_run(7001, lib.CI, "failure"),
-            lib.host_run(8001, lib.PINNED, "success", start=1))
-        red.b["attempt"] = 1
+        lost = lib.Evidence(line).host(
+            lib.host_run(7001, lib.CI, "success"),
+            lib.host_run(8001, lib.PINNED, "cancelled", start=1))
+        lost.b["attempt"] = 1
         database = self.shop.database()
         green.collect()
         first = green.store(database, "V-green")
         self.assertEqual(first.exit, 0, str(first))
-        red.collect()
-        second = red.store(database, "V-red")
+        lost.collect()
+        second = lost.store(database, "V-lost")
         self.assertEqual((second.exit, second.reason), (2, "run_differs"), str(second))
 
     def test_a_candidate_that_is_short_of_a_result_is_not_measured(self):
@@ -220,6 +221,15 @@ class Survivors(unittest.TestCase):
         out = one.go()
         self.assertEqual(out.verdict, "NOT_MEASURED")
         self.assertEqual(out.reason, "results_short")
+
+    def test_the_pinned_run_is_never_the_candidate(self):
+        """G4: B is the sprint's own test run; the pinned check runs only main's suites."""
+        one = self.quiet()
+        one.b["run_id"] = "8001"
+        one.pinned["run_attempt"] = 1
+        out = one.go()
+        self.assertEqual(out.verdict, "NOT_MEASURED")
+        self.assertEqual(out.reason, "candidate_is_pinned")
 
     def test_a_merge_no_pull_request_names_is_unattributed(self):
         """m11: a home-made merge passes for a pull request."""
