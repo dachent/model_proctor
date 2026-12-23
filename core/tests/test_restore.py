@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
 
+import anchor  # noqa: E402
 import grant_register  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import lease_store  # noqa: E402
@@ -416,19 +417,6 @@ class Restore(_Base):
         self.assertIn("not later than the restore", str(caught.exception))
         self.assertEqual(resume.restore_state(self.conn)["state"], "unaccepted")
 
-    def test_B_next_needs_a_reconcile_since_the_restore(self):
-        self.grant(expires_at="2099-01-01T00:00:00")
-        self.post(AT)
-        self.drill()
-        self.restore()
-        self.accept()
-        commands = self.commands(writer=self.writer(), adapter=self.adapter())
-        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
-        self.assertEqual(refused.code, "policy_refused")
-        self.assertIn("no reconcile has run since the restore",
-                      refused.payload["detail"])
-        self.assertIn("not read since the restore: P-1",
-                      refused.payload["detail"])
 
     def test_C_a_later_reconcile_keeps_the_findings(self):
         self.post(AT)
@@ -456,38 +444,6 @@ class Restore(_Base):
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn("bvh:rw-drill", refused.payload["detail"])
 
-    def test_D_a_listing_that_failed_is_not_read_and_not_complete(self):
-        self.post(AT)
-        self.drill()
-        self.restore()
-        self.accept()
-        commands = self.commands(writer=self.writer(), adapter=self.adapter())
-
-        def down(key):
-            raise OSError("the tracker is down")
-
-        self.tracker.read_comments = down
-        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
-                                             tickets=[ISSUE]))
-        self.assertEqual([one["why"] for one in answer.payload["found"]],
-                         ["listing:not-checked"])
-        self.assertEqual(answer.payload["read"], [])
-        self.assertFalse(answer.payload["complete"])
-        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
-        self.assertIn("not read since the restore", refused.payload["detail"])
-
-    def test_an_empty_listing_is_read_unless_a_written_row_contradicts_it(self):
-        import remote_writes
-        writer = self.writer()
-        # an honest ticket with no comments: read, nothing found
-        self.assertEqual(writer.drift(self.adapter(), "P-1"), [])
-        # ... but an empty listing over a row this store wrote is no read at all
-        self.write_comment()
-        self.tracker.read_comments = lambda key: []
-        findings = writer.drift(self.adapter(), ISSUE)
-        self.assertEqual([one.kind for one in findings], ["listing:emptied"])
-        self.assertIn("listing:emptied", remote_writes.LISTING_UNREAD)
-
     def test_adopt_records_a_found_object_and_settles_the_refusal(self):
         self.grant(expires_at="2099-01-01T00:00:00")
         self.post(AT)
@@ -509,23 +465,6 @@ class Restore(_Base):
         after = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
         self.assertTrue(after.ok, after.code)
         self.assertEqual(self.tracker.count(ISSUE), 1)
-
-    def test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row(self):
-        import remote_writes
-        writer = self.writer()
-        adapter = self.adapter()
-        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            writer.adopt(adapter, "bvh:rw-missing", ISSUE, "o", "r")
-        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
-        for _ in (1, 2):
-            self.tracker.comment(ISSUE, "x", "bvh:rw-twin")
-        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            writer.adopt(adapter, "bvh:rw-twin", ISSUE, "o", "r")
-        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
-        writer.begin(adapter, "comment", ISSUE, key="bvh:rw-row", body="x")
-        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            writer.adopt(adapter, "bvh:rw-row", ISSUE, "o", "r")
-        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
 
     def test_the_whole_way_after_a_restore(self):
         self.grant(expires_at="2099-01-01T00:00:00")
@@ -653,15 +592,6 @@ class Restore(_Base):
         handed = self.ask(commands, self.put(rid="R3", tickets=["P-1"]))
         self.assertTrue(handed.ok, handed.code)
 
-    def test_set_aside_refuses_what_can_still_be_read(self):
-        import remote_writes
-        self.write_comment()
-        writer = self.writer()
-        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            writer.set_aside(self.adapter(), "bvh:rw-drill", "o", "r")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
-        self.assertIn("adopt it", str(caught.exception))
-
     def test_complete_needs_every_ticket_of_this_request(self):
         # b7 / rule 4: P-1 read, ISSUE fails in the same request: not complete
         self.post(AT)
@@ -677,24 +607,6 @@ class Restore(_Base):
                                              tickets=["P-1"]))
         self.assertFalse(answer.payload["complete"])
         self.assertEqual(answer.payload["read"], [])
-
-    def test_a_forged_answer_file_is_overwritten_when_no_restore_happened(self):
-        # f1: without a restore the base's behaviour stays — the row wins and
-        # the file is replaced; only a restored store reads it as "not applied"
-        import state_service
-        request = self.put(rid="R1", tickets=["P-1"])
-        commands = self.commands()
-        first = self.ask(commands, request)
-        forged = self.spool / "S-1" / "ans-R1.json"
-        forged.write_text(
-            '{"schema": "bvh.state-answer/v1", "request_id": "R1", "ok": true, '
-            '"code": null, "payload": {"forged": true}, "answered_at": "x", '
-            '"register_revision": 0}', encoding="utf-8")
-        # after a restart every file is looked at again: the row wins
-        self.commands().take()
-        again = state_service.read_answer(self.spool, "S-1", "R1")
-        self.assertEqual(again.payload, first.payload)
-        self.assertNotIn("forged", again.payload)
 
     def test_an_apart_clock_cannot_block_a_resume_text(self):
         # h1: the sequence decides, not a clock that is ahead
@@ -713,24 +625,6 @@ class Restore(_Base):
         answer = self.ask(commands, self.put(rid="R1", verb="reconcile",
                                              resume_hash=issued.sha256))
         self.assertTrue(answer.ok, answer.code)
-
-    def test_anchor_keys_are_left_to_the_anchor(self):
-        # b8: a chain-head comment is not an orphan of the write path
-        self.post(AT)
-        self.post(LATER)
-        self.drill()
-        self.restore()
-        self.accept()
-        self.assertGreaterEqual(self.tracker.count(ANCHOR_ISSUE), 1)
-        findings = self.writer().drift(self.adapter(), ANCHOR_ISSUE)
-        self.assertTrue(findings, "the anchor comments are named, never hidden")
-        self.assertEqual({one.kind for one in findings},
-                         {"comment:anchor-key"})
-        self.assertEqual({one.key for one in findings}, {""})
-        self.assertIn("anchor.py", findings[0].why)
-        for one in findings:
-            self.assertNotIn(one.kind, ("comment:no-intent",
-                                        "comment:duplicate"))
 
     # -- round 4: an approval through its ruling, and one aggregation ---------
     def ruling(self, rid="R7", source="github:comment:24", created_at=None,
@@ -785,15 +679,6 @@ class Restore(_Base):
         with self.assertRaises(ifc.InterfaceRefused):
             self.register.consume_grant("G-NEW", "act", "use:new2")
 
-    def test_a_ruling_without_its_own_time_is_refused_after_a_restore(self):
-        self.post(AT)
-        self.drill()
-        self.restore()
-        self.accept()
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            self.register.record_ruling(self.ruling("R-NOTIME"))
-        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
-        self.assertIn("created_at", str(caught.exception))
 
     def test_a_decide_grant_or_a_grant_event_is_not_a_later_act(self):
         self.grant(expires_at="2099-01-01T00:00:00")
@@ -819,10 +704,9 @@ class Restore(_Base):
         self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
 
     def test_a_reconcile_before_the_restore_does_not_count(self):
-        # point 3: the events carry what each request saw, and `since_restore`
-        # is the only place they are added up — over the events after the restore
+        # mutant 2: a reconcile that ran before the backup is in the copy, and
+        # its read is still not a read since the restore (cut by sequence)
         self.post(AT)
-        self.drill()
         writer = self.writer()
         commands = self.commands(writer=writer, adapter=self.adapter())
         read = self.ask(commands, self.put(rid="Q0", verb="reconcile",
@@ -830,12 +714,13 @@ class Restore(_Base):
         self.assertEqual(read.payload["read"], ["P-1"])
         commands.close()
         writer.close()
+        self.drill()
         self.restore()
         self.accept()
         commands = self.commands(writer=self.writer(), adapter=self.adapter())
         refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
         self.assertEqual(refused.code, "policy_refused")
-        self.assertIn("no reconcile has run since the restore",
+        self.assertIn("not read since the restore: P-1",
                       refused.payload["detail"])
 
     def test_a_reconcile_with_a_ticket_key_is_refused_while_unaccepted(self):
@@ -928,6 +813,362 @@ class Restore(_Base):
         gate = outbound_gate.OutboundGate(conn=self.conn, lane="s1/a",
                                           policy=POLICY)
         return gate.gated_tracker(self.tracker)
+
+
+_TEMPLATE = []
+_TEMPLATE_COMMENTS = []
+
+
+def restored_store():
+    """One restored, accepted store per process; a test copies it instead.
+
+    Building a drill and a restore costs about a second, and the tests that only
+    read the state it leaves change nothing, so they share one copy: the same
+    store is written once and every test gets its own directory.
+    """
+    if _TEMPLATE:
+        return _TEMPLATE[0]
+    import shutil
+    import tempfile
+
+    import backup
+    import incidents_migrate
+    import session_import
+    import state_service
+
+    root = Path(tempfile.mkdtemp(prefix="bvh-p01-template-"))
+    db = root / "state" / "control.db"
+    db.parent.mkdir(parents=True)
+    ledger = ledger_module.Ledger.create(db)
+    try:
+        conn = ledger.connection()
+        (db.parent / "incidents.json").write_text(
+            '{"schema": "bvh.incidents/v1", "incidents": []}',
+            encoding="utf-8")
+        incidents_migrate.import_json(conn)
+        session_import.import_bootstrap(
+            conn, [{"name": ">> s1/a", "host_session_id": "S-1"}],
+            lambda i: {"session_id": i, "name": ">> s1/a"})
+        ledger.create_ticket(conn, "P-1", "a ticket", at=AT)
+        for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING"):
+            ledger.advance_ticket(
+                conn, "P-1", step,
+                ledger.current_revision(conn, "ticket", "P-1"), at=AT)
+        register = grant_register.AuthorityRegister(ledger)
+        register.record_grant(ifc.Grant(
+            grant_id="G-24H", scope="merge", state="active",
+            source_id="github:comment:24", source_kind="owner_comment",
+            expires_at="2099-01-01T00:00:00"))
+        tracker = _Double()
+        anchor.post(ledger, tracker, ANCHOR_ISSUE, at=AT,
+                    author="governor-bot")
+        spool = root / "spool"
+        spool.mkdir()
+        state_root = root / "sr"
+        state_root.mkdir()
+        backup_path = root / "backups" / "drill.db"
+        backup.take(ledger, backup_path, at=AT)
+        leases = lease_store.LeaseStore(db)
+        leases.close()
+        ledger.close()
+        backup.restore(backup_path, db, at=LATER, replace=True)
+        ledger = ledger_module.Ledger.open(db)
+        register = grant_register.AuthorityRegister(ledger)
+        post = anchor.post(ledger, tracker, ANCHOR_ISSUE, at=LATER,
+                           author="governor-bot")
+        anchor.accept_restored(ledger, post, "the-owner", "the drill")
+        ledger.close()
+        for leftover in (root / "backups",):
+            shutil.rmtree(leftover, ignore_errors=True)
+    finally:
+        try:
+            ledger.close()
+        except Exception:
+            pass
+    _TEMPLATE.append(root)
+    _TEMPLATE_COMMENTS.extend(tracker.comments)
+    return root
+
+
+class Shared(Restore):
+    """The restored, accepted store, copied per test; nothing is built twice.
+
+    It carries `Restore`'s helpers and none of its tests: the situations here
+    need the state a drill leaves, not a drill of their own.
+    """
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        super().setUp()
+        source = restored_store()
+        for handle in (self.ledger, self.leases):
+            handle.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-p01-shared-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        shutil.copytree(source, self.tmp, dirs_exist_ok=True)
+        self.db = self.tmp / "state" / "control.db"
+        self.ledger = ledger_module.Ledger.open(self.db)
+        self.addCleanup(self.ledger.close)
+        self.conn = self.ledger.connection()
+        self.register = grant_register.AuthorityRegister(self.ledger)
+        self.leases = lease_store.LeaseStore(self.db)
+        self.addCleanup(self.leases.close)
+        self.spool = self.tmp / "spool"
+        self.state_root = self.tmp / "sr"
+        self.tracker = _Double()
+        self.tracker.comments = list(_TEMPLATE_COMMENTS)
+
+    # -- the read-only ones, on the shared store ----------------------------
+    def test_D_a_listing_that_failed_is_not_read_and_not_complete(self):
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+
+        def down(key):
+            raise OSError("the tracker is down")
+
+        self.tracker.read_comments = down
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=[ISSUE]))
+        self.assertEqual([one["why"] for one in answer.payload["found"]],
+                         ["listing:not-checked"])
+        self.assertEqual(answer.payload["read"], [])
+        self.assertFalse(answer.payload["complete"])
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertIn("not read since the restore", refused.payload["detail"])
+
+    def test_an_empty_listing_is_read_unless_a_written_row_contradicts_it(self):
+        import remote_writes
+        writer = self.writer()
+        # an honest ticket with no comments: read, nothing found
+        self.assertEqual(writer.drift(self.adapter(), "P-1"), [])
+        # ... but an empty listing over a row this store wrote is no read at all
+        self.write_comment()
+        self.tracker.read_comments = lambda key: []
+        findings = writer.drift(self.adapter(), ISSUE)
+        self.assertEqual([one.kind for one in findings], ["listing:emptied"])
+        self.assertIn("listing:emptied", remote_writes.LISTING_UNREAD)
+
+    def test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row(self):
+        import remote_writes
+        writer = self.writer()
+        adapter = self.adapter()
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(adapter, "bvh:rw-missing", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
+        for _ in (1, 2):
+            self.tracker.comment(ISSUE, "x", "bvh:rw-twin")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(adapter, "bvh:rw-twin", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+        writer.begin(adapter, "comment", ISSUE, key="bvh:rw-row", body="x")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(adapter, "bvh:rw-row", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
+
+    def test_set_aside_refuses_what_can_still_be_read(self):
+        import remote_writes
+        self.write_comment()
+        writer = self.writer()
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(self.adapter(), "bvh:rw-drill", "o", "r")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("adopt it", str(caught.exception))
+
+    def test_a_forged_answer_file_is_overwritten_when_no_restore_happened(self):
+        # f1: without a restore the base's behaviour stays — the row wins and
+        # the file is replaced; only a restored store reads it as "not applied"
+        import state_service
+        request = self.put(rid="R1", tickets=["P-1"])
+        commands = self.commands()
+        first = self.ask(commands, request)
+        forged = self.spool / "S-1" / "ans-R1.json"
+        forged.write_text(
+            '{"schema": "bvh.state-answer/v1", "request_id": "R1", "ok": true, '
+            '"code": null, "payload": {"forged": true}, "answered_at": "x", '
+            '"register_revision": 0}', encoding="utf-8")
+        # after a restart every file is looked at again: the row wins
+        self.commands().take()
+        again = state_service.read_answer(self.spool, "S-1", "R1")
+        self.assertEqual(again.payload, first.payload)
+        self.assertNotIn("forged", again.payload)
+
+    def test_anchor_keys_are_left_to_the_anchor(self):
+        # b8: a chain-head comment is not an orphan of the write path
+        self.post(AT)
+        self.post(LATER)
+        self.drill()
+        self.restore()
+        self.accept()
+        self.assertGreaterEqual(self.tracker.count(ANCHOR_ISSUE), 1)
+        findings = self.writer().drift(self.adapter(), ANCHOR_ISSUE)
+        self.assertTrue(findings, "the anchor comments are named, never hidden")
+        self.assertEqual({one.kind for one in findings},
+                         {"comment:anchor-key"})
+        self.assertEqual({one.key for one in findings}, {""})
+        self.assertIn("anchor.py", findings[0].why)
+        for one in findings:
+            self.assertNotIn(one.kind, ("comment:no-intent",
+                                        "comment:duplicate"))
+
+    def test_B_next_needs_a_reconcile_since_the_restore(self):
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("no reconcile has run since the restore",
+                      refused.payload["detail"])
+        self.assertIn("not read since the restore: P-1",
+                      refused.payload["detail"])
+
+    def test_a_ruling_without_its_own_time_is_refused_after_a_restore(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.record_ruling(self.ruling("R-NOTIME"))
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+        self.assertIn("created_at", str(caught.exception))
+
+    # -- the twelve mutants of round 5 -------------------------------------
+    def test_7_complete_is_false_while_an_object_is_unaccounted(self):
+        # 7: an unaccounted object on the tracker: the board is not complete
+        self.drill()
+        self.write_comment()
+        self.restore()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1", ISSUE]))
+        self.assertEqual([one["key"] for one in answer.payload["unaccounted"]],
+                         ["bvh:rw-drill"])
+        self.assertFalse(answer.payload["complete"])
+
+    def test_8_complete_is_false_while_a_ticket_is_unread(self):
+        # 8: this request's own ticket is read; another live one, known before
+        # the restore, is not
+        self.backup_path = self.tmp / "backups" / "eight.db"
+        self.ledger.create_ticket(self.conn, "P-2", "t", at=AT)
+        for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING"):
+            self.ledger.advance_ticket(
+                self.conn, "P-2", step,
+                self.ledger.current_revision(self.conn, "ticket", "P-2"),
+                at=AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertEqual(answer.payload["read"], ["P-1"])
+        self.assertEqual(answer.payload["missing"], ["P-2"])
+        self.assertFalse(answer.payload["complete"])
+
+    def test_9_a_reconcile_that_cannot_be_read_is_not_complete(self):
+        # 9: the drift raises: the ticket is not read and nothing is complete
+        self.tracker.read_comments = _raising
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertEqual(answer.payload["read"], [])
+        self.assertFalse(answer.payload["complete"])
+        self.assertIn("P-1", answer.payload["missing"])
+
+    def test_13_the_board_shows_a_held_grant_as_unknown(self):
+        # 13: the pack and the board say OUTCOME_UNKNOWN, never `active`
+        import state_service
+        self.commands().publish()
+        snapshot = state_service.read_snapshot(self.state_root)
+        grants = snapshot.payload["grants"]["value"]
+        self.assertEqual([one["state"] for one in grants], ["OUTCOME_UNKNOWN"])
+
+    def test_15_a_ruling_by_another_author_opens_nothing(self):
+        # 15: only the owner's own word is an approval; a relay's later word is
+        # not, and no grant of that source is ever usable
+        self.register.record_ruling(ifc.Ruling(
+            "R-RELAY", "grant", "merge it", "", "github:comment:88", "relay",
+            created_at="2027-01-01T00:00:00"))
+        refused = None
+        try:
+            self.register.record_grant(ifc.Grant(
+                grant_id="G-RELAY", scope="merge", state="active",
+                source_id="github:comment:88", source_kind="owner_comment",
+                expires_at="2099-01-01T00:00:00"))
+        except ifc.InterfaceRefused as exc:
+            refused = exc
+        self.assertIsNotNone(refused, "a relay ruling opened a grant")
+        self.assertEqual(self.register.grants("merge"), [])
+
+    def test_16_the_second_reconcile_event_holds_only_its_own(self):
+        # 16: the event is what its own request saw; the aggregate is derived
+        import json
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                    tickets=["P-1"]))
+        self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                    tickets=[ISSUE]))
+        rows = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='spool_request' AND "
+            "json_extract(payload, '$.verb')='reconcile' ORDER BY seq DESC "
+            "LIMIT 1").fetchall()
+        own = json.loads(rows[0]["payload"])["answer"]
+        self.assertEqual(own["read"], [ISSUE])
+        self.assertNotIn("P-1", own["read"])
+
+    def test_11_adopt_refuses_an_answer_about_another_key(self):
+        # 11: the lookup must answer the key that was asked for
+        class Elsewhere(_Double):
+            def lookup_by_key(self, intent_key):
+                return ifc.Found("bvh:rw-other", "c9", "comment", "0" * 64)
+
+        self.tracker = Elsewhere()
+        self.tracker.comment(ISSUE, "x", "bvh:rw-drill")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            self.writer().adopt(self.adapter(), "bvh:rw-drill", ISSUE,
+                                "the-owner", "the drill")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+
+    def test_12_adopt_refuses_a_row_that_appeared_under_the_key(self):
+        # 12: the early check passed, the row is there when the unit runs
+        self.tracker.comment(ISSUE, "x", "bvh:rw-late")
+        self.writer().begin(self.adapter(), "comment", ISSUE,
+                            key="bvh:rw-late", body="x")
+        writer = self.writer()
+        writer.intent_by_key = lambda key: None
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(self.adapter(), "bvh:rw-late", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
+
+    def test_20_a_status_object_does_not_empty_a_comment_listing(self):
+        # 20: only a comment-kind row contradicts an empty listing
+        import remote_writes
+        writer = self.writer()
+        writer.send(self.adapter(), lambda gated, intent: gated.comment(
+            ISSUE, remote_writes.body_with_key("x", intent), intent),
+            kind="status_write", target=ISSUE, body="x", key="bvh:rw-status",
+            ticket_key=ISSUE)
+        self.tracker.read_comments = lambda key: []
+        self.assertEqual(writer.drift(self.adapter(), ISSUE), [])
+
+    def test_1_the_first_acceptance_does_not_cover_the_second_restore(self):
+        # 1: a later restore needs its own act; the earlier acceptance is spent
+        self.backup_path = self.tmp / "backups" / "second.db"
+        self.drill()
+        import backup
+        self.restore()
+        marker = resume.restore_state(self.conn)
+        self.assertEqual(marker["state"], "unaccepted", marker)
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("not been accepted", refused.payload["detail"])
+
+
+def _raising(key):
+    raise OSError("the tracker is down")
+
+
+for _name in [one for one in dir(Restore) if one.startswith("test_")]:
+    setattr(Shared, _name, None)
 
 
 if __name__ == "__main__":

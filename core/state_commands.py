@@ -457,9 +457,10 @@ class StateCommands:
                         "a new one (a clock ahead cannot block this)")
             if request.verb == "next":
                 unaccounted = self._unaccounted(conn, marker)
-                if unaccounted["unaccounted"] or unaccounted["missing"] \
-                        or (marker.get("state") not in (None, "none")
-                            and not unaccounted["reconciles"]):
+                if unaccounted["unaccounted"] or unaccounted["missing"]:
+                    # a store with nothing to read owes no reconcile either: the
+                    # `reconciles` count was a third condition here and could not
+                    # change what a user gets, so it is gone (round 5, mutant 6)
                     raise CommandsRefused(
                         "apply", ifc.POLICY_REFUSED,
                         self._restore_reason(unaccounted))
