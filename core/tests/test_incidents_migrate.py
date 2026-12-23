@@ -127,6 +127,16 @@ class Import(_Base):
                          "missing")
         self.assertEqual(store.source(self.conn), "control.db")
 
+    def test_a_store_without_its_incident_source_is_not_read_as_empty(self):
+        # `_source_marker` cannot say where the incidents in this store came
+        # from; the import refuses rather than treating it as unmigrated.
+        self.conn.execute("DELETE FROM schema_meta WHERE key=?",
+                          (schema.INCIDENTS_SOURCE_KEY,))
+        self.conn.commit()
+        rows = [self.row("INC-1")]
+        self.refused("import_store_unreadable", migrate.import_json, self.conn,
+                     self.write_source(rows))
+
     def test_two_lanes_import_the_same_target_and_both_stay_blocked(self):
         """`sto-4-seeded-key-blocks-one-lane`: the key is (lane, target)."""
         rows = [self.row("INC-1", lane="s1/a", target="shared/out.txt"),

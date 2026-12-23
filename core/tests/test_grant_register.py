@@ -1536,6 +1536,15 @@ class Definitional(Base):
         self.assertEqual(
             register.decide_definitional("DA", "a", "github:comment:1").chosen_candidate, "a")
 
+    def test_a_ruling_whose_measurement_is_not_registered_is_refused(self):
+        # The register refuses the ruling at the door: a ruling with candidates
+        # must name its measurement script, hash and commit.
+        self.assertRefused(ifc.MEASUREMENT_UNREGISTERED,
+                           self.register().record_definitional,
+                           ifc.DefinitionalRuling("DU", "q", "v", ("a", "b"),
+                                                  None, "OPEN", None, None,
+                                                  None, None))
+
     def test_one_result_for_every_candidate_is_refused(self):
         register = self.register()
         register.record_definitional(self.ruling())

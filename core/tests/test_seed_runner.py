@@ -285,6 +285,16 @@ class Traceback(Base):
         self.assertEqual(ctx.exception.problems[0]["code"], "seed_code_missing")
 
 
+class FreezeShape(Base):
+    def test_a_freeze_of_the_wrong_schema_is_refused_by_name(self):
+        freeze = self.tmp / "inert.json"
+        freeze.write_text(json.dumps({"schema": "something/else",
+                                      "controls": []}), encoding="utf-8")
+        with self.assertRaises(self.mod.SeedRefused) as caught:
+            self.mod.load_freeze(freeze)
+        self.assertEqual(caught.exception.code, "freeze_shape")
+
+
 class Freeze(Base):
     def test_an_inert_control_that_is_not_frozen_is_refused(self):
         self.entries = [entry(seed={"files": {"data.json": "GOOD"},

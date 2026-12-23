@@ -323,6 +323,40 @@ class SourceFidelityTest(_Base):
             store.mark_imported(conn, 1, path2, rows=[odd], skipped=0)
         self.assertEqual(store.source(conn), "unmigrated")
 
+    def test_a_count_that_is_not_a_count_refuses(self):
+        path = self.source_file([self.row()])
+        self.refused("import_count_invalid", -1, path)
+        self.refused("import_count_invalid", 1, path, skipped=-2)
+
+    def test_a_count_that_disagrees_with_the_source_refuses(self):
+        rows = [self.row("INC-1"), self.row("INC-2"), self.row("INC-3")]
+        path = self.source_file(rows)
+        # two given, the source holds three, and nothing was skipped
+        self.refused("import_count_mismatch", 2, path, rows=rows[:2])
+
+    def test_a_row_whose_id_is_not_in_the_source_refuses(self):
+        path = self.source_file([self.row("INC-1")])
+        self.refused("import_row_unknown", 1, path,
+                     rows=[self.row("INC-9")])
+
+    def test_a_status_outside_the_vocabulary_refuses(self):
+        odd = self.row(status="paused")
+        path = self.source_file([odd])
+        self.refused("import_row_status_unknown", 1, path, rows=[odd])
+
+    def test_a_row_the_store_cannot_hold_refuses(self):
+        # A row that is already there, imported again as closed: the insert
+        # meets the primary key and the import says import_row_invalid. (A row
+        # missing opened_at raises KeyError instead — reported, not fixed here.)
+        self.add_incident("INC-1")
+        closed = self.row("INC-1", status="closed", closed_at="t",
+                          close_record="r", close_source_id="C-1")
+        path = self.source_file([closed])
+        with self.assertRaises(store.ImportRefused) as caught:
+            store.mark_imported(self.conn, 1, path, rows=[closed])
+        self.assertEqual(caught.exception.code, "import_row_invalid")
+        self.assertEqual(store.source(self.conn), "unmigrated")
+
     def test_one_target_under_two_lanes_imports_both(self):
         rows = [self.row("INC-1", "s1/a", "shared.txt"),
                 self.row("INC-2", "s1/b", "shared.txt")]
