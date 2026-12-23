@@ -1435,6 +1435,10 @@ class RemoteWriter:
                         key_placement="comment:last-line", ticket_key=ticket,
                         run_id=None, body_hash=digest, body_ref=None,
                         created_by=actor, created_at=self._now())
+        # the row, its result and the act's event are one unit: a kill between
+        # them would leave a row no event vouches for (r6, v6)
+        import ledger as ledger_module
+        store = ledger_module.Ledger(conn=self._conn)
         with self._writing("adopt") as conn:
             if conn.execute("SELECT 1 FROM remote_write_intents WHERE key=?",
                             (key,)).fetchone() is not None:
@@ -1463,21 +1467,13 @@ class RemoteWriter:
                 raise RemoteWriteRefused(
                     "adopt", ifc.ILLEGAL_TRANSITION,
                     "the row moved under the adoption; nothing is adopted")
-        import ledger as ledger_module
-        store = ledger_module.Ledger.open(self.path)
-        try:
-            events = store.connection()
-            with store.unit(events):
-                revision = store.current_revision(events, "remote_write",
-                                                  intent_id)
-                store.append(events, ifc.Event(
-                    event_id="adopt:%s:1" % intent_id, kind="decision",
-                    entity_type="remote_write", entity_id=intent_id,
-                    at=intent.created_at,
-                    payload={"action": "adopt", "key": key, "ticket": ticket,
-                             "actor": actor, "reason": reason,
-                             "remote_id": getattr(found, "remote_id", None)}),
-                    revision)
-        finally:
-            store.close()
+            revision = store.current_revision(conn, "remote_write", intent_id)
+            store.append(conn, ifc.Event(
+                event_id="adopt:%s:1" % intent_id, kind="decision",
+                entity_type="remote_write", entity_id=intent_id,
+                at=intent.created_at,
+                payload={"action": "adopt", "key": key, "ticket": ticket,
+                         "actor": actor, "reason": reason,
+                         "remote_id": getattr(found, "remote_id", None)}),
+                revision)
         return intent

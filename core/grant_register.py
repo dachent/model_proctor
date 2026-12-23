@@ -1215,7 +1215,8 @@ class AuthorityRegister:
                 _refuse_scope_twin(conn, grant.scope, "record_grant")
                 _check_owner_channel(conn, source, "record_grant")
             self._check_one_act(conn, grant.scope, source, "record_grant")
-            self._check_source_after_restore(conn, source, "record_grant")
+            self._check_source_after_restore(conn, source, "record_grant",
+                                             grant.source_kind)
             conn.execute(
                 "INSERT INTO grants(id, scope, state, source_id, source_kind, "
                 "manifest_id, relay_session, relay_seq, expires_at, created_at)"
@@ -1280,20 +1281,30 @@ class AuthorityRegister:
                         f"the approval {source!r} for {scope!r} was spent "
                         f"({row['id']}); a new approval is a new owner comment")
 
-    def _check_source_after_restore(self, conn, source, call):
+    def _check_source_after_restore(self, conn, source, call, source_kind=None):
         """In a restored store an approval is usable only from a later act.
 
         The store cannot tell an approval it already acted on from one the
         restore removed, so the only source it can vouch for is an **owner
         ruling** recorded after the restore whose own `created_at` is later than
         it. Anything else (an old comment re-recorded, a second record, a
-        `decide_grant`) is refused by name, with the two ways out.
+        `decide_grant`) is refused by name, with the ways out. A pin is not an
+        approval at all — it approves scopes — so its refusal names the owner's
+        own comment for that scope instead of a ruling of the pin (r6, point 5).
         """
         seq, drill, at = _restore_seq(conn, call)
         if seq is None:
             return
         if _source_after(conn, source, seq, at):
             return
+        if source_kind == "g0_manifest":
+            _refuse(call, ifc.POLICY_REFUSED,
+                    f"the store was restored ({drill}) and the pin "
+                    f"{source!r} cannot approve this scope again: it approves "
+                    f"scopes, never an act after a restore. The way out is an "
+                    f"owner comment for this scope, recorded as a ruling with "
+                    f"the comment's own created_at, then a grant from that "
+                    f"comment")
         _refuse(call, ifc.POLICY_REFUSED,
                 f"the store was restored ({drill}) and the source act "
                 f"{source!r} is not an owner ruling later than it: a grant from "

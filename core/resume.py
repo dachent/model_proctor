@@ -116,6 +116,17 @@ def _expired(expires_at, at):
     return bool(expires_at) and str(expires_at) <= str(at)
 
 
+#: `restore_state` finds the marker's event through the CAS index: the store's
+#: own `events_cas` is the one index on `events` that names an entity, and a scan
+#: of 50,000 events is paid on every grant and every send (r6, point 5).
+RESTORE_EVENT_SQL = ("SELECT seq, at FROM events INDEXED BY events_cas "
+                     "WHERE entity_type=? AND entity_id=? "
+                     "AND revision_after IS NOT NULL")
+#: The drill row is the marker's own record and its table is tiny: the latest
+#: restore is its last row, and the event is then read by its entity id.
+LATEST_DRILL_SQL = "SELECT id FROM restore_drills ORDER BY rowid DESC LIMIT 1"
+
+
 def restore_state(conn):
     """Was this store restored, and has that restore been accepted? (LED-1)
 
@@ -127,22 +138,30 @@ def restore_state(conn):
     cover it, because a later restore is a later history.
 
     `"none"` is a store that was never restored; a store whose marker cannot be
-    read refuses instead (never "none").
+    read refuses instead (never "none"). The read is indexed (r6, point 5).
     """
     try:
-        row = conn.execute(
-            "SELECT id, at, seq FROM events WHERE entity_type=? AND "
-            "kind='restore' ORDER BY seq DESC LIMIT 1",
-            (RESTORE_ENTITY,)).fetchone()
+        row = conn.execute(LATEST_DRILL_SQL).fetchone()
         if row is None:
             return {"state": "none"}
-        marker = {"state": "unaccepted", "drill": row["id"],
-                  "restored_at": row["at"] or "", "restored_seq": int(row["seq"])}
+        drill_id = row["id"]
+        event = conn.execute(RESTORE_EVENT_SQL,
+                             (RESTORE_ENTITY, drill_id)).fetchone()
+        if event is None:
+            raise ResumeRefused(
+                "restore", ifc.SCHEMA_REFUSED,
+                f"the drill {drill_id!r} is recorded and its event is gone: the "
+                f"restore marker cannot be read")
+        marker = {"state": "unaccepted", "drill": drill_id,
+                  "restored_at": event["at"] or "",
+                  "restored_seq": int(event["seq"])}
         act = conn.execute(
             "SELECT payload, seq, at FROM events WHERE entity_type=? AND "
             "kind='decision' AND id LIKE 'acceptance:%' AND seq > ? "
             "ORDER BY seq DESC LIMIT 1",
             (ACCEPTANCE_ENTITY, marker["restored_seq"])).fetchone()
+    except ResumeRefused:
+        raise
     except sqlite3.Error as exc:
         raise ResumeRefused(
             "restore", ifc.SCHEMA_REFUSED,
@@ -501,6 +520,13 @@ def build(conn, *, register=None, leases=None, at=None, session_sid=None,
             raise ResumeRefused("build", ifc.ARGUMENT_MISSING,
                                 f"no session {session_sid!r} to issue a resume "
                                 f"to")
+        if ledger is None:
+            # an issuance is a ledger act; without the store the note that orders
+            # it against a restore cannot exist, so the text is not issued
+            raise ResumeRefused(
+                "build", ifc.ARGUMENT_MISSING,
+                "a resume text is issued into the ledger (`ledger=`): without it "
+                "the issuance has no note to order against a restore")
     # the header is the standing revision; each commitment carries its own (D)
     pack = Pack(entries, unreadable, register_revision=revision, at=at)
     if session_sid:

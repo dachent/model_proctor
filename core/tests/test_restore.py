@@ -993,6 +993,53 @@ class Restore(_Helpers):
         handed = self.ask(commands, self.put(rid="R6", tickets=["P-1"]))
         self.assertTrue(handed.ok, handed.code)
 
+    def test_a_confirmed_target_from_before_the_restore_is_owed_a_read(self):
+        # v5: a comment that landed before the backup on ISSUE is a target the
+        # restore cannot vouch for; only a listing shows whether it is still there
+        self.write_comment("bvh:rw-old")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertIn(ISSUE, answer.payload["missing"])
+        self.assertFalse(answer.payload["complete"])
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn(ISSUE, refused.payload["detail"])
+        self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                    tickets=[ISSUE]))
+        handed = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
+    def test_the_pin_after_a_restore_names_an_owner_comment(self):
+        # point 5: a pin cannot be re-approved by a ruling of itself; the way out
+        # is the owner's own comment for that scope
+        import test_grant_register as TG
+        manifest = self.ledger.import_manifest(
+            self.conn, TG.ReplyHost("a" * 40, TG.repo_blobs()), TG.REPO, "main",
+            "a" * 40, pusher="the-owner", at=AT)
+        self.register.record_grant(ifc.Grant(
+            grant_id="G-S2", scope="S2", state="active", source_id="the pin",
+            source_kind="g0_manifest", manifest_id=manifest.manifest_id,
+            expires_at="2099-01-01T00:00:00"))
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.record_grant(ifc.Grant(
+                grant_id="G-S4", scope="S4", state="active",
+                source_id="the pin", source_kind="g0_manifest",
+                manifest_id=manifest.manifest_id,
+                expires_at="2099-01-01T00:00:00"))
+        detail = str(caught.exception)
+        self.assertIn("an owner comment for this scope", detail)
+        self.assertNotIn("record its ruling", detail)
+
+    # -- round 6, points 3 and 4: the witness, and every text's way out ------
     def test_set_aside_needs_a_witness_and_a_failure_is_not_an_absence(self):
         # v1: a ticket that cannot be read because the tracker is down is not a
         # ticket that is gone; the act names a ticket the tracker answers for
@@ -1556,6 +1603,95 @@ class Shared(_Helpers):
         self.assertFalse(outcome.sent, outcome.why)
         self.assertIn("another key", outcome.why)
         self.assertEqual(self.tracker.count(ISSUE), 1)
+
+    def test_complete_needs_this_request_s_own_read(self):
+        # b7: a read in an earlier reconcile is not this request's read
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        first = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                            tickets=["P-1"]))
+        self.assertTrue(first.payload["complete"], first.payload)
+
+        def down(key):
+            raise OSError("the tracker is down")
+        self.tracker.read_comments = down
+        second = self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertEqual(second.payload["read"], ["P-1"])    # the aggregate
+        self.assertFalse(second.payload["complete"], second.payload)
+
+    def test_adopt_writes_its_row_and_its_event_in_one_unit(self):
+        # v6: a kill between the row and the event leaves neither behind
+        import ledger as ledger_module
+        self.tracker.comment(ISSUE, "x\nbvh:rw-drill", "bvh:rw-drill")
+        real = ledger_module.Ledger.append
+
+        def broken(*args, **kwargs):
+            raise OSError("killed between the row and the event")
+        ledger_module.Ledger.append = broken
+        try:
+            with self.assertRaises(Exception):
+                self.writer().adopt(self.adapter(), "bvh:rw-drill", ISSUE,
+                                    "the-owner", "the drill")
+        finally:
+            ledger_module.Ledger.append = real
+        self.assertIsNone(self.writer().intent_by_key("bvh:rw-drill"))
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE id LIKE 'adopt:%'"
+        ).fetchone()[0], 0)
+        adopted = self.writer().adopt(self.adapter(), "bvh:rw-drill", ISSUE,
+                                      "the-owner", "the drill")
+        self.assertEqual(adopted.state, "CONFIRMED")
+
+    def test_a_resume_text_is_issued_into_the_ledger_or_not_at_all(self):
+        # w: without the ledger there is no note to order, so there is no pack
+        with self.assertRaises(resume.ResumeRefused) as caught:
+            resume.build(self.conn, register=self.register, leases=self.leases,
+                         at=LATER, session_sid="S-1")
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+        self.assertIn("ledger", str(caught.exception))
+        pack = resume.build(self.conn, register=self.register,
+                            leases=self.leases, at=LATER, session_sid="S-1",
+                            ledger=self.ledger)
+        self.assertEqual(len(pack.sha256), 64)
+        self.assertEqual(self.issued_hash(), pack.sha256)
+
+    def test_the_internal_own_key_does_not_leave_in_the_answer(self):
+        # point 5: `own` is the event's own view, not part of what a caller reads
+        import json
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertNotIn("own", answer.payload)
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='spool_request' "
+            "ORDER BY seq DESC LIMIT 1").fetchone()
+        self.assertIn("read", json.loads(row["payload"])["answer"])
+
+    def test_the_kinds_a_listing_cannot_show_are_named_once(self):
+        # point 5: push, PR, status and label objects are not checked, and both
+        # the refusal and the board say so
+        import state_service
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("not checked", refused.payload["detail"])
+        self.assertIn("push", refused.payload["detail"])
+        self.assertIn("label", refused.payload["detail"])
+        commands.publish()
+        snapshot = state_service.read_snapshot(self.state_root)
+        self.assertIn("push", snapshot.payload["not_checked"])
+        self.assertIn("status", snapshot.payload["not_checked"])
+        self.assertIn("label", snapshot.payload["not_checked"])
+
+    def test_the_restore_marker_is_read_by_an_index(self):
+        # point 5: the marker is read on every grant and every send, so it is an
+        # indexed lookup, not a scan of every event
+        plans = [str(row[3]) for row in self.conn.execute(
+            "EXPLAIN QUERY PLAN " + resume.RESTORE_EVENT_SQL,
+            (resume.RESTORE_ENTITY, "drill-x")).fetchall()]
+        self.assertTrue(any("events_cas" in one for one in plans), plans)
+        self.assertFalse(any(one.startswith("SCAN events") for one in plans),
+                         plans)
 
     def test_1_the_first_acceptance_does_not_cover_the_second_restore(self):
         # 1: a later restore needs its own act; the earlier acceptance is spent

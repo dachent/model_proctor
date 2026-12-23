@@ -739,6 +739,9 @@ class StateCommands:
 
     def _answer(self, request, *, ok, code, payload, revision=None):
         body = dict(payload or {})
+        # `own` is the event's own view of one reconcile; the answer carries the
+        # aggregate only, and the internal key never leaves (r6, point 5)
+        body.pop("own", None)
         body["sid"] = request.sid
         return ifc.StateAnswer(
             request_id=request.request_id, ok=ok, code=code, payload=body,
@@ -884,7 +887,7 @@ class StateCommands:
         payload.update(reading)
         payload["own"] = own
         asked = [str(one) for one in (request.payload or {}).get("tickets") or ()]
-        unread_asked = [one for one in asked if one not in payload["read"]]
+        unread_asked = [one for one in asked if one not in own["read"]]
         tracker_failed = any("unreadable" in str(one.get("tracker"))
                              for one in payload["deviations"])
         payload["complete"] = (bool(payload["settled"])
@@ -941,11 +944,12 @@ class StateCommands:
     def _required_reads(self, conn, marker):
         """The tickets a reconcile since a restore has to have read (R11).
 
-        Only two things can have been touched by a write the restore lost: a
-        live ticket the store knew **before** the restore (by ledger sequence),
-        and the target of a **comment-kind** intent still open — push, PR,
-        status and label objects are not listed by `read_comments`, so they are
-        named as not checked and block nothing.
+        Only what a listing can see: a live ticket the store knew **before** the
+        restore (by ledger sequence), the target of a **comment-kind** intent
+        still open, and the target of a comment intent that was **confirmed**
+        before the restore — the object may have been deleted since, and only
+        the listing can say. Push, PR, status and label objects are not listed by
+        `read_comments`, so they are named as not checked and block nothing.
         """
         cut = int(marker.get("restored_seq") or 0)
         out = []
@@ -960,6 +964,13 @@ class StateCommands:
                 "SELECT DISTINCT target FROM remote_write_intents WHERE "
                 "kind='comment' AND state IN ('INTENDED', 'WRITTEN', "
                 "'OUTCOME_UNKNOWN') ORDER BY target"):
+            if row[0] is not None and str(row[0]) not in out:
+                out.append(str(row[0]))
+        before = str(marker.get("restored_at") or "")
+        for row in conn.execute(
+                "SELECT DISTINCT target FROM remote_write_intents WHERE "
+                "kind='comment' AND state='CONFIRMED' AND "
+                "substr(created_at, 1, 19) <= ? ORDER BY target", (before,)):
             if row[0] is not None and str(row[0]) not in out:
                 out.append(str(row[0]))
         for one in resume.set_aside(conn):
@@ -1338,6 +1349,7 @@ class StateCommands:
             "hold_scope_unknown": unknown_holds,
             "open_remote_writes": int(pending),
             "deviations": deviations,
+            "not_checked": NOT_CHECKED_TEXT,
             "ledger_head": self._ledger.chain_head(self._conn),
             "store": str(self.db_path)}
 
