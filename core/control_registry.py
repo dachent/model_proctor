@@ -604,7 +604,7 @@ MERGE_KEYS = ("BVH_BASE_SHA", "BVH_BASE_SHA_PUSH")
 PENDING_SCHEMA = "bvh.controls.pending/1"
 PENDING_PATH = "docs/controls/pending.json"
 PENDING_FIELDS = ("id", "requirement", "module", "owner_step",
-                  "acceptance_test", "reason")
+                  "acceptance_test", "codes", "reason")
 # The steps the plan has (4.3). A pending control names the one that ships the
 # command, hook or governor path through which it refuses.
 STEP_LIST = ("S0", "S1a", "S1b", "S2", "S2-IF", "S3", "S4", "S5", "S6",
@@ -703,6 +703,25 @@ def _pending_problems(rows, registered, root):
                 "code": "pending_owner_unknown", "id": control,
                 "detail": f"owner_step {owner!r} is not a step of the plan "
                           f"({', '.join(STEP_LIST)})"})
+        codes = row.get("codes")
+        if not isinstance(codes, list):
+            problems.append({"code": "pending_shape", "id": control,
+                             "detail": "codes lists the refusal codes this row "
+                                       "accounts for"})
+        elif codes and any(not isinstance(code, str) or not code.strip()
+                           for code in codes):
+            problems.append({"code": "pending_shape", "id": control,
+                             "detail": "every code is a non-empty string"})
+        elif len(set(codes)) != len(codes):
+            problems.append({"code": "pending_shape", "id": control,
+                             "detail": "a code is named twice in one row"})
+        if not codes:
+            raises = row.get("raises")
+            if not isinstance(raises, str) or not raises.strip():
+                problems.append({"code": "pending_shape", "id": control,
+                                 "detail": "a row with no code names what it "
+                                           "raises instead: the exception, or "
+                                           "'exit status' for a script"})
         if not isinstance(row.get("requirement"), str) or \
                 not row["requirement"].strip():
             problems.append({"code": "pending_shape", "id": control,

@@ -64,6 +64,25 @@ class Clock:
         self.now += timedelta(minutes=minutes, hours=hours)
 
 
+def acquire_retrying(store, args, deadline_s=120):
+    """`acquire`, retrying lock_held: a busy store is a retry, not a verdict.
+
+    LOCK_HELD means another writer held the store for a moment (this box under
+    load), not that the lease was taken; the rule under test is the overlap
+    check inside the transaction, which only a settling race can show.
+    """
+    deadline = time.time() + deadline_s
+    while True:
+        try:
+            store.acquire(*args)
+            return "held"
+        except ifc.InterfaceRefused as exc:
+            if exc.code == ifc.LOCK_HELD and time.time() < deadline:
+                time.sleep(0.05)
+                continue
+            return exc.code
+
+
 class LeaseCase(unittest.TestCase):
     """One store per test, in its own temp dir, with the class roots redirected."""
 
@@ -289,10 +308,8 @@ store.close()
                 racer = lease_store.LeaseStore(self.db)
                 started.set()
                 try:
-                    racer.acquire("worktree", "racer", "B", (), 30, str(child))
-                    outcome.append("held")
-                except ifc.InterfaceRefused as exc:
-                    outcome.append(exc.code)
+                    outcome.append(acquire_retrying(
+                        racer, ("worktree", "racer", "B", (), 30, str(child))))
                 finally:
                     racer.close()
                     finished.set()
@@ -306,7 +323,10 @@ store.close()
 
         lease_store.LeaseStore._other_folders = slow_check
         self.addCleanup(setattr, lease_store.LeaseStore, "_other_folders", real)
-        self.store.acquire("worktree", "owner", "A", (), 30, str(parent))
+        self.assertEqual(
+            acquire_retrying(self.store,
+                             ("worktree", "owner", "A", (), 30, str(parent))),
+            "held")
         for thread in threads:
             thread.join(15)
         self.assertEqual(outcome, [ifc.LEASE_HELD],
@@ -1293,9 +1313,10 @@ class Survivors(LeaseCase):
         real_created = lease_store.ifc.process_creation_time
 
         def table():
-            built = dict(real_table() or {})
-            built[mine] = dead.pid
-            return built
+            # only this one child: on a loaded runner another real process can
+            # carry the dead pid as its parent, and its being alive would answer
+            # before the unreadable time is reached
+            return {mine: dead.pid}
 
         def running(pid):
             return None if pid == mine else real_running(pid)
@@ -1324,9 +1345,10 @@ class Survivors(LeaseCase):
         real_created = lease_store.ifc.process_creation_time
 
         def table():
-            built = dict(real_table() or {})
-            built[mine] = dead.pid
-            return built
+            # only this one child: on a loaded runner another real process can
+            # carry the dead pid as its parent, and its being alive would answer
+            # before the unreadable time is reached
+            return {mine: dead.pid}
 
         def created(pid):
             return None if pid == mine else real_created(pid)

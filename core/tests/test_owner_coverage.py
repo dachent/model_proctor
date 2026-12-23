@@ -177,6 +177,19 @@ class Count(_Temp):
         self.assertNotIn("attribution attributed", text)
 
 
+class Refusals(_Temp):
+    def test_a_record_path_that_is_not_there_is_record_missing(self):
+        spec = {"log": str(self.log([prompt("msg_1")])), "session": SESSION}
+        with self.assertRaises(owner_coverage.CoverageRefused) as caught:
+            owner_coverage.check(spec, str(self.tmp / "absent.json"))
+        self.assertEqual(caught.exception.code, "record_missing")
+
+    def test_a_spec_without_a_log_is_spec_invalid(self):
+        with self.assertRaises(owner_coverage.CoverageRefused) as caught:
+            owner_coverage.check({"session": SESSION}, self.record())
+        self.assertEqual(caught.exception.code, "spec_invalid")
+
+
 class Coverage(_Temp):
     def test_every_uncovered_message_is_listed(self):
         report = self.check([prompt("msg_1"), prompt("msg_2", at=2000)],
