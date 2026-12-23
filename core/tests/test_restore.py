@@ -823,10 +823,37 @@ class Restore(_Base):
         # is the only place they are added up — over the events after the restore
         self.post(AT)
         self.drill()
-        # a reconcile that ran before the restore: its read is not a read since
-        # the restore, so it cannot count (the events are cut by sequence)
-        self.ask(self.commands(), self.put(rid="Q0", verb="reconcile",
+        writer = self.writer()
+        commands = self.commands(writer=writer, adapter=self.adapter())
+        read = self.ask(commands, self.put(rid="Q0", verb="reconcile",
                                            tickets=["P-1"]))
+        self.assertEqual(read.payload["read"], ["P-1"])
+        commands.close()
+        writer.close()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("no reconcile has run since the restore",
+                      refused.payload["detail"])
+
+    def test_a_reconcile_with_a_ticket_key_is_refused_while_unaccepted(self):
+        # mutant 5: the gate is on the ticket as well as on `next`
+        self.post(AT)
+        self.drill()
+        self.restore()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        refused = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                              ticket="P-1",
+                                              tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("not been accepted", refused.payload["detail"])
+
+    def test_a_request_with_no_ticket_is_refused_only_by_the_gate(self):
+        # mutant 6: with no ticket and no reconcile the gate still holds `next`
+        self.post(AT)
+        self.drill()
         self.restore()
         self.accept()
         commands = self.commands(writer=self.writer(), adapter=self.adapter())
