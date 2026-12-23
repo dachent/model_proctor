@@ -832,6 +832,102 @@ class StoreModeRefusals(_Case):
               % (empty_s, busy_s))
 
 
+class Round2(_Case):
+    """The re-review: marker fields, a refused bind, the literal way-out."""
+
+    def _env(self):
+        env = dict(os.environ)
+        env.update({"BVH_PATH_STATE": str(self.state),
+                    "BVH_PATH_SPOOL": str(self.tmp / "spool"),
+                    "MODEL_PROCTOR_LOOP_ROOT": str(self.root),
+                    "MODEL_PROCTOR_PYTHON": sys.executable,
+                    "MODEL_PROCTOR_LOOPCTL": str(LOOPCTL)})
+        for name in ("KIMI_HOOKS_OFF", "MODEL_PROCTOR_ADVANCEMENT_GATE",
+                     "MODEL_PROCTOR_CONTROL_DB"):
+            env.pop(name, None)
+        return env
+
+    def test_the_marker_records_a_loopctl_that_exists(self):
+        self.imported()
+        marker = json.loads((self.root / "store.json").read_text("utf-8"))
+        self.assertTrue(marker.get("loopctl"))
+        self.assertTrue(Path(marker["loopctl"]).is_file())
+
+    def test_a_marker_without_import_id_is_a_named_refusal(self):
+        self.imported()
+        target = self.root / "store.json"
+        body = json.loads(target.read_text("utf-8"))
+        body.pop("import_id")
+        target.write_text(json.dumps(body), encoding="utf-8")
+        allowed, reason = loopctl.advancement_for_session(self.root,
+                                                          "session-store")
+        self.assertFalse(allowed)
+        self.assertIn("import_id", reason)
+        run = subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(HOOK)],
+            input=json.dumps({"tool_name": "Agent",
+                              "session_id": "session-store"}),
+            capture_output=True, text=True, timeout=180, env=self._env())
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("import_id", run.stderr)
+
+    def test_a_refused_bind_blocks_until_a_later_one_applies(self):
+        self.imported()
+        self.tick()
+        loop_id = loopctl.loop_id_of(self.state_dir)
+        entry = loopctl._snapshot_loop(loop_state.LoopClient(self.store()),
+                                       loop_id) or {}
+        current = int(entry.get("revision") or 0)
+        stalled = loop_state.LoopClient(self.store())
+        stalled.submit("loop_bind", {
+            "loop_id": loop_id,
+            "installed": {"session_id": "sess-new",
+                          "state_dir": str(self.state_dir)},
+            "expected_revision": max(0, current - 1), "actor_role": "owner"},
+            sid="another-caller", timeout=0)
+        self.tick()
+        allowed, reason = loopctl.advancement_for_session(self.root,
+                                                          "sess-new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("bind_refused", reason)
+        fixed = loop_state.LoopClient(self.store())
+        fixed.submit("loop_bind", {
+            "loop_id": loop_id,
+            "installed": {"session_id": "sess-new",
+                          "state_dir": str(self.state_dir)},
+            "expected_revision": current, "actor_role": "owner"},
+            sid="another-caller", timeout=0)
+        self.tick()
+        allowed, reason = loopctl.advancement_for_session(self.root,
+                                                          "sess-new")
+        self.assertFalse(allowed, reason)
+        self.assertNotIn("bind_refused", reason)
+
+    def test_the_stale_hint_names_a_tick_that_runs_literally(self):
+        self.imported()
+        self.job0("benign_tdd.jsonl")
+        self.tick()
+        path = state_service.snapshot_path(self.state)
+        body = json.loads(path.read_text("utf-8"))
+        body["tick_at"] = "2020-01-01T00:00:00"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        allowed, reason = loopctl.advancement_for_session(self.root,
+                                                          "session-store")
+        self.assertFalse(allowed)
+        self.assertIn("snapshot_stale", reason)
+        marker = loop_state.read_marker(self.root)
+        hint = loop_state.way_out(reason, marker=marker,
+                                  store=str(self.store().db))
+        command = hint.split("`")[1]
+        self.assertIn("tick", command)
+        before = json.loads(path.read_text("utf-8"))["tick"]
+        run = subprocess.run(command.split(), capture_output=True, text=True,
+                             timeout=180, env=self._env())
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        after = json.loads(path.read_text("utf-8"))["tick"]
+        self.assertGreater(after, before)
+
+
 class Import(_Case):
     def test_the_real_tools_import_and_the_old_names_go(self):
         """Point 7: the files the real tools wrote, imported once, field by field."""

@@ -144,8 +144,11 @@ function Block-Spawn {
         # every refusal names its own way out: a snapshot nobody ticks is not a
         # stop to clear, and a broken spool file is not a finding either
         [Console]::Error.WriteLine($Hint)
+    } elseif ($Why -match 'stops_unresolved') {
+        # only a stop finding says to clear a finding
+        [Console]::Error.WriteLine('A stop-severity finding is unresolved: the owner clears it with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, then retry.')
     } else {
-        [Console]::Error.WriteLine('Advancement suppression (invariant I13): no new worker is spawned while a stop-severity finding is unresolved, or while this fire''s Job 0 has not landed (UNKNOWN/stale is never clear). Clear the finding with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, or fix the Job-0 run, then retry. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
+        [Console]::Error.WriteLine('The advancement gate is blocked; the reason above names the rule. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
     }
     exit 2
 }

@@ -1299,7 +1299,8 @@ def import_files(state_root=None, state_dirs=(), journals=(), control_db=None,
              "detail": "name --state-dir, --journal or --all"}, sort_keys=True))
     try:
         result = client.import_files(root, state_dirs=state_dirs,
-                                     journals=journals or (), db=db)
+                                     journals=journals or (), db=db,
+                                     source_loopctl=str(Path(__file__).resolve()))
     except SystemExit:
         raise
     except Exception as exc:
@@ -1386,12 +1387,21 @@ def main(argv=None):
         if not allowed:
             # the way out rides along only in store mode: files mode's CLI
             # output is byte for byte the base's (review A, D)
+            marker = None
+            store_path = None
             try:
-                mode = store_for(
-                    args.state_dir, args.state_root or None,
-                    args.control_db).mode if args.state_dir else store_for(
-                    None, args.state_root or default_state_root(),
-                    args.control_db).mode
+                if args.state_dir:
+                    found = store_for(args.state_dir, args.state_root or None,
+                                      args.control_db)
+                else:
+                    found = store_for(None, args.state_root or
+                                      default_state_root(), args.control_db)
+                mode = found.mode
+                store_path = str(found.db) if found.db is not None else None
+                try:
+                    marker = _loop_state().read_marker(found.loop_root)
+                except Exception:
+                    marker = None
             except (SystemExit, Exception):
                 # a refusal (e.g. renamed files without a marker) already got
                 # its answer above; asking a second time must not turn it into
@@ -1399,7 +1409,8 @@ def main(argv=None):
                 mode = None
             if mode == MODE_CONTROL:
                 try:
-                    hint = _loop_state().way_out(reason)
+                    hint = _loop_state().way_out(reason, marker=marker,
+                                                 store=store_path)
                 except Exception:
                     hint = None
                 if hint:
