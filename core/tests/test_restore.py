@@ -993,6 +993,49 @@ class Restore(_Helpers):
         handed = self.ask(commands, self.put(rid="R6", tickets=["P-1"]))
         self.assertTrue(handed.ok, handed.code)
 
+    def test_13_the_board_of_an_unaccepted_restore_shows_held_grants(self):
+        # 13: the board and the pack say OUTCOME_UNKNOWN while the restore is
+        # unaccepted, never `active` about a grant nothing can use
+        import state_service
+        self.grant(expires_at="2099-01-01T00:00:00")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.assertEqual(resume.restore_state(self.conn)["state"], "unaccepted")
+        commands = self.commands()
+        commands.publish()
+        snapshot = state_service.read_snapshot(self.state_root)
+        self.assertEqual(
+            [one["state"] for one in snapshot.payload["grants"]["value"]],
+            ["OUTCOME_UNKNOWN"])
+        pack = resume.build(self.conn, register=self.register,
+                            leases=self.leases, at=LATER)
+        self.assertEqual([one.state for one in pack.entries
+                          if one.kind == "grant"], ["OUTCOME_UNKNOWN"])
+
+    def test_15_a_relay_ruling_for_an_owner_shaped_source_is_no_approval(self):
+        # 15: the owner's ruling is in the copy, the relay's comes after the
+        # restore: a relay word is never an approval, however late it is
+        self.register.record_ruling(self.ruling(
+            "R-OWNER-88", "github:comment:88",
+            created_at="2026-12-22T12:00:00"))
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        self.register.record_ruling(ifc.Ruling(
+            "R-RELAY-88", "grant", "merge it", "", "github:comment:88",
+            "relay", created_at="2027-01-01T00:00:00"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.record_grant(ifc.Grant(
+                grant_id="G-RELAY", scope="merge", state="active",
+                source_id="github:comment:88", source_kind="owner_comment",
+                expires_at="2099-01-01T00:00:00"))
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("not an owner ruling later than it",
+                      str(caught.exception))
+        self.assertEqual(self.register.grants("merge"), [])
+
     def test_a_confirmed_target_from_before_the_restore_is_owed_a_read(self):
         # v5: a comment that landed before the backup on ISSUE is a target the
         # restore cannot vouch for; only a listing shows whether it is still there
@@ -1603,6 +1646,23 @@ class Shared(_Helpers):
         self.assertFalse(outcome.sent, outcome.why)
         self.assertIn("another key", outcome.why)
         self.assertEqual(self.tracker.count(ISSUE), 1)
+
+    def test_9_a_writer_whose_drift_raises_is_not_a_read(self):
+        # 9: the writer's own drift raises as a whole (not the adapter below it):
+        # the ticket is not read, not complete, and named in `missing`
+        writer = self.writer()
+
+        def broken(adapter, ticket):
+            raise OSError("the drift could not run")
+        writer.drift = broken
+        commands = self.commands(writer=writer, adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertEqual(answer.payload["read"], [])
+        self.assertFalse(answer.payload["complete"])
+        self.assertEqual([one["why"] for one in answer.payload["found"]],
+                         ["unreadable"])
+        self.assertIn("P-1", answer.payload["missing"])
 
     def test_complete_needs_this_request_s_own_read(self):
         # b7: a read in an earlier reconcile is not this request's read
