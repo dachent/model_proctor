@@ -1685,7 +1685,7 @@ class WaysOut(_Base):
         self.assertIn("clear", stop)
         for reason in ("snapshot_stale:tick=2", "job0_stale:age=1ms>max=2ms",
                        "spool_unreadable: C:/x/req.json", "pending:loop_job0:x",
-                       "loop_unknown:C:/d", "store_missing",
+                       "loop_unknown:C:/d", "store_missing", "ask_again",
                        "loop_part_unreadable:x", "bind_refused:sess:stale_revision",
                        "something_else:x"):
             text = loop_state.way_out(reason)
@@ -1805,6 +1805,9 @@ class GateRetry(_Base):
                 (False, "ask_again"))
         finally:
             state_service.read_snapshot = real
+        hint = loop_state.way_out("ask_again")
+        self.assertIn("ask again", hint)
+        self.assertNotIn("clear the finding", hint.lower())
 
 
 class ImportN4(ImportTest):

@@ -1519,6 +1519,10 @@ def way_out(reason, *, marker=None, store=None):
     if text.startswith("pending:"):
         return ("a request is still unanswered: run %s so the governor applies "
                 "it, then retry" % _tick_command(marker, store))
+    if text.startswith("ask_again"):
+        return ("the board changed while the gate was reading it: ask again by "
+                "retrying; if it repeats, run %s so no tick lands mid-read"
+                % _tick_command(marker, store))
     if text.startswith("bind_refused:"):
         return ("the bind was refused stale: resubmit it with the revision the "
                 "answer names (`expected_revision`), then retry; the session "
