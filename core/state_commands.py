@@ -133,8 +133,9 @@ class StateCommands:
         # facts, so it is never refused for the restore's sake — it waits
         self._handlers = dict(handlers or {})
         self._held = set()
-        #: what this process held for the restore's sake, in order
+        #: what this process held for the restore's sake, each named once
         self.held = []
+        self._held_named = set()
         # `incidents_dir` is accepted for callers of the earlier shape; the
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
@@ -196,14 +197,30 @@ class StateCommands:
 
     # -- the entrance ------------------------------------------------------
     def take(self):
-        """One tick: new files, at most SETTLE_BATCH old ones, one board."""
+        """One tick: what waits first, then the new files, one board.
+
+        A request held for a restore's sake runs before the tick's new ones, in
+        the order of its arrival — the row's `received_at`, so the order holds
+        over ticks and restarts — and never through `_settle_all`'s reordering
+        (r8, point 4). At most SETTLE_BATCH a tick.
+        """
         self._require_governor("take")
         answers, named = [], []
         self._scan(named)
-        # at most SETTLE_BATCH a tick: the newest first, then the older ones
-        todo = list(self._new)[:SETTLE_BATCH]
+        unaccepted = self._restore(self._conn).get("state") == "unaccepted"
+        # one already named stays where it is until the act: the tick's cap is
+        # spent on the ones not yet named, and the order is the arrival's
+        # (r8, point 4)
+        waiting = set(self._held_named) if unaccepted else set()
+        todo = [one for one in self._held_todo()
+                if one not in waiting][:SETTLE_BATCH]
         have = set(todo)
-        todo += [one for one in self.unsettled if one not in have][
+        todo += [one for one in self._new
+                 if one not in have and one not in waiting][
+            :SETTLE_BATCH - len(todo)]
+        have = set(todo)
+        todo += [one for one in self.unsettled
+                 if one not in have and one not in waiting][
             :SETTLE_BATCH - len(todo)]
         stop = len(todo)        # what this tick applied (point 2)
         started = time.monotonic()
@@ -232,6 +249,25 @@ class StateCommands:
                           "why": "the snapshot was not written: %s: %s"
                                  % (type(exc).__name__, exc)})
         return answers, named
+
+    def _held_todo(self):
+        """Rows still 'received' whose file waits: the oldest arrival first."""
+        try:
+            rows = self._conn.execute(
+                "SELECT sid, request_id FROM spool_requests "
+                "WHERE state='received' ORDER BY received_at, sid, "
+                "request_id").fetchall()
+        except sqlite3.Error as exc:
+            raise CommandsRefused("take", ifc.SCHEMA_REFUSED,
+                                  f"the claimed rows cannot be read: {exc}") \
+                from None
+        out = []
+        for row in rows:
+            key = (row["sid"], row["request_id"])
+            if (self.spool_root / key[0]
+                    / ("req-%s.json" % key[1])).is_file():
+                out.append(key)
+        return out
 
     def _scan(self, named):
         """One listing pass: new files, odd names, case twins (N2, N5, E)."""
@@ -340,10 +376,13 @@ class StateCommands:
                 f"the file says {request.sid}/{request.request_id}")
         answer = self.apply(request, digest=digest)
         if answer is None and (sid, request_id) in self._held:
+            if (sid, request_id) not in self._held_named:
+                # named once per request, however many ticks it waits
+                self._held_named.add((sid, request_id))
+                self.held.append((sid, request_id))
             named.append({"sid": sid, "request_id": request_id,
                           "why": "held: the store holds a restore that is not "
                                  "accepted; it runs after accept_restored"})
-            self.held.append((sid, request_id))
         return answer
 
     # -- one request -------------------------------------------------------
@@ -444,10 +483,15 @@ class StateCommands:
                 if stored["state"] != "received":
                     return None
             marker = self._restore(conn)
+            handler = request.verb in self._handlers
             if marker["state"] == "unaccepted":
                 if request.verb not in ALLOWED_UNACCEPTED:
-                    if request.verb in self._handlers:
-                        # a handler records facts: hold it, never lose it
+                    if handler:
+                        # a handler records facts: hold it, never lose it — and
+                        # give it its row, so the arrival order survives a tick
+                        # and a restart (r8, point 4)
+                        if stored is None:
+                            self._claim_row(conn, request, digest)
                         return _HELD
                     # the restored ledger is not the history the outside world
                     # holds until `anchor.accept_restored` records the act
@@ -458,37 +502,42 @@ class StateCommands:
                         f"restored ledger is handed out until accept_restored "
                         f"records the act")
             current = self._revision(request.ticket_key)
-            if request.register_revision > current:
-                raise CommandsRefused(
-                    "apply", ifc.REQUEST_INVALID,
-                    f"the request carries revision "
-                    f"{request.register_revision}, newer than the register's "
-                    f"{current}")
-            if request.register_revision < current:
-                raise CommandsRefused(
-                    "apply", ifc.STALE_REVISION,
-                    f"the request carries revision "
-                    f"{request.register_revision}; the register is at "
-                    f"{current}")
-            resumed, resumed_at = self._issued_resume(conn, request.sid)
-            if resumed is not None and request.resume_hash != resumed:
-                raise CommandsRefused(
-                    "apply", ifc.STALE_REVISION,
-                    "the request does not carry the resume hash this session "
-                    "was issued")
-            if (resumed is not None and resumed_at
-                    and marker.get("state") not in (None, "none")):
-                issued = self._issued_seq(conn, request.sid)
-                if issued is not None and issued <= int(
-                        marker.get("restored_seq") or 0):
-                    # a text issued before the restore describes a state the
-                    # restore moved; the sequence decides, never a clock (h1).
-                    # A store that issues packs without a ledger has no note to
-                    # order, and then the hash rule above is the whole rule.
+            if not handler:
+                # a handler request records a fact, not a request for work: it
+                # is not judged by the register's revision or by a resume hash
+                # (r8, point 5). A revision the handler compares itself stays.
+                if request.register_revision > current:
+                    raise CommandsRefused(
+                        "apply", ifc.REQUEST_INVALID,
+                        f"the request carries revision "
+                        f"{request.register_revision}, newer than the register's "
+                        f"{current}")
+                if request.register_revision < current:
                     raise CommandsRefused(
                         "apply", ifc.STALE_REVISION,
-                        "the resume text was issued before the restore: issue "
-                        "a new one (a clock ahead cannot block this)")
+                        f"the request carries revision "
+                        f"{request.register_revision}; the register is at "
+                        f"{current}")
+                resumed, resumed_at = self._issued_resume(conn, request.sid)
+                if resumed is not None and request.resume_hash != resumed:
+                    raise CommandsRefused(
+                        "apply", ifc.STALE_REVISION,
+                        "the request does not carry the resume hash this "
+                        "session was issued")
+                if (resumed is not None and resumed_at
+                        and marker.get("state") not in (None, "none")):
+                    issued = self._issued_seq(conn, request.sid)
+                    if issued is not None and issued <= int(
+                            marker.get("restored_seq") or 0):
+                        # a text issued before the restore describes a state the
+                        # restore moved; the sequence decides, never a clock (h1).
+                        # A store that issues packs without a ledger has no note
+                        # to order, and then the hash rule above is the whole
+                        # rule.
+                        raise CommandsRefused(
+                            "apply", ifc.STALE_REVISION,
+                            "the resume text was issued before the restore: "
+                            "issue a new one (a clock ahead cannot block this)")
             if request.verb == "next":
                 unaccounted = self._unaccounted(conn, marker)
                 if unaccounted["unaccounted"] or unaccounted["missing"]:
@@ -499,15 +548,19 @@ class StateCommands:
                         "apply", ifc.POLICY_REFUSED,
                         self._restore_reason(unaccounted))
             if stored is None:
-                conn.execute(
-                    "INSERT INTO spool_requests(request_id, sid, verb, "
-                    "register_revision, ticket_key, resume_hash, received_at, "
-                    "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, 'received', "
-                    "?)", (request.request_id, request.sid, request.verb,
-                           request.register_revision, request.ticket_key,
-                           request.resume_hash, _utc(self._clock()),
-                           json.dumps({"request_sha256": digest})))
+                self._claim_row(conn, request, digest)
             return current
+
+    def _claim_row(self, conn, request, digest):
+        """The row of a claimed request: received, with its arrival time."""
+        conn.execute(
+            "INSERT INTO spool_requests(request_id, sid, verb, "
+            "register_revision, ticket_key, resume_hash, received_at, "
+            "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, 'received', ?)",
+            (request.request_id, request.sid, request.verb,
+             request.register_revision, request.ticket_key,
+             request.resume_hash, _utc(self._clock()),
+             json.dumps({"request_sha256": digest})))
 
     def _unaccounted(self, conn, marker):
         """What a restore still holds back, between the reconciles (R11).
@@ -752,8 +805,14 @@ class StateCommands:
         return kept == state_service.answer_body(answer)
 
     def _settle_all(self, named, order):
-        """Settle what this tick applied, one item at a time (A3, point 1)."""
+        """Settle what this tick applied, one item at a time (A3, point 1).
+
+        A request held for a restore's sake is not settled and not re-ordered:
+        its place is its arrival (r8, point 4).
+        """
         for sid, request_id in order:
+            if (sid, request_id) in self._held:
+                continue
             try:
                 row = self._row(sid, request_id)
                 file_gone = not (self.spool_root / str(sid)

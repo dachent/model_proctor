@@ -1291,6 +1291,69 @@ class Restore(_Helpers):
         self.assertNotIn("did not attempt", outcomes[0].why)
 
     # -- round 8, point 4: held requests run first, in arrival order ----------
+    def test_held_handler_requests_run_first_in_the_order_of_arrival(self):
+        import state_service
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        for index in range(450):
+            self.put(rid="A%03d" % index, verb="loop_step")
+        self.put(rid="Z1", verb="init")
+        answers, named = commands.take()
+        self.assertEqual(answers, [], answers)
+        self.assertEqual(len(commands.held), 200, len(commands.held))
+        commands.take()
+        commands.take()
+        # each request is named once, however many ticks it waits
+        self.assertEqual(len(commands.held), 450, len(commands.held))
+        self.assertEqual(len(set(commands.held)), 450)
+        # a request that arrives after them and sorts before them waits its turn
+        self.put(rid="0NEW", verb="loop_step")
+        commands = self.commands(handlers={"loop_step": loop_step})
+        self.accept()
+        first = commands.take()[0]
+        self.assertEqual([one.request_id for one in first][:2],
+                         ["A000", "A001"])
+        self.assertNotIn("0NEW", [one.request_id for one in first])
+        for _tick in range(4):
+            commands.take()
+        self.assertEqual(did, ["A%03d" % index for index in range(450)]
+                         + ["0NEW"])
+        self.assertNotIn("Z1", did)
+
+    # -- round 8, point 5: a handler records a fact, not a request for work ---
+    def test_a_handler_request_is_not_judged_by_revision_or_resume(self):
+        import state_service
+        pack = resume.build(self.conn, register=self.register, leases=self.leases,
+                            at=AT, session_sid="S-1", ledger=self.ledger)
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True, "revision": request.register_revision}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        self.assertGreater(self.register.revision("P-1"), 0)
+        # held: an old revision and an old resume hash are no reason to refuse
+        self.put(rid="H1", verb="loop_step", ticket="P-1", revision=0,
+                 resume_hash=pack.sha256)
+        answers, named = commands.take()
+        self.assertEqual(answers, [], answers)
+        self.assertIn(("S-1", "H1"), commands.held)
+        self.accept()
+        answers, named = commands.take()
+        self.assertEqual(did, ["H1"], (did, [(one.request_id, one.code)
+                                             for one in answers]))
+        self.assertTrue(answers and answers[0].ok, answers)
+        self.assertEqual(answers[0].payload["revision"], 0)
 
 
 _TEMPLATE = []
