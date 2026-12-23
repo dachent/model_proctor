@@ -551,8 +551,7 @@ class ScratchRepo:
         self.path = Path(path)
         if not (self.path / ".git").exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            out = _git(["clone", "--quiet", "--local", "--no-checkout", self.remote,
-                        str(self.path)])
+            out = _git(["clone", "--quiet", "--local", self.remote, str(self.path)])
             if out.returncode != 0:
                 raise TrainRefused(f"scratch clone of {self.remote} failed: "
                                    f"{out.stderr.strip()[:400]}")
