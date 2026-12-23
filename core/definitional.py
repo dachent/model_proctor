@@ -231,6 +231,14 @@ class Definitional:
         when = self.now()
         conn = self.connection()
         with self._unit(call):
+            taken = conn.execute("SELECT condition_state FROM definitional_rulings "
+                                 "WHERE id=?", (ruling.ruling_id,)).fetchone()
+            if taken is not None:
+                if taken["condition_state"] == "CLOSED":
+                    _refuse(call, ifc.ADJUDICATION_OPEN,
+                            f"ruling {ruling.ruling_id} is closed and final")
+                _refuse(call, ifc.DUPLICATE_EVENT,
+                        f"ruling {ruling.ruling_id} is already recorded")
             conn.execute(
                 "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
                 "condition_text, condition_state, measurement_script_path, "
@@ -290,9 +298,14 @@ class Definitional:
                     "one result for every candidate does not discriminate")
         conn = self.connection()
         with self._unit(call):
-            if self._ruling(conn, measurement.definitional_id, call) is None:
+            ruling = self._ruling(conn, measurement.definitional_id, call)
+            if ruling is None:
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"no definitional ruling {measurement.definitional_id!r}")
+            if ruling.condition_state == "CLOSED":
+                _refuse(call, ifc.ADJUDICATION_OPEN,
+                        f"ruling {measurement.definitional_id} is closed and final; "
+                        f"a measurement of it decides nothing")
             highest = int(conn.execute(
                 "SELECT COALESCE(MAX(attempt_no), 0) FROM measurements WHERE "
                 "definitional_id=?", (measurement.definitional_id,)).fetchone()[0])

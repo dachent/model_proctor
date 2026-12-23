@@ -125,14 +125,14 @@ def _event(**overrides):
 
 def _grant(**overrides):
     values = {"grant_id": "G-1", "scope": "merge", "state": "active",
-              "source_id": "C-1", "source_kind": "owner_comment"}
+              "source_id": "github:comment:1", "source_kind": "owner_comment"}
     values.update(overrides)
     return ifc.Grant(**values)
 
 
 def _ruling(**overrides):
     values = {"ruling_id": "RU-1", "kind": "directive", "text": "do the thing",
-              "text_hash": "h", "source_id": "C-1", "author_kind": "owner"}
+              "text_hash": "h", "source_id": "github:comment:1", "author_kind": "owner"}
     values.update(overrides)
     return ifc.Ruling(**values)
 
@@ -201,6 +201,8 @@ CASES: Tuple[Case, ...] = (
          (ifc.LEASE_NOT_HELD,), "a slot only its holder releases"),
     Case("LeaseStore", "overdue", ("yesterday",), (ifc.LEASE_INVALID,),
          "an overdue scan names its time in the one UTC shape"),
+    Case("LeaseStore", "overdue", (None, -1), (ifc.ARGUMENT_MISSING,),
+         "an overdue scan names a non-negative grace"),
     # --- ReceiptStore
     Case("ReceiptStore", "issue", (_receipt(artifact_hash=""),),
          (ifc.RECEIPT_INCOMPLETE,), "an evidence field may not be empty"),
@@ -224,6 +226,9 @@ CASES: Tuple[Case, ...] = (
     # --- AuthorityRegister
     Case("AuthorityRegister", "record_ruling", (_ruling(ruling_id=""),),
          (ifc.ARGUMENT_MISSING,), "a ruling has an id"),
+    Case("AuthorityRegister", "record_ruling",
+         (_ruling(ruling_id="RU-T", source_id="prompt:1"),),
+         (ifc.TRANSCRIPT_NOT_APPROVAL,), "a transcript is not an owner channel"),
     Case("AuthorityRegister", "record_grant",
          (_grant(source_kind="relay", relay_session="s", relay_seq=1),),
          (ifc.GRANT_RELAY_ACTIVE,), "a relay grant approves nothing"),
@@ -245,12 +250,12 @@ CASES: Tuple[Case, ...] = (
          (ifc.ARGUMENT_MISSING,), "a consume names its grant"),
     Case("AuthorityRegister", "consume_grant", ("no-such-grant", "action", "ev"),
          (ifc.GRANT_MISSING,), "an unknown grant is refused"),
-    Case("AuthorityRegister", "place_hold", ("s1", "reason", "C-1", ()),
+    Case("AuthorityRegister", "place_hold", ("s1", "reason", "github:comment:1", ()),
          (ifc.HOLD_PREDICATE_REQUIRED,), "a hold with no release predicate"),
     Case("AuthorityRegister", "place_hold",
-         ("s1", "reason", "C-1", (ifc.HoldPredicate(predicate_type="expression"),)),
+         ("s1", "reason", "github:comment:1", (ifc.HoldPredicate(predicate_type="expression"),)),
          (ifc.PREDICATE_EXPRESSION,), "a free expression is not a predicate"),
-    Case("AuthorityRegister", "place_hold", ("", "reason", "C-1",
+    Case("AuthorityRegister", "place_hold", ("", "reason", "github:comment:1",
                                              (ifc.HoldPredicate("time", due_at="t"),)),
          (ifc.ARGUMENT_MISSING,), "a hold names its scope"),
     Case("AuthorityRegister", "evaluate_hold", ("no-such-hold", {}),
@@ -279,7 +284,7 @@ CASES: Tuple[Case, ...] = (
          "a measurement has an id"),
     Case("AuthorityRegister", "record_condition_met", ("no-such-ruling", "", ""),
          (ifc.ARGUMENT_MISSING,), "a condition has its time and evidence"),
-    Case("AuthorityRegister", "decide_definitional", ("R-1", "", "C-1"),
+    Case("AuthorityRegister", "decide_definitional", ("R-1", "", "github:comment:1"),
          (ifc.ARGUMENT_MISSING,), "a decision names its candidate"),
     # --- Ledger
     Case("Ledger", "append", (None, _event(event_id=""), 0),
@@ -297,11 +302,11 @@ CASES: Tuple[Case, ...] = (
          (ifc.ARGUMENT_MISSING,), "a comment names its ticket"),
     Case("TrackerAdapter", "comment", ("PROJ-1", "body", ""),
          (ifc.INTENT_KEY_REQUIRED,), "every outbound write carries its key"),
-    Case("TrackerAdapter", "transition", ("PROJ-1", "MERGED", "C-1", "bvh:x"),
+    Case("TrackerAdapter", "transition", ("PROJ-1", "MERGED", "github:comment:1", "bvh:x"),
          (ifc.ILLEGAL_TRANSITION,), "the closed ticket vocabulary"),
-    Case("TrackerAdapter", "transition", ("PROJ-1", "REVIEW", "C-1", ""),
+    Case("TrackerAdapter", "transition", ("PROJ-1", "REVIEW", "github:comment:1", ""),
          (ifc.INTENT_KEY_REQUIRED,), "a transition carries its key"),
-    Case("TrackerAdapter", "transition", ("", "REVIEW", "C-1", "bvh:x"),
+    Case("TrackerAdapter", "transition", ("", "REVIEW", "github:comment:1", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "a transition names its ticket"),
     Case("TrackerAdapter", "lookup_by_key", ("",), (ifc.ARGUMENT_MISSING,),
          "a lookup names its key"),
@@ -552,6 +557,73 @@ def _scenario_receipt_evidence(impl):
             raise ContractError(f"a receipt with no {field} was stored")
 
 
+def _scenario_receipt_exists(impl):
+    """A receipt id is used once; one tree has one passed receipt (LED-3)."""
+    first = impl.issue(_receipt(receipt_id="R-EX", ticket_key="PROJ-1",
+                                acceptance_item="item-ex", tree_hash="tree-ex",
+                                observed_tree_hash="tree-ex",
+                                verified_tree="tree-ex"))
+    if not isinstance(first, ifc.Receipt):
+        raise ContractError(f"issue returned {first!r}")
+    try:
+        impl.issue(_receipt(receipt_id="R-EX", ticket_key="PROJ-1",
+                            acceptance_item="item-other", tree_hash="tree-other",
+                            observed_tree_hash="tree-other",
+                            verified_tree="tree-other"))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.RECEIPT_EXISTS:
+            raise ContractError(f"a reused receipt id refused as {exc.code}")
+    else:
+        raise ContractError("a receipt id was issued twice")
+    try:
+        impl.issue(_receipt(receipt_id="R-EX-2", ticket_key="PROJ-1",
+                            acceptance_item="item-ex", tree_hash="tree-ex",
+                            observed_tree_hash="tree-ex",
+                            verified_tree="tree-ex"))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.RECEIPT_EXISTS:
+            raise ContractError(f"a second passed receipt refused as {exc.code}")
+    else:
+        raise ContractError("one tree was passed twice")
+    # the event id a receipt mints from its id can belong to another entity. A
+    # store is written directly for it; the bench keeps the same id in its own
+    # table, because it has no store to write (both refuse the same issue).
+    connect = getattr(impl, "connection", None)
+    if callable(connect):
+        conn = connect()
+        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                     "entity_id, state_to, revision_before, revision_after) "
+                     "VALUES(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events), "
+                     "'t', 'state', 'ruling', 'R-CLASH', 'OPEN', 0, 1)",
+                     (CLASH_EVENT,))
+    try:
+        impl.issue(_receipt(receipt_id="R-CLASH", acceptance_item="item-clash",
+                            tree_hash="tree-clash",
+                            observed_tree_hash="tree-clash",
+                            verified_tree="tree-clash"))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a clash on the event id refused as {exc.code}")
+    else:
+        raise ContractError("an event id another entity holds was issued over")
+
+
+def _scenario_state_case_twin(impl):
+    """Two sids equal when case is folded are one spool directory."""
+    first = impl.submit(_request(request_id="REQ-CASE", sid="Lane",
+                                 register_revision=1))
+    if not isinstance(first, ifc.StateAnswer):
+        raise ContractError(f"submit returned {first!r}")
+    try:
+        impl.submit(_request(request_id="REQ-CASE-2", sid="lane",
+                             register_revision=1))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.CASE_COLLISION:
+            raise ContractError(f"a case-only sid refused as {exc.code}")
+    else:
+        raise ContractError("two sids differing only in case were both accepted")
+
+
 def _scenario_grant_once(impl):
     impl.record_grant(_grant(grant_id="G-9", scope="merge-9"))
     live = impl.require_grant("merge-9")
@@ -574,6 +646,57 @@ def _scenario_grant_once(impl):
             raise ContractError(f"a consumed grant was handed out ({exc.code})")
     else:
         raise ContractError("a consumed grant still authorises an action")
+
+
+def _scenario_grant_spent_source(impl):
+    """One approval is one act, on the source as well as the grant."""
+    spent = impl.record_grant(_grant(grant_id="G-SPENT", scope="spent-scope",
+                                     source_id="github:comment:51"))
+    if not isinstance(spent, ifc.Grant):
+        raise ContractError(f"record_grant returned {spent!r}")
+    impl.consume_grant(spent.grant_id, "the action", "EV-SPENT")
+    try:
+        impl.record_grant(_grant(grant_id="G-SPENT-2", scope="spent-scope",
+                                 source_id="github:comment:51"))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.GRANT_CONSUMED:
+            raise ContractError(f"a spent source refused as {exc.code}")
+    else:
+        raise ContractError("a consumed approval was recorded a second time")
+
+
+def _scenario_register_duplicate(impl):
+    """A ruling, relay or measurement id is recorded once."""
+    duplicate = _ruling(ruling_id="RU-DUP", source_id="github:comment:41")
+    impl.record_ruling(duplicate)
+    try:
+        # the same id is idempotent for the same words; other words are refused
+        impl.record_ruling(_ruling(ruling_id="RU-DUP", text="other words",
+                                   text_hash="h2",
+                                   source_id="github:comment:41"))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a duplicate ruling refused as {exc.code}")
+    else:
+        raise ContractError("the same ruling was recorded twice")
+    relay = ifc.Relay("RL-DUP", "sid", "name", 1, "r", "t", "h")
+    impl.record_relay(relay)
+    try:
+        impl.record_relay(relay)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a duplicate relay refused as {exc.code}")
+    else:
+        raise ContractError("the same relay was recorded twice")
+    measurement = _measurement(measurement_id="M-DUP", definitional_id="D-2")
+    impl.record_measurement(measurement)
+    try:
+        impl.record_measurement(measurement)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a duplicate measurement refused as {exc.code}")
+    else:
+        raise ContractError("the same measurement was recorded twice")
 
 
 def _scenario_grant_expired(impl):
@@ -610,7 +733,7 @@ def _scenario_hold_release(impl):
         ifc.HoldPredicate("ruling_present", ruling_id="RU-1"),
         ifc.HoldPredicate("time", due_at="2026-12-21T00:00:00"),
     )
-    hold = impl.place_hold("s1", "a reason", "C-1", predicates)
+    hold = impl.place_hold("s1", "a reason", "github:comment:1", predicates)
     if not isinstance(hold, ifc.Hold) or len(hold.predicates) != 5:
         raise ContractError(f"place_hold returned {hold!r}")
     if impl.evaluate_hold(hold.hold_id, {}).state != "held":
@@ -628,9 +751,32 @@ def _scenario_hold_release(impl):
 
 
 def _scenario_hold_release_reason(impl):
-    hold = impl.place_hold("s2", "a reason", "C-1",
+    impl.record_ruling(_ruling(ruling_id="RU-RELAY", author_kind="relay",
+                               source_id="github:comment:21"))
+    sources = {"github:comment:21": ifc.GRANT_RELAY_ACTIVE,
+               "prompt:1": ifc.TRANSCRIPT_NOT_APPROVAL}
+    for source, code in sources.items():
+        try:
+            impl.place_hold("s2-relayed", "a reason", source,
+                            (ifc.HoldPredicate("at_green", at_id="AT-2"),))
+        except ifc.InterfaceRefused as exc:
+            if exc.code != code:
+                raise ContractError(f"a hold from {source!r} refused as "
+                                    f"{exc.code}, not {code}")
+        else:
+            raise ContractError(f"a hold from {source!r} was placed")
+    hold = impl.place_hold("s2", "a reason", "github:comment:1",
                            (ifc.HoldPredicate("at_green", at_id="AT-2"),))
-    released = impl.release_hold(hold.hold_id, "the gate is green", "C-9")
+    for source, code in sources.items():
+        try:
+            impl.release_hold(hold.hold_id, "a reason", source)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != code:
+                raise ContractError(f"a release by {source!r} refused as "
+                                    f"{exc.code}, not {code}")
+        else:
+            raise ContractError(f"a release by {source!r} was accepted")
+    released = impl.release_hold(hold.hold_id, "the gate is green", "github:comment:9")
     if not isinstance(released, ifc.Hold):
         raise ContractError(f"release_hold returned {released!r}")
     if released.state != "released" or released.release_reason != "the gate is green":
@@ -650,7 +796,7 @@ def _scenario_adjudication_open(impl):
     if not isinstance(ruling, ifc.DefinitionalRuling):
         raise ContractError(f"record_definitional returned {ruling!r}")
     try:
-        impl.decide_definitional("D-9", "a", "C-1")
+        impl.decide_definitional("D-9", "a", "github:comment:1")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.ADJUDICATION_OPEN:
             raise ContractError(f"an unmet condition refused as {exc.code}")
@@ -796,7 +942,7 @@ def _scenario_branch_and_merge(impl):
 
 def _scenario_definitional_closes(impl):
     """F5: a register whose decide_definitional never succeeds cannot pass."""
-    closed = impl.decide_definitional("D-1", "a", "C-1")
+    closed = impl.decide_definitional("D-1", "a", "github:comment:1")
     if not isinstance(closed, ifc.DefinitionalRuling):
         raise ContractError(f"decide_definitional returned {closed!r}")
     if closed.condition_state != "CLOSED":
@@ -805,6 +951,113 @@ def _scenario_definitional_closes(impl):
     if closed.chosen_candidate != "a":
         raise ContractError(f"the decided candidate is "
                             f"{closed.chosen_candidate!r}, not 'a'")
+    # a closed ruling is final: its id and its measurements are refused
+    for label, call in (
+            ("the same id again", lambda: impl.record_definitional(
+                ifc.DefinitionalRuling("D-1", "q", "other words",
+                                       candidates=("a", "b"),
+                                       measurement_script="scripts/measure.py",
+                                       measurement_script_sha256="abc",
+                                       measurement_script_commit="0" * 40))),
+            ("a second measurement", lambda: impl.record_measurement(
+                _measurement(measurement_id="M-CLOSED", definitional_id="D-1",
+                             attempt_no=2)))):
+        try:
+            call()
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.ADJUDICATION_OPEN:
+                raise ContractError(f"{label} of a closed ruling refused as "
+                                    f"{exc.code}")
+        else:
+            raise ContractError(f"{label} of a closed ruling was accepted")
+
+
+def _take_event(impl, event_id):
+    """Give a store an event id another writer already used.
+
+    A store gets a real row; the bench keeps the ids in `taken_event_ids`,
+    because it has no store to write. Neither is a silent skip: an
+    implementation with neither a connection nor that set fails the scenario.
+    """
+    connect = getattr(impl, "connection", None)
+    if callable(connect):
+        conn = connect()
+        if not conn.execute("SELECT 1 FROM events WHERE id=?",
+                            (event_id,)).fetchone():
+            conn.execute(
+                "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+                "state_to, revision_before, revision_after) VALUES(?, "
+                "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), 't', 'state', "
+                "'taken', ?, 'OPEN', 0, 1)", (event_id, event_id))
+        return event_id
+    taken = getattr(impl, "taken_event_ids", None)
+    if taken is None:
+        raise ContractError("the implementation has no store and no set of "
+                            "taken event ids; the scenario cannot stage the clash")
+    taken.add(event_id)
+    return event_id
+
+
+def derived_event_id(impl, entity_type, entity_id, kind):
+    """The id a call derives next for one entity: `<type>:<id>:<kind>:<rev+1>`.
+
+    A store is asked for the entity's current revision; a bench without one has
+    appended nothing, so its first event is revision 1.
+    """
+    connect = getattr(impl, "connection", None)
+    revision = 0
+    if callable(connect):
+        row = connect().execute(
+            "SELECT COALESCE(MAX(revision_after), 0) FROM events "
+            "WHERE entity_type=? AND entity_id=?",
+            (entity_type, entity_id)).fetchone()
+        revision = int(row[0]) if row and row[0] is not None else 0
+    return "%s:%s:%s:%d" % (entity_type, entity_id, kind, revision + 1)
+
+
+def _scenario_derived_event_id(impl):
+    """An event id derived from a row is appended once (LED-1)."""
+    predicate = (ifc.HoldPredicate("at_green", at_id="AT-5"),)
+    hold = impl.place_hold("clash-scope", "a reason", "github:comment:61",
+                           predicate)
+    taken = _take_event(impl, derived_event_id(impl, "hold",
+                                                hold.hold_id, "released"))
+    try:
+        impl.evaluate_hold(hold.hold_id, {"at_green": {"AT-5": True}})
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a taken event id refused as {exc.code}")
+    else:
+        raise ContractError("evaluate_hold appended an event id already used")
+    second = impl.place_hold("clash-scope-2", "a reason", "github:comment:62",
+                             predicate)
+    _take_event(impl, derived_event_id(impl, "hold", second.hold_id,
+                                       "released"))
+    try:
+        impl.release_hold(second.hold_id, "a reason", "github:comment:62")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a taken release id refused as {exc.code}")
+    else:
+        raise ContractError("release_hold appended an event id already used")
+    _take_event(impl, derived_event_id(impl, "definitional", "D-2",
+                                       "condition"))
+    try:
+        impl.record_condition_met("D-2", "2026-12-22T00:00:00", "it landed")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a taken condition id refused as {exc.code}")
+    else:
+        raise ContractError("record_condition_met appended an event id already "
+                            "used")
+    impl.record_grant(_grant(grant_id="G-CLASH", scope="clash-grant"))
+    try:
+        impl.consume_grant("G-CLASH", "an action", taken)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a taken action id refused as {exc.code}")
+    else:
+        raise ContractError("consume_grant appended an event id already used")
 
 
 def _scenario_release_overdue(impl):
@@ -857,6 +1110,8 @@ SCENARIOS: Tuple[Scenario, ...] = (
              _scenario_state_revision, (ifc.STALE_REVISION,)),
     Scenario("StateService", "a request id is used once", _scenario_state_ids,
              (ifc.REQUEST_ID_REUSED,)),
+    Scenario("StateService", "two sids differing only in case are one",
+             _scenario_state_case_twin, (ifc.CASE_COLLISION,)),
     Scenario("LeaseStore", "one holder, and a release that frees",
              _scenario_lease_exclusive, (ifc.LEASE_HELD,)),
     Scenario("LeaseStore", "a child alive or unreadable holds the lease",
@@ -874,8 +1129,15 @@ SCENARIOS: Tuple[Scenario, ...] = (
              (ifc.RECEIPT_TREE_MISMATCH,)),
     Scenario("ReceiptStore", "every evidence field is required",
              _scenario_receipt_evidence, (ifc.RECEIPT_INCOMPLETE,)),
+    Scenario("ReceiptStore", "a receipt id and a passed tree are used once",
+             _scenario_receipt_exists,
+             (ifc.RECEIPT_EXISTS, ifc.DUPLICATE_EVENT)),
     Scenario("AuthorityRegister", "a grant passes one action", _scenario_grant_once,
              (ifc.GRANT_CONSUMED,)),
+    Scenario("AuthorityRegister", "a spent approval is not recorded again",
+             _scenario_grant_spent_source, (ifc.GRANT_CONSUMED,)),
+    Scenario("AuthorityRegister", "a ruling, relay or measurement is recorded once",
+             _scenario_register_duplicate, (ifc.DUPLICATE_EVENT,)),
     Scenario("AuthorityRegister", "an expired grant authorises nothing",
              _scenario_grant_expired, (ifc.GRANT_EXPIRED,)),
     Scenario("AuthorityRegister", "a transcript is not an approval",
@@ -883,7 +1145,8 @@ SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("AuthorityRegister", "a hold releases only on its predicates",
              _scenario_hold_release, ()),
     Scenario("AuthorityRegister", "a hold released by hand records why",
-             _scenario_hold_release_reason, ()),
+             _scenario_hold_release_reason,
+             (ifc.GRANT_RELAY_ACTIVE, ifc.TRANSCRIPT_NOT_APPROVAL)),
     Scenario("AuthorityRegister", "a conditional adjudication stays open",
              _scenario_adjudication_open, (ifc.ADJUDICATION_OPEN,)),
     Scenario("AuthorityRegister", "a measurement must discriminate",
@@ -907,6 +1170,8 @@ SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("AuthorityRegister", "a met condition lets the ruling close",
              _scenario_definitional_closes,
              (ifc.ADJUDICATION_OPEN, ifc.MEASUREMENT_UNREGISTERED)),
+    Scenario("AuthorityRegister", "an event id derived from a row is used once",
+             _scenario_derived_event_id, (ifc.DUPLICATE_EVENT,)),
 )
 
 # Each prepare is a named function, not a closure: its body — the literals it
@@ -953,7 +1218,7 @@ def _call_consume_grant(impl):
 
 def _call_evaluate_hold(impl):
     hold = impl.place_hold(
-        "eval-scope", "why", "C-1",
+        "eval-scope", "why", "github:comment:1",
         (ifc.HoldPredicate("ticket_status", ticket_key=SEED_TICKET,
                            ticket_state="DONE"),))
     return (hold.hold_id, {"ticket_status": {SEED_TICKET: "DONE"}})
@@ -961,10 +1226,10 @@ def _call_evaluate_hold(impl):
 
 def _call_release_hold(impl):
     hold = impl.place_hold(
-        "release-scope", "why", "C-1",
+        "release-scope", "why", "github:comment:1",
         (ifc.HoldPredicate("ticket_status", ticket_key=SEED_TICKET,
                            ticket_state="DONE"),))
-    return (hold.hold_id, "the reason", "C-1")
+    return (hold.hold_id, "the reason", "github:comment:1")
 
 
 def _call_receipt_read(impl):
@@ -1188,7 +1453,7 @@ def _call_comment(impl):
 
 def _call_transition(impl):
     # CODING -> REVIEW is not in TICKET_TRANSITIONS; VERIFY is
-    return (_ticket(impl), "VERIFY", "C-1", "bvh:suite-transition")
+    return (_ticket(impl), "VERIFY", "github:comment:1", "bvh:suite-transition")
 
 
 def _call_tracker_lookup(impl):
@@ -1256,6 +1521,7 @@ def memory_connection():
 # can call it as often as it likes.
 SEED_TICKET = "PROJ-1"
 SEED_RULING = "D-1"
+CLASH_EVENT = "receipt:R-CLASH"
 
 
 def seed(target):
@@ -1333,7 +1599,7 @@ CALLS: Tuple[Call, ...] = (
     Call("AuthorityRegister", "consume_grant", None, ifc.Grant,
          prepare=_call_consume_grant),
     Call("AuthorityRegister", "place_hold",
-         ("hold-scope", "why", "C-1",
+         ("hold-scope", "why", "github:comment:1",
           (ifc.HoldPredicate("ticket_status", ticket_key=SEED_TICKET,
                              ticket_state="DONE"),)), ifc.Hold),
     Call("AuthorityRegister", "evaluate_hold", None, ifc.Hold,
@@ -1354,7 +1620,7 @@ CALLS: Tuple[Call, ...] = (
          (ifc.Relay("RL-C", "s", "s", 1, "r", "t", "h"),), ifc.Relay),
     Call("AuthorityRegister", "record_measurement",
          (_measurement(measurement_id="M-C"),), ifc.Measurement),
-    Call("AuthorityRegister", "decide_definitional", (SEED_RULING, "a", "C-1"),
+    Call("AuthorityRegister", "decide_definitional", (SEED_RULING, "a", "github:comment:1"),
          ifc.DefinitionalRuling),
     Call("Ledger", "connection", (), sqlite3.Connection),
     Call("Ledger", "append", None, ifc.Event, prepare=_call_ledger_append),
@@ -1462,7 +1728,11 @@ def _refusal(tc, expect, exc, case, where):
                       f"{where} is not implemented "
                       f"(owner {getattr(exc, 'owner', '?')}); a consumer cannot "
                       "rely on it yet")
-    if exc.code in ifc.IMPLICIT_REFUSALS.get(case.interface, ()):
+    # The closed-store codes are implicit on every call (a consumer retries or
+    # stops), but they never *excuse* a case: a store that answered
+    # `argument_missing` (or `lease_invalid`) to everything would pass every
+    # other case. They count only where the case names them.
+    if exc.code in ifc.IMPLICIT_REFUSALS.get(case.interface, ())             and exc.code not in (ifc.ARGUMENT_MISSING, ifc.LEASE_INVALID):
         return
     tc.assertIn(exc.code, case.codes,
                 f"{where} refused as {exc.code}, documented as {list(case.codes)}")

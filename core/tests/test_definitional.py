@@ -1282,7 +1282,7 @@ class Verbatim(Base):
             "while not os.path.exists(%r):" % str(go) + NL +
             "    time.sleep(0.01)" + NL +
             "try:" + NL +
-            "    register.decide_definitional(%r, 'long', 'C-9')" % ruling_id + NL +
+            "    register.decide_definitional(%r, 'long', 'github:comment:9')" % ruling_id + NL +
             "    print('DECIDED')" + NL +
             "except ifc.InterfaceRefused as exc:" + NL +
             "    print('REFUSED', exc.code)" + NL)
