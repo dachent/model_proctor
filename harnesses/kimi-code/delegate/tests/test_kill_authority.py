@@ -179,7 +179,8 @@ class TestKillAuthority(unittest.TestCase):
         self.assertIn(("job_close", "JOB"), rec.calls)
 
 
-from test_delegate import DelegateTestBase, make_agent, _PID_SLEEPER  # noqa: E402
+from test_delegate import (DelegateTestBase, make_agent, try_read_pid,  # noqa: E402
+                           _PID_SLEEPER)
 
 
 class TestKillAttributionEnvelope(DelegateTestBase):
@@ -228,7 +229,12 @@ class TestTerminateRequestFile(DelegateTestBase):
         }, extra={"default_kill_grace_seconds": 1})
 
         def requester():
-            time.sleep(1)
+            # The request must arrive while the payload runs, so wait for its
+            # pid file: a fixed sleep can land before the payload starts on a
+            # loaded runner, and then the interrupt has nothing to report.
+            end = time.monotonic() + 30
+            while try_read_pid(pid_file) is None and time.monotonic() < end:
+                time.sleep(0.05)
             with open(req_file, "w", encoding="utf-8") as f:
                 json.dump({"reason": "delegate_wrapper_timeout"}, f)
 

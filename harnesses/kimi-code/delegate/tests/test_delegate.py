@@ -428,17 +428,6 @@ def try_read_pid(path):
     return int(text) if text.isdigit() else None
 
 
-def wait_for_pid(path, ceiling=90.0, interval=0.05):
-    """The pid, waited for until the file holds a whole number."""
-    end = time.monotonic() + ceiling
-    while time.monotonic() < end:
-        pid = try_read_pid(path)
-        if pid is not None:
-            return pid
-        time.sleep(interval)
-    raise AssertionError(f"{path} never held a whole pid")
-
-
 def wait_until_dead(pid, ceiling=10.0, interval=0.05):
     """True as soon as `pid` is gone; the ceiling is a load guard only.
 

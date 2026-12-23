@@ -9,13 +9,13 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | packages/arguspilot/tests | 34 | 0 | 0 |
 | core/tests | 1805 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
-| harnesses/kimi-code/delegate/tests | 259 | 0 | 0 |
+| harnesses/kimi-code/delegate/tests | 270 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
 | harnesses/kimi-code/replay/tests | 145 | 1 | 0 |
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-| **Total** | 2629 | **4** | **0** |
+| **Total** | 2640 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
@@ -28,3 +28,4 @@ row was added by S-IMP and the total was not, which is corrected here.)
 ## Notes
 - No pre-existing failures at first measurement.
 - Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Recounted at S2-P07 on the merged head (not repeated from either side): integration/s1's own core/tests count is 1142 and this package adds 72, so the floor is 1214.
+- Recounted at S-FAST round 4 on the tree that merges `integration/s1` 86d1d45 (delegate/tests 259 → 270): the claim per attempt, its patched and real-process cases, the Ctrl-C settlement, the zero-pid answer, the dispatch's one budget, plus the child-claim and retry cases.
