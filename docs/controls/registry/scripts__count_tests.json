@@ -17,7 +17,7 @@
       ],
       "seed": {
         "files": {
-          "docs/baseline/baseline.json": "{\n  \"packages/arguspilot/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/delegate/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/runner/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/replay/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/wirewatch/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/loop/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"core/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"scripts/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"evals/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  }\n}\n",
+          "docs/baseline/baseline.json": "{\n  \"core/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  }\n}\n",
           "core/tests/test_one.py": "import unittest\n\n\nclass One(unittest.TestCase):\n    def test_one(self):\n        pass\n"
         },
         "expect_exit": 1,
@@ -25,7 +25,7 @@
       },
       "twin": {
         "files": {
-          "docs/baseline/baseline.json": "{\n  \"packages/arguspilot/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/delegate/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/runner/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/replay/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/wirewatch/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"harnesses/kimi-code/loop/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"core/tests\": {\n    \"ran\": 1,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"scripts/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  },\n  \"evals/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  }\n}\n",
+          "docs/baseline/baseline.json": "{\n  \"core/tests\": {\n    \"ran\": 1,\n    \"skipped\": 0,\n    \"failed\": 0\n  }\n}\n",
           "core/tests/test_one.py": "import unittest\n\n\nclass One(unittest.TestCase):\n    def test_one(self):\n        pass\n"
         }
       },
