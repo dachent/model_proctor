@@ -307,6 +307,9 @@ class StubRepo:
     def __init__(self, merged=()):
         self.merged = set(merged)
 
+    def close(self):
+        return None
+
     def ensure(self, sha):
         return None
 
@@ -675,6 +678,17 @@ class PureRuleTest(unittest.TestCase):
         self.assertIn("another head", row["decision"])
         self.assertEqual(report["landed"], [])
 
+    def test_a_red_entry_run_keeps_the_pr_out_of_the_landing(self):
+        # the train, not only the vocabulary: a red own-head run lands nothing
+        host = StubHost(heads={"pr/1": "head1", BASE_REF: "base"},
+                        runs={"r1": mt.RunState("r1", "head1", mt.RED)})
+        train = mt.MergeTrain(host, StubHost(), StubRepo(), BASE_REF, land=False,
+                              records_dir=self.work() / "red")
+        report = train.run(lambda: [mt.QueueEntry(1, "pr/1", entry_run="r1")])
+        row = report["idle"][0]["prs"][0]
+        self.assertEqual(row["decision"], "not entered: red on its own head")
+        self.assertEqual(report["landed"], [])
+
     def test_an_unreadable_head_refuses(self):
         trainer = mt.MergeTrain(StubHost(heads={BASE_REF: "base"}), StubHost(),
                                 StubRepo(), BASE_REF, land=False,
@@ -742,6 +756,9 @@ class PureRuleTest(unittest.TestCase):
             def fetch(self):
                 return None
 
+            def close(self):
+                return None
+
             def is_ancestor(self, maybe, rev):
                 return None
 
@@ -760,6 +777,59 @@ class PureRuleTest(unittest.TestCase):
 
 class TreadmillTest(TrainCase):
     """Rules 2, 3, 4, 5: the composed tree is the tested tree, once."""
+
+    def test_order_dependencies_and_a_held_chain(self):
+        # through the train: order is readiness then dependency (2, 1, 3); an
+        # unknown dependency holds PR 4, and PR 5, which depends on it, is
+        # held with it -- neither can reach the base
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        self.derived_prs(fx, (1, 2, 3, 4, 5))
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", ready_at=5, entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", ready_at=1, entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(3, "pr/3", depends_on=(1,),
+                          entry_run=self.entry(fx, "pr/3", base)),
+            mt.QueueEntry(4, "pr/4", depends_on=(99,),
+                          entry_run=self.entry(fx, "pr/4", base)),
+            mt.QueueEntry(5, "pr/5", depends_on=(4,),
+                          entry_run=self.entry(fx, "pr/5", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2, 1, 3])
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertIn("dependency 99", rows[4])
+        self.assertIn("dependency 4", rows[5])
+        landed = fx.head(BASE_REF)
+        for number in (1, 2, 3):
+            self.assertIsNotNone(fx.show(landed, f"inputs/p{number}.txt"))
+        for number in (4, 5):
+            self.assertIsNone(fx.show(landed, f"inputs/p{number}.txt"))
+
+    def test_a_cycle_holds_only_its_prs_through_the_train(self):
+        # N1 through the train: the PRs in the cycle stay out, the third lands
+        fx = self.fixture()
+        self.setup(fx)
+        self.derived_prs(fx, (1, 2, 3))
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", depends_on=(2,),
+                          entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", depends_on=(1,),
+                          entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(3, "pr/3", entry_run=self.entry(fx, "pr/3", base)),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [3])
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertIn("cycle", rows[1])
+        self.assertIn("cycle", rows[2])
+        self.assertEqual(report["landed"], [[3]])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p1.txt"))
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p3.txt"))
 
     def test_treadmill_replay(self):
         fx = self.fixture()
@@ -938,6 +1008,10 @@ class DryRunTest(TrainCase):
         self.assertEqual(report["runs"], 0)
         batch = self.batch(report)
         self.assertIn("red", batch["note"] or "")
+        # the folded "a dry run writes nothing remote" case
+        self.assertEqual(host.merges, [])
+        self.assertEqual(host.opens, [])
+        self.assertIsNone(batch["run"])
 
     def test_landing_needs_the_flag(self):
         fx = self.fixture()
@@ -2469,6 +2543,77 @@ class StaleHeadTest(TrainCase):
         report = self.train(fx, host=host).run(lambda: entries)
         self.assertTrue(any(batch["void"] for batch in report["batches"]), report)
         self.assertEqual(report["landed"], [])
+
+
+class CatFileTest(TrainCase):
+    """The clone's one cat-file process: ids only, a deadline, checked answers."""
+
+    def setUp(self):
+        self.fx = self.fixture()
+        self.host, self.runner, self.repo = self.setup(self.fx)
+        self.base = self.fx.head(BASE_REF)
+        self.repo.fetch()
+
+    def test_a_path_never_enters_the_protocol(self):
+        # the probe: a path with a line break would ask two questions and shift
+        # every later answer by one; ask() refuses it before writing
+        blob = self.repo.tree_index(self.base)["README.md"][1]
+        cat = self.repo._cat()
+        self.assertEqual(cat.ask(blob)[2], b"merge-train fixture\n")
+        with self.assertRaises(mt.TrainRefused):
+            cat.ask(f"{self.base}:nothing\n{self.base}:evil.txt")
+        self.assertEqual(cat.ask(blob)[2], b"merge-train fixture\n",
+                         "the next answer is its own")
+
+    def test_an_absent_path_with_a_space_is_none(self):
+        # the probe's second case: "a b.txt" is two fields in the protocol
+        self.assertIsNone(self.repo.read(self.base, "a b.txt"))
+        self.assertIsNone(self.repo.read(self.base, "gone.txt"))
+        self.fx.branch("pr/1", {"a b.txt": "two words\n"})
+        self.assertEqual(self.repo.read(self.fx.head("pr/1"), "a b.txt"),
+                         b"two words\n")
+
+    def test_a_dead_process_is_started_again(self):
+        blob = self.repo.tree_index(self.base)["README.md"][1]
+        self.assertEqual(self.repo._cat().ask(blob)[2], b"merge-train fixture\n")
+        self.repo._cat().proc.kill()
+        self.repo._cat().proc.wait()
+        self.assertEqual(self.repo._cat().ask(blob)[2], b"merge-train fixture\n")
+
+    def test_a_hanging_cat_file_is_killed_and_named(self):
+        # a stand-in program that never answers: the deadline kills it
+        blob = self.repo.tree_index(self.base)["README.md"][1]
+        cat = mt._CatFile(self.repo.path, timeout_s=0.5,
+                          argv=[sys.executable, "-c",
+                                "import time" + chr(10) + "time.sleep(30)"])
+        started = time.time()
+        with self.assertRaises(mt.TrainRefused) as caught:
+            cat.ask(blob)
+        self.assertIn("did not answer", str(caught.exception))
+        self.assertLess(time.time() - started, 20)
+        self.assertIsNone(cat.proc)
+
+    def test_a_moved_head_is_resolved_again(self):
+        first = self.repo.tree_index("HEAD")
+        self.fx.branch("pr/1", {"later.txt": "z\n"})
+        head = self.fx.head("pr/1")
+        self.repo.reset(head)
+        self.assertNotEqual(self.repo.tree_index("HEAD"), first)
+        self.assertEqual(self.repo.tree_index("HEAD"), self.repo.tree_index(head))
+
+    def test_the_clone_can_be_deleted_after_a_run(self):
+        self.fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
+        entries = [mt.QueueEntry(1, "pr/1",
+                                 entry_run=self.entry(self.fx, "pr/1"))]
+        report = self.train(self.fx).run(lambda: entries)
+        self.assertIsNone(report["refused"], report)
+        # git's object files are read-only; clearing that is not the train's
+        # job -- what this proves is that no process is still holding the clone
+        for root, dirs, files in os.walk(self.repo.path):
+            for name in files + dirs:
+                os.chmod(os.path.join(root, name), 0o777)
+        shutil.rmtree(self.repo.path)
+        self.assertFalse(self.repo.path.exists())
 
 
 class ReadFailTest(TrainCase):

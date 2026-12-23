@@ -12,12 +12,14 @@ import argparse
 import hashlib
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -563,47 +565,127 @@ class LandingGate:
 class _CatFile:
     """One long-lived `git cat-file --batch` per clone: no process per question.
 
-    It answers object existence, a blob, a tree's id and a whole commit; a
-    dead process is started again once, and a second failure refuses. Only the
-    clone's own reads go through it, so nothing it returns is trusted beyond
-    what git stored.
+    The protocol language is object ids and nothing else. A path put on that
+    line is an injection -- `<id>:a\n<id>:b` asks two questions and every later
+    answer is shifted by one -- so `ask` accepts a full id (40 or 64 hex
+    digits, optionally `^{commit}` or `^{tree}`) and refuses anything else
+    before writing. Answers are checked (the id asked is the id answered, the
+    length is read whole, the closing byte is a line feed), a dead process is
+    started again, and one that does not answer within its deadline is killed
+    and refused by name. A broken answer kills the process rather than leaving
+    it running and holding the folder.
     """
 
-    def __init__(self, cwd):
+    ID = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
+    SPEC = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$"
+                      r"|^[0-9a-fA-F]{40}\^\{commit\}$|^[0-9a-fA-F]{40}\^\{tree\}$"
+                      r"|^[0-9a-fA-F]{64}\^\{commit\}$|^[0-9a-fA-F]{64}\^\{tree\}$")
+
+    def __init__(self, cwd, timeout_s=DEFAULT_TIMEOUT_S, argv=None):
         self.cwd = str(cwd)
+        self.timeout_s = timeout_s
+        self.argv = list(argv or ["git", "cat-file", "--batch"])
         self.proc = None
+        self.answers = None
+        self.reader = None
 
     def _start(self):
-        self.proc = subprocess.Popen(["git", "cat-file", "--batch"], cwd=self.cwd,
+        self.proc = subprocess.Popen(self.argv, cwd=self.cwd,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL)
+        answers = queue.Queue()
+        self.answers = answers
+
+        def pump(stream, sink):
+            while True:
+                header = stream.readline()
+                if not header:
+                    sink.put(("closed", b"", b"", 0, b""))
+                    return
+                if header.rstrip().endswith(b" missing"):
+                    sink.put(("missing", b"", b"", 0, b""))
+                    continue
+                fields = header.split()
+                if len(fields) != 3:
+                    sink.put(("broken", header, b"", 0, b""))
+                    return
+                try:
+                    size = int(fields[2])
+                except ValueError:
+                    sink.put(("broken", header, b"", 0, b""))
+                    return
+                body = stream.read(size)
+                tail = stream.read(1)
+                sink.put((fields[0].decode("ascii", "replace"),
+                          fields[1].decode("ascii", "replace"), body, size, tail))
+
+        thread = threading.Thread(target=pump, args=(self.proc.stdout, answers),
+                                  daemon=True)
+        thread.start()
+        self.reader = thread
+
+    def _kill(self):
+        """Kill the process, never only forget it: it holds the clone's folder."""
+        proc, self.proc, self.answers = self.proc, None, None
+        thread, self.reader = self.reader, None
+        if proc is None:
+            return
+        _kill_tree(proc.pid)
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if thread is not None:
+            thread.join(timeout=10)
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
 
     def ask(self, spec):
-        """(sha, type, bytes) for `spec`, or None when the object is missing."""
-        for attempt in (1, 2):
-            if self.proc is None or self.proc.poll() is not None:
-                self._start()
-            try:
-                self.proc.stdin.write(spec.encode("utf-8", "surrogateescape")
-                                      + b"\n")
-                self.proc.stdin.flush()
-                header = self.proc.stdout.readline()
-                fields = header.split()
-                if len(fields) == 3:
-                    body = self.proc.stdout.read(int(fields[2]))
-                    self.proc.stdout.read(1)
-                    return (fields[0].decode(), fields[1].decode(), body)
-                if fields and fields[-1] == b"missing":
-                    return None
-                raise OSError(f"cat-file answered {header[:60]!r}")
-            except (OSError, ValueError):
-                self.proc = None
-                if attempt == 2:
-                    raise TrainRefused(f"the clone cannot be read: {spec[:60]}")
-        return None
+        """(sha, type, bytes) for a full object id, or None when it is missing."""
+        if not isinstance(spec, str) or not self.SPEC.match(spec):
+            raise TrainRefused(f"cat-file takes an object id, not {str(spec)[:60]!r}")
+        if self.proc is not None and self.proc.poll() is not None:
+            self._kill()
+        if self.proc is None:
+            self._start()
+        try:
+            self.proc.stdin.write(spec.encode("ascii") + b"\n")
+            self.proc.stdin.flush()
+        except OSError as exc:
+            self._kill()
+            raise TrainRefused(f"the clone cannot be read: {exc}")
+        try:
+            answer = self.answers.get(timeout=self.timeout_s)
+        except queue.Empty:
+            self._kill()
+            raise TrainRefused(f"cat-file did not answer {spec[:12]} within "
+                               f"{self.timeout_s}s: the process was killed")
+        if answer[0] == "missing":
+            return None
+        if answer[0] in ("broken", "closed"):
+            self._kill()
+            raise TrainRefused(f"cat-file answered nothing usable to {spec[:12]}")
+        sha, kind, body, size, tail = answer
+        if len(body) != size or tail != b"\n":
+            self._kill()
+            raise TrainRefused(f"cat-file's answer to {spec[:12]} is truncated")
+        if self.ID.match(spec) and sha.lower() != spec.lower():
+            self._kill()
+            raise TrainRefused(f"cat-file answered {sha[:12]} to {spec[:12]}")
+        if not self.ID.match(sha):
+            self._kill()
+            raise TrainRefused(f"cat-file answered a non-id {sha[:12]!r}")
+        return sha, kind, body
 
     def close(self):
-        proc, self.proc = self.proc, None
+        proc, self.proc, self.answers = self.proc, None, None
+        thread, self.reader = self.reader, None
         if proc is None:
             return
         try:
@@ -613,7 +695,15 @@ class _CatFile:
         try:
             proc.wait(timeout=10)
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            _kill_tree(proc.pid)
+            try:
+                proc.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        # the pump ends when the pipe closes: join it before closing the pipe,
+        # or the two threads race on the same buffered reader
+        if thread is not None:
+            thread.join(timeout=10)
         try:
             proc.stdout.close()
         except OSError:
@@ -651,9 +741,28 @@ class ScratchRepo:
             raise TrainRefused(f"fetch failed: {out.stderr.strip()[:400]}")
 
     def has_object(self, sha):
-        if sha in self._known:
+        resolved = self.resolve(sha)
+        if resolved is not None and resolved in self._known:
             return True
-        return bool(self._cat().ask(f"{sha}^{{commit}}"))
+        return resolved is not None and bool(
+            self._cat().ask(f"{resolved}^{{commit}}"))
+
+    def resolve(self, spec):
+        """A full object id for `spec`: an id passes through, a name is resolved.
+
+        Nothing but an id may be cached or put on the cat-file line, so a
+        branch name or `HEAD` is resolved by `rev-parse` every time: a moved
+        HEAD must never answer from the old tree.
+        """
+        if isinstance(spec, str) and _CatFile.ID.match(spec):
+            return spec
+        if not isinstance(spec, str) or not spec:
+            return None
+        out = self._git(["rev-parse", "--verify", str(spec)], cwd=self.path)
+        sha = out.stdout.strip()
+        if out.returncode != 0 or not _CatFile.ID.match(sha):
+            return None
+        return sha
 
     def _cat(self):
         if self._cats is None:
@@ -681,14 +790,25 @@ class ScratchRepo:
 
     def ensure_many(self, shas):
         """One batch for every head a composition needs, not one process per head."""
-        pending = [sha for sha in dict.fromkeys(shas) if sha and sha not in self._known]
+        wanted = []
+        for sha in dict.fromkeys(shas):
+            if not sha:
+                continue
+            wanted.append(sha if _CatFile.ID.match(str(sha)) else str(sha))
+        pending = [sha for sha in wanted if sha not in self._known]
         if not pending:
             return
-        if not self._present(pending):
+        present = [self.resolve(sha) for sha in pending]
+        if any(one is None for one in present):
             self.fetch()
-            if not self._present(pending):
+            present = [self.resolve(sha) for sha in pending]
+            if any(one is None for one in present):
                 raise TrainRefused(f"head {pending[0][:12]} is not on the host")
-        self._known.update(pending)
+        if not self._present(present):
+            self.fetch()
+            if not self._present(present):
+                raise TrainRefused(f"head {pending[0][:12]} is not on the host")
+        self._known.update(present)
 
     def head(self):
         """HEAD without a process when it is detached; `rev-parse` otherwise."""
@@ -701,7 +821,10 @@ class ScratchRepo:
         return self._git(["rev-parse", "HEAD"], cwd=self.path).stdout.strip()
 
     def tree(self, rev="HEAD"):
-        found = self._cat().ask(f"{rev}^{{tree}}")
+        """The tree id of `rev`: a name is resolved first, an id asked directly."""
+        resolved = self.resolve(rev)
+        found = (self._cat().ask(f"{resolved}^{{tree}}")
+                 if resolved is not None else None)
         if found is None:
             raise TrainRefused(f"tree of {str(rev)[:12]} cannot be read")
         return found[0]
@@ -732,19 +855,21 @@ class ScratchRepo:
     def read(self, rev, path):
         """The bytes of `path` at `rev`, or None only when the path is absent.
 
-        One question to the clone's own `cat-file` process: it answers
-        "missing" for an absent path and the content otherwise.
+        The path never enters the cat-file protocol: the blob id comes from the
+        tree index and only that id is asked for, so a path holding a line
+        break or a space is just a different key.
         """
-        if not self.has_object(rev):
-            self.fetch()
-            if not self.has_object(rev):
-                raise TrainRefused(f"commit {rev[:12]} cannot be read")
-        found = self._cat().ask(f"{rev}:{path}")
+        index = self.tree_index(rev)
+        found = index.get(path)
         if found is None:
             return None
-        _sha, kind, body = found
+        answer = self._cat().ask(found[1])
+        if answer is None:
+            raise TrainRefused(f"{path} at {str(rev)[:12]} is a blob the clone "
+                               f"cannot read")
+        _sha, kind, body = answer
         if kind != "blob":
-            raise TrainRefused(f"{path} at {rev[:12]} is not a blob")
+            raise TrainRefused(f"{path} at {str(rev)[:12]} is not a blob")
         return body
 
     def diff_tree_raw(self, left, right):
@@ -789,13 +914,21 @@ class ScratchRepo:
         return {path: index[path] for path in paths if path in index}
 
     def tree_index(self, rev):
-        """{path: (mode, blob sha)} over the whole tree at `rev`."""
-        if rev in self._index_cache:
-            return self._index_cache[rev]
-        self.ensure(rev)
-        out = self._git(["ls-tree", "-r", "-z", "--full-name", rev], cwd=self.path)
+        """{path: (mode, blob sha)} over the whole tree at `rev`, cached by id.
+
+        Only a full id is a cache key: `HEAD` or a branch name is resolved
+        first, so a moved HEAD can never answer from the old tree.
+        """
+        resolved = self.resolve(rev)
+        if resolved is None:
+            raise TrainRefused(f"the tree at {str(rev)[:12]} cannot be read")
+        if resolved in self._index_cache:
+            return self._index_cache[resolved]
+        self.ensure(resolved)
+        out = self._git(["ls-tree", "-r", "-z", "--full-name", resolved],
+                        cwd=self.path)
         if out.returncode != 0:
-            raise TrainRefused(f"the tree at {rev[:12]} cannot be read")
+            raise TrainRefused(f"the tree at {str(rev)[:12]} cannot be read")
         index = {}
         for record in out.stdout.split("\0"):
             if not record:
@@ -804,7 +937,7 @@ class ScratchRepo:
             parts = meta.split()
             if len(parts) == 3:
                 index[path] = (parts[0], parts[2])
-        self._index_cache[rev] = index
+        self._index_cache[resolved] = index
         return index
 
     def diff_paths(self, left, right, three_dot=False):
@@ -1477,6 +1610,9 @@ class MergeTrain:
             report["refused"] = str(exc)
         finally:
             self.gate.release()
+            # the clone's cat-file process holds the folder on Windows: the
+            # run closes it, so a caller may clean or delete the clone next
+            self.repo.close()
         report["runs"] = self.runs
         report["pushes"] = list(self.pushes)
         return report

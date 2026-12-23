@@ -118,6 +118,31 @@ is run a second time before a PR is blamed (S9), the base probe runs only when
 the first prefix is red, and the flake re-run happens only when every prefix was
 green and the full set was red.
 
+## Dropped and folded tests: what proves each statement now
+
+Time work of round 10 folded or dropped the tests below; each statement is
+still proved, and the ones that are about the *train* applying a rule keep a
+scenario that goes through `MergeTrain.run`.
+
+| dropped or folded test | proved now by |
+|---|---|
+| `TreadmillTest.test_order_follows_dependencies_then_ready_time` | `TreadmillTest.test_order_dependencies_and_a_held_chain` (merges [2, 1, 3] through the train), `PureRuleTest.test_order_follows_dependencies_then_ready_time` (the rule) |
+| `TreadmillTest.test_an_unmet_dependency_is_not_composed` | the same train test: PR 4 held, `inputs/p4.txt` not on the base |
+| `TreadmillTest.test_a_chain_of_unmet_dependencies_is_not_composed` | the same train test: PR 5 held with PR 4, `inputs/p5.txt` not on the base |
+| `TreadmillTest.test_a_cycle_holds_only_its_prs` | `TreadmillTest.test_a_cycle_holds_only_its_prs_through_the_train` |
+| `TreadmillTest.test_a_lane_repush_invalidates_its_entry_run` | `PureRuleTest.test_an_entry_run_for_another_head_does_not_enter` (through `run`) |
+| `TreadmillTest.test_derived_file_equals_its_regeneration` | `TreadmillTest.test_treadmill_replay`: counts equals its regeneration, the regeneration commit's parent is the last merge |
+| `TreadmillTest.test_the_batch_record_names_prs_tree_and_run` | `TreadmillTest.test_treadmill_replay`: heads, entry runs, merges, run and readback, intent, record |
+| `DryRunTest.test_dry_run_writes_nothing_remote` | `test_a_dry_run_is_byte_identical_even_with_a_red_and_a_conflict`: no push, no run, no merge or open, no `run` on the batch |
+| `EjectTest.test_dependent_of_the_ejected_pr_is_ejected` | `EjectTest.test_third_pr_ejected_with_its_dependent_and_the_rest_land` |
+| `EjectTest.test_a_dependent_of_the_ejected_pr_is_ejected` | same test (folded twice in round 9; one copy kept) |
+| `DerivedTest.test_a_pr_editing_a_declared_derived_file_is_left_out` | `DerivedTest.test_a_pr_touching_a_declared_path_is_left_out` (PR 2) |
+| `DerivedTest.test_a_pr_editing_any_declared_output_is_left_out` | the same batch test (PR 3) |
+| `DerivedTest.test_a_pr_editing_the_declaration_is_left_out` | the same batch test (PR 4) |
+| `ReadFailTest.test_an_unreadable_head_refuses` | `PureRuleTest.test_an_unreadable_head_refuses` (through `run`) |
+| `ReadFailTest.test_an_unreadable_run_refuses` | `PureRuleTest.test_an_unreadable_run_refuses` (through `run`) |
+| `ReadFailTest.test_an_entry_run_that_is_red_does_not_enter` | `PureRuleTest.test_a_red_entry_run_keeps_the_pr_out_of_the_landing` (through `run`) |
+
 ## Injected interfaces, mapped to the frozen `CodeHost` (S2-IF, `58b5506`)
 
 S2-IF froze `core/interfaces.py`; this module's host calls map onto it one for
@@ -161,7 +186,7 @@ the round-2 review items (B1-B7, S1-S11, N1-N2).
 
 | Acceptance item | Test |
 |---|---|
-| Treadmill replay: four green PRs on one integration head, each changing inputs of a declared derived file, land in one batch on one composed run, no lane re-push, no own-head run repeated, derived file equals its regeneration | `TreadmillTest.test_treadmill_replay`, `test_derived_file_equals_its_regeneration` |
+| Treadmill replay: four green PRs on one integration head, each changing inputs of a declared derived file, land in one batch on one composed run, no lane re-push, no own-head run repeated, derived file equals its regeneration | `TreadmillTest.test_treadmill_replay` (folded) |
 | Control arm: the same four under the source project's rule leave three PRs stale after the first merge, and the run to the end is counted | `TreadmillTest.test_control_arm_two_batches_counts_pushes_and_runs` |
 | R17: forced into two batches — one green queued PR held across the first landing, one arrives while the first batch composes; per PR own-head run ids, lane pushes and landed tree asserted; two composed runs | `TwoBatchTest.test_two_batches_held_pr_and_arrival` |
 | Union without CI is not merged; its red twin merges nothing as composed | `UnionTest.test_union_without_a_run_is_not_merged`, `test_union_red_twin_merges_nothing` |
@@ -169,7 +194,7 @@ the round-2 review items (B1-B7, S1-S11, N1-N2).
 | A conflicting PR is left out with no run spent | `EjectTest.test_a_conflicting_pr_is_left_out_without_a_run` |
 | A dependency of an ejected PR is ejected with it | `EjectTest.test_dependent_of_the_ejected_pr_is_ejected` |
 | R17: an assertion PR lands when the breaker is ejected; with the order reversed the assertion PR is ejected and named | `EjectTest.test_assertion_pr_lands_when_the_breaker_is_ejected`, `test_assertion_pr_ejected_names_its_test_change` |
-| Derived: a PR editing a declared file, **any declared output**, or the declaration is left out | `DerivedTest.test_a_pr_editing_a_declared_derived_file_is_left_out`, `test_a_pr_editing_any_declared_output_is_left_out`, `test_a_pr_editing_the_declaration_is_left_out` |
+| Derived: a PR editing a declared file, **any declared output**, or the declaration is left out | `DerivedTest.test_a_pr_touching_a_declared_path_is_left_out` (one batch, PRs 2, 3, 4) |
 | Derived: a composed head whose derived file differs from its regeneration is red | `DerivedTest.test_a_stale_derived_file_is_red`, `test_a_command_that_differs_on_the_second_run_is_red` |
 | Derived rule unreadable: corrupt, wrong shape or an invalid command refuses; an absent declaration is the only empty case | `DerivedTest.test_a_corrupt_derived_rule_refuses`, `test_the_absent_declaration_is_no_rule` |
 | B2: the derived command reaches neither the clone, nor the remote, nor a hook | `UntrustedDerivedTest.test_a_derived_command_cannot_touch_the_clone_remote_or_hooks` |
@@ -186,11 +211,11 @@ the round-2 review items (B1-B7, S1-S11, N1-N2).
 | The base's own inputs give the base's own outputs: eol, export-ignore, text=auto and sibling-import fixtures | `DerivedTest.test_the_base_run_is_green_on_the_bases_own_fixtures` |
 | A run leaves the clone's refs, HEAD, index and hooks and the remote's refs as they were | `UntrustedDerivedTest.test_a_run_leaves_the_clone_and_the_remote_as_they_were` |
 | R4: a `patch` resolution combines both sides of a conflicted file | `DropTest.test_a_patch_resolution_combines_both_sides` |
-| B3: every declared output is protected, not only `rule.path` | `DerivedTest.test_a_pr_editing_any_declared_output_is_left_out` |
-| B1: a dry run makes no remote write and starts no run on any path (red and conflict included) | `DryRunTest.test_a_dry_run_is_byte_identical_even_with_a_red_and_a_conflict`, `test_dry_run_writes_nothing_remote` |
+| B3: every declared output is protected, not only `rule.path` | `DerivedTest.test_a_pr_touching_a_declared_path_is_left_out` |
+| B1: a dry run makes no remote write and starts no run on any path (red and conflict included) | `DryRunTest.test_a_dry_run_is_byte_identical_even_with_a_red_and_a_conflict` (the folded remote-write case) |
 | B1/S5: landing needs the flag and the holder; a busy holder refuses before any push | `DryRunTest.test_landing_needs_the_flag`, `test_a_second_holder_is_refused` |
 | B4: the lost-change comparison uses `-z`, modes and bytes; non-ASCII, deletes, renames, binary; an unreadable side refuses | `DropTest.test_dropped_change_with_a_non_ascii_path_is_named`, `test_dropped_mode_change_is_named`, `test_two_unreadable_sides_are_never_equal`, `test_dropped_change_is_named_and_stops_the_batch`, `test_a_declared_drop_lands_and_is_recorded` |
-| B5: removing a PR removes its dependents at every stage; an unknown dependency holds; a cycle holds only its PRs | `TreadmillTest.test_a_chain_of_unmet_dependencies_is_not_composed`, `test_a_cycle_holds_only_its_prs`, `EjectTest.test_a_dependent_of_a_left_out_pr_is_left_out`, `test_dependent_of_the_ejected_pr_is_ejected` |
+| B5: removing a PR removes its dependents at every stage; an unknown dependency holds; a cycle holds only its PRs | `TreadmillTest.test_order_dependencies_and_a_held_chain`, `test_a_cycle_holds_only_its_prs_through_the_train`, `EjectTest.test_a_dependent_of_a_left_out_pr_is_left_out`, `test_third_pr_ejected_with_its_dependent_and_the_rest_land` |
 | B6: the merge is a compare-and-swap; the lease works between processes | `StaleHeadTest.test_the_merge_is_a_compare_and_swap`, `LeaseTest.test_two_processes_started_at_once_hold_it_once`, `test_a_busy_file_lease_refuses_the_second_train` |
 | B7: the record is written before the merge and completed after; a kill is reconciled; an error keeps it | `RecordTest.test_the_record_is_written_before_the_merge_and_completed_after`, `test_a_kill_before_the_merge_is_completed_as_not_landed`, `test_a_kill_after_the_merge_is_completed_as_landed`, `test_an_error_after_the_merge_keeps_the_record` |
 | S1: a clean merge that loses another PR's change is named (reported, not refused) | `DropTest.test_a_clean_merge_that_reverts_another_prs_change_is_named` |
@@ -202,23 +227,24 @@ the round-2 review items (B1-B7, S1-S11, N1-N2).
 | S8: a missing executable is a refusal with the name; a timeout kills the tree | `DerivedTest.test_a_missing_executable_is_a_refusal_with_the_name`, `test_a_command_that_times_out_is_killed` |
 | S9: a PR head or a run that moves before the merge voids the batch | `StaleHeadTest.test_a_pr_that_moves_before_the_merge_voids_the_batch`, `test_a_run_that_is_no_longer_green_voids_the_batch` |
 | S10: derived paths are normalised once and refuse devices, `.git`, dots and trailing spaces; a non-ASCII path works | `DerivedTest.test_derived_paths_are_normalised_or_refused`, `test_a_non_ascii_derived_path_works` |
-| S11: the surviving mutants are killed (host SHA ignored, host/runner status ignored, dependents kept, second regeneration check, outside-outputs check) | `ReadFailTest.test_a_host_run_for_another_sha_refuses`, `test_a_host_disagreeing_on_the_status_refuses`, `EjectTest.test_dependent_of_the_ejected_pr_is_ejected`, `DerivedTest.test_a_command_that_differs_on_the_second_run_is_red`, `test_a_command_that_writes_outside_its_outputs_is_red` |
+| S11: the surviving mutants are killed (host SHA ignored, host/runner status ignored, dependents kept, second regeneration check, outside-outputs check) | `ReadFailTest.test_a_host_run_for_another_sha_refuses`, `test_a_host_disagreeing_on_the_status_refuses`, `EjectTest.test_third_pr_ejected_with_its_dependent_and_the_rest_land`, `DerivedTest.test_a_command_that_differs_on_the_second_run_is_red`, `test_a_command_that_writes_outside_its_outputs_is_red` |
 | Stale head: a moved base voids the batch and it is composed again; a host that cannot refuse is caught by the read-back | `StaleHeadTest.test_moved_head_is_void_and_recomposed`, `test_readback_pages_when_the_host_cannot_refuse` |
 | R23 5.1: a change lost from either parent in a hand-resolved conflict is named; an unlisted one stops the batch | `DropTest.test_dropped_change_is_named_and_stops_the_batch` (both sides) |
 | R24 5.1: a base-ref test green in its PR fails in the run whose base is the frozen head | `BaseRefTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base` |
-| A train that cannot read a head or a run refuses; no other run state is green; the run is for the exact SHA | `ReadFailTest.test_an_unreadable_head_refuses`, `test_an_unreadable_run_refuses`, `test_no_other_run_state_is_green`, `test_a_run_for_another_sha_is_refused` |
-| The batch record names every PR, its head SHA, the composed tree and the run that tested it | `TreadmillTest.test_the_batch_record_names_prs_tree_and_run` |
-| Order follows dependencies then ready time, and an unmet dependency is not composed | `TreadmillTest.test_order_follows_dependencies_then_ready_time`, `test_an_unmet_dependency_is_not_composed` |
-| Composition is the train's, not the lane's: a lane re-push invalidates its entry run | `TreadmillTest.test_a_lane_repush_invalidates_its_entry_run` |
+| A train that cannot read a head or a run refuses; no other run state is green; the run is for the exact SHA | `PureRuleTest.test_an_unreadable_head_refuses`, `test_an_unreadable_run_refuses` (through the train), `ReadFailTest.test_no_other_run_state_is_green`, `test_a_run_for_another_sha_is_refused` |
+| The batch record names every PR, its head SHA, the composed tree and the run that tested it | `TreadmillTest.test_treadmill_replay` (folded) |
+| Order follows dependencies then ready time, an unmet or chained dependency is not composed | `TreadmillTest.test_order_dependencies_and_a_held_chain` (through the train), `PureRuleTest.test_order_follows_dependencies_then_ready_time` |
+| Composition is the train's, not the lane's: a lane re-push invalidates its entry run | `PureRuleTest.test_an_entry_run_for_another_head_does_not_enter` (through the train) |
 | The store that exists but cannot be read refuses | `OrderingFailClosedTest.test_a_corrupt_record_refuses` |
 | Dry run by default; a local landing with `--land` | `CliTest.test_the_cli_dry_run_is_the_default`, `test_the_cli_lands_on_a_local_remote` |
-| N1: a dependency cycle holds only the PRs in it | `TreadmillTest.test_a_cycle_holds_only_its_prs` |
+| N1: a dependency cycle holds only the PRs in it | `TreadmillTest.test_a_cycle_holds_only_its_prs_through_the_train` |
 | R7 result check (a): a composed commit holding a path no PR changed refuses, and the path never reaches the base | `ResultCheckTest.test_a_change_no_pr_made_refuses_the_batch` |
 | R7 result check (b): a lost change (content, mode or deletion) names the PR `change_lost` and leaves it out; an honest chain through a landed PR lands | `ResultCheckTest.test_a_composed_tree_equal_to_the_base_names_its_change`, `test_a_lost_mode_change_is_named`, `test_a_lost_deletion_is_named`, `test_a_landed_pr_whose_file_another_pr_changes_still_depends` |
 | R7 result check (c), stated limit: a path two PRs changed is git's merge and a loss there is not named | the S8 paragraph here and `KNOWN_LIMITS["shared_path"]` |
 | B5: an ancestor head counts as landed unless a record names this PR `change_lost` for the same head and no later record says it landed; a PR of three commits counts | `DropTest.test_a_clean_merge_that_reverts_another_prs_change_is_named`, `ResultCheckTest.test_a_pr_of_three_commits_counts_as_landed` |
 | B1: a new process cleans its own clone (junk, `MERGE_HEAD`, conflicted index); a stale `index.lock` refuses by name and the reader clears it | `ResultCheckTest.test_a_killed_merge_is_cleaned_and_the_pr_lands`; the lock is the generic checkout refusal, stated in this file |
 | B4: a PR that turns a declared input into a link (status T) or rewrites one is left out by name, not only one that adds (`A`) | `SurvivorTest.test_a_declared_input_turned_into_a_link_is_left_out`, `ResultCheckTest.test_a_pr_that_adds_a_link_under_an_input_is_left_out` |
+| The clone's `cat-file` speaks object ids only, has a deadline, checks each answer and closes with the run | `CatFileTest.test_a_path_never_enters_the_protocol`, `test_an_absent_path_with_a_space_is_none`, `test_a_dead_process_is_started_again`, `test_a_hanging_cat_file_is_killed_and_named`, `test_a_moved_head_is_resolved_again`, `test_the_clone_can_be_deleted_after_a_run` |
 
 ## Method
 
