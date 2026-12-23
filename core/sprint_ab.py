@@ -459,11 +459,17 @@ class Declared:
                 old, new = row["from"], row["to"]
                 if is_id:
                     method = name.split("::", 1)[1]
-                    if path == old and "%s::%s" % (new, method) in self.after:
+                    moved_to = new if "::" in new else "%s::%s" % (new, method)
+                    moved_from = old if "::" in old else "%s::%s" % (old, method)
+                    if name == old and moved_to in self.after:
                         rename = True
-                    elif path == new and "%s::%s" % (old, method) in self.before:
+                    elif name == new and moved_from in self.before:
                         rename = True
-                elif name in (old, new):
+                    elif "::" not in old and path == old and moved_to in self.after:
+                        rename = True
+                    elif "::" not in new and path == new and moved_from in self.before:
+                        rename = True
+                elif name in (old, new) and "::" not in old and "::" not in new:
                     rename = True
                 continue
             test = row["test"]
@@ -972,8 +978,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             return _stop(result, NOT_MEASURED, "invalid_waiver",
                          "a waiver for an item that did not move", [name])
     result.declared = sorted(name for name in moved
-                             if declared.kinds(name)[0] & {"added", "changed"}
-                             or declared.kinds(name)[1])
+                             if declared.kinds(name)[0] or declared.kinds(name)[1])
     result.undeclared = sorted(undeclared)
     result.missing_declared = missing_declared
 
@@ -996,9 +1001,11 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                       and name not in result.waived)
     if unwaived:
         quiet = any(name in repeats for name in unwaived)
-        result.items.update({name: result.items[name] for name in unwaived})
-        return _stop(result, NOT_MEASURED,
-                     "noise_floor" if quiet else "not_measured",
+        if quiet:
+            return _stop(result, NOT_MEASURED, "noise_floor",
+                         "an item differs between A and its repeat and no waiver "
+                         "covers it", unwaived)
+        return _stop(result, NOT_MEASURED, "not_measured",
                      "an item is not measured and no waiver covers it", unwaived)
     result.compared = sorted(set(_tests_of(a)) | set(_tests_of(b))
                              | set(a.get("files") or {}) | set(b.get("files") or {})

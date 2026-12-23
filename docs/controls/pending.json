@@ -2661,15 +2661,19 @@
       "owner_step": "S11-inc",
       "codes": [
         "attempt_data_missing",
+        "host_incomplete",
         "host_invalid",
+        "pinned_summary_invalid",
+        "pinned_summary_missing",
         "run_elsewhere",
         "run_incomplete",
         "run_invalid",
         "run_manifest_differs",
-        "spec_invalid"
+        "spec_invalid",
+        "waiver_invalid"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::ToolRefusals::test_every_code_of_the_tool",
-      "reason": "plan 4.3 S11-inc (AB-1): the compare refuses its own inputs by code and gates admission; S10 wires it into the launch path, so no seed can reach these refusals from a shipped entry point yet"
+      "acceptance_test": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
+      "reason": "plan 4.3 S11-inc (AB-1): the compare refuses its own inputs by code and gates admission; S10 wires it into the launch path, so no seed can reach these refusals from a shipped entry point yet. Whoever can write the report, host or summary files can write the verdict; the pinned check on main and the owner's own look are the trusted part (AB-1 R17 iii)"
     },
     {
       "id": "ctl-ab-git-half",
@@ -2685,11 +2689,11 @@
         "git_failed",
         "manifest_invalid",
         "manifest_missing",
-        "test_file_missing",
-        "json_invalid"
+        "pinned_summary_invalid",
+        "spec_invalid"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::GitRefusals::test_every_code_of_the_git_half",
-      "reason": "plan 4.3 S11-inc (AB-1): the git half is a library the compare and declare use; its refusals are named here and reached through the compare's own entry point once S10 wires it"
+      "acceptance_test": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
+      "reason": "plan 4.3 S11-inc (AB-1): the git half is the compare's only reader of the repository and is a library; its refusals are named here and reached through the compare's own entry point once S10 wires it"
     },
     {
       "id": "ctl-ab-store",
@@ -2698,12 +2702,14 @@
       "owner_step": "S11-inc",
       "codes": [
         "alias_run_missing",
+        "lock_held",
         "run_differs",
+        "schema_refused",
         "sprint_missing",
         "verdict_differs"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::StoreRefusals::test_every_code_of_the_store",
-      "reason": "plan 4.3 S11-inc (AB-1): storage refuses a reused verdict id, a differing run row and an alias whose run is not complete; the ledger's own refusals pass through untouched"
+      "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
+      "reason": "plan 4.3 S11-inc (AB-1): storage refuses a reused verdict id, a differing run row and an alias whose run is not complete, and answers a busy or unusable store with the ledger's own code; the ledger's other refusals pass through untouched"
     },
     {
       "id": "ctl-ab-cli",
@@ -2711,10 +2717,11 @@
       "module": "core/ab_cli.py",
       "owner_step": "S11-inc",
       "codes": [
+        "store_missing",
         "waiver_invalid"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::ToolRefusals::test_the_command_answers_waiver_invalid_with_exit_two",
-      "reason": "plan 4.3 S11-inc (AB-1): the command refuses a malformed waiver before it compares anything; the refusal is its own code and its own row"
+      "acceptance_test": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
+      "reason": "plan 4.3 S11-inc (AB-1): the command refuses a path that is not a store and a malformed waiver before it compares anything; both are its own codes and its own row"
     }
   ]
 }

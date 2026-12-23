@@ -161,6 +161,11 @@ MINE = {
     "tuple assignment": ('import unittest\nclass A(unittest.TestCase):\n'
                          '    def test_a(self): pass\n    def test_b(self): pass\n'
                          'B, C = A, A\n',),
+    "tuple of plain values": ('import unittest\n'
+                              'PASS, FAIL = "PASS", "FAIL"\n'
+                              'class A(unittest.TestCase):\n'
+                              '    def test_a(self): pass\n'
+                              '    def test_b(self): pass\n',),
     "chain assignment": ('import unittest\nclass A(unittest.TestCase):\n'
                          '    def test_a(self): pass\n    def test_b(self): pass\n'
                          'B = C = A\n',),

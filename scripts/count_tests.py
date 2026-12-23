@@ -195,6 +195,9 @@ class Module:
                         _refuse("count_undecidable", where, node.lineno,
                                 "an assignment into a class outside a function")
                     continue
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    self._unpack(target, node.value, where, node.lineno)
+                    continue
                 if not isinstance(target, ast.Name):
                     _refuse("count_undecidable", where, node.lineno,
                             "an assignment outside a function that could add a test")
@@ -232,6 +235,30 @@ class Module:
             base = self.bindings.get(value.value.id)
             if base and base[0] == "module": return ("ref", base[1], value.attr)
         return ("plain",)
+
+    def _unpack(self, target, value, where, line):
+        """`a, b = "x", "y"` binds plain names; a class on either side is refused.
+
+        A tuple of plain values cannot add a test, so the closed list understands
+        it; `B, C = A, A` can duplicate a test class, so it is still refused.
+        """
+        names = []
+        for element in target.elts:
+            if not isinstance(element, ast.Name):
+                _refuse("count_undecidable", where, line,
+                        "an assignment outside a function that could add a test")
+            names.append(element.id)
+        if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(names):
+            kinds = [self._value(one)[0] for one in value.elts]
+        else:
+            kinds = [self._value(value)[0]] * len(names)
+        if any(kind in ("class", "ref") for kind in kinds):
+            _refuse("count_undecidable", where, line,
+                    "an assignment outside a function that could add a test")
+        for name in names:
+            if name == "__dir__":
+                _refuse("count_undecidable", where, line, "an assigned __dir__")
+            self.bindings[name] = ("plain",)
     def _conditional(self, node, where):
         if isinstance(node, ast.If) and isinstance(node.test, ast.Constant):
             live = node.body if node.test.value else getattr(node, "orelse", [])

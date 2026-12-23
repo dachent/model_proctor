@@ -24,6 +24,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Dict, List, Optional
 
+import interfaces as ifc
 import sprint_ab as ab
 
 #: A reason that means the input is unusable: the command refuses instead of
@@ -100,14 +101,14 @@ def _items(record, result) -> List[List[Any]]:
 def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
           waivers: Optional[Dict[str, str]] = None, at: str = "") -> Dict[str, Any]:
     """Run the compare and write every attempt, then the verdict, or nothing."""
+    sprint = sprint or (record or {}).get("sprint") or ""
+    if not isinstance(sprint, str) or not sprint.strip():
+        raise ab.AbRefused("sprint_missing", "the record names no sprint")
     result = ab.compare(record, waivers=waivers)
     if result.reason in REFUSED:
         raise ab.AbRefused(result.reason,
                            "; ".join(result.problems) or "the record is not usable")
     record = result.record
-    sprint = sprint or record.get("sprint") or ""
-    if not sprint:
-        raise ab.AbRefused("sprint_missing", "the record names no sprint")
     rows = _attempt_rows(record)
     reference = record["facts"]["runs"]["reference"]
     candidate = record["facts"]["runs"]["candidate"]
@@ -184,6 +185,12 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
             waivers=[(item, source, "waived by %s" % source)
                      for item, source in sorted(waived.items())], at=at)
         conn.execute("COMMIT")
+    except (ab.AbRefused, ifc.InterfaceRefused):
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
     except Exception:
         try:
             conn.execute("ROLLBACK")

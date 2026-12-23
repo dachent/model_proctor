@@ -90,6 +90,7 @@ def main(argv=None) -> int:
             return 3
         if args.command == "store":
             import ab_store
+            import interfaces as ifc
             import ledger as ledger_module
 
             record = _load_record(args.record)
@@ -100,6 +101,8 @@ def main(argv=None) -> int:
                 done = ab_store.store(record, store, store.connection(),
                                       args.verdict_id, sprint=args.sprint,
                                       waivers=_waivers(args.waiver) or None)
+            except ifc.InterfaceRefused as exc:
+                raise AbRefused(exc.code, str(exc.detail or exc)) from None
             finally:
                 store.close()
             print(json.dumps(done))

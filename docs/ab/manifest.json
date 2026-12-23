@@ -15,6 +15,10 @@
     "CI",
     "Pinned check"
   ],
+  "test_steps": {
+    "CI": "Suite matrix",
+    "Pinned check": "Suites on main's list, then main's baseline floor"
+  },
   "commands": [
     "python -m unittest discover -s <suite>",
     "python scripts/check_baseline.py --baseline docs/baseline/baseline.json"
@@ -25,5 +29,5 @@
     "replay/r4.json",
     "replay/r12.json"
   ],
-  "note": "the nine suites of .github/workflows/ci.yml, the two workflows whose runs on the frozen head are the attempts, and one result file per replay fixture (AB-1 R17: the full suite plus the replay fixtures), each path relative to the arm's outputs folder. No producer exists yet: S10 writes these four files in the run-report format described in docs/steps/S11-inc-B.md. Until it does, all four are `missing` in both arms and the verdict is NOT_MEASURED."
+  "note": "the nine suites of .github/workflows/ci.yml, the two workflows whose runs on the frozen head are the attempts with the name of each one's test step, and one result file per replay fixture (AB-1 R17: the full suite plus the replay fixtures), each path relative to the arm's outputs folder. No producer exists yet: S10 writes these four files in the run-report format described in docs/steps/S11-inc-B.md. Until it does, all four are `missing` in both arms and the verdict is NOT_MEASURED."
 }

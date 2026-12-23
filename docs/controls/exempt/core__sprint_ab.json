@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "core/sprint_ab.py",
-  "reason": "AB-1's compare gates admission once S10 wires it into the launch path; until then no seed can reach its refusals from a shipped entry point, so it is a control whose registration is pending \u2014 see the ctl-ab-* rows in docs/controls/pending.json, which carry its codes"
+  "reason": "this verdict gates admission. It is exempt from the registry marker only because its control is not registered yet: its refusal codes are the ctl-ab-* rows of docs/controls/pending.json, with a test each in core/tests/test_ab_refusals.py. Whoever can write the report, host or summary files can write the verdict; the pinned check on main and the owner's own look are the trusted part (AB-1 R17 iii)"
 }
