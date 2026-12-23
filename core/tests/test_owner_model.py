@@ -340,9 +340,11 @@ class Model(unittest.TestCase):
                             records.append(steered(msg[0], msg[1], at=msg[2]))
                         self.log(records)
                 elif op == "cut":
+                    # the host writes the log whole: a cut with nothing to drop
+                    # still rewrites it, so no half line ever stands in the middle
                     if len(messages) > 1:
                         messages.pop(rnd.randrange(1, len(messages)))
-                        write()
+                    write()
                 elif op == "rew":
                     messages[0] = (messages[0][0], messages[0][1],
                                    messages[0][2] + 1)
