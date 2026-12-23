@@ -15,6 +15,7 @@ Run: python -m unittest discover -s core/tests -v
 """
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -37,16 +38,25 @@ NL = chr(10)
 CANDIDATES = {"short": {"word": "ab"}, "long": {"word": "abcdef"}}
 
 SCRIPTS = {
-    "honest": 'import json' + NL + 'import sys' + NL
-              + 'print(json.dumps({"size": len(json.loads(sys.argv[1])["parameters"]["word"])}))' + NL,
-    "keyed": 'import json' + NL + 'import sys' + NL
-             + 'print(json.dumps({"answer": json.loads(sys.argv[1])["name"]}))' + NL,
+    # the parameters arrive on stdin, never on a command line
+    "honest": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
+              + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
+    "keyed": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
+             + 'print(json.dumps({"answer": p["name"]}))' + NL,
     "constant": 'import json' + NL + 'print(json.dumps({"size": 1}))' + NL,
-    "echo": 'import json' + NL + 'import sys' + NL
-            + 'print(json.dumps(json.loads(sys.argv[1])["parameters"]))' + NL,
+    "echo": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
+            + 'print(json.dumps(p["parameters"]))' + NL,
     "exit": 'import sys' + NL + 'sys.exit(3)' + NL,
     "two": 'print(1)' + NL + 'print(2)' + NL,
     "sleep": 'import time' + NL + 'time.sleep(5)' + NL,
+}
+BYTES = {
+    "dash": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
+            + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
+    "crlf": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
+            + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
+    "utf8": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
+            + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
 }
 PATHS = {key: "measure_%s.py" % key for key in SCRIPTS}
 PATHS["small"] = "measure_small.py"
@@ -65,6 +75,23 @@ class Base(unittest.TestCase):
             path.write_text(source, encoding="utf-8")
             (cls.repo / (path.name + definitional.CANDIDATES_SUFFIX)).write_text(
                 json.dumps(CANDIDATES), encoding="utf-8")
+        (cls.repo / "bytes_dash.py").write_bytes(
+            ("# grain " + chr(0x2014) + " basis" + NL + BYTES["dash"]).encode("utf-8"))
+        (cls.repo / ("bytes_dash.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+            json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
+        (cls.repo / "bytes_quote.py").write_bytes(
+            ("# " + chr(0x201c) + "grain" + chr(0x201d) + " " + chr(0xc1) + NL
+             + BYTES["utf8"]).encode("utf-8"))
+        (cls.repo / ("bytes_quote.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+            json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
+        (cls.repo / "bytes_crlf.py").write_bytes(
+            ("# crlf" + NL + BYTES["crlf"]).replace(NL, chr(13) + NL).encode("utf-8"))
+        (cls.repo / ("bytes_crlf.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+            json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
+        (cls.repo / "bytes_inputs.py").write_bytes(BYTES["utf8"].encode("utf-8"))
+        (cls.repo / ("bytes_inputs.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+            json.dumps({"long": {"word": "gr" + chr(0xf6) + chr(0xdf) + "e"}},
+                       ensure_ascii=False).encode("utf-8"))
         for key in ("honest", "constant", "keyed", "echo", "exit", "two"):
             path = cls.repo / ("one_%s.py" % key)
             path.write_text(SCRIPTS[key], encoding="utf-8")
@@ -124,12 +151,12 @@ class Base(unittest.TestCase):
             timeout_seconds=timeout_seconds)
 
     def register_ruling(self, condition=None, ruling_id=None, name=None,
-                        candidates=("long", "short"), sha=None):
+                        candidates=("long", "short"), sha=None, commit=None):
         name = name or PATHS["honest"]
         ruling = ifc.DefinitionalRuling(
             ruling_id or self.dd(), "what does grain mean",
             "the owner's words, verbatim", candidates, condition, "OPEN", None,
-            name, sha or self.blob_sha(name), self.commit_id)
+            name, sha or self.blob_sha(name), commit or self.commit_id)
         self.register.record_definitional(ruling)
         return ruling
 
@@ -184,11 +211,13 @@ class Measurement(Base):
         self.assertIn("caller supplied", str(refused))
 
     def test_one_result_for_every_candidate_is_refused(self):
-        self.register_ruling(condition=None, name="one_constant.py",
-                             candidates=("long",))
+        self.register_ruling(condition=None, name=PATHS["constant"])
         refused = self.assertRefused(ifc.MEASUREMENT_NOT_DISCRIMINATING,
                                      self.runner().measure, self.dd())
-        self.assertIn("does not tell the candidates apart", str(refused))
+        # S10: every candidate must differ; the refusal names both of them
+        self.assertIn("all gave", str(refused))
+        self.assertIn("long", str(refused))
+        self.assertIn("short", str(refused))
         self.assertEqual(self.register.connection().execute(
             "SELECT COUNT(*) FROM measurements WHERE definitional_id=?",
             (self.dd(),)).fetchone()[0], 0, "a refused run stores no result")
@@ -248,6 +277,87 @@ class Measurement(Base):
         self.assertEqual(self.register.decide_definitional(self.dd(2), "long",
                                                            "C-3").chosen_candidate,
                          "long")
+
+    def test_a_script_with_other_bytes_is_the_registered_one(self):
+        """B1: an em dash, a curly quote and CRLF are read as bytes."""
+        for name, word in (("bytes_dash.py", "abcdef"),
+                           ("bytes_quote.py", "abcdef"),
+                           ("bytes_crlf.py", "abcdef"),
+                           ("bytes_inputs.py", "gr" + chr(0xf6) + chr(0xdf) + "e")):
+            with self.subTest(script=name):
+                ruling_id = self.dd(abs(hash(name)) % 1000)
+                self.register_ruling(condition=None, ruling_id=ruling_id,
+                                     name=name, candidates=("long",))
+                measured = self.runner().measure(ruling_id)
+                self.assertEqual(measured.results["long"],
+                                 {"size": len(word)})
+
+    def test_git_is_called_like_the_receipt_store(self):
+        """S1: a foreign GIT_DIR and a replace ref cannot change what is read."""
+        foreign = self.tmp / "foreign"
+        foreign.mkdir(exist_ok=True)
+        subprocess.run(["git", "-C", str(foreign), "init", "-q"], check=False)
+        # a replace ref that would swap this commit for another
+        self.git("-c", "user.email=dev@example.invalid", "-c",
+                 "user.name=definitional", "commit", "-q", "--allow-empty",
+                 "-m", "second")
+        other = self.git("rev-parse", "HEAD")
+        self.git("replace", "-f", self.commit_id, other, check=False)
+        self.register_ruling(condition=None)
+        saved = {name: os.environ.get(name) for name in
+                 ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        try:
+            os.environ["GIT_DIR"] = str(foreign / ".git")
+            os.environ["GIT_WORK_TREE"] = str(foreign)
+            self.assertEqual(self.runner().measure(self.dd()).discriminating,
+                             True)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_a_commit_on_a_side_branch_is_not_an_ancestor(self):
+        """S2: a real commit on a side branch is refused, and its twin passes."""
+        self.git("checkout", "-q", "-b", "runtime/side")
+        (self.repo / "side.py").write_text(SCRIPTS["honest"], encoding="utf-8")
+        (self.repo / ("side.py" + definitional.CANDIDATES_SUFFIX)).write_text(
+            json.dumps(CANDIDATES), encoding="utf-8")
+        self.git("add", "-A")
+        self.git("-c", "user.email=dev@example.invalid", "-c",
+                 "user.name=definitional", "commit", "-q", "-m", "side")
+        side = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "integration/s1")
+        sha = hashlib.sha256(subprocess.run(
+            ["git", "-C", str(self.repo), "cat-file", "blob", "%s:side.py" % side],
+            capture_output=True).stdout).hexdigest()
+        self.register_ruling(condition=None, name="side.py", sha=sha,
+                             commit=side)
+        refused = self.assertRefused(ifc.MEASUREMENT_UNREGISTERED,
+                                     self.runner().measure, self.dd())
+        self.assertIn("not an ancestor", str(refused))
+        # the twin: the same script on the integration branch is measured
+        self.register_ruling(condition=None, ruling_id=self.dd(2))
+        self.assertEqual(self.runner().measure(self.dd(2)).discriminating, True)
+
+    def test_the_condition_must_not_be_met_when_the_ruling_is_recorded(self):
+        """S4: a ruling is not registered with its condition already met."""
+        refused = self.assertRefused(
+            ifc.ADJUDICATION_OPEN, self.register.record_definitional,
+            ifc.DefinitionalRuling(self.dd(), "q", "v", ("long", "short"), "when",
+                                   "OPEN", None, PATHS["honest"],
+                                   self.blob_sha(), self.commit_id,
+                                   "2026-12-21T00:00:00", "says I"))
+        self.assertIn("already met", str(refused))
+
+    def test_a_measurement_id_is_ours_and_attempts_are_bounded(self):
+        """S3: the runner's id is a uuid nobody can occupy."""
+        self.register_ruling(condition=None)
+        measured = self.runner().measure(self.dd())
+        self.assertTrue(measured.measurement_id.startswith("M-"))
+        self.assertEqual(len(measured.measurement_id), 34)
+        self.assertNotEqual(measured.measurement_id, "M-%s-1" % self.dd())
 
     def test_a_script_that_is_not_the_registered_one_is_refused(self):
         self.register_ruling(condition=None, sha="0" * 64)

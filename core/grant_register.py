@@ -1938,12 +1938,6 @@ def _predicate_facts(predicate):
             "due_at": predicate.due_at}
 
 
-def definitional_canonical(value):
-    """P08's canonical JSON, so a test can write what the runner writes."""
-    import definitional as definitional_module
-    return definitional_module.canonical(value)
-
-
 def _payload(row):
     try:
         return json.loads(row["payload"] or "{}")

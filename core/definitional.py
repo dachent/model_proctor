@@ -3,78 +3,105 @@
 
 A definitional ruling is a question of meaning (grain, basis, unit, what a rule
 means) with candidate answers, and the plan's rule is that the answer must be
-*measured*, not chosen: the same registered script is run once per candidate and
-the candidate whose result differs is the one the owner's rule can mean. This
+*measured*: one registered script runs once per candidate, and the candidate
+whose result differs from the others is the one the owner's rule can mean. This
 module implements the four frozen `AuthorityRegister` calls that carry that
 (`record_definitional`, `record_measurement`, `record_condition_met`,
 `decide_definitional`) and the runner the governor calls:
 
     Definitional(register, leases=..., repo=..., integration_ref=...).measure(ruling_id)
 
-## What "reviewed" means here
+## Bytes, never a code page
 
-The script is read **with git** from the commit the ruling registered, never from
-the working tree: `git cat-file blob <commit>:<path>`, its sha256 compared with
+The script and its inputs are read **as bytes** with git and hashed as bytes, so a
+script with an em dash, a curly quote or CRLF line ends is the script the ruling
+registered, on any machine. `json.loads` takes those bytes; an inputs file that is
+not UTF-8 is refused. The child's output is decoded as UTF-8, and bad UTF-8 is
+refused.
+
+## What "reviewed" means
+
+The script is read from the commit the ruling registered, its sha256 compared with
 the registered one, and that commit must be an **ancestor of the integration
-branch the caller names**. That is the whole of "the script was reviewed": it is
-on the integration branch, at the registered commit. Whether the caller's
-checkout has fetched that commit is the caller's business — a commit git cannot
-find is refused (`MEASUREMENT_UNREGISTERED`), never silently run from disk.
+branch the caller names** (the full `refs/heads/...` name, or a name this module
+qualifies; the commit is exactly 40 lower-case hex). Git is called the way
+`core/receipt_store.py` calls it: no `GIT_*` variable from the environment, no
+replace refs. Whether the caller's checkout has fetched that commit is the
+caller's business — a commit git cannot find is refused.
 
 ## The inputs beside the script
 
-The interface stores candidates as plain strings, so their *inputs* come from a
-JSON file beside the script in the same commit, `<script>.candidates.json`:
-`{"candidate-key": {parameters}}`. Its keys must equal the ruling's candidates
-exactly or the measurement is refused, and the file's hash is in the ledger event,
-so a later edit of the inputs is visible.
+`<script>.candidates.json` at the same commit: `{"candidate-key": {parameters}}`.
+Its keys must equal the ruling's candidates exactly, or the measurement is
+refused, and its hash goes into the ledger event.
 
 ## The run
 
-One ordinary child process per candidate, `sys.executable -I`, a fresh temporary
-directory under the caller's root, a reduced environment, a timeout, an output
-cap, and the process tree ended on timeout. The script is materialised in that
-temporary directory and **never imported**. It receives one JSON object on its
-command line — `{"name": ..., "parameters": {...}}` — and must print one JSON
-value. It never receives the real candidate key: the runner passes `run-1` and
-`run-2`, so a script that answers by the name it was given is caught by the name
-check below. A worker lease (`LeaseStore.acquire`) is held around the runs and
-released in every outcome.
+One ordinary child per candidate, in **its own new folder with its own copy of the
+script**, `sys.executable -I`, a reduced environment, parameters **on stdin** (never
+a command line, so nothing long or non-ASCII is mangled), a timeout, an output cap
+the read stops at, and a **job object with kill-on-close** joined before the child
+runs and closed after every run — success included — so no process of a run
+survives it (the helper is `core/hooks_check.py`'s, not a third copy). The script
+is never imported, and it cannot import a sibling module: only the one file is
+copied into the folder.
 
-*Name check.* Each candidate's parameters are run **twice under two different
-names**, and the two results must be equal; and one candidate's parameters under
-another candidate's name must give the same result. A difference is refused with
-`MEASUREMENT_NOT_DISCRIMINATING`, and the refusal says which of the two causes
-cannot be told apart (a name-dependent answer, or a script that is not
-repeatable).
+The payload is `{"name": ..., "parameters": {...}}` and the **name is always
+neutral** (`run-1`, `run-2`): the real candidate key never reaches the script, so
+an answer keyed on the name is caught by the name check rather than rewarded.
+Each candidate runs twice under two names, and one candidate's parameters run
+under another candidate's name; a difference is refused, and the refusal says a
+name-keyed answer and a script that is not repeatable cannot be told apart.
 
-*Discrimination.* All candidates' results equal → `MEASUREMENT_NOT_DISCRIMINATING`.
-Results are compared as canonical JSON, with numbers compared by value (`1` and
-`1.0` are one number) and strings distinct from numbers (`"1"` is not `1`); NaN is
-not a value and refuses the attempt.
+A worker lease is held around the runs: **one fixed scope, `measure`**, so two
+measurements never overlap, with a TTL that follows from the number of runs times
+the timeout plus a margin, and **every child is recorded under it**
+(`LeaseStore.add_process`). A full test suite may run beside a measurement: they
+are different leases.
 
-*A refused attempt* — NaN, no output, two values, a non-zero exit, a timeout —
-is `MEASUREMENT_REFUSED` for that attempt only, and the next attempt works.
+## Values
+
+Results compare as canonical JSON: numbers by value (`1` and `1.0` are one number,
+`-0.0` is `0`), strings distinct (`"1"` is not `1`), mapping order irrelevant, and
+NaN or infinity is not a value. **All candidates must differ pairwise**: two that
+agree are `MEASUREMENT_NOT_DISCRIMINATING`, and the refusal names both — the owner
+then registers the ruling again without the duplicate or with a better script.
+
+A refused attempt — no output, more than one value, bad UTF-8, a NaN, a non-zero
+exit, a timeout, over the cap — is `MEASUREMENT_REFUSED` for that attempt only,
+and the next attempt works.
 
 ## What counts for a decision
 
 `record_measurement` is on the frozen interface and the contract suite calls it
-with numbers. It stores the row (with an event that says a **caller** supplied
-it), but `decide_definitional` counts only a measurement whose ledger event is
-the **runner's** and matches the ruling's script, commit, inputs and results —
-or a row with no event at all, which is the frozen fixture the suite seeds. Under
-one login an agent can write the store itself: that path is `possible` (S1b says
-so for its own gate), and every row this module uses is compared with its events
-first.
+with numbers: it stores the row with an event that says a **caller** supplied it,
+and never decides. `decide_definitional` counts only a measurement whose **event**
+agrees with the row and the ruling — `definitional_id`, `attempt_no`,
+`script_path`, `script_sha256`, `script_commit`, the inputs hash and the results,
+whose keys are exactly the candidates — and whose event is the runner's. A row
+with no event at all counts only when the ruling has no event either: that is the
+frozen fixture `contract_suite.seed` writes, and it is named in the code. Under
+one login an agent can write the store itself; that is `possible` (S1b's word).
 
-## What this module cannot do — named
+## Conditions, sources and the verbatim rule
+
+A ruling **with** a condition stays OPEN until `record_condition_met` with a valid
+time and evidence, and the closing is checked against that condition's event. A
+ruling **without** a condition is decidable at once. `record_definitional` refuses
+a ruling whose condition is already met (a measured adjudication is not a promise
+to decide later). The decision's source goes through the register's
+`canonical_source` and owner rule, so a harness or relayed source decides nothing;
+one owner comment may decide several rulings (the source is not consumed here). A
+source is only format-checked until the capture exists (P09). `acceptance_text`
+returns the owner's rule byte for byte for S6; refusing it as an option is S9.
+
+## The limit this package names
 
 **A script that only echoes its parameters passes every check here.** The name
-check catches an answer keyed on the name; the discrimination check catches equal
-results; the ancestry and hash checks catch a script that is not the registered
-one. None of them catches a script whose output is a restatement of its input. The
-review of the script's commit has to catch that, and the register's
-`MEASUREMENT_UNREGISTERED` refusal is where such a script is stopped earlier.
+check catches an answer keyed on the name, the discrimination check catches equal
+results, the ancestry and hash checks catch a script that is not the registered
+one — none catches an output that restates its input. The review of the script's
+commit has to catch that.
 
 Stdlib only, Python 3.10.
 """
@@ -85,17 +112,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import grant_register as register_module
+import hooks_check
 import interfaces as ifc
 
 INTERFACE = "AuthorityRegister"
 
-#: The names a run is given. Never a candidate key: a script that answers by the
-#: name it was handed is refused by the name check instead of passing.
+#: The two names a run is given. Never a candidate key.
 RUN_NAMES = ("run-1", "run-2")
 
 #: The suffix of the inputs file beside the script, in the same commit.
@@ -104,44 +133,41 @@ CANDIDATES_SUFFIX = ".candidates.json"
 #: The event marker only the runner writes; a caller's measurement lacks it.
 RUNNER_ORIGIN = "runner"
 
+#: One fixed lease scope: two measurements never overlap, a suite may run beside.
+LEASE_SCOPE = "measure"
+
+#: How many attempts a ruling may accumulate before its ruling is suspect.
+ATTEMPT_LIMIT = 1000
+
 DEFAULT_TIMEOUT = 60
 DEFAULT_OUTPUT_CAP = 65536
+HEX40 = __import__("re").compile(r"^[0-9a-f]{40}$", __import__("re").ASCII)
 
 
 def _refuse(call, code, detail=None):
     raise ifc.InterfaceRefused(INTERFACE, call, code, detail)
 
 
-def _json_value(text, call, what):
-    """One canonical JSON value, or a refusal naming what was wrong."""
-    text = text.strip()
-    if not text:
-        _refuse(call, ifc.MEASUREMENT_REFUSED, f"{what}: the run printed nothing")
-    decoder = json.JSONDecoder()
-    try:
-        value, end = decoder.raw_decode(text)
-    except ValueError as exc:
-        _refuse(call, ifc.MEASUREMENT_REFUSED,
-                f"{what}: the output is not JSON ({exc})")
-    if text[end:].strip():
-        _refuse(call, ifc.MEASUREMENT_REFUSED,
-                f"{what}: the output holds more than one value")
-    return value
+def _raw(call, operation, error):
+    """No raw exception out of a public call."""
+    raise ifc.InterfaceRefused(
+        INTERFACE, call, ifc.MEASUREMENT_REFUSED,
+        f"{operation} failed: {type(error).__name__}: {error}")
 
 
 def canonical(value):
     """Canonical JSON of one result: numbers by value, strings as strings.
 
-    `1` and `1.0` are one number; `"1"` is not the number 1 (the types differ);
-    mapping order and whitespace never matter. A float NaN or infinity is not a
-    value and is refused by `_check_value`.
+    `1` and `1.0` and `-0.0` are one number; `"1"` is not the number 1 (the types
+    differ); mapping order and whitespace never matter.
     """
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        return format(Decimal(repr(value)).normalize(), "f")
+        text = format(Decimal(repr(value)).normalize(), "f")
+        return "0" if text in ("-0", "-0.0") else text
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=True)
     if value is None:
@@ -160,11 +186,9 @@ def canonical(value):
 
 
 def _check_value(value, call, what):
-    """NaN and infinity are not values a measurement may report."""
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
-            _refuse(call, ifc.MEASUREMENT_REFUSED, f"{what}: {value!r} is not a "
-                                                   f"value")
+            _refuse(call, ifc.MEASUREMENT_REFUSED, f"{what}: {value!r} is not a value")
     elif isinstance(value, list):
         for one in value:
             _check_value(one, call, what)
@@ -180,15 +204,15 @@ def text_hash(data) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-class Definitional:
-    """AUT-7 on the register's connection: candidates, runs, conditions, decisions.
+def _payload(row):
+    try:
+        return json.loads(row["payload"] or "{}")
+    except (TypeError, ValueError):
+        return {}
 
-    `register` is the `AuthorityRegister` (it hands out the connection and the
-    ledger); `leases` is a `LeaseStore` (opened on the same store when omitted);
-    `repo` is the checkout the script is read from with git and `integration_ref`
-    the branch its commit must be an ancestor of; `root` is where the run's
-    temporary directories go (the caller's scratch root).
-    """
+
+class Definitional:
+    """AUT-7 on the register's connection: candidates, runs, conditions, decisions."""
 
     def __init__(self, register, leases=None, repo=None, integration_ref=None,
                  root=None, timeout_seconds=DEFAULT_TIMEOUT,
@@ -196,7 +220,7 @@ class Definitional:
         self.register = register
         self._leases = leases
         self.repo = Path(repo) if repo else Path(__file__).resolve().parents[1]
-        self.integration_ref = integration_ref or "integration/s1"
+        self.integration_ref = integration_ref or "refs/heads/integration/s1"
         self.root = Path(root) if root else Path(tempfile.gettempdir())
         self.timeout_seconds = timeout_seconds
         self.output_cap = output_cap
@@ -226,25 +250,8 @@ class Definitional:
         self._leases = lease_store.LeaseStore(path)
         return self._leases
 
-    # -- rows ---------------------------------------------------------------
-    def _ruling(self, conn, ruling_id, call="definitional"):
-        row = conn.execute("SELECT * FROM definitional_rulings WHERE id=?",
-                           (ruling_id,)).fetchone()
-        if row is None:
-            if call == "decide_definitional":
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"no definitional ruling {ruling_id!r}")
-            return None
-        _verify_ruling(conn, row, call)
-        candidates = tuple(one["candidate_key"] for one in conn.execute(
-            "SELECT candidate_key FROM ruling_candidates WHERE definitional_id=? "
-            "ORDER BY candidate_key", (ruling_id,)).fetchall())
-        return ifc.DefinitionalRuling(
-            row["id"], row["question"], row["owner_verbatim"], candidates,
-            row["condition_text"], row["condition_state"],
-            row["chosen_candidate"], row["measurement_script_path"],
-            row["measurement_script_sha256"], row["measurement_script_commit"],
-            row["condition_met_at"], row["condition_evidence"])
+    def _unit(self, call):
+        return register_module._Unit(self.connection(), call)
 
     # -- the frozen calls ---------------------------------------------------
     def record_definitional(self, ruling):
@@ -263,6 +270,14 @@ class Definitional:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
                     "a definitional ruling has candidate answers and a registered "
                     "measurement script (path, hash and commit)")
+        if ruling.condition_met_at or ruling.condition_evidence:
+            _refuse(call, ifc.ADJUDICATION_OPEN,
+                    "a ruling whose condition is already met is not a ruling to "
+                    "decide later; record the condition as met only after it is")
+        if len(set(candidates)) != len(candidates):
+            _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
+                    f"the candidates {list(candidates)} repeat; a candidate is one "
+                    f"answer")
         when = self.now()
         conn = self.connection()
         with self._unit(call):
@@ -271,12 +286,11 @@ class Definitional:
                 "condition_text, condition_state, measurement_script_path, "
                 "measurement_script_sha256, measurement_script_commit, "
                 "condition_met_at, condition_evidence, created_at) "
-                "VALUES(?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)",
+                "VALUES(?, ?, ?, ?, 'OPEN', ?, ?, ?, NULL, NULL, ?)",
                 (ruling.ruling_id, ruling.question, ruling.owner_verbatim,
                  ruling.condition_text, ruling.measurement_script,
                  ruling.measurement_script_sha256,
-                 ruling.measurement_script_commit, ruling.condition_met_at,
-                 ruling.condition_evidence, when))
+                 ruling.measurement_script_commit, when))
             for index, candidate in enumerate(candidates, 1):
                 conn.execute(
                     "INSERT INTO ruling_candidates(id, definitional_id, "
@@ -287,13 +301,15 @@ class Definitional:
                 event_id="definitional:%s:create:1" % ruling.ruling_id,
                 kind="ruling", entity_type="definitional",
                 entity_id=ruling.ruling_id, at=when,
-                payload={"candidates": list(candidates),
+                payload={"question": ruling.question,
+                         "condition_text": ruling.condition_text,
+                         "candidates": list(candidates),
                          "script_path": ruling.measurement_script,
                          "script_sha256": ruling.measurement_script_sha256,
                          "script_commit": ruling.measurement_script_commit,
                          "owner_verbatim_hash": text_hash(
                              ruling.owner_verbatim)}), 0)
-            return self._ruling(conn, ruling.ruling_id)
+            return self._ruling(conn, ruling.ruling_id, call)
 
     def record_measurement(self, measurement):
         """A caller-supplied measurement: stored, and never counted by a decision."""
@@ -305,8 +321,8 @@ class Definitional:
                     "a measurement names itself and its ruling")
         if measurement.refused_reason:
             _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"the run was refused ({measurement.refused_reason}); it may "
-                    f"be run again, which is why nothing was stored")
+                    f"the run was refused ({measurement.refused_reason}); it may be "
+                    f"run again, which is why nothing was stored")
         if not measurement.ended_at:
             _refuse(call, ifc.MEASUREMENT_REFUSED,
                     "a run that never ended is not a result")
@@ -323,9 +339,8 @@ class Definitional:
             if self._ruling(conn, measurement.definitional_id, call) is None:
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"no definitional ruling {measurement.definitional_id!r}")
-            self._insert_measurement(
-                conn, measurement, origin="caller", inputs_hash=None,
-                call=call)
+            self._insert_measurement(conn, measurement, origin="caller",
+                                     inputs_hash=None, call=call)
         return ifc.Measurement(measurement.measurement_id,
                                measurement.definitional_id,
                                measurement.attempt_no, measurement.script_path,
@@ -347,25 +362,33 @@ class Definitional:
             if ruling is None:
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"no definitional ruling {ruling_id!r}")
-            _verify_ruling(conn, ruling, call)
+            recorded = self._verified_ruling(conn, ruling, call) is True and bool(
+                _events(conn, "definitional", ruling_id))
+            if recorded and not _utc(at):
+                # a ruling the register recorded carries a real time; the frozen
+                # fixture has no event and the contract suite passes "t"
+                _refuse(call, ifc.ARGUMENT_MISSING,
+                        f"at={at!r} is not a UTC time (YYYY-MM-DDTHH:MM:SS)")
             if ruling["condition_state"] == "CLOSED":
                 _refuse(call, ifc.ADJUDICATION_OPEN,
                         f"ruling {ruling_id} is closed and final")
+            if ruling["condition_met_at"]:
+                _refuse(call, ifc.ADJUDICATION_OPEN,
+                        f"ruling {ruling_id} has its condition met at "
+                        f"{ruling['condition_met_at']} already")
             conn.execute("UPDATE definitional_rulings SET condition_met_at=?, "
-                         "condition_evidence=? WHERE id=?", (at, evidence,
-                                                             ruling_id))
-            revision = self.ledger.current_revision(conn, "definitional",
-                                                    ruling_id)
+                         "condition_evidence=? WHERE id=? AND condition_met_at "
+                         "IS NULL", (at, evidence, ruling_id))
+            revision = self.ledger.current_revision(conn, "definitional", ruling_id)
             self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:condition:%d" % (ruling_id,
-                                                           revision + 1),
+                event_id="definitional:%s:condition:%d" % (ruling_id, revision + 1),
                 kind="ruling", entity_type="definitional", entity_id=ruling_id,
                 at=self.now(), payload={"condition_met_at": at,
                                         "evidence": evidence}), revision)
             return self._ruling(conn, ruling_id, call)
 
     def decide_definitional(self, ruling_id, candidate, source_id):
-        """Close a ruling: the condition, the owner's source, a runner's result."""
+        """Close a ruling: the condition, the owner's source, the runner's result."""
         call = "decide_definitional"
         for name, value in (("candidate", candidate), ("source_id", source_id),
                             ("ruling_id", ruling_id)):
@@ -381,18 +404,20 @@ class Definitional:
                 _refuse(call, ifc.ADJUDICATION_OPEN,
                         f"ruling {ruling_id} is closed; its candidate was "
                         f"{ruling.chosen_candidate!r}")
-            # a condition, when the ruling has one, must be met first; a ruling
-            # without a condition is decidable at once
-            if ruling.condition_text and not ruling.condition_met_at:
-                _refuse(call, ifc.ADJUDICATION_OPEN,
-                        f"ruling {ruling_id} waits on its condition "
-                        f"({ruling.condition_text!r}); a conditional adjudication "
-                        f"stays OPEN")
+            if ruling.condition_text:
+                if not ruling.condition_met_at:
+                    _refuse(call, ifc.ADJUDICATION_OPEN,
+                            f"ruling {ruling_id} waits on its condition "
+                            f"({ruling.condition_text!r})")
+                if _events(conn, "definitional", ruling_id):
+                    # a ruling the register recorded needs its condition event; the
+                    # frozen fixture has none (and none of its own rows)
+                    self._condition_event(conn, ruling_id, ruling, call)
             if candidate not in ruling.candidates:
                 _refuse(call, ifc.ARGUMENT_MISSING,
                         f"{candidate!r} is not one of the ruling's candidates "
                         f"{list(ruling.candidates)}")
-            source = _owner_source(conn, source_id, call)
+            source = self._owner_source(conn, source_id, call)
             measurement = self._deciding_measurement(conn, ruling, call)
             when = self.now()
             cursor = conn.execute(
@@ -403,32 +428,28 @@ class Definitional:
             if cursor.rowcount != 1:
                 _refuse(call, ifc.ILLEGAL_TRANSITION,
                         f"ruling {ruling_id} was closed by another writer")
-            revision = self.ledger.current_revision(conn, "definitional",
-                                                    ruling_id)
+            revision = self.ledger.current_revision(conn, "definitional", ruling_id)
             self.ledger.append(conn, ifc.Event(
                 event_id="definitional:%s:closed:%d" % (ruling_id, revision + 1),
                 kind="ruling", entity_type="definitional", entity_id=ruling_id,
                 at=when, payload={"candidate": candidate, "source": source,
-                                  "measurement_id": measurement["id"],
-                                  "measurement_event_id": self._runner_event_id(
-                                      conn, measurement["id"])}), revision)
+                                  "measurement_id": measurement["id"]}), revision)
             return self._ruling(conn, ruling_id, call)
 
-    # -- the runner ---------------------------------------------------------
-    def measure(self, ruling_id: str, owner_id: Optional[str] = None) -> ifc.Measurement:
-        """Run the registered script once per candidate, twice per name, and record.
+    def _owner_source(self, conn, source_id, call):
+        source = register_module.canonical_source(conn, "owner_comment", source_id,
+                                                 call=call)
+        register_module._check_owner_channel(conn, source, call)
+        return source
 
-        Refusals: MEASUREMENT_UNREGISTERED (the commit is not found, is not an
-        ancestor of the integration branch, or the blob's hash is not the
-        registered one), MEASUREMENT_REFUSED (a run that printed nothing, more
-        than one value, a NaN, exited non-zero or timed out, or inputs that do
-        not match the ruling's candidates), MEASUREMENT_NOT_DISCRIMINATING (a
-        name-dependent answer, a script that is not repeatable, or one result for
-        every candidate), ADJUDICATION_OPEN (the ruling is closed).
-        """
+    # -- the runner ---------------------------------------------------------
+    def measure(self, ruling_id: str, owner_id: Optional[str] = None,
+                at: str = "") -> ifc.Measurement:
+        """Run the registered script once per candidate, twice per name, and record."""
         call = "measure"
         if not isinstance(ruling_id, str) or not ruling_id.strip():
             _refuse(call, ifc.ARGUMENT_MISSING, "ruling_id is required")
+        when = _utc(at) or self.now()
         conn = self.connection()
         with self._unit(call):
             ruling = self._ruling(conn, ruling_id, call)
@@ -438,21 +459,26 @@ class Definitional:
             if ruling.condition_state == "CLOSED":
                 _refuse(call, ifc.ADJUDICATION_OPEN,
                         f"ruling {ruling_id} is closed and final")
-            attempts = conn.execute(
+            attempts = int(conn.execute(
                 "SELECT COALESCE(MAX(attempt_no), 0) FROM measurements WHERE "
-                "definitional_id=?", (ruling_id,)).fetchone()[0]
+                "definitional_id=?", (ruling_id,)).fetchone()[0])
+            if attempts >= ATTEMPT_LIMIT:
+                _refuse(call, ifc.MEASUREMENT_REFUSED,
+                        f"ruling {ruling_id} already has {attempts} attempts "
+                        f"(limit {ATTEMPT_LIMIT}); the script or the inputs are "
+                        f"suspect")
         script, inputs, blob = self._read_registered(ruling, call)
-        lease = self._take_lease(ruling_id, owner_id)
+        runs_needed = 2 * len(ruling.candidates) + 1
+        lease = self._take_lease(owner_id, runs_needed)
         started = self.now()
         try:
-            runs = self._run_candidates(script, blob, inputs, ruling, call)
+            runs = self._run_candidates(script, blob, inputs, ruling, lease, call)
         finally:
             self._release_lease(lease)
-        results = {candidate: runs[candidate]["result"]
-                   for candidate in runs}
-        attempt = int(attempts) + 1
+        results = {candidate: runs[candidate]["result"] for candidate in runs}
+        attempt = attempts + 1
         measurement = ifc.Measurement(
-            "M-%s-%d" % (ruling_id, attempt), ruling_id, attempt,
+            "M-%s" % uuid.uuid4().hex, ruling_id, attempt,
             ruling.measurement_script, ruling.measurement_script_sha256,
             ruling.measurement_script_commit, self.owner_id,
             started, self.now(), results, True, None)
@@ -463,152 +489,189 @@ class Definitional:
         return measurement
 
     def _read_registered(self, ruling, call):
-        """The script and its inputs, from the registered commit, with git."""
+        """The script and its inputs, as bytes, from the registered commit."""
         commit = ruling.measurement_script_commit
         path = ruling.measurement_script
         if not commit or not path:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
                     f"ruling {ruling.ruling_id} registers no script")
-        inside = _git(self.repo, ["merge-base", "--is-ancestor", commit,
-                                  self.integration_ref], call)
-        if inside is None or inside.returncode != 0:
+        if not isinstance(commit, str) or HEX40.match(commit) is None:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    f"commit {commit!r} is not an ancestor of "
-                    f"{self.integration_ref!r} in {str(self.repo)!r}; a script "
-                    f"that is not on the integration branch is not reviewed")
-        blob = _git(self.repo, ["cat-file", "blob", "%s:%s" % (commit, path)],
-                    call)
-        if blob is None or blob.returncode != 0:
+                    f"{commit!r} is not a 40-hex commit")
+        ref = self.integration_ref
+        if not ref.startswith("refs/"):
+            ref = "refs/heads/" + ref
+        code, _out, err = _git(self.repo, ["merge-base", "--is-ancestor", commit,
+                                           ref], call)
+        if code != 0:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    f"{path!r} is not in {commit!r}: "
-                    f"{(blob.stderr or '')[:200]!r}"
-                    if blob is not None else "git is not available")
-        if text_hash(blob.stdout.encode("utf-8")) !=                 ruling.measurement_script_sha256:
+                    f"commit {commit!r} is not an ancestor of {ref!r} in "
+                    f"{str(self.repo)!r}{': ' + err[:160] if err else ''}")
+        blob = _blob(self.repo, commit, path, call)
+        if blob is None:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    f"{path!r} at {commit!r} hashes to "
-                    f"{text_hash(blob.stdout.encode('utf-8'))[:12]}, not the "
-                    f"registered "
+                    f"{path!r} is not in {commit!r}")
+        if text_hash(blob) != ruling.measurement_script_sha256:
+            _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
+                    f"{path!r} at {commit!r} hashes to {text_hash(blob)[:12]}, not "
+                    f"the registered "
                     f"{str(ruling.measurement_script_sha256)[:12]}")
-        side = _git(self.repo, ["cat-file", "blob", "%s:%s%s" % (
-            commit, path, CANDIDATES_SUFFIX)], call)
-        if side is None or side.returncode != 0:
+        side = _blob(self.repo, commit, path + CANDIDATES_SUFFIX, call)
+        if side is None:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    f"the inputs file {path}{CANDIDATES_SUFFIX} is not in "
-                    f"{commit!r}")
+                    f"the inputs file {path}{CANDIDATES_SUFFIX} is not in {commit!r}")
         try:
-            parsed = json.loads(side.stdout)
+            parsed = json.loads(side)
         except (UnicodeDecodeError, ValueError) as exc:
             _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"the inputs file is not JSON: {exc}")
+                    f"the inputs file is not UTF-8 JSON: {exc}")
         if not isinstance(parsed, dict):
             _refuse(call, ifc.MEASUREMENT_REFUSED,
                     "the inputs file is not a mapping of candidate to parameters")
         if set(parsed) != set(ruling.candidates):
             _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"the inputs file's keys {sorted(parsed)} are not the "
-                    f"ruling's candidates {sorted(ruling.candidates)}")
-        return (path,
-                {"sha256": text_hash(side.stdout.encode("utf-8")),
-                 "parameters": parsed},
-                blob)
+                    f"the inputs file's keys {sorted(parsed)} are not the ruling's "
+                    f"candidates {sorted(ruling.candidates)}")
+        return path, {"sha256": text_hash(side), "parameters": parsed}, blob
 
-    def _take_lease(self, ruling_id, owner_id):
+    def _take_lease(self, owner_id, runs_needed):
         leases = self._leases_or_open()
-        return leases.acquire("suite", "measure:%s" % ruling_id,
-                             owner_id or self.owner_id, (), max(
-                                 self.timeout_seconds * 4, 300), None)
+        ttl = runs_needed * (self.timeout_seconds + 5) + 60
+        return leases.acquire("suite", LEASE_SCOPE, owner_id or self.owner_id, (),
+                              ttl, None)
 
     def _release_lease(self, lease):
         if lease is None:
             return
-        leases = self._leases_or_open()
         try:
-            leases.release(lease.lease_id, lease.owner_id, "measurement finished")
+            self._leases_or_open().release(lease.lease_id, lease.owner_id,
+                                           "measurement finished")
         except ifc.InterfaceRefused:
-            pass          # an already released or reclaimed lease is not an error
+            pass
 
-    def _run_candidates(self, script, blob, inputs, ruling, call):
-        """Every candidate under both names, in the fresh temporary directory."""
-        directory = Path(tempfile.mkdtemp(prefix="bvh-measure-", dir=str(self.root)))
-        try:
-            target = directory / Path(script).name
-            target.write_bytes(blob.stdout.encode("utf-8"))
-            runs = {}
-            for candidate in ruling.candidates:
-                parameters = inputs["parameters"][candidate]
-                if not isinstance(parameters, dict):
-                    _refuse(call, ifc.MEASUREMENT_REFUSED,
-                            f"the inputs of {candidate!r} are not a mapping")
-                seen = []
-                for name in RUN_NAMES:
-                    seen.append(self._run_once(target, directory, name,
-                                               parameters, call, candidate))
-                if canonical(seen[0]) != canonical(seen[1]):
-                    _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                            f"candidate {candidate!r} under two names gave "
-                            f"{canonical(seen[0])} and {canonical(seen[1])}: a "
-                            f"name-keyed answer and a script that is not "
-                            f"repeatable cannot be told apart")
-                runs[candidate] = {"result": seen[0],
-                                   "canonical": canonical(seen[0])}
-            # one candidate's parameters under another candidate's name
-            first, second = ruling.candidates[0], ruling.candidates[-1]
-            if len(ruling.candidates) > 1:
-                under = self._run_once(target, directory, first,
-                                       inputs["parameters"][second], call, second)
-                if canonical(under) != runs[second]["canonical"]:
-                    _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                            f"the parameters of {second!r} under the name "
-                            f"{first!r} gave {canonical(under)}, not "
-                            f"{runs[second]['canonical']}: the answer follows "
-                            f"the name, not the inputs")
-            if len({one["canonical"] for one in runs.values()}) < 2:
+    def _run_candidates(self, script, blob, inputs, ruling, lease, call):
+        """Every candidate under both names, one folder per run, one job per run."""
+        runs = {}
+        for candidate in ruling.candidates:
+            parameters = inputs["parameters"][candidate]
+            if not isinstance(parameters, dict):
+                _refuse(call, ifc.MEASUREMENT_REFUSED,
+                        f"the inputs of {candidate!r} are not a mapping")
+            seen = [self._run_once(script, blob, name, parameters, lease, call,
+                                   candidate) for name in RUN_NAMES]
+            if canonical(seen[0]) != canonical(seen[1]):
                 _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                        f"every candidate gave "
-                        f"{next(iter(runs.values()))['canonical']}: the "
-                        f"measurement does not tell the candidates apart")
-            return runs
-        finally:
-            shutil.rmtree(directory, ignore_errors=True)
+                        f"candidate {candidate!r} under two names gave "
+                        f"{canonical(seen[0])} and {canonical(seen[1])}: a name-keyed "
+                        f"answer and a script that is not repeatable cannot be told "
+                        f"apart")
+            runs[candidate] = {"result": seen[0], "canonical": canonical(seen[0])}
+        if len(ruling.candidates) > 1:
+            first, second = ruling.candidates[0], ruling.candidates[-1]
+            under = self._run_once(script, blob, RUN_NAMES[0],
+                                   inputs["parameters"][second], lease, call,
+                                   second)
+            if canonical(under) != runs[second]["canonical"]:
+                _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                        f"the parameters of {second!r} under another candidate's "
+                        f"name gave {canonical(under)}, not "
+                        f"{runs[second]['canonical']}: the answer follows the name, "
+                        f"not the inputs")
+        by_value = {}
+        for candidate, one in runs.items():
+            by_value.setdefault(one["canonical"], []).append(candidate)
+        for value, same in by_value.items():
+            if len(same) > 1:
+                _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
+                        f"the candidates {sorted(same)} all gave {value}: a "
+                        f"measurement has to give different results for every "
+                        f"candidate, so the owner registers the ruling again "
+                        f"without the duplicate or with a better script")
+        return runs
 
-    def _run_once(self, script: Path, cwd: Path, name: str, parameters,
-                  call, candidate):
-        """One child process, one JSON value, or a refusal for this attempt."""
-        payload = json.dumps({"name": name, "parameters": parameters},
-                             sort_keys=True)
-        environment = {"PATH": os.environ.get("PATH", ""),
-                       "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
-                       "TEMP": str(cwd), "TMP": str(cwd),
-                       "PYTHONDONTWRITEBYTECODE": "1",
-                       "PYTHONIOENCODING": "utf-8"}
-        process = subprocess.Popen(
-            [sys.executable, "-I", str(script), payload], cwd=str(cwd),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment,
-            stdin=subprocess.DEVNULL)
+    def _run_once(self, script, blob, name, parameters, lease, call, candidate):
+        """One child, its own folder and copy, its own job, its own lease record."""
+        folder = Path(tempfile.mkdtemp(prefix="bvh-measure-", dir=str(self.root)))
         try:
-            out, err = process.communicate(timeout=self.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            _end_tree(process)
-            out, err = process.communicate()
-            _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"candidate {candidate!r} under {name!r} exceeded "
-                    f"{self.timeout_seconds} s and its tree was ended")
-        if len(out) > self.output_cap:
-            _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"candidate {candidate!r} under {name!r} printed "
-                    f"{len(out)} bytes, over the {self.output_cap} cap")
-        if process.returncode != 0:
-            _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"candidate {candidate!r} under {name!r} exited "
-                    f"{process.returncode}: {err[:200].decode('utf-8', 'replace')}")
-        value = _json_value(out.decode("utf-8", "replace"), call,
-                            f"candidate {candidate!r} under {name!r}")
-        _check_value(value, call, f"candidate {candidate!r}")
-        return value
+            target = folder / Path(script).name
+            target.write_bytes(blob)
+            payload = json.dumps({"name": name, "parameters": parameters},
+                                 sort_keys=True).encode("utf-8")
+            environment = {"PATH": os.environ.get("PATH", ""),
+                           "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+                           "TEMP": str(folder), "TMP": str(folder),
+                           "PYTHONDONTWRITEBYTECODE": "1",
+                           "PYTHONIOENCODING": "utf-8"}
+            try:
+                process = subprocess.Popen(
+                    [sys.executable, "-I", str(target)], cwd=str(folder),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, env=environment)
+            except OSError as exc:
+                _raw(call, "starting the measurement script", exc)
+            hooks_check._join_job(process)
+            self._record_process(lease, process, call)
+            fired = []
+
+            def _on_timeout():
+                fired.append(True)
+                _end_tree(process)
+
+            timer = threading.Timer(self.timeout_seconds, _on_timeout)
+            timer.start()
+            try:
+                try:
+                    process.stdin.write(payload)
+                    process.stdin.close()
+                except OSError:
+                    pass
+                out = process.stdout.read(self.output_cap + 1)
+                code = process.wait(timeout=10)
+                over = len(out) > self.output_cap or bool(process.stdout.read(1))
+            finally:
+                timer.cancel()
+                _close_job(process, terminate=False)
+            if fired:
+                _refuse(call, ifc.MEASUREMENT_REFUSED,
+                        f"candidate {candidate!r} under {name!r} exceeded "
+                        f"{self.timeout_seconds} s and its tree was ended")
+            if over:
+                _refuse(call, ifc.MEASUREMENT_REFUSED,
+                        f"candidate {candidate!r} under {name!r} printed more than "
+                        f"the {self.output_cap}-byte cap; the read stopped there")
+            if process.returncode is None:
+                _refuse(call, ifc.MEASUREMENT_REFUSED,
+                        f"candidate {candidate!r} under {name!r} did not end")
+            if code != 0:
+                err = process.stderr.read(400).decode("utf-8", "replace")
+                _refuse(call, ifc.MEASUREMENT_REFUSED,
+                        f"candidate {candidate!r} under {name!r} exited {code}: "
+                        f"{err}")
+            try:
+                text = out.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                _refuse(call, ifc.MEASUREMENT_REFUSED,
+                        f"candidate {candidate!r} under {name!r} printed bytes that "
+                        f"are not UTF-8: {exc}")
+            value = _json_value(text, call, f"candidate {candidate!r} under {name!r}")
+            return _check_value(value, call, f"candidate {candidate!r}")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _record_process(self, lease, process, call):
+        if lease is None:
+            return
+        identity = ifc.ProcessIdentity(process.pid,
+                                       ifc.process_creation_time(process.pid))
+        try:
+            self._leases_or_open().add_process(lease.lease_id, identity, "measurement")
+        except ifc.InterfaceRefused as exc:
+            _refuse(call, exc.code,
+                    f"the measurement's child {process.pid} could not be recorded "
+                    f"under its lease: {exc.detail}")
 
     # -- the reader S6 uses ------------------------------------------------
     def acceptance_text(self, ruling_id: str) -> str:
-        """The owner's rule, byte for byte, as the acceptance text."""
         conn = self.connection()
         ruling = self._ruling(conn, ruling_id, "acceptance_text")
         if ruling is None:
@@ -617,7 +680,6 @@ class Definitional:
         return ruling.owner_verbatim
 
     def candidates_of(self, ruling_id: str) -> Dict[str, Any]:
-        """The parameters the registered inputs file holds, per candidate."""
         conn = self.connection()
         ruling = self._ruling(conn, ruling_id, "candidates_of")
         if ruling is None:
@@ -625,7 +687,76 @@ class Definitional:
                     f"no definitional ruling {ruling_id!r}")
         return self._read_registered(ruling, "candidates_of")[1]["parameters"]
 
-    # -- measurements and the decision -------------------------------------
+    # -- rows, events and the decision -------------------------------------
+    def _ruling(self, conn, ruling_id, call="definitional"):
+        row = conn.execute("SELECT * FROM definitional_rulings WHERE id=?",
+                           (ruling_id,)).fetchone()
+        if row is None:
+            return None
+        self._verified_ruling(conn, row, call)
+        candidates = tuple(one["candidate_key"] for one in conn.execute(
+            "SELECT candidate_key FROM ruling_candidates WHERE definitional_id=? "
+            "ORDER BY candidate_key", (ruling_id,)).fetchall())
+        return ifc.DefinitionalRuling(
+            row["id"], row["question"], row["owner_verbatim"], candidates,
+            row["condition_text"], row["condition_state"],
+            row["chosen_candidate"], row["measurement_script_path"],
+            row["measurement_script_sha256"], row["measurement_script_commit"],
+            row["condition_met_at"], row["condition_evidence"])
+
+    def _verified_ruling(self, conn, row, call):
+        """The ruling row must agree with its create event, field by field."""
+        events = _events(conn, "definitional", row["id"])
+        if not events:
+            # the frozen fixture: `contract_suite.seed` writes its rulings with no
+            # event at all, exactly as it seeds the ticket
+            return True
+        created = _payload(events[0])
+        for name in ("question", "condition_text", "script_path",
+                     "script_sha256", "script_commit"):
+            if name in created and created.get(name) != row[
+                    {"question": "question", "condition_text": "condition_text",
+                     "script_path": "measurement_script_path",
+                     "script_sha256": "measurement_script_sha256",
+                     "script_commit": "measurement_script_commit"}[name]]:
+                _refuse(call, ifc.SCHEMA_REFUSED,
+                        f"ruling {row['id']!r}: its row says "
+                        f"{name}={row[{'script_path': 'measurement_script_path', 'script_sha256': 'measurement_script_sha256', 'script_commit': 'measurement_script_commit', 'question': 'question', 'condition_text': 'condition_text'}[name]]!r}, "
+                        f"its ledger event says {created.get(name)!r}")
+        if created.get("owner_verbatim_hash") is not None \
+                and created["owner_verbatim_hash"] != text_hash(row["owner_verbatim"]):
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"ruling {row['id']!r}: the owner's rule does not hash to the "
+                    f"event's {created['owner_verbatim_hash'][:12]}")
+        candidates = [one[0] for one in conn.execute(
+            "SELECT candidate_key FROM ruling_candidates WHERE definitional_id=? "
+            "ORDER BY candidate_key", (row["id"],)).fetchall()]
+        if created.get("candidates") is not None \
+                and sorted(created["candidates"]) != candidates:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"ruling {row['id']!r}: its candidates are {candidates}, its "
+                    f"ledger event says {sorted(created['candidates'])}")
+        return True
+
+    def _condition_event(self, conn, ruling_id, ruling, call):
+        """A met condition needs its own event, agreeing with the row."""
+        events = [one for one in _events(conn, "definitional", ruling_id)
+                  if _payload(one).get("evidence")]
+        if not events:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"ruling {ruling_id!r}: its row is met at "
+                    f"{ruling.condition_met_at!r} but the ledger holds no "
+                    f"condition event")
+        last = _payload(events[-1])
+        if last.get("condition_met_at") != ruling.condition_met_at \
+                or last.get("evidence") != ruling.condition_evidence:
+            _refuse(call, ifc.SCHEMA_REFUSED,
+                    f"ruling {ruling_id!r}: its row says the condition was met at "
+                    f"{ruling.condition_met_at!r} ({ruling.condition_evidence!r}), "
+                    f"its event says {last.get('condition_met_at')!r} "
+                    f"({last.get('evidence')!r})")
+        return True
+
     def _insert_measurement(self, conn, measurement, origin, inputs_hash, call,
                             runs=None):
         payload = {"origin": origin,
@@ -652,32 +783,53 @@ class Definitional:
         self.ledger.append(conn, ifc.Event(
             event_id="measurement:%s:create:1" % measurement.measurement_id,
             kind="measurement", entity_type="measurement",
-            entity_id=measurement.measurement_id, at=measurement.ended_at
-            or self.now(), payload=payload), 0)
+            entity_id=measurement.measurement_id,
+            at=measurement.ended_at or self.now(), payload=payload), 0)
 
     def _deciding_measurement(self, conn, ruling, call):
-        """The newest measurement that may decide this ruling, or a refusal."""
+        """The newest measurement the runner made, and its event decides."""
         rows = conn.execute(
             "SELECT * FROM measurements WHERE definitional_id=? AND "
             "script_sha256=? AND script_commit=? AND discriminating=1 "
-            "ORDER BY attempt_no DESC", (ruling.ruling_id,
-                                          ruling.measurement_script_sha256,
-                                          ruling.measurement_script_commit)
-        ).fetchall()
+            "ORDER BY attempt_no DESC",
+            (ruling.ruling_id, ruling.measurement_script_sha256,
+             ruling.measurement_script_commit)).fetchall()
+        ruling_events = bool(_events(conn, "definitional", ruling.ruling_id))
         for row in rows:
-            events = conn.execute(
-                "SELECT * FROM events WHERE entity_type='measurement' AND "
-                "entity_id=? ORDER BY seq", (row["id"],)).fetchall()
+            events = _events(conn, "measurement", row["id"])
             if not events:
-                # the frozen fixture the contract suite seeds: a row with no
-                # event at all, which only the seed or a direct write makes
+                if ruling_events:
+                    _refuse(call, ifc.SCHEMA_REFUSED,
+                            f"measurement {row['id']!r} has no ledger event and the "
+                            f"ruling does; the fixture path is a ruling with no "
+                            f"event either")
                 return row
             payload = _payload(events[0])
             if payload.get("origin") != RUNNER_ORIGIN:
-                continue           # a caller supplied these numbers
+                continue
+            for name, column in (("definitional_id", "definitional_id"),
+                                 ("attempt_no", "attempt_no"),
+                                 ("script_path", "script_path"),
+                                 ("script_sha256", "script_sha256"),
+                                 ("script_commit", "script_commit")):
+                if payload.get(name) != row[column]:
+                    _refuse(call, ifc.SCHEMA_REFUSED,
+                            f"measurement {row['id']!r}: its {name} is "
+                            f"{row[column]!r}, its ledger event says "
+                            f"{payload.get(name)!r}")
+            if payload.get("definitional_id") != ruling.ruling_id:
+                _refuse(call, ifc.SCHEMA_REFUSED,
+                        f"measurement {row['id']!r} belongs to "
+                        f"{payload.get('definitional_id')!r}, not "
+                        f"{ruling.ruling_id!r}")
+            if not payload.get("inputs_sha256"):
+                _refuse(call, ifc.SCHEMA_REFUSED,
+                        f"measurement {row['id']!r} has no inputs hash: a caller "
+                        f"wrote this row")
             results = {key: canonical(value) for key, value
                        in json.loads(row["results"] or "{}").items()}
-            if payload.get("results") != results:
+            if sorted(payload.get("results") or {}) != sorted(ruling.candidates) \
+                    or payload.get("results") != results:
                 _refuse(call, ifc.SCHEMA_REFUSED,
                         f"measurement {row['id']!r}: its results are "
                         f"{sorted(results.items())}, its ledger event says "
@@ -685,89 +837,103 @@ class Definitional:
             return row
         _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
                 f"ruling {ruling.ruling_id} has no measurement the runner made "
-                f"against its registered script — a number a caller supplied is "
-                f"not a measurement")
-
-    def _runner_event_id(self, conn, measurement_id):
-        rows = conn.execute("SELECT id FROM events WHERE entity_type='measurement'"
-                            " AND entity_id=? ORDER BY seq LIMIT 1",
-                            (measurement_id,)).fetchall()
-        return rows[0][0] if rows else None
-
-    def _unit(self, call):
-        # the register's own unit: one commit rule, one refusal mapping
-        return register_module._Unit(self.connection(), call)
+                f"against its registered script and inputs — a number a caller "
+                f"supplied is not a measurement")
 
 
 # ---------------------------------------------------------------------------
-# Row checks, the owner source, git and the process tree.
+# Git, processes and values.
 # ---------------------------------------------------------------------------
 
-def _payload(row):
+def _utc(value):
+    """One UTC spelling, and a real day and time."""
+    import re
+    from datetime import datetime
+    if not isinstance(value, str) or not value.strip():
+        return None
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}",
+                    value, re.ASCII) is None:
+        return None
     try:
-        return json.loads(row["payload"] or "{}")
-    except (TypeError, ValueError):
-        return {}
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+    return value
 
 
-def _verify_ruling(conn, row, call):
-    """The ruling row must be the register's: its event says the same thing."""
-    events = conn.execute("SELECT * FROM events WHERE entity_type='definitional' "
-                          "AND entity_id=? ORDER BY seq", (row["id"],)).fetchall()
-    if not events:
-        # the frozen fixture: `contract_suite.seed` writes its rulings with no
-        # event at all, exactly as it seeds the ticket; the register's own rows
-        # always have one (and are compared below)
-        return True
-    created = _payload(events[0])
-    for name, value in (("script_path", row["measurement_script_path"]),
-                        ("script_sha256", row["measurement_script_sha256"]),
-                        ("script_commit", row["measurement_script_commit"])):
-        if name in created and created.get(name) != value:
-            _refuse(call, ifc.SCHEMA_REFUSED,
-                    f"ruling {row['id']!r}: its row says {name}={value!r}, its "
-                    f"ledger event says {created.get(name)!r}")
-    if created.get("owner_verbatim_hash") is not None \
-            and created["owner_verbatim_hash"] != text_hash(row["owner_verbatim"]):
-        _refuse(call, ifc.SCHEMA_REFUSED,
-                f"ruling {row['id']!r}: the owner's rule does not hash to the "
-                f"event's {created['owner_verbatim_hash'][:12]}")
-    candidates = [one[0] for one in conn.execute(
-        "SELECT candidate_key FROM ruling_candidates WHERE definitional_id=? "
-        "ORDER BY candidate_key", (row["id"],)).fetchall()]
-    if created.get("candidates") is not None \
-            and sorted(created["candidates"]) != candidates:
-        _refuse(call, ifc.SCHEMA_REFUSED,
-                f"ruling {row['id']!r}: its candidates are {candidates}, its "
-                f"ledger event says {sorted(created['candidates'])}")
-    return True
-
-
-def _owner_source(conn, source_id, call):
-    """The decision's source, through the register's own rule of 2."""
-    source = register_module.canonical_source(conn, "owner_comment", source_id,
-                                              call=call)
-    register_module._check_owner_channel(conn, source, call)
-    return source
-
-
-def _git(repo, arguments, call):
+def _git(where, arguments, call):
+    """Git as `core/receipt_store.py` calls it: no `GIT_*`, no replace refs."""
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("GIT_")}
     try:
-        return subprocess.run(["git", "-C", str(repo)] + list(arguments),
-                              capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                f"git is not usable here: {exc}")
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(where)] + list(arguments),
+            capture_output=True, env=environment, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _raw(call, "git", exc)
+    return (result.returncode, result.stdout,
+            result.stderr.decode("utf-8", "replace") if result.stderr else "")
+
+
+def _blob(repo, commit, path, call):
+    code, out, _err = _git(repo, ["cat-file", "blob", "%s:%s" % (commit, path)],
+                           call)
+    return out if code == 0 else None
+
+
+def _json_value(text, call, what):
+    """One canonical JSON value, or a refusal naming what was wrong."""
+    text = text.strip()
+    if not text:
+        _refuse(call, ifc.MEASUREMENT_REFUSED, f"{what}: the run printed nothing")
+    decoder = json.JSONDecoder()
+    try:
+        value, end = decoder.raw_decode(text)
+    except (ValueError, RecursionError) as exc:
+        _refuse(call, ifc.MEASUREMENT_REFUSED,
+                f"{what}: the output is not JSON ({exc})")
+    if text[end:].strip():
+        _refuse(call, ifc.MEASUREMENT_REFUSED,
+                f"{what}: the output holds more than one value")
+    return value
+
+
+def _events(conn, entity_type, entity_id):
+    return conn.execute("SELECT * FROM events WHERE entity_type=? AND "
+                        "entity_id=? ORDER BY seq", (entity_type,
+                                                     entity_id)).fetchall()
 
 
 def _end_tree(process):
-    """End the child and its tree (a script may have started children)."""
+    """End the child and its tree: the job first, `taskkill` only as a fallback."""
+    if hooks_check._job_kill_tree(process):
+        return
     try:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
                        capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.SubprocessError):
         pass
     try:
         process.kill()
     except OSError:
         pass
+
+
+def _close_job(process, terminate):
+    """Close the run's job (kill-on-close), which ends anything left in it."""
+    job = getattr(process, "_bvh_job", None)
+    if not job:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if terminate:
+            kernel32.TerminateJobObject(job, 1)
+        kernel32.CloseHandle(job)
+    except Exception:      # noqa: BLE001
+        pass
+    finally:
+        try:
+            process._bvh_job = None
+        except Exception:  # noqa: BLE001
+            pass

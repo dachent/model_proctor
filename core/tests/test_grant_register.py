@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
 
 import contract_suite as suite  # noqa: E402
+import definitional  # noqa: E402
 import grant_register as register_module  # noqa: E402
 import incidents  # noqa: E402
 import interfaces as ifc  # noqa: E402
@@ -1511,8 +1512,8 @@ class Definitional(Base):
             payload={"origin": "runner", "definitional_id": ruling_id,
                      "attempt_no": attempt, "script_path": script,
                      "script_sha256": sha, "script_commit": commit,
-                     "inputs_sha256": None,
-                     "results": {key: register_module.definitional_canonical(value)
+                     "inputs_sha256": "i",
+                     "results": {key: definitional.canonical(value)
                                  for key, value in results.items()}}), 0)
         return measurement_id
 
