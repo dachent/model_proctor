@@ -108,6 +108,7 @@ class Fixture:
         case.addCleanup(shutil.rmtree, str(self.root), True)
         self.remote = self.root / "remote.git"
         self.seed = self.root / "seed"
+        self._fetched = None
         template = template or getattr(case, "template", None)
         if template is not None:
             shutil.copytree(Path(template["remote"]), self.remote)
@@ -215,6 +216,7 @@ class Fixture:
         afterwards uses `branch()`.
         """
         base = self.head(base or BASE_REF)
+        self._fetch_once(base)
         stream = []
         for name in sorted(specs):
             files = specs[name]
@@ -246,9 +248,8 @@ class Fixture:
         # a lane forks from the base as the host holds it now: the seed's own
         # copy of the base branch goes stale as soon as a train lands
         base = self.head(base or BASE_REF)
-        self.git_ok("fetch", "--quiet", "origin")
-        self.git_ok("checkout", "--quiet", "-B", name, base)
-        self.git_ok("reset", "--quiet", "--hard", base)
+        self._fetch_once(base)
+        self.git_ok("checkout", "--quiet", "-f", "-B", name, base)
         self.git_ok("clean", "--quiet", "-ffd")
         for rel in remove:
             (self.seed / rel).unlink()
@@ -275,6 +276,12 @@ class Fixture:
         self.git_ok("commit", "-qm", name)
         self.git_ok("push", "-qf", "origin", name)
         return self.head(name)
+
+    def _fetch_once(self, base):
+        """Fetch only when the base moved: the seed keeps the last one it saw."""
+        if self._fetched != base:
+            self.git_ok("fetch", "--quiet", "origin")
+            self._fetched = base
 
     def move_base(self, sha):
         self.git_ok("update-ref", f"refs/heads/{BASE_REF}", sha, git_dir=self.remote)

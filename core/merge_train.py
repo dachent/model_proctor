@@ -750,6 +750,8 @@ class ScratchRepo:
         self.remote = str(remote)
         self.path = Path(path)
         self._index_cache = {}
+        self._tree_cache = {}
+        self._base_cache = {}
         self._known = set()
         self._cats = None
         self._dirty = True  # a new process cleans its clone before it works
@@ -854,39 +856,56 @@ class ScratchRepo:
         return self._git(["rev-parse", "HEAD"], cwd=self.path).stdout.strip()
 
     def tree(self, rev="HEAD"):
-        """The tree id of `rev`: a name is resolved first, an id asked directly."""
+        """The tree id of `rev`: a name is resolved first, an id asked directly.
+
+        A commit's tree id cannot change, so it is kept by id.
+        """
         resolved = self.resolve(rev)
+        if resolved is not None and resolved in self._tree_cache:
+            return self._tree_cache[resolved]
         found = (self._cat().ask(f"{resolved}^{{tree}}")
                  if resolved is not None else None)
         if found is None:
             raise TrainRefused(f"tree of {str(rev)[:12]} cannot be read")
+        self._tree_cache[resolved] = found[0]
         return found[0]
 
     def merge_base(self, left, right):
+        """The merge base of two commits, kept by pair: it cannot change."""
+        key = (str(left), str(right))
+        if key in self._base_cache:
+            return self._base_cache[key]
         out = self._git(["merge-base", left, right], cwd=self.path)
         if out.returncode != 0:
             raise TrainRefused(f"no merge base for {left[:12]} and {right[:12]}")
-        return out.stdout.strip()
+        value = out.stdout.strip()
+        self._base_cache[key] = value
+        self._base_cache[(str(right), str(left))] = value
+        return value
 
     def is_ancestor(self, maybe_ancestor, rev):
         """True, False, or None when the question cannot be answered.
 
-        A commit that is nowhere in the clone after a fetch is None, not an
-        exception: the caller names what it was asking about and goes on. Only
-        exit code 1 of `merge-base --is-ancestor` means "no".
+        `maybe_ancestor` is on `rev`'s history exactly when their merge base is
+        `maybe_ancestor` itself, so an ancestry question and a fork share one
+        process (and one cache). A commit that is nowhere in the clone after a
+        fetch is None, not an exception: the caller names what it was asking
+        about and goes on.
         """
-        for sha in (maybe_ancestor, rev):
-            if not self.has_object(sha):
-                self.fetch()
+        right = self.resolve(maybe_ancestor)
+        left = self.resolve(rev)
+        if right is None or left is None:
+            for sha in (maybe_ancestor, rev):
                 if not self.has_object(sha):
-                    return None
-        code = self._git(["merge-base", "--is-ancestor", maybe_ancestor, rev],
-                    cwd=self.path).returncode
-        if code == 0:
-            return True
-        if code == 1:
-            return False
-        return None
+                    self.fetch()
+            right, left = self.resolve(maybe_ancestor), self.resolve(rev)
+            if right is None or left is None:
+                return None
+        try:
+            fork = self.merge_base(left, right)
+        except TrainRefused:
+            return None
+        return fork == right
 
     def read(self, rev, path):
         """The bytes of `path` at `rev`, or None only when the path is absent.
@@ -996,6 +1015,8 @@ class ScratchRepo:
 
     def reset(self, sha, clean=False):
         self.ensure(sha)
+        if not clean and not self._dirty and self.head() == sha:
+            return  # already there, and nothing of ours to clean
         self._clear_merge_state()
         out = self._git(["checkout", "--quiet", "--force", "--detach", sha], cwd=self.path)
         if out.returncode != 0:
@@ -1366,6 +1387,7 @@ class LocalRunHost:
         status, log = RED, ""
         workdir = Path(tempfile.mkdtemp(dir=str(self.runs_dir), prefix="ci-"))
         try:
+            # the composed commit is new: the clone must be made after it exists
             out = _git(["clone", "--quiet", "--local", "--no-checkout", self.remote,
                         str(workdir / "tree")], hooks=self.hooks)
             if out.returncode != 0:
@@ -2451,7 +2473,7 @@ class MergeTrain:
         fork_index = {}
         for number, fork in forks.items():
             fork_index[number] = self.repo.blobs(fork, sorted(candidates))
-        renames = self._renames(forks, heads)
+        renames = self._renames(forks, heads, composition.statuses)
         for path, number in sorted(candidates.items()):
             if base_index.get(path) != fork_index[number].get(path):
                 continue  # the base changed it since the PR forked
@@ -2470,16 +2492,21 @@ class MergeTrain:
                 lost.setdefault(number, []).append(path)
         return lost
 
-    def _renames(self, forks, heads):
+    def _renames(self, forks, heads, statuses=None):
         """{PR: {new path: old path}} from git's own rename detection.
 
         `git diff -M` against the PR's fork names the pairs, with the rename
         limit set so a large PR does not silently lose them; comparing blobs by
-        hand cannot see a rename that also edits the file.
+        hand cannot see a rename that also edits the file. A PR that deleted
+        nothing cannot have renamed anything, and costs no process.
         """
+        statuses = statuses or {}
         out = {}
         for number, head in heads.items():
             if number not in forks:
+                continue
+            own = statuses.get(number) or {}
+            if not any(status.startswith("D") for status in own.values()):
                 continue
             got = self.repo._git(["diff", "-M", "--diff-filter=R", "--name-status",
                                   "-z", forks[number], head], cwd=self.repo.path)
@@ -2513,7 +2540,8 @@ class MergeTrain:
         outputs are taken from `D`, compared with the composed tree's own
         bytes. `D` is hashed before and after the run, so a change outside the
         outputs is red and named. Then the command runs again on the committed
-        tree: a difference is red. Returns (red reason, regeneration, scripts).
+        tree: a difference is red. `T` depends only on the base, so the second
+        round reuses it. Returns (red reason, regeneration, scripts).
         """
         if not rules:
             return None, None, []
@@ -2521,8 +2549,10 @@ class MergeTrain:
         work = Path(tempfile.mkdtemp(dir=str(self.repo.path.parent),
                                      prefix="derived-"))
         try:
+            tree = work / "T"
+            self.repo.export(base_sha, tree)
             red, _ = self._derive_round(rules, composed_sha, base_sha,
-                                        work / "first", apply=True)
+                                        work / "first", apply=True, tree=tree)
             if red:
                 return red, None, scripts
             committed = self.repo.head()
@@ -2530,19 +2560,20 @@ class MergeTrain:
                 # nothing was regenerated: the tree is the one just run
                 return None, None, scripts
             red, _ = self._derive_round(rules, committed, base_sha,
-                                        work / "second", apply=False)
+                                        work / "second", apply=False, tree=tree)
             if red:
                 return red, None, scripts
             return None, (committed if committed != composed_sha else None), scripts
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
-    def _derive_round(self, rules, tree_sha, base_sha, place, apply):
+    def _derive_round(self, rules, tree_sha, base_sha, place, apply, tree=None):
         """One derived round; returns (red reason, the outputs that differed)."""
         place.mkdir(parents=True, exist_ok=True)
-        tree = place / "T"
         data = place / "D"
-        self.repo.export(base_sha, tree)
+        if tree is None:
+            tree = place / "T"
+            self.repo.export(base_sha, tree)
         tree_index = self.repo.tree_index(tree_sha)
         wanted = sorted({path for rule in rules
                          for path in self._matches(rule.inputs, tree_index)})
