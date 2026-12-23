@@ -6,6 +6,7 @@ repositories are built once per class and copied, so the suite stays inside
 CI's twenty minutes without dropping a case. The train never contacts a code
 host, never pushes to an integration branch and never merges in this step.
 """
+import gc
 import hashlib
 import json
 import os
@@ -773,6 +774,35 @@ class PureRuleTest(unittest.TestCase):
         entries = mt._load_queue(queue)
         self.assertIn("unknown keys", entries[0].invalid)
         self.assertEqual(entries[1].invalid, "")
+
+    def test_the_standing_question_says_unknown_when_ancestry_is_undecidable(self):
+        # None, never "absent": an ancestry the clone cannot decide is not a
+        # "not on the base", and the train refuses rather than compose it
+        class Repo:
+            path = self.work() / "standing"
+
+            def fetch(self):
+                return None
+
+            def close(self):
+                return None
+
+            def is_ancestor(self, maybe, rev):
+                return None
+
+            def ensure(self, sha):
+                return None
+
+            def read(self, rev, path):
+                return None
+
+        train = mt.MergeTrain(StubHost(heads={"pr/1": "head1", BASE_REF: "base"}),
+                              StubHost(), Repo(), BASE_REF, land=False,
+                              records_dir=self.work() / "standing")
+        self.assertIsNone(train._stands(1, "head1", "base"))
+        report = train.run(lambda: [mt.QueueEntry(1, "pr/1", entry_run="r1")])
+        self.assertIn("cannot be decided", report["refused"])
+        self.assertEqual(report["landed"], [])
 
     def test_an_undecidable_ancestry_leaves_the_record_unconfirmed(self):
         # a commit that is nowhere is unconfirmed, names its record and holds
@@ -2136,6 +2166,17 @@ class SurvivorTest(TrainCase):
         self.assertEqual(second["landed"], [])
         self.assertEqual(fx.head(BASE_REF), subject)
 
+    def test_a_dead_pid_with_no_readable_creation_time_is_dead(self):
+        # once the handle is gone the creation time cannot be read; that must
+        # not turn a dead pid into a living one
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        pid = child.pid
+        del child
+        gc.collect()
+        time.sleep(0.5)
+        self.assertFalse(mt._pid_alive(pid))
+
     def test_a_dead_pid_is_dead_and_an_unreadable_one_is_alive(self):
         child = subprocess.Popen([sys.executable, "-c", "pass"])
         child.wait()
@@ -3027,6 +3068,22 @@ class CatFileTest(TrainCase):
         self.assertNotEqual(self.repo.tree_index("HEAD"), first)
         self.assertEqual(self.repo.tree_index("HEAD"), self.repo.tree_index(head))
 
+    def test_an_answer_for_another_id_is_refused(self):
+        # a stand-in that answers every question with another object's id
+        nl = chr(10)
+        script = self.fx.root / "liar.py"
+        script.write_text(
+            "import sys" + nl + "for line in sys.stdin:" + nl
+            + "    sys.stdout.buffer.write(b'0' * 40 + b' blob 1'"
+            + " + bytes([10]) + b'x' + bytes([10]))" + nl
+            + "    sys.stdout.buffer.flush()" + nl, encoding="utf-8")
+        blob = self.repo.tree_index(self.base)["README.md"][1]
+        cat = mt._CatFile(self.repo.path, argv=[sys.executable, str(script)])
+        with self.assertRaises(mt.TrainRefused) as caught:
+            cat.ask(blob)
+        self.assertIn("answered", str(caught.exception))
+        self.assertIsNone(cat.proc)
+
     def test_an_id_with_a_trailing_line_break_is_refused(self):
         cat = self.repo._cat()
         blob = self.repo.tree_index(self.base)["README.md"][1]
@@ -3151,6 +3208,22 @@ class AwkwardInputTest(TrainCase):
             fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"}]))
         self.assertIsNone(report["refused"], report)
         self.assertEqual(report["landed"], [[1, 2]])
+
+    def test_a_folder_of_another_case_is_a_twin(self):
+        # Dir/ and dir/ are one folder on this filesystem: the second PR is
+        # left out by name and the first lands alone
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branches({"pr/1": {"Dir/a.txt": "1\n"}, "pr/2": {"dir/b.txt": "2\n"}})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"}]))
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 2][0]
+        self.assertIn("case twin", row["decision"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
+        landed = fx.head(BASE_REF)
+        self.assertIsNotNone(fx.show(landed, "Dir/a.txt"))
+        self.assertIsNone(fx.show(landed, "dir/b.txt"))
 
     def test_a_new_file_beside_a_folder_of_its_case_is_left_out(self):
         fx = self.fixture(base_files={"Foo/x.txt": "x\n"})
