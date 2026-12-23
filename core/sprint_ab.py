@@ -445,23 +445,33 @@ class Declared:
                 row = dict(entry)
                 row["registered"] = where
                 (self.rows if where == "preregistered" else self.late).append(row)
+        runs = facts.get("runs") or {}
+        self.before = set(_tests_of(runs.get("reference") or {}))
+        self.after = set(_tests_of(runs.get("candidate") or {}))
 
     def kinds(self, name: str) -> Tuple[set, bool]:
-        """(the kinds that name this item, whether a rename names it)."""
+        """(the kinds that name this item, whether a rename moved it)."""
         is_id = "::" in name
         path = name.split("::", 1)[0] if is_id else name
         kinds, rename = set(), False
         for row in self.rows:
             if row.get("kind") == "renamed":
-                if name in (row["from"], row["to"]) or \
-                        (is_id and path in (row["from"], row["to"])):
+                old, new = row["from"], row["to"]
+                if is_id:
+                    method = name.split("::", 1)[1]
+                    if path == old and "%s::%s" % (new, method) in self.after:
+                        rename = True
+                    elif path == new and "%s::%s" % (old, method) in self.before:
+                        rename = True
+                elif name in (old, new):
                     rename = True
                 continue
             test = row["test"]
             if test == name:
                 kinds.add(row["kind"])
             elif is_id and test == path:
-                kinds.add(row["kind"])
+                if row["kind"] in FILE_KINDS:
+                    kinds.add(row["kind"])
             elif not is_id and test.startswith(name + "::") \
                     and row["kind"] in FILE_KINDS:
                 kinds.add(row["kind"])
@@ -540,6 +550,7 @@ class Result:
     planted_checked: bool = False
     attempts: List[Dict[str, Any]] = field(default_factory=list)
     compared: List[str] = field(default_factory=list)
+    suggest: Dict[str, str] = field(default_factory=dict)
     trusted: Tuple[str, ...] = TRUSTED
 
     def brief(self) -> str:
@@ -619,6 +630,10 @@ class Result:
             lines += ["", "## Waived items"]
             for item, source in sorted(self.waived.items()):
                 lines.append("- `%s`: waived, source `%s`" % (item, source))
+        if self.suggest:
+            lines += ["", "## The line that would declare each of these"]
+            for item, kind in sorted(self.suggest.items()):
+                lines.append("  " + json.dumps({"test": item, "kind": kind}))
         lines += ["", "## What this verdict takes on trust"]
         lines += ["- %s" % one for one in self.trusted]
         lines += ["", "## Verdict", "", "%s%s"
@@ -922,6 +937,8 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         result.items[name] = item
         if effect == "fail" and name not in result.waived:
             undeclared.append(name)
+            result.suggest[name] = (ADDED if state == ADDED else
+                                    "dropped" if state == GONE else CHANGED)
     uncertain = {name for name, item in result.items.items()
                  if item in (NOT_MEASURED_ITEM, MISSING)}
     allowed = set(moved) | uncertain
