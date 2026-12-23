@@ -367,7 +367,7 @@ class Migration(NamedTuple):
     statements: tuple
 
 
-CONTROL_VERSION = 1
+CONTROL_VERSION = 2
 TRACE_VERSION = 1
 
 
@@ -1783,7 +1783,44 @@ _BASE_CONTROL = _control_statements()
 _INITIAL_CONTROL = (_BASE_CONTROL + tuple(_guard_statements(_BASE_CONTROL))
                     + tuple(_guard_handwritten()))
 
-CONTROL_MIGRATIONS = (Migration(CONTROL_VERSION, "initial", _INITIAL_CONTROL),)
+# GOV-5, S2-IF-5: a keyed usage report is deduplicated by (scope, report_key),
+# and a correction names the row it corrects instead of rewriting it. The row
+# itself is append-only: a usage row is a measurement, and a measurement is
+# never edited. The guards are triggers because the index and the foreign key
+# are only as strong as the connection that opens the file: on a bare
+# `sqlite3.connect` the DELETE of a REPLACE does not fire, so the INSERT and
+# UPDATE forms refuse the collision themselves.
+_USAGE_KEYS = (
+    "ALTER TABLE usage ADD COLUMN report_key TEXT",
+    "ALTER TABLE usage ADD COLUMN corrects_usage_id TEXT REFERENCES usage(id)",
+    """CREATE UNIQUE INDEX usage_one_report
+        ON usage(scope, report_key) WHERE report_key IS NOT NULL""",
+    """CREATE TRIGGER usage_no_update
+        BEFORE UPDATE ON usage
+        BEGIN SELECT RAISE(ABORT, 'usage_immutable'); END""",
+    """CREATE TRIGGER usage_no_delete
+        BEFORE DELETE ON usage
+        BEGIN SELECT RAISE(ABORT, 'usage_immutable'); END""",
+    """CREATE TRIGGER usage_no_replace
+        BEFORE INSERT ON usage
+        WHEN EXISTS (SELECT 1 FROM usage WHERE id = NEW.id)
+        BEGIN SELECT RAISE(ABORT, 'usage_immutable'); END""",
+    """CREATE TRIGGER usage_no_reused_report_key
+        BEFORE INSERT ON usage
+        WHEN NEW.report_key IS NOT NULL
+             AND EXISTS (SELECT 1 FROM usage WHERE scope = NEW.scope
+                         AND report_key = NEW.report_key)
+        BEGIN SELECT RAISE(ABORT, 'usage_key_reused'); END""",
+    """CREATE TRIGGER usage_correction_exists
+        BEFORE INSERT ON usage
+        WHEN NEW.corrects_usage_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM usage
+                             WHERE id = NEW.corrects_usage_id)
+        BEGIN SELECT RAISE(ABORT, 'usage_correction_missing'); END""",
+)
+
+CONTROL_MIGRATIONS = (Migration(1, "initial", _INITIAL_CONTROL),
+                      Migration(CONTROL_VERSION, "usage keys", _USAGE_KEYS))
 TRACE_MIGRATIONS = (Migration(TRACE_VERSION, "initial", _INITIAL_TRACE),)
 
 # What each requirement needs from the store. A caller that cannot find one of
@@ -2329,10 +2366,15 @@ def objects_naming(table, migrations=None):
                        % re.escape(table), re.I)
     table_ddl = re.compile(r"CREATE\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s*\("
                            % re.escape(table), re.I)
+    # a later migration may *add* to the table instead of recreating it; the
+    # ALTER is part of what the table is, in the order the migrations run it
+    altered = re.compile(r"ALTER\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s"
+                         % re.escape(table), re.I)
     out = []
     for migration in migrations:
         for statement in migration.statements:
-            if table_ddl.search(statement) or named.search(statement):
+            if (table_ddl.search(statement) or named.search(statement)
+                    or altered.search(statement)):
                 out.append(statement)
     return tuple(out)
 
