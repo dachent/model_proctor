@@ -21,7 +21,8 @@ records (named, never fatal, never their text), the `activations`, the `turns`,
 the notice keys `(id, hash)` and, per id and hash, the `uses` (how many records
 of each kind). The capture and the coverage both use this list; neither parses
 the log itself. The **file** is the only thing that refuses: missing, locked, not
-UTF-8, a middle line that is no JSON, a half last line, empty.
+UTF-8, a middle line that is no JSON, a half last line, empty. A JSON line
+nested too deeply is a problem of that record (`unreadable-json`), not a refusal.
 
 **One use, one rule.** `first_use` is here once: one `turn.prompt`, one
 `prompt.steered` and one `append_message` with the same id and hash are one use,
@@ -159,6 +160,11 @@ def _records(raw, path):
             continue
         try:
             record = json.loads(line)
+        except RecursionError:
+            out.append((index + 1, None,
+                        hashlib.sha256(line.encode("utf-8", "surrogatepass")
+                                       ).hexdigest()))
+            continue
         except ValueError:
             if index == last and not newline_ended:
                 raise LogRefused("log_truncated",
@@ -475,6 +481,8 @@ def _turns(records, named=None):
     turns: Dict[str, Dict[str, Any]] = {}
     order = []
     for position, record, line_hash in records:
+        if record is None:
+            continue
         try:
             row = _one_turn(turns, order, record, position, line_hash)
         except _Bad as exc:
@@ -570,6 +578,9 @@ def read(path, *, final=False):
 
     notices = set()
     for position, record, line_hash in records:
+        if record is None:
+            named(position, {"type": ""}, "unreadable-json", line_hash)
+            continue
         try:
             notices.update(_notices_of(record))
         except _Bad as exc:
@@ -579,6 +590,8 @@ def read(path, *, final=False):
 
     turn = None
     for position, record, line_hash in records:
+        if record is None:
+            continue
         try:
             kind = record.get("type")
             if kind == "turn.prompt":

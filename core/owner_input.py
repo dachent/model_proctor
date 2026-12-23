@@ -46,8 +46,10 @@ move only `unattributed -> owner` and `governor -> unattributed`, each with a
 without a time keeps the stored one. The prompts, stored rows and event keys are
 read inside the `BEGIN IMMEDIATE` unit, once per capture.
 
-`record_prompt` is the governor's moment *before* it sends; `mark_unread` records
-a pass's reason on a message it did not read. PARTIAL: the caller is S7a.
+`record_prompt` is the governor's moment *before* it sends; it refuses a time
+without a zone (its callers give UTC, written so) and stores one zoned spelling.
+`mark_unread` records a pass's reason on a message it did not read. PARTIAL: the
+caller is S7a.
 Python 3.10, standard library only.
 """
 import hashlib
@@ -60,6 +62,7 @@ import interfaces as ifc
 
 INTERFACE = "OwnerInput"
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
+UTC_ZONE_FORMAT = "%Y-%m-%dT%H:%M:%S+00:00"
 SOURCE = "host_log"
 PROMPT_KINDS = ("prompt", "steer")
 #: Codes this module names itself (the log's own codes come from host_log).
@@ -102,12 +105,16 @@ def _text(value, call, name):
 
 def _now(at=None, call="capture"):
     if at is None:
-        return datetime.now(timezone.utc).strftime(UTC_FORMAT)
+        return datetime.now(timezone.utc).strftime(UTC_ZONE_FORMAT)
     return _at_stamp(at, call)
 
 
 def _at_stamp(value, call):
-    """One spelling for one readable time; a time that cannot be read refuses."""
+    """One spelling for one readable time; a time that cannot be read refuses.
+
+    A time without a zone is refused: its callers give UTC, written so. A stored
+    time without a zone attributes nothing.
+    """
     if isinstance(value, datetime):
         parsed = value
     elif isinstance(value, str) and value.strip():
@@ -119,14 +126,17 @@ def _at_stamp(value, call):
         except ValueError:
             raise CaptureRefused(
                 ifc.REQUEST_INVALID, call,
-                f"the time cannot be read; write {UTC_FORMAT}") from None
+                f"the time cannot be read; write {UTC_FORMAT} with a zone") \
+                from None
     else:
         raise CaptureRefused(
             ifc.REQUEST_INVALID, call,
-            f"the time is not a string; write {UTC_FORMAT}")
+            f"the time is not a string; write {UTC_FORMAT} with a zone")
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).strftime(UTC_FORMAT)
+        raise CaptureRefused(
+            ifc.REQUEST_INVALID, call,
+            f"the time carries no zone; write {UTC_FORMAT} with a zone")
+    return parsed.astimezone(timezone.utc).strftime(UTC_ZONE_FORMAT)
 
 
 def _seconds(milliseconds):
@@ -146,11 +156,12 @@ def text_hash(text):
 
 
 def _parse_at(value):
-    """The whole seconds of a stored time, or None when it is not one spelling."""
+    """The whole seconds of a stored time, or None when it has no zone or is not one."""
     try:
-        parsed = datetime.strptime(str(value), UTC_FORMAT).replace(
-            tzinfo=timezone.utc)
+        parsed = datetime.fromisoformat(str(value))
     except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
         return None
     return int(parsed.timestamp())
 
@@ -264,6 +275,8 @@ def _write_events(conn, records, stamp, known, seq, problems):
              "context.append_message": "message", "turn.steer": "steer",
              "turn.ended": "turn", "turn.cancel": "cancel"}
     for position, record, line_hash in records:
+        if record is None:
+            continue
         item = {"position": position, "type": record.get("type"),
                 "line_hash": line_hash}
         try:
@@ -467,7 +480,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
                                      + type(exc).__name__.lower(),
                                      "line_hash": item.line_hash})
             late = [msg_id for msg_id, row in sorted(stored.items())
-                    if msg_id not in grouped
+                    if msg_id not in grouped and msg_id.startswith("task:")
                     and (msg_id, row["text_hash"]) in log.notices]
             for msg_id in late:
                 seq = _write_event(

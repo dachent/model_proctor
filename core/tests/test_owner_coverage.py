@@ -152,7 +152,7 @@ class Count(_Temp):
                             governor_prompts=[{"id": "msg_g",
                                                "text_sha256": digest,
                                                "session": SESSION,
-                                               "at": "1970-01-01T00:00:00"}])
+                                               "at": "1970-01-01T00:00:00+00:00"}])
         self.assertEqual(report.total, 1)
         self.assertEqual(report.governor, ["msg_g"])
         self.assertTrue(report.coverage_complete, report.summary())
@@ -170,7 +170,7 @@ class Count(_Temp):
                             governor_prompts=[{"id": "msg_1",
                                                "text_sha256": digest,
                                                "session": SESSION,
-                                               "at": "1970-01-01T00:00:00"}])
+                                               "at": "1970-01-01T00:00:00+00:00"}])
         self.assertEqual(report.governor, [])
         self.assertIn("no time",
                       " ".join(item["reason"] for item in report.unattributed))
@@ -199,7 +199,7 @@ class Count(_Temp):
                             governor_prompts=[{"id": "msg_g",
                                                "text_sha256": digest,
                                                "session": "another-session",
-                                               "at": "1970-01-01T00:00:00"}])
+                                               "at": "1970-01-01T00:00:00+00:00"}])
         self.assertEqual(report.governor, [])
         self.assertIn("msg_g", report.owner_ids,
                       "another session's prompt is nobody's here")
@@ -214,7 +214,7 @@ class Count(_Temp):
                             governor_prompts=[{"id": "msg_g",
                                                "text_sha256": digest,
                                                "session": SESSION,
-                                               "at": "1970-01-01T00:00:02"}])
+                                               "at": "1970-01-01T00:00:02+00:00"}])
         self.assertEqual(report.governor, [])
         self.assertIn("recorded after the message",
                       " ".join(item["reason"] for item in report.unattributed))
@@ -227,7 +227,7 @@ class Count(_Temp):
                             governor_prompts=[{"id": "msg_g",
                                                "text_sha256": digest,
                                                "session": SESSION,
-                                               "at": "1970-01-01T00:00:00"}])
+                                               "at": "1970-01-01T00:00:00+00:00"}])
         self.assertIn("recorded prompt id with other text",
                       " ".join(item["reason"] for item in report.unattributed))
         self.assertFalse(report.complete)
@@ -250,7 +250,7 @@ class Count(_Temp):
             captured_ids=["msg_g"], covered_ids=["msg_g"],
             governor_prompts=[{"id": "msg_g", "text_sha256": digest,
                                "session": SESSION,
-                               "at": "1970-01-01T00:00:00"}])
+                               "at": "1970-01-01T00:00:00+00:00"}])
         self.assertEqual(report.governor, [], "a second use is not the governor's")
         self.assertIn("msg_g", [item["id"] for item in report.unattributed])
         self.assertFalse(report.complete)
@@ -266,7 +266,7 @@ class Count(_Temp):
             captured_ids=["msg_g"], covered_ids=["msg_g"],
             governor_prompts=[{"id": "msg_g", "text_sha256": digest,
                                "session": SESSION,
-                               "at": "1970-01-01T00:00:00"}])
+                               "at": "1970-01-01T00:00:00+00:00"}])
         self.assertEqual(report.governor, ["msg_g"])
         self.assertEqual(report.total, 0)
         self.assertTrue(report.complete, report.summary())
@@ -598,7 +598,7 @@ class CommandLine(_Temp):
             "governor_prompts": [{
                 "id": "msg_g",
                 "text_sha256": hashlib.sha256(b"lane, continue").hexdigest(),
-                "session": SESSION, "at": "1970-01-01T00:00:00"}]}),
+                "session": SESSION, "at": "1970-01-01T00:00:00+00:00"}]}),
             encoding="utf-8")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -623,7 +623,7 @@ class CommandLine(_Temp):
             "governor_prompts": [{
                 "id": "msg_g",
                 "text_sha256": hashlib.sha256(b"go").hexdigest(),
-                "session": SESSION, "at": "1970-01-01T00:00:00"}]}),
+                "session": SESSION, "at": "1970-01-01T00:00:00+00:00"}]}),
             encoding="utf-8")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

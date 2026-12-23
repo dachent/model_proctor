@@ -36,7 +36,7 @@ import session_import  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 SESSION = "00000000-1111-2222-3333-444444444444"
-GOVERNOR_AT = "1970-01-01T00:00:00"
+GOVERNOR_AT = "1970-01-01T00:00:00+00:00"
 
 
 def sha(text):
@@ -399,17 +399,20 @@ class SectionFive(_Base):
         ]
 
     def test_every_section_five_record_is_named_and_the_session_goes_on(self):
-        for label, record, reason, stored in self.bad_rows():
+        for index, (label, record, reason, stored) in enumerate(self.bad_rows()):
             with self.subTest(label):
+                session = "00000000-1111-2222-3333-%012d" % (100 + index)
+                session_import.import_bootstrap(
+                    self.control, [{"name": ">> s1/lane",
+                                    "host_session_id": session,
+                                    "bootstrap_line": index + 2}], _Host())
                 self.conn.execute("DELETE FROM owner_messages")
                 self.conn.execute("DELETE FROM host_events")
                 self.conn.execute("DELETE FROM turns")
-                self.control.execute("DELETE FROM host_log_copies")
-                self.control.execute("DELETE FROM session_counts")
                 shutil.rmtree(self.custody, ignore_errors=True)
                 records = [prompt("m-1", at=1000), record,
                            prompt("m-2", at=3000)]
-                result = self.capture(records)
+                result = self.capture(records, session=session)
                 self.assertEqual(sorted(self.rows()), stored)
                 if reason is None:
                     self.assertEqual(result["problems"], [])
@@ -424,15 +427,34 @@ class SectionFive(_Base):
                 counted = owner_count.read_log(self.log_path)
                 self.assertIsInstance(counted["count"], int)
                 # and the close never stops on that record either
-                closed = owner_input.capture(self.conn, SESSION,
+                closed = owner_input.capture(self.conn, session,
                                              self.log_path)
                 self.assertEqual(sorted(self.rows()), stored)
                 owner_count.close_session(
-                    self.control, self.conn, SESSION, self.log_path,
+                    self.control, self.conn, session, self.log_path,
                     self.custody)
                 self.assertEqual(sorted(self.rows()), stored,
                                  "the close stored nothing and lost nothing")
-                self.assertEqual(closed["session"], SESSION)
+                self.assertEqual(closed["session"], session)
+
+    def test_the_reader_names_a_record_whose_reading_raises(self):
+        """n6: the reader's guard names the exception, it never swallows it."""
+        original = host_log._one_message
+
+        def boom(record, position, *args, **kwargs):
+            if position == 2:
+                raise RuntimeError("injected")
+            return original(record, position, *args, **kwargs)
+        host_log._one_message = boom
+        try:
+            result = self.capture([prompt("m-1", at=1000),
+                                   prompt("m-2", at=1500),
+                                   prompt("m-3", at=3000)])
+        finally:
+            host_log._one_message = original
+        self.assertEqual(sorted(self.rows()), ["m-1", "m-3"])
+        self.assertEqual([item["reason"] for item in result["problems"]],
+                         ["unreadable-runtimeerror"])
 
     def test_a_huge_turn_id_is_named_and_the_message_is_still_stored(self):
         self.capture([{**prompt("m-9", at=1000), "turnId": 10 ** 30}])
@@ -584,7 +606,7 @@ class Attribution(_Base):
 
     def test_a_prompt_recorded_after_the_message_attributes_nothing(self):
         """B4: the record must precede the message (whole seconds)."""
-        self.record("p-gov-1", "go", at="1970-01-01T00:00:02")
+        self.record("p-gov-1", "go", at="1970-01-01T00:00:02+00:00")
         self.capture([prompt("p-gov-1", "go", at=1000)])
         self.assertEqual(self.rows()["p-gov-1"]["attribution"], "unattributed")
 
@@ -594,9 +616,9 @@ class Attribution(_Base):
         self.assertEqual(self.rows()["p-gov-1"]["attribution"], "unattributed")
 
     def test_record_prompt_refuses_a_time_it_cannot_read(self):
-        """S4: one spelling is written; anything else is refused, not stored."""
+        """S4/r2: one spelling is written; anything else is refused, not stored."""
         for at in ("yesterday", "2026-13-01T00:00:00", "2026-01-01T00:00:00+99:00",
-                   5, ""):
+                   "2099-01-01T00:00:00", "2099-01-01 00:00:00", 5, ""):
             with self.subTest(repr(at)):
                 with self.assertRaises(owner_input.CaptureRefused) as caught:
                     self.record("p-gov-1", "go", at=at)
@@ -604,10 +626,11 @@ class Attribution(_Base):
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM governor_prompts").fetchone()[0], 0)
 
-    def test_the_three_spellings_of_a_time_are_one_stored_spelling(self):
-        """S4: each readable spelling is stored the one way, same second."""
-        spellings = ("2099-01-01T00:00:00.000000", "2099-01-01T00:00:00Z",
-                     "2099-01-01 00:00:00")
+    def test_the_zoned_spellings_are_one_stored_spelling(self):
+        """S4/r2: each readable zoned spelling is stored the one way, in UTC."""
+        spellings = ("2099-01-01T00:00:00.000000+00:00", "2099-01-01T00:00:00Z",
+                     "2099-01-01T00:00:00+00:00",
+                     "2099-01-01T05:00:00+05:00")
         for number, at in enumerate(spellings):
             with self.subTest(at):
                 prompt_id = "p-gov-%d" % number
@@ -615,19 +638,23 @@ class Attribution(_Base):
                 stored = self.conn.execute(
                     "SELECT at FROM governor_prompts WHERE prompt_id=?",
                     (prompt_id,)).fetchone()["at"]
-                self.assertEqual(stored, "2099-01-01T00:00:00")
+                self.assertEqual(stored, "2099-01-01T00:00:00+00:00")
                 self.capture([prompt(prompt_id, "go", at=1000)])
                 self.assertEqual(self.rows()[prompt_id]["attribution"],
                                  "unattributed", "recorded later: not governor")
 
     def test_a_stored_time_that_cannot_be_read_attributes_nothing(self):
-        """S4: a row whose time cannot be read is never the governor's."""
-        self.conn.execute(
-            "INSERT INTO governor_prompts(prompt_id, session_id, at, text_hash, "
-            "kind) VALUES(?, ?, ?, ?, 'prompt')",
-            ("p-gov-1", SESSION, "yesterday", sha("go")))
-        self.capture([prompt("p-gov-1", "go", at=1000)])
-        self.assertEqual(self.rows()["p-gov-1"]["attribution"], "unattributed")
+        """S4: a row whose time cannot be read, or has no zone, is never his."""
+        for number, at in enumerate(("yesterday", "1970-01-01T00:00:00")):
+            with self.subTest(at):
+                prompt_id = "p-gov-%d" % number
+                self.conn.execute(
+                    "INSERT INTO governor_prompts(prompt_id, session_id, at, "
+                    "text_hash, kind) VALUES(?, ?, ?, ?, 'prompt')",
+                    (prompt_id, SESSION, at, sha("go")))
+                self.capture([prompt(prompt_id, "go", at=1000)])
+                self.assertEqual(self.rows()[prompt_id]["attribution"],
+                                 "unattributed")
 
     def test_mark_unread_names_an_unknown_id(self):
         self.capture([prompt("m-1")])
@@ -754,7 +781,7 @@ class Repeat(_Base):
     def test_a_record_without_a_time_keeps_the_stored_one(self):
         self.capture([prompt("m-1", at=1000)])
         stored = self.rows()["m-1"]["at"]
-        self.capture([prompt("m-1", at=None)], at="2026-01-01T00:00:00")
+        self.capture([prompt("m-1", at=None)], at="2026-01-01T00:00:00+00:00")
         self.assertEqual(self.rows()["m-1"]["at"], stored)
 
     def test_a_text_changed_on_a_repeat_is_named_and_a_mismatch(self):

@@ -30,20 +30,33 @@ canonicalised), with `surrogatepass`, over lines split on "\\n" only.
 **Custody (R9).** The host log and `trace.db` are both agent-written, so at
 session end the governor copies the log into custody, hashes the bytes, records
 `host_log_copies`, and the count runs on **that copy**. A copy is written to a
-temporary name and renamed to `<log>.<sha256>`; the newest previous copy must be
-a prefix of the new bytes (by the row's byte count, or up to the last full line
-when that copy's last line was half), else `log_rewritten` names both and both
-stay. A copy on disk that no row claims is adopted by the next close when its
-name is its hash and it is a prefix of the newest copy; otherwise the pass names
-it. Five ways of losing the log each have a name and none is "0 messages".
+temporary name and renamed to `<log>.<sha256>`. Every close that ends without a
+refusal records **the copy it closed** as a `note` event; THE CLOSED COPY is the
+last such record by event **seq**, and the pass, the prefix rule, the settlement
+and the history use it and nothing else — `copied_at` decides nothing. The
+closed copy must be a prefix of the new bytes (by the row's byte count, or up to
+the last full line when that copy's last line was half), else `log_rewritten`
+records the rewrite and both copies stay. A copy on disk that no row claims is
+adopted by the next close when its name is its hash and it is a prefix of the log
+being closed; the pass names every such file except one that is a prefix of the
+closed copy, and a longer one says `holds more than the last close: close again`.
+No closed copy is INCOMPLETE: `never closed`. Five ways of losing the log each
+have a name and none is "0 messages".
 
-**The way back (S3).** `settle_rewrite(control_conn, sid, actor, reason)` is the
-only thing that clears a `log_rewritten`: it stores a `note` event (through the
-one `Ledger`) carrying both hashes, the actor and the reason; both copies stay,
-and from then on the log that stands now is the base of the prefix rule. Putting
-the old file back or deleting a file clears nothing; the pass keeps saying
-`settled by <actor>`. Only a settlement answers a rewrite, so a later close that
-merely succeeds does not.
+**The way back (S3), and no hidden message (T3).**
+`settle_rewrite(control_conn, sid, actor, reason)` is the only thing that clears a
+`log_rewritten`. It reads the old closed copy and the copy settled on through the
+one reader and stores and returns the ids only the old copy holds, or holds with
+another hash (`lost`); one `note` event (through the one `Ledger`) carries both
+hashes, both paths, the actor, the reason and `lost`. Both copies stay, and from
+then on the log that stands now is the base of the prefix rule. The pass names
+every lost id: not in the store is INCOMPLETE `lost by the rewrite: <id>, it is in
+the old copy <path>` (that path is the way out), in the store the id is left out
+of the comparison **by name**, so an honest rewrite is COMPLETE again. After a
+settlement the pass is INCOMPLETE until a close of the settled log or of its
+extension. Order is event seq, never a stamped time; the event id carries the
+revision, so settling B, then C, then B again are three events. The actor is the
+name that was given; the caller must check who it is.
 
 **A notice that arrives late (S2).** A `task:` steer may be stored as a message
 at the close and its notice (same id, same hash) may arrive after a resume. The
@@ -54,16 +67,17 @@ excused. The counter also keeps every id of a steer whose notice is still
 pending: one waiting id never hides its siblings.
 
 **The pass (R8).** `evidence_pass` takes no log from its caller: for each session
-it reads the newest `host_log_copies` row, hashes that file again, and compares
-the store with that copy **now**. A message captured after the count makes it
-stale: incomplete, by name. A record the reader could not place is named and
-makes the pass incomplete; so does a late notice the log does not hold. Coverage
-is then built per session with that session's prompts only and checked by
-`owner_coverage` (reused, not rebuilt); a session with no copy or no user
-message, an imported session left out, a lane input naming a session the pass
-does not cover, and a lane input claiming an id the log does not hold are all
-named and make the pass incomplete. The last count row is reported, never used
-for the verdict; `notes` carry what a person needs to see, such as a settlement.
+it reads THE CLOSED COPY, hashes that file again, and compares the store with
+that copy **now**. A message captured after the count makes it stale: incomplete,
+by name. A record the reader could not place is named and makes the pass
+incomplete; so does a late notice the log does not hold, and a lost id the store
+does not hold. Coverage is then built per session with that session's prompts
+only and checked by `owner_coverage` (reused, not rebuilt); a session with no
+copy or no user message, an imported session left out, a lane input naming a
+session the pass does not cover, and a lane input claiming an id the log does not
+hold are all named and make the pass incomplete. The last count row is reported,
+never used for the verdict; `notes` carry what a person needs to see, such as a
+settlement.
 
 PARTIAL: the caller is the governor at session end and the evidence pass (S7a,
 S11-inc). Python 3.10, standard library only.
@@ -78,6 +92,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import interfaces as ifc
+import host_log
 import ledger
 import owner_coverage
 import state_schema
@@ -264,6 +279,12 @@ def _records_of(raw, path, call="read_log"):
             continue
         try:
             record = json.loads(line)
+        except RecursionError:
+            records.append((index + 1, None,
+                            hashlib.sha256(line.encode("utf-8",
+                                                       "surrogatepass")
+                                           ).hexdigest()))
+            continue
         except ValueError:
             if index == last and not newline_ended:
                 raise CountRefused("log_truncated", call,
@@ -368,6 +389,8 @@ def _notice_keys(records, named=None):
     """`{(id, hash)}` of the host's own notice records (F2); one bad record is named."""
     out = set()
     for position, record, line_hash in records:
+        if record is None:
+            continue
         kind = record.get("type")
         if kind not in (PROMPT_TYPES + (APPEND_TYPE,)):
             continue
@@ -502,6 +525,9 @@ def read_log(path, final=False):
 
     notices = _notice_keys(records, named)
     for position, record, line_hash in records:
+        if record is None:
+            named(position, {"type": ""}, "unreadable-json", line_hash)
+            continue
         try:
             shape = _classify(position, record, notices, final)
         except _Bad as exc:
@@ -549,23 +575,27 @@ def _is_activation(record):
     return isinstance(origin, dict) and origin.get("kind") == ACTIVATION
 
 
-def compare(log, stored):
+def compare(log, stored, excused=()):
     """The log's ids and hashes against the store's; never by total.
 
     `stored` is `{id: hash}` (or a set of ids, when only the ids are known). A
     stored id whose hash is not among the log's hashes for that id is
-    `text_changed`: the log carries other text, which is never skipped.
+    `text_changed`: the log carries other text, which is never skipped. `excused`
+    is the ids a settlement says the rewrite lost and the store holds: they are
+    left out of the comparison by name, never silently.
     """
     counted = {str(key): value for key, value in
                (stored.items() if isinstance(stored, dict) else
                 ((one, None) for one in stored))}
+    excused = {str(one) for one in excused or ()}
     logged = set(log["ids"])
     notices = {tuple(pair) for pair in log.get("notices") or ()}
     late_notices = sorted(
         key for key, value in counted.items()
-        if value is not None and key not in logged and (key, value) in notices)
+        if value is not None and key not in logged
+        and key.startswith("task:") and (key, value) in notices)
     missing_in_store = sorted(logged - set(counted))
-    missing_in_log = sorted(set(counted) - logged - set(late_notices))
+    missing_in_log = sorted(set(counted) - logged - set(late_notices) - excused)
     text_changed = sorted(
         key for key, value in counted.items()
         if value is not None and key in log["ids"]
@@ -579,6 +609,7 @@ def compare(log, stored):
             "text_changed": text_changed, "double": double,
             "without_id": without_id, "problems": problems, "pending": pending,
             "late_notices": late_notices,
+            "settled_lost": sorted(excused & set(counted)),
             "records": log["user_records"], "distinct": log["count"],
             "log_count": log["count"], "store_count": len(counted),
             "match": not (missing_in_store or missing_in_log or text_changed
@@ -699,7 +730,7 @@ def _adopt_copies(control_conn, session, custody_dir, source, raw, at=None):
 
 
 def _mark_rewrite(control_conn, session, old_sha256, new_sha256, new_bytes,
-                  at=None):
+                  new_path, old_path, at=None):
     """Record an unsettled rewrite: every later pass is incomplete until one."""
     stamp = _stamp(at)
     try:
@@ -709,12 +740,15 @@ def _mark_rewrite(control_conn, session, old_sha256, new_sha256, new_bytes,
                 "INSERT INTO session_counts(sid, at, owner_messages, "
                 "governor_prompts, unattributed, mismatch, oracle_source) "
                 "VALUES(?, ?, 0, 0, 0, 1, 'log_rewritten')", (session, stamp))
+            revision = ledger.Ledger(conn=control_conn).current_revision(
+                control_conn, "session", session)
             _control_event(
                 control_conn, session, "log_rewritten",
                 {"control": "log_rewritten", "old_sha256": old_sha256,
-                 "new_sha256": new_sha256, "bytes": new_bytes},
+                 "new_sha256": new_sha256, "bytes": new_bytes,
+                 "path": new_path, "old_path": old_path},
                 None, stamp,
-                event_id="log_rewritten:%s:%s" % (session, new_sha256))
+                event_id="log_rewritten:%s:%d" % (session, revision + 1))
             control_conn.execute("COMMIT")
         except BaseException:
             try:
@@ -764,45 +798,69 @@ def _last_control_event(control_conn, session, control):
     return None
 
 
+def _closed_copy(control_conn, session):
+    """THE CLOSED COPY: the copy of the last close, by event seq, or None."""
+    event = _last_control_event(control_conn, session, "closed_copy")
+    if event is None:
+        return None
+    payload = event["payload"]
+    if not payload.get("sha256"):
+        return None
+    return {"id": payload.get("id") or "closed:%s" % payload["sha256"],
+            "path": payload.get("path"), "sha256": payload["sha256"],
+            "bytes": payload.get("bytes"), "seq": event["seq"],
+            "at": event["at"]}
+
+
 def _unsettled_rewrite(control_conn, session):
-    """The newest rewrite row that no settlement has answered yet, or None."""
-    try:
-        row = control_conn.execute(
-            "SELECT * FROM session_counts WHERE sid=? AND "
-            "oracle_source='log_rewritten' ORDER BY at DESC LIMIT 1",
-            (session,)).fetchone()
-    except sqlite3.Error as exc:
-        raise _store_refusal("evidence_pass", exc) from None
-    if row is None:
+    """The newest rewrite event that no settlement has answered yet, or None."""
+    rewrite = _last_control_event(control_conn, session, "log_rewritten")
+    if rewrite is None:
         return None
     settle = _last_control_event(control_conn, session, "settle_rewrite")
-    if settle is not None and settle["at"] >= row["at"]:
+    if settle is not None and settle["seq"] > rewrite["seq"]:
         return None
-    return dict(row)
+    return rewrite
 
 
-def _settled_base(control_conn, session):
-    """The settled base: both hashes are on record and the settlement stands."""
+def _settlement(control_conn, session):
+    """The settlement in force: later by seq than every rewrite."""
     if _unsettled_rewrite(control_conn, session) is not None:
         return None
-    settle = _last_control_event(control_conn, session, "settle_rewrite")
-    if settle is None:
-        return None
-    payload = settle["payload"]
-    return {"sha256": payload.get("new_sha256"),
-            "bytes": payload.get("bytes"),
-            "old_sha256": payload.get("old_sha256"),
-            "actor": settle["actor"] or payload.get("actor") or "",
-            "reason": payload.get("reason") or "",
-            "at": settle["at"]}
+    return _last_control_event(control_conn, session, "settle_rewrite")
+
+
+def _lost_ids(old_path, new_path):
+    """The `(id, hash)` pairs the old copy holds and the settled one does not."""
+    try:
+        old_log = host_log.read(old_path, final=True)
+        new_log = host_log.read(new_path, final=True)
+    except host_log.LogRefused as exc:
+        raise CountRefused(exc.code, "settle_rewrite", exc.detail) from None
+
+    def table(log):
+        out = {}
+        for message in log.messages:
+            for msg_id in message.ids:
+                out.setdefault(msg_id, set()).add(message.hash)
+        return out
+
+    old, new = table(old_log), table(new_log)
+    lost = []
+    for msg_id in sorted(old):
+        for digest in sorted(old[msg_id] - new.get(msg_id, set())):
+            lost.append({"id": msg_id, "sha256": digest})
+    return lost
 
 
 def settle_rewrite(control_conn, sid, actor, reason, *, at=None):
     """The one way back: a person accepts the rewritten log as the base.
 
-    It is the only thing that clears a `log_rewritten`: the event carries both
-    hashes, the actor and the reason, both copies stay, and from then on the
-    log that stands now is the base of the prefix rule.
+    It is the only thing that clears a `log_rewritten`. The event carries both
+    hashes, the old copy's path, the actor and the reason, and the ids only the
+    old copy holds (`lost`); both copies stay. From then on the log that stands
+    now is the base of the prefix rule, and the pass is incomplete until a close
+    of that log or of its extension.
     """
     session = _text(sid, "settle_rewrite", "session id")
     who = _text(actor, "settle_rewrite", "actor")
@@ -826,22 +884,27 @@ def settle_rewrite(control_conn, sid, actor, reason, *, at=None):
                 raise CountRefused(
                     ifc.REQUEST_NOT_BOUND, "settle_rewrite",
                     f"session {session} has no unsettled rewrite")
-            rewrite = _last_control_event(control_conn, session, "log_rewritten")
-            if rewrite is None or not rewrite["payload"].get("new_sha256"):
-                raise CountRefused(
-                    ifc.REQUEST_NOT_BOUND, "settle_rewrite",
-                    "the rewrite carries no copy hashes; a close records them")
-            old = rewrite["payload"].get("old_sha256")
-            new = rewrite["payload"].get("new_sha256")
-            size = rewrite["payload"].get("bytes")
+            payload = pending["payload"]
+            new = payload.get("new_sha256")
+            old = payload.get("old_sha256")
+            size = payload.get("bytes")
+            new_path = payload.get("path")
+            old_path = payload.get("old_path")
+            for name, path in (("rewritten", new_path), ("old", old_path)):
+                if not path or not os.path.exists(sweeper.extended_path(path)):
+                    raise CountRefused(
+                        ifc.REQUEST_NOT_BOUND, "settle_rewrite",
+                        f"the {name} copy of the rewrite has no file to read")
+            lost = _lost_ids(old_path, new_path)
             revision = ledger.Ledger(conn=control_conn).current_revision(
                 control_conn, "session", session)
             event_id = "settle_rewrite:%s:%d" % (session, revision + 1)
             _control_event(
                 control_conn, session, "settle_rewrite",
                 {"control": "settle_rewrite", "old_sha256": old,
-                 "new_sha256": new, "bytes": size, "actor": who,
-                 "reason": why},
+                 "new_sha256": new, "bytes": size, "path": new_path,
+                 "old_path": old_path, "actor": who, "reason": why,
+                 "lost": lost},
                 who, stamp, event_id)
             control_conn.execute("COMMIT")
         except BaseException:
@@ -854,6 +917,7 @@ def settle_rewrite(control_conn, sid, actor, reason, *, at=None):
         raise _store_refusal("settle_rewrite", exc) from None
     return {"session": session, "at": stamp, "actor": who, "reason": why,
             "old_sha256": old, "new_sha256": new, "bytes": size,
+            "old_path": old_path, "new_path": new_path, "lost": lost,
             "event_id": event_id}
 
 
@@ -905,14 +969,6 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
         raise CountRefused("log_empty", "copy_to_custody", str(source))
     digest = hashlib.sha256(raw).hexdigest()
 
-    try:
-        previous = control_conn.execute(
-            "SELECT id, path, sha256, bytes, copied_at FROM host_log_copies "
-            "WHERE sid=? ORDER BY copied_at DESC, id DESC LIMIT 1",
-            (session,)).fetchone()
-    except sqlite3.Error as exc:
-        raise _store_refusal("copy_to_custody", exc) from None
-
     destination = _destination(custody_dir, session, source, digest)
     reused = False
     if os.path.exists(sweeper.extended_path(destination)):
@@ -930,22 +986,22 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     else:
         _write_copy(destination, raw, source)
 
+    closed = _closed_copy(control_conn, session)
+    settlement = _settlement(control_conn, session)
     base = None
-    if previous is not None:
-        base = {"id": previous["id"], "path": previous["path"],
-                "sha256": previous["sha256"], "bytes": previous["bytes"]}
-    settled = _settled_base(control_conn, session)
-    if settled is not None and (
-            previous is None or str(previous["copied_at"]) < str(settled["at"])):
-        base = {"id": "settled:%s" % settled["sha256"],
-                "path": str(_destination(custody_dir, session, source,
-                                         settled["sha256"] or "")),
-                "sha256": settled["sha256"], "bytes": settled["bytes"]}
-    if base is not None and base["bytes"] is not None:
+    if settlement is not None and (
+            closed is None or settlement["seq"] > closed["seq"]):
+        payload = settlement["payload"]
+        base = {"id": "settled:%s" % payload.get("new_sha256"),
+                "path": payload.get("path"),
+                "sha256": payload.get("new_sha256"),
+                "bytes": payload.get("bytes")}
+    elif closed is not None:
+        base = closed
+    if base is not None and base.get("bytes") is not None:
         if not _prefix_matches(raw, base):
-            _mark_rewrite(control_conn, session,
-                          previous["sha256"] if previous is not None else None,
-                          digest, len(raw), at)
+            _mark_rewrite(control_conn, session, base.get("sha256"), digest,
+                          len(raw), str(destination), base.get("path"), at)
             raise CountRefused(
                 "log_rewritten", "copy_to_custody",
                 f"the last copy {base['id']} is not a prefix of the new "
@@ -1041,6 +1097,15 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
                  attribution.get("governor", 0),
                  attribution.get("unattributed", 0),
                  0 if comparison["match"] else 1, ORACLE))
+            revision = ledger.Ledger(conn=control_conn).current_revision(
+                control_conn, "session", session)
+            _control_event(
+                control_conn, session, "closed_copy",
+                {"control": "closed_copy", "id": copy["id"],
+                 "sha256": copy["sha256"], "bytes": copy["bytes"],
+                 "path": copy["path"]},
+                None, stamp,
+                event_id="closed_copy:%s:%d" % (session, revision + 1))
             control_conn.execute("COMMIT")
         except BaseException:
             try:
@@ -1071,13 +1136,8 @@ def _open_trace(handle):
 
 
 def _newest_copy(control_conn, session):
-    try:
-        row = control_conn.execute(
-            "SELECT * FROM host_log_copies WHERE sid=? "
-            "ORDER BY copied_at DESC, id DESC LIMIT 1", (session,)).fetchone()
-    except sqlite3.Error as exc:
-        raise _store_refusal("evidence_pass", exc) from None
-    return dict(row) if row is not None else None
+    """THE CLOSED COPY: the copy of the last close, by event seq; never copied_at."""
+    return _closed_copy(control_conn, session)
 
 
 def _latest_count(control_conn, session):
@@ -1186,21 +1246,44 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
 
         copy = _newest_copy(control_conn, session)
         if copy is None:
-            reasons.append("session %s has no custody copy: not measured, not "
-                           "zero" % session)
+            reasons.append("session %s was never closed: there is no copy to "
+                           "compare" % session)
+            continue
+        if not copy.get("path") or not os.path.exists(
+                sweeper.extended_path(copy["path"])):
+            reasons.append("session %s: the closed copy %s has no file"
+                           % (session, copy["id"]))
             continue
         try:
             info = read_log(copy["path"], final=True)
         except CountRefused as exc:
-            reasons.append("session %s: the custody copy cannot be counted (%s)"
+            reasons.append("session %s: the closed copy cannot be counted (%s)"
                            % (session, exc.code))
             continue
         if info["sha256"] != copy["sha256"]:
             raise CountRefused(
                 "copy_changed", "evidence_pass",
                 f"session {session}: {copy['path']} does not hash to the copy "
-                f"recorded at {copy['copied_at']}")
-        comparison = compare(info, stored)
+                f"closed at {copy['at']}")
+        settlement = _settlement(control_conn, session)
+        excused = set()
+        if settlement is not None:
+            payload = settlement["payload"]
+            for entry_lost in payload.get("lost") or []:
+                msg_id = str(entry_lost.get("id"))
+                digest = entry_lost.get("sha256")
+                if stored.get(msg_id) == digest:
+                    excused.add(msg_id)
+                    notes.append(
+                        "session %s: %s was lost by the rewrite and the store "
+                        "holds it; the row stays and the comparison leaves it "
+                        "out by name" % (session, msg_id))
+                else:
+                    reasons.append(
+                        "session %s: lost by the rewrite: %s, it is in the old "
+                        "copy %s" % (session, msg_id,
+                                     payload.get("old_path")))
+        comparison = compare(info, stored, excused)
         if comparison["late_notices"]:
             entry["late_notices"] = {one: stored.get(one)
                                      for one in comparison["late_notices"]}
@@ -1208,6 +1291,9 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
                          "notice arrived; the row stays and the host's notice "
                          "is read" % (session,
                                       ", ".join(comparison["late_notices"])))
+        if comparison["settled_lost"]:
+            entry["settled_lost"] = {one: stored.get(one)
+                                     for one in comparison["settled_lost"]}
         specs.append({"log": copy["path"], "session": session})
         counts[session] = dict(counts[session] or {},
                                custody_copy=copy["id"],
@@ -1223,9 +1309,18 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
                    comparison["double"],
                    [item["position"] for item in comparison["problems"]],
                    len(comparison["without_id"])))
-        history, settled_notes = _custody_history(control_conn, session, copy)
+        history = _custody_history(control_conn, session, copy)
         reasons.extend(history)
-        notes.extend(settled_notes)
+        settlement = _settlement(control_conn, session)
+        if settlement is not None and settlement["seq"] > copy["seq"]:
+            reasons.append(
+                "session %s: settled by %s but not closed since; close the "
+                "settled log" % (session, settlement["actor"] or "(no actor)"))
+        elif settlement is not None:
+            notes.append(
+                "session %s: the rewrite is settled by %s: %s"
+                % (session, settlement["actor"] or "(no actor)",
+                   settlement["payload"].get("reason") or "(no reason)"))
 
     if not specs:
         reasons.append("no session has a custody copy to pass over")
@@ -1268,19 +1363,17 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
             "ignored": sorted(set(ignored))}
 
 
-def _custody_history(control_conn, session, newest):
+def _custody_history(control_conn, session, closed):
     """What the custody history says: rows without a file, files without a row.
 
-    A row whose file is missing or no longer hashes to it is named; so is a copy
-    on disk that no row claims and that the log did not grow from (a rewrite
-    leaves its bytes beside the old copy). A copy whose name is its hash and
-    whose bytes are a prefix of the newest copy, or that the newest copy
-    extends, is adoptable: the next close records it. Only a settlement answers
-    an unsettled rewrite; every later pass keeps naming it, and says who settled
-    it and why.
+    A row whose file is missing or no longer hashes to it is named. Every file on
+    disk that no row claims is named too, except one that is a prefix of THE
+    CLOSED COPY (an older fragment); one that the closed copy is a prefix of is
+    named "holds more than the last close: close again" (the log grew with no
+    close). Only a settlement answers an unsettled rewrite; every later pass
+    keeps naming it.
     """
     reasons = []
-    notes = []
     try:
         rows = [dict(row) for row in control_conn.execute(
             "SELECT id, path, sha256 FROM host_log_copies WHERE sid=?",
@@ -1288,7 +1381,6 @@ def _custody_history(control_conn, session, newest):
     except sqlite3.Error as exc:
         raise _store_refusal("evidence_pass", exc) from None
     claimed = set()
-    base_bytes = None
     for row in rows:
         claimed.add(os.path.normcase(os.path.abspath(row["path"])))
         if not os.path.exists(sweeper.extended_path(row["path"])):
@@ -1305,28 +1397,16 @@ def _custody_history(control_conn, session, newest):
         if hashlib.sha256(found_bytes).hexdigest() != row["sha256"]:
             reasons.append("session %s: the copy %s no longer hashes to its row"
                            % (session, row["id"]))
-    settled = _settled_base(control_conn, session)
-    if settled is not None:
-        notes.append("session %s: the rewrite is settled by %s: %s"
-                     % (session, settled["actor"] or "(no actor)",
-                        settled["reason"] or "(no reason)"))
-        folder = Path(newest["path"]).parent
-        source_name = Path(newest["path"]).name.rsplit(".", 1)[0]
-        base = folder / ("%s.%s" % (source_name, settled["sha256"] or ""))
+    closed_bytes = None
+    if closed.get("path"):
         try:
-            with open(sweeper.extended_path(base), "rb") as stream:
-                base_bytes = stream.read()
+            with open(sweeper.extended_path(closed["path"]), "rb") as stream:
+                closed_bytes = stream.read()
         except OSError:
-            base_bytes = None
-    if base_bytes is None and newest is not None:
-        try:
-            with open(sweeper.extended_path(newest["path"]), "rb") as stream:
-                base_bytes = stream.read()
-        except OSError:
-            base_bytes = None
-    folder = Path(newest["path"]).parent
+            closed_bytes = None
+    folder = Path(closed["path"]).parent if closed.get("path") else None
     try:
-        on_disk = sorted(folder.iterdir())
+        on_disk = sorted(folder.iterdir()) if folder is not None else []
     except OSError:
         on_disk = []
     for item in on_disk:
@@ -1334,19 +1414,18 @@ def _custody_history(control_conn, session, newest):
             continue
         if os.path.normcase(os.path.abspath(str(item))) in claimed:
             continue
-        adoptable = False
-        if base_bytes is not None:
-            try:
-                data = item.read_bytes()
-            except OSError:
-                data = None
-            if data is not None:
-                digest = hashlib.sha256(data).hexdigest()
-                named = item.name.rsplit(".", 1)[-1]
-                if named == digest and (data.startswith(base_bytes)
-                                        or base_bytes.startswith(data)):
-                    adoptable = True
-        if adoptable:
+        data = None
+        try:
+            data = item.read_bytes()
+        except OSError:
+            pass
+        if data is not None and closed_bytes is not None \
+                and closed_bytes.startswith(data):
+            continue                       # an older fragment of the closed copy
+        if data is not None and closed_bytes is not None \
+                and data.startswith(closed_bytes):
+            reasons.append("session %s: %s holds more than the last close: "
+                           "close again" % (session, item.name))
             continue
         reasons.append("session %s: %s is on disk with no row"
                        % (session, item.name))
@@ -1354,5 +1433,5 @@ def _custody_history(control_conn, session, newest):
     if unsettled is not None:
         reasons.append("session %s: a rewrite is unsettled since %s; a person "
                        "settles it" % (session, unsettled["at"]))
-    return reasons, notes
+    return reasons
 

@@ -72,14 +72,16 @@ class Message:
 
 
 def _whole_seconds(value):
-    """A stored UTC stamp as whole seconds, or None when it is not one."""
+    """A stored UTC stamp as whole seconds, or None when it has no zone."""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        parsed = datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
+        parsed = datetime.datetime.fromisoformat(value)
     except ValueError:
         return None
-    return int(parsed.replace(tzinfo=datetime.timezone.utc).timestamp())
+    if parsed.tzinfo is None:
+        return None
+    return int(parsed.timestamp())
 
 
 @dataclass
@@ -440,6 +442,14 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
                 report.notes.append(
                     "the record names %s as a message whose notice arrived late, "
                     "and the log holds no notice with its hash" % key)
+    settled_lost = entry.get("settled_lost") or {}
+    lost_ids = set()
+    if isinstance(settled_lost, dict):
+        for key in settled_lost:
+            lost_ids.add(str(key))
+            report.notes.append(
+                "the message %s was lost by a settled rewrite and the store "
+                "holds it; it is left out of this comparison by name" % key)
     unread = {}
     for item in entry.get("unread") or []:
         if not isinstance(item, dict) or not item.get("id"):
@@ -470,6 +480,7 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
     report.unknown_coverage = sorted(covered - set(report.owner_ids)
                                      - set(report.governor)
                                      - certified_notices
+                                     - lost_ids
                                      - {item.get("id") for item in
                                         report.unattributed if item.get("id")})
     uncovered_ids = {item["id"] for item in report.uncovered}

@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -724,24 +725,21 @@ class Custody(_Registered):
         self.assertEqual(self.copies(), [])
 
     def test_a_rewritten_log_is_named_and_both_copies_stay(self):
-        """B7/R7: the newest copy must be a prefix of the new bytes."""
+        """B7/R7: the closed copy must be a prefix of the new bytes."""
         first_line = [prompt("m-1", at=1000)]
-        self.log(first_line)
-        first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                           self.custody)
-        self.log(first_line + [prompt("m-2", at=1100)])
-        second = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                             self.custody)
-        self.assertFalse(second["reused"], "a grown log is a new copy")
+        self.close(first_line)
+        first = self.copies()[0]
+        second = self.close(first_line + [prompt("m-2", at=1100)])
+        self.assertFalse(second["copy"]["reused"], "a grown log is a new copy")
         # The new bytes keep the first line and change the second: they are an
-        # extension of the OLDEST copy, not of the newest, and that is a rewrite.
+        # extension of the OLDEST copy, not of the closed one, and that is a
+        # rewrite.
         self.log(first_line + [prompt("m-9", at=1200)])
         with self.assertRaises(owner_count.CountRefused) as caught:
-            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.custody)
+            self.close()
         self.assertEqual(caught.exception.code, "log_rewritten")
         self.assertTrue(Path(first["path"]).is_file())
-        self.assertTrue(Path(second["path"]).is_file())
+        self.assertTrue(Path(second["copy"]["path"]).is_file())
         self.assertEqual(len(list((self.custody / SESSION).glob("main.jsonl.*"))),
                          3, "the new bytes are kept beside the old copies")
 
@@ -888,11 +886,75 @@ class Pass(_Registered):
         self.assertTrue(any("'m-2'" in reason for reason in result["reasons"]),
                         result["reasons"])
 
-    def test_a_session_with_no_custody_copy_is_unfinished_never_zero(self):
+    def test_a_late_notice_is_only_for_task_ids(self):
+        """S2/small: a host notice of a person's id never excuses it."""
+        a = 1700000000000
+        self.capture([prompt("m-1", at=a), steer("m-2", "two", at=a + 5)],
+                     final=True)
+        resumed = [prompt("m-1", at=a), steer("m-2", "two", at=a + 5),
+                   prompt("m-2", "two", origin="task", at=a + 10)]
+        result = self.capture(resumed)
+        self.assertEqual(result["late_notices"], [])
+        comparison = owner_count.compare(
+            owner_count.read_log(self.log_path, final=True), self.stored())
+        self.assertEqual(comparison["late_notices"], [])
+        self.assertEqual(comparison["missing_in_log"], ["m-2"])
+
+    def test_a_late_notice_needs_the_same_hash(self):
+        """n3: the id alone never excuses a stored row."""
+        a = 1700000000000
+        self.capture([prompt("m-1", at=a), steer("task:a", "done", at=a + 5)],
+                     final=True)
+        resumed = [prompt("m-1", at=a), steer("task:a", "other", at=a + 5),
+                   prompt("task:a", "other", origin="task", at=a + 10)]
+        info = owner_count.read_log(self.log(resumed), final=True)
+        comparison = owner_count.compare(info, self.stored())
+        self.assertEqual(comparison["late_notices"], [])
+        self.assertEqual(comparison["missing_in_log"], ["task:a"])
+        self.assertFalse(comparison["match"])
+
+    def test_a_deeply_nested_record_is_named_in_both_readers(self):
+        """small: too deep a JSON is a problem of that record, not a crash."""
+        line = '{"type": "x", "a": ' + "[" * 5000 + "]" * 5000 + "}"
+        self.log_path.write_bytes(
+            (json.dumps(prompt("m-1", at=1000)) + "\n" + line + "\n"
+             + json.dumps(prompt("m-2", at=3000)) + "\n").encode("utf-8"))
+        counted = owner_count.read_log(self.log_path)
+        self.assertEqual([item["position"] for item in counted["problems"]], [2])
+        self.assertEqual(counted["problems"][0]["reason"], "unreadable-json")
+        self.assertEqual(sorted(counted["ids"]), ["m-1", "m-2"])
+        log = host_log.read(self.log_path)
+        self.assertEqual([item["position"] for item in log.problems], [2])
+        self.assertEqual([item["reason"] for item in log.problems],
+                         ["unreadable-json"])
+        self.assertEqual(sorted({one for message in log.messages
+                                 for one in message.ids}),
+                         ["m-1", "m-2"])
+
+    def test_the_counter_names_a_record_whose_reading_raises(self):
+        """n7: the counter's guard names an exception, it never swallows it."""
+        original = owner_count._classify
+
+        def boom(position, record, notices, final):
+            if position == 2:
+                raise RuntimeError("injected")
+            return original(position, record, notices, final)
+        owner_count._classify = boom
+        try:
+            info = owner_count.read_log(
+                self.log([prompt("m-1", at=1000), prompt("m-2", at=1500),
+                          prompt("m-3", at=3000)]))
+        finally:
+            owner_count._classify = original
+        self.assertEqual([item["reason"] for item in info["problems"]],
+                         ["unreadable-runtimeerror"])
+        self.assertEqual(sorted(info["ids"]), ["m-1", "m-3"])
+
+    def test_a_session_without_a_close_is_unfinished_never_zero(self):
         self.capture([prompt("m-1")])
         result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
-        self.assertIn("no custody copy", " ".join(result["reasons"]))
+        self.assertIn("never closed", " ".join(result["reasons"]))
 
     def test_a_log_named_by_the_caller_is_ignored(self):
         """B6: the pass uses the newest custody copy, never a caller's file."""
@@ -933,8 +995,8 @@ class Pass(_Registered):
         self.assertEqual(comparison["double"], ["m-2"])
         self.assertFalse(comparison["match"])
 
-    def test_the_pass_uses_the_newest_copy(self):
-        """R7: a grown log's newest copy is the one the pass compares."""
+    def test_the_pass_uses_the_last_closed_copy(self):
+        """R7/T1: the pass compares the copy the last close closed."""
         self.capture([prompt("m-1", at=1000)])
         self.close(at="1970-01-01T00:00:01.000000")
         self.capture([prompt("m-1", at=1000), prompt("m-2", at=2000)])
@@ -1012,7 +1074,7 @@ class Pass(_Registered):
         other_conn = schema.open_trace(other_trace, create=True)
         self.addCleanup(other_conn.close)
         owner_input.record_prompt(other_conn, "p-1", other, "go", "prompt",
-                                  at="1970-01-01T00:00:00")
+                                  at="1970-01-01T00:00:00+00:00")
         self.log([prompt("p-1", "go", at=1000)])
         owner_input.capture(self.tconn, SESSION, self.log_path)
         owner_input.capture(other_conn, other, self.log_path)
@@ -1033,7 +1095,7 @@ class Pass(_Registered):
     def test_a_session_of_matched_governor_prompts_is_complete(self):
         """B10: total 0 is complete when every user message is a governor prompt."""
         owner_input.record_prompt(self.tconn, "p-1", SESSION, "go", "prompt",
-                                  at="1970-01-01T00:00:00")
+                                  at="1970-01-01T00:00:00+00:00")
         self.capture([prompt("p-1", "go", at=1000)])
         self.close()
         result = self.pass_over(["p-1"])
@@ -1179,6 +1241,94 @@ class Pass(_Registered):
                          "1970-01-01T00:00:02.000000")
 
 
+class Closed(_Registered):
+    """T1/T2: THE CLOSED COPY is the last close's, by event seq, never by
+    copied_at; the pass, the prefix rule, the settlement and the history use it.
+    """
+
+    A = 1700000000000
+
+    def p(self):
+        return [prompt("m-1", at=self.A)]
+
+    def p2(self):
+        return [prompt("m-1", at=self.A),
+                prompt("m-2", "two", at=self.A + 5000)]
+
+    def digest(self, records=None):
+        if records is not None:
+            self.log(records)
+        return hashlib.sha256(self.log_path.read_bytes()).hexdigest()
+
+    def plant(self, raw, name="main.jsonl"):
+        destination = (self.custody / SESSION /
+                       ("%s.%s" % (name, hashlib.sha256(raw).hexdigest())))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
+        return destination
+
+    def test_the_pass_uses_the_copy_the_last_close_closed(self):
+        """T1a: the closed copy decides, not the row with the latest copied_at."""
+        self.capture(self.p2() + [prompt("m-3", "three", at=self.A + 9000)])
+        self.close(self.p2(), at="1970-01-01T00:00:05.000000")
+        grown = self.p2() + [prompt("m-3", "three", at=self.A + 9000)]
+        closed = self.close(grown, at="1970-01-01T00:00:01.000000")
+        here = self.digest()
+        self.assertEqual(closed["copy"]["sha256"], here)
+        self.assertEqual(owner_count._newest_copy(self.control, SESSION)["sha256"],
+                         here, "the closed copy, not the row with the later stamp")
+        result = self.pass_over(["m-1", "m-2", "m-3"])
+        self.assertTrue(result["complete"], result["reasons"])
+
+    def test_an_old_cut_file_is_never_the_pass_copy(self):
+        """T1c: a planted older copy with a newer mtime decides nothing."""
+        self.capture(self.p2())
+        self.close(self.p2())
+        here = self.digest(self.p2())
+        self.tconn.execute("DELETE FROM owner_messages WHERE message_id='m-2'")
+        time.sleep(0.05)
+        self.digest(self.p())                 # the log becomes the cut (P)...
+        self.plant(self.log_path.read_bytes(), "cut")   # ...with a newer mtime
+        self.log(self.p2())
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("in the copy and not the store=['m-2']",
+                      " ".join(result["reasons"]))
+        self.assertEqual(owner_count._newest_copy(self.control, SESSION)["sha256"],
+                         here)
+
+    def test_an_adopted_copy_is_never_the_closed_copy(self):
+        """T2: adoption gives a row; the closed copy is the close's own."""
+        a = self.A
+        self.capture(self.p())
+        self.close(self.p())
+        self.log(self.p())
+        raw = self.log_path.read_bytes()
+        self.plant(raw)
+        self.capture(self.p())
+        quiet = self.pass_over(["m-1"])
+        self.assertFalse(any("on disk" in reason or "holds more" in reason
+                             for reason in quiet["reasons"]),
+                         quiet["reasons"])
+        self.capture(self.p2())
+        closed = self.close(self.p2())
+        self.assertEqual(owner_count._newest_copy(self.control, SESSION)["sha256"],
+                         closed["copy"]["sha256"])
+        self.assertIn(hashlib.sha256(raw).hexdigest(),
+                      {row["sha256"] for row in self.copies()},
+                      "the older copy is adopted as a row")
+
+    def test_the_closed_copy_is_the_last_close_by_seq_not_time(self):
+        """T1b: two closes with inverted stamps; the later seq stands."""
+        self.capture(self.p())
+        self.close(self.p(), at="2099-01-01T00:00:00.000000")
+        self.capture(self.p2())
+        closed = self.close(self.p2(), at="1970-01-01T00:00:01.000000")
+        self.assertEqual(owner_count._newest_copy(self.control, SESSION)["sha256"],
+                         closed["copy"]["sha256"])
+        self.assertTrue(self.pass_over(["m-1", "m-2"])["complete"])
+
+
 class Settle(_Registered):
     """S3: settle_rewrite is the only thing that clears a log_rewritten."""
 
@@ -1191,6 +1341,171 @@ class Settle(_Registered):
             self.close()
         self.assertEqual(caught.exception.code, "log_rewritten")
         return a
+
+    def lost_rewrite(self):
+        """Close a log with m-1 and m-2, then rewrite it without m-2."""
+        a = 1700000000000
+        kept = [prompt("m-1", at=a)]
+        full = kept + [prompt("m-2", "two", at=a + 5000)]
+        self.capture(full)
+        self.close(full)
+        self.log(kept)
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.close()
+        self.assertEqual(caught.exception.code, "log_rewritten")
+        return kept, full
+
+    def test_settling_names_the_ids_only_the_old_copy_holds(self):
+        """T3: the ids lost by the rewrite are stored, returned and named."""
+        kept, _ = self.lost_rewrite()
+        settled = owner_count.settle_rewrite(self.control, SESSION, "sam", "reset")
+        self.assertEqual(settled["lost"],
+                         [{"id": "m-2", "sha256": sha("two")}])
+        event = self.control.execute("SELECT payload FROM events WHERE id=?",
+                                     (settled["event_id"],)).fetchone()
+        self.assertEqual(json.loads(event["payload"])["lost"], settled["lost"])
+        before = self.pass_over(["m-1"])
+        self.assertFalse(before["complete"])
+        self.assertIn("close the settled log", " ".join(before["reasons"]))
+        self.close(kept)                     # close the settled log
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_lost_message_comes_back_from_the_old_copy(self):
+        """T3: not in the store -> named with the old copy's path, and that is
+        the way out: capture the old copy, and the pass is complete."""
+        kept, _ = self.lost_rewrite()
+        settled = owner_count.settle_rewrite(self.control, SESSION, "sam", "reset")
+        self.tconn.execute("DELETE FROM owner_messages WHERE message_id='m-2'")
+        self.close(kept)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        reasons = " ".join(result["reasons"])
+        self.assertIn("lost by the rewrite: m-2", reasons)
+        self.assertIn(settled["old_path"], reasons)
+        owner_input.capture(self.tconn, SESSION, settled["old_path"], final=True)
+        self.assertIn("m-2", self.stored())
+        done = self.pass_over(["m-1", "m-2"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_future_at_settles_nothing_later(self):
+        """T3: order is seq; a stamped time decides nothing."""
+        a = 1700000000000
+        kept = [prompt("m-1", at=a)]
+        self.capture(kept)
+        self.close(kept, at="1970-01-01T00:00:01.000000")
+        self.log([prompt("m-1", "hello", at=a + 7)])
+        with self.assertRaises(owner_count.CountRefused):
+            self.close(at="2099-01-01T00:00:00.000000")
+        settled = owner_count.settle_rewrite(self.control, SESSION, "sam", "ok",
+                                             at="1970-01-01T00:00:01.000000")
+        self.assertTrue(settled["event_id"])
+        self.assertFalse(any("unsettled" in reason
+                             for reason in self.pass_over(["m-1"])["reasons"]))
+        self.log([prompt("m-1", "hello again", at=a + 8)])
+        with self.assertRaises(owner_count.CountRefused):
+            self.close()
+        self.assertIn("unsettled",
+                      " ".join(self.pass_over(["m-1"])["reasons"]))
+
+    def test_settling_b_c_b_works(self):
+        """T3: the event id carries the revision, so B, C, B is three events."""
+        a = 1700000000000
+        first = [prompt("m-1", at=a)]
+        second = [prompt("m-1", "hello", at=a + 7)]
+        third = [prompt("m-1", "hello", at=a + 8)]
+        self.capture(first)
+        self.close(first)
+        ids = []
+        for content in (second, third, second):
+            self.log(content)
+            with self.assertRaises(owner_count.CountRefused):
+                self.close()
+            ids.append(owner_count.settle_rewrite(
+                self.control, SESSION, "sam", "ok")["event_id"])
+            self.close(content)
+        self.assertEqual(len(set(ids)), 3, ids)
+
+    def test_a_complete_last_line_without_a_newline_is_no_half_line(self):
+        """T2/n5: the half-line rule is only for a last line that is not JSON."""
+        a = 1700000000000
+        first = [prompt("m-1", at=a), prompt("m-2", at=a + 1)]
+        body = "".join(json.dumps(record) + "\n" for record in first[:-1])
+        self.log_path.write_bytes((body + json.dumps(first[-1])).encode("utf-8"))
+        self.close()
+        self.log([first[0], prompt("m-9", at=a + 1)])
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.close()
+        self.assertEqual(caught.exception.code, "log_rewritten")
+
+    def test_the_prefix_rule_compares_a_half_last_line_up_to_its_last_full_line(self):
+        """T2/n5: a half last line is cut at its last full line; a complete last
+        line without a newline is no half line."""
+        full = (json.dumps(prompt("m-1", at=1000)) + "\n").encode("utf-8")
+        half = full + b'{"type": "tur'
+        raw = full + (json.dumps({"type": "metadata", "time": 1001})
+                      + "\n").encode("utf-8")
+        path = self.tmp / "old.jsonl"
+        path.write_bytes(half)
+        base = {"path": str(path), "bytes": len(half),
+                "sha256": hashlib.sha256(half).hexdigest()}
+        self.assertTrue(owner_count._prefix_matches(raw, base))
+        complete = full + json.dumps(prompt("m-2", at=1002)).encode("utf-8")
+        path.write_bytes(complete)
+        base = {"path": str(path), "bytes": len(complete),
+                "sha256": hashlib.sha256(complete).hexdigest()}
+        self.assertFalse(owner_count._prefix_matches(raw, base))
+
+    def test_a_copy_whose_name_is_not_its_hash_is_not_adopted(self):
+        """n1: adoption reads the name, not only the bytes."""
+        a = 1700000000000
+        self.capture([prompt("m-1", at=a)])
+        self.close()
+        older = [prompt("m-1", at=a), prompt("m-2", "two", at=a + 5000)]
+        self.log(older)
+        wrong = (self.custody / SESSION / ("main.jsonl.%s" % ("0" * 64)))
+        wrong.parent.mkdir(parents=True, exist_ok=True)
+        wrong.write_bytes(self.log_path.read_bytes())
+        grown = older + [prompt("m-3", "three", at=a + 9000)]
+        self.log(grown)
+        self.close(grown)
+        self.assertNotIn(str(wrong), {row["path"] for row in self.copies()})
+
+    def test_a_copy_whose_bytes_are_no_prefix_is_not_adopted(self):
+        """n2: adoption reads the bytes, not only the name."""
+        a = 1700000000000
+        self.capture([prompt("m-1", at=a)])
+        self.close()
+        stray = b"other bytes that the log never held\n"
+        destination = (self.custody / SESSION /
+                       ("main.jsonl.%s" % hashlib.sha256(stray).hexdigest()))
+        destination.write_bytes(stray)
+        grown = [prompt("m-1", at=a), prompt("m-2", "two", at=a + 5000)]
+        self.log(grown)
+        self.close(grown)
+        self.assertNotIn(str(destination),
+                         {row["path"] for row in self.copies()})
+
+    def test_an_adopted_copy_is_stamped_before_the_close(self):
+        """n9: an adopted copy is older than the close that adopts it."""
+        a = 1700000000000
+        first = [prompt("m-1", at=a)]
+        full = first + [prompt("m-2", "two", at=a + 5000)]
+        grown = full + [prompt("m-3", "three", at=a + 9000)]
+        self.capture(grown)
+        self.close(full)
+        self.log(grown)
+        raw = self.log_path.read_bytes()
+        prefix = raw.split(b"\n")[0] + b"\n"
+        planted = (self.custody / SESSION /
+                   ("main.jsonl.%s" % hashlib.sha256(prefix).hexdigest()))
+        planted.write_bytes(prefix)
+        later = time.time() + 3600
+        os.utime(planted, (later, later))
+        closed = self.close(grown)
+        rows = {row["sha256"]: row for row in self.copies()}
+        adopted = rows[hashlib.sha256(prefix).hexdigest()]
+        self.assertLess(adopted["copied_at"], closed["session_counts"]["at"])
 
     def test_settle_rewrite_is_the_only_thing_that_clears_a_rewrite(self):
         self.rewrite()
@@ -1210,15 +1525,23 @@ class Settle(_Registered):
         self.assertIn("restarted", payload["reason"])
 
         after = self.pass_over(["m-1"])
-        self.assertTrue(after["complete"], after["reasons"])
-        self.assertTrue(any("settled by sam" in note for note in after["notes"]))
+        self.assertFalse(after["complete"],
+                         "a settlement is not a close: close the settled log")
+        self.assertIn("close the settled log", " ".join(after["reasons"]))
+        self.close([{"type": "metadata", "time": 2},
+                    prompt("m-1", at=1700000000000)])
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+        self.assertTrue(any("settled by sam" in note for note in done["notes"]))
 
         # putting the old log back is a new, unsettled rewrite: it clears nothing
         self.log([{"type": "metadata", "time": 1},
                   prompt("m-1", at=1700000000000)])
         with self.assertRaises(owner_count.CountRefused):
             self.close()
-        self.assertFalse(self.pass_over(["m-1"])["complete"])
+        again = self.pass_over(["m-1"])
+        self.assertFalse(again["complete"])
+        self.assertIn("unsettled", " ".join(again["reasons"]))
 
     def test_a_settled_log_is_the_base_of_the_prefix_rule(self):
         a = self.rewrite()
@@ -1234,7 +1557,9 @@ class Settle(_Registered):
         self.assertTrue(done["complete"], done["reasons"])
         self.assertTrue(any("settled by sam" in note for note in done["notes"]))
 
-    def test_a_copy_on_disk_without_a_row_is_adopted_by_the_next_close(self):
+    def test_a_copy_that_holds_more_than_the_last_close_is_named(self):
+        """T2: every file without a row is named, unless it is a prefix of the
+        closed copy; a longer one says 'close again'."""
         a = 1700000000000
         self.capture([prompt("m-1", at=a)])
         self.close()
@@ -1248,8 +1573,9 @@ class Settle(_Registered):
         grown = orphaned + [prompt("m-3", "three", at=a + 9000)]
         self.capture(grown)
         before = self.pass_over(["m-1", "m-2", "m-3"])
-        self.assertFalse(any("on disk" in reason for reason in before["reasons"]),
-                         before["reasons"])
+        self.assertFalse(before["complete"])
+        self.assertIn("holds more than the last close: close again",
+                      " ".join(before["reasons"]))
         self.close(grown)
         stored = {row["sha256"] for row in self.copies()}
         self.assertIn(hashlib.sha256(raw).hexdigest(), stored,
@@ -1331,7 +1657,7 @@ class WholeWay(_Base):
         self.assertEqual([one["sid"] for one in result["imported"]], [SESSION])
         self.assertTrue(owner_input.record_prompt(
             self.tconn, "p-gov-1", SESSION, "run the tests", "prompt",
-            at="1970-01-01T00:00:00")["prompt_id"])
+            at="1970-01-01T00:00:00+00:00")["prompt_id"])
         records = [prompt("p-gov-1", "run the tests", at=1000),
                    appended("p-gov-1", "run the tests", at=1000),
                    appended("m-own-1", "also read the log", at=1200),
