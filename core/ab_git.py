@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -44,10 +45,18 @@ class AbRefused(RuntimeError):
 # git
 
 
+def _clean_env() -> Dict[str, str]:
+    """No inherited GIT_* variable decides what this tool reads."""
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith("GIT_") and key not in ("LANG", "LC_ALL")}
+
+
 def _git(repo, *args: str, timeout: int = 180) -> str:
     try:
-        run = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                             text=True, timeout=timeout)
+        run = subprocess.run(["git", "--no-replace-objects", "-C", str(repo),
+                              "-c", "core.quotepath=false", *args],
+                             capture_output=True, text=True, timeout=timeout,
+                             encoding="utf-8", env=_clean_env())
     except (OSError, subprocess.SubprocessError) as exc:
         raise AbRefused("git_failed", f"{type(exc).__name__}") from None
     if run.returncode != 0:

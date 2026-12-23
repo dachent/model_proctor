@@ -365,6 +365,30 @@ class Point10(Base):
                       result.brief())
 
 
+class Point3(Base):
+    """The record is the spec's own collect: any edit is the refusal."""
+
+    def test_a_declaration_added_to_the_record_is_refused(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        record = sprint_ab.collect(repo.spec())
+        record["declarations"][0]["entries"].append(
+            {"test": "core/tests/test_a.py::A.test_2", "kind": "changed"})
+        result = sprint_ab.compare(record)
+        self.assertEqual(result.reason, "record_disagrees", result.brief())
+
+    def test_a_file_hash_edited_in_the_record_is_refused(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        record = sprint_ab.collect(repo.spec())
+        first = sorted(record["runs"]["candidate"]["files"])[0]
+        record["runs"]["candidate"]["files"][first] = "0" * 64
+        result = sprint_ab.compare(record)
+        self.assertEqual(result.reason, "record_disagrees", result.brief())
+
+
 class Rows(Base):
     """One per row of R5: the table is the one that judges."""
 

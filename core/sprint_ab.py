@@ -615,6 +615,36 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         result.problems.append("a waiver carries no owner source id")
         result.reason = "invalid_waiver"
         return result
+    # R1: the record is the spec's own collect, key by key; the first difference
+    # that is not the clock is the refusal.
+    spec = record.get("spec")
+    if not isinstance(spec, dict):
+        result.problems.append("the record carries no spec")
+        result.reason = "record_disagrees"
+        return result
+    try:
+        again = collect(spec)
+    except AbRefused as exc:
+        result.problems.append("%s: %s" % (exc.code, exc.detail))
+        result.reason = "record_disagrees"
+        return result
+    left = dict(again.get("provenance") or {})
+    right = dict(record.get("provenance") or {})
+    left.pop("collected_at", None)
+    right.pop("collected_at", None)
+    if left != right:
+        result.problems.append("record differs from its own collect at "
+                               "`provenance`")
+        result.reason = "record_disagrees"
+        return result
+    for key in sorted(set(again) | set(record)):
+        if key in ("provenance",):
+            continue
+        if again.get(key) != record.get(key):
+            result.problems.append("record differs from its own collect at `%s`"
+                                   % key)
+            result.reason = "record_disagrees"
+            return result
     runs = record.get("runs") or {}
     for name in ("reference", "repeat", "candidate"):
         run = runs.get(name) or {}
