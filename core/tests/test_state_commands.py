@@ -288,8 +288,142 @@ class AnswerArrives(_Base):
             other.close()
         self.assertFalse(
             state_service.answer_path(self.spool, "S-1", "R-1").is_file())
+        self.assertIsNone(self.commands._row("S-1", "R-1"))
         self.commands_on().take()
         self.assertEqual(self.answered("S-1", "R-1"), "ok")
+
+
+class Batch(_Base):
+    """Point 1: one tick handles at most SETTLE_BATCH, new ones included."""
+
+    def test_one_tick_handles_at_most_the_batch_and_the_next_the_rest(self):
+        import state_commands
+        for index in range(215):
+            self.put(rid="Q-%03d" % index, payload={})
+        self.commands.take()
+        first = self.conn.execute(
+            "SELECT COUNT(*) FROM spool_requests WHERE state='answered'"
+        ).fetchone()[0]
+        self.assertLessEqual(first, state_commands.SETTLE_BATCH)
+        for _ in range(2):
+            self.commands.take()
+        done = self.conn.execute(
+            "SELECT COUNT(*) FROM spool_requests WHERE state='answered'"
+        ).fetchone()[0]
+        self.assertEqual(done, 215)
+
+
+class SameIdTwice(_Base):
+    """Point 8 and x: an id is used once, and apply() ignores the clock."""
+
+    def test_a_good_file_after_a_malformed_one_keeps_the_refusal(self):
+        self.raw("S-1", "R-1", "this is not json")
+        answers, named = self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-1"), "spool_unreadable")
+        path = state_service.request_path(self.spool, "S-1", "R-1")
+        path.write_text(json.dumps({
+            "request_id": "R-1", "sid": "S-1", "verb": "next",
+            "register_revision": self.register.revision(None), "payload": {},
+            "requested_at": "2026-12-22T11:00:00"}), encoding="utf-8")
+        self.commands_on().take()
+        answer = state_service.read_answer(self.spool, "S-1", "R-1")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.code, "spool_unreadable")
+
+    def test_apply_twice_with_another_time_is_the_stored_answer(self):
+        import uuid
+        first = ifc.StateRequest(
+            request_id="R-" + uuid.uuid4().hex[:8], sid="S-1", verb="next",
+            register_revision=self.register.revision(None), payload={},
+            requested_at="2026-12-22T10:00:00")
+        one = self.commands.apply(first)
+        again = ifc.StateRequest(**dict(
+            first.__dict__, requested_at="2026-12-22T12:00:00"))
+        two = self.commands.apply(again)
+        self.assertEqual((one.ok, two.ok), (True, True))
+        self.assertEqual(two.payload, one.payload)
+
+
+class Misses(_Base):
+    """Point 5: a file that cannot be read is named from the 20th tick."""
+
+    def test_a_file_that_cannot_be_read_is_named_after_twenty_ticks(self):
+        from pathlib import Path as _Path
+        self.put(rid="R-1")
+        real = _Path.read_bytes
+
+        def refusing(self_):
+            if self_.name == "req-R-1.json":
+                raise PermissionError("another process holds the file")
+            return real(self_)
+
+        _Path.read_bytes = refusing
+        self.addCleanup(setattr, _Path, "read_bytes", real)
+        named_counts = []
+        for _ in range(21):
+            answers, named = self.commands.take()
+            named_counts.append(sum(1 for one in named
+                                    if "not readable" in str(one.get("why"))))
+        self.assertEqual(named_counts[9], 0)
+        self.assertEqual(named_counts[20], 1)
+
+
+class DuplicateEvent(_Base):
+    """Point 4 and 8: another governor's event is its row, not a refusal."""
+
+    def test_another_governors_event_returns_its_row(self):
+        request = self.put(rid="R-1", payload={})
+        commands = self.commands
+        real = commands._event
+
+        def raced(conn, req, payload, ok):
+            # the other governor writes the event and its final row, then this
+            # one sees the same event id
+            real(conn, req, payload, ok)
+            body = dict(state_service.answer_body(commands._answer(
+                req, ok=True, code=None, payload={})))
+            body["request_sha256"] = "r"
+            conn.execute("UPDATE spool_requests SET state='answered', "
+                         "answer=? WHERE sid=? AND request_id=?",
+                         (json.dumps(body, sort_keys=True), req.sid,
+                          req.request_id))
+            raise ifc.InterfaceRefused("Ledger", "append",
+                                       ifc.DUPLICATE_EVENT, "raced")
+
+        commands._event = raced
+        answer = commands.apply(request)
+        commands._event = real
+        commands.settle("S-1", "R-1")
+        self.assertTrue(answer.ok, answer.code)
+        self.assertEqual(self.answered("S-1", "R-1"), "ok")
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='spool_request'"
+        ).fetchone()[0], 1)
+
+
+class CaseTwin(_Base):
+    def test_a_folder_that_collides_in_case_with_a_session_is_named(self):
+        (self.spool / "s-1").mkdir()
+        answers, named = self.commands.take()
+        self.assertTrue(any("collides in case" in str(one.get("why"))
+                            for one in named), named)
+
+
+class TrackerUnreadable(_Base):
+    def test_an_unreadable_tracker_is_not_complete(self):
+        class Down:
+            def read_ticket(self, key):
+                raise OSError("the tracker is down")
+
+        class Writer:
+            def reconcile(self, adapter):
+                return []
+
+        answer = self.ask(verb="reconcile", payload={"tickets": ["P-1"]},
+                          commands=self.commands_on(writer=Writer(),
+                                                    adapter=object(),
+                                                    tracker=Down()))
+        self.assertFalse(answer.payload["complete"])
 
 
 class Revisions(_Base):

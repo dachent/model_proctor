@@ -73,11 +73,6 @@ def _part(read=False, unreadable=None, value=None):
             "code": unreadable, "value": value}
 
 
-def _canonical(request):
-    body = state_service.request_body(request)
-    return json.dumps(body, sort_keys=True, separators=(",", ":"))
-
-
 def _fields_without_time(request):
     body = state_service.request_body(request)
     body.pop("requested_at", None)
@@ -86,6 +81,11 @@ def _fields_without_time(request):
 
 def _digest_of(body_text):
     return hashlib.sha256(body_text.encode("utf-8")).hexdigest()
+
+
+class _Queue(dict):
+    def add(self, k): self.setdefault(k)
+    def discard(self, k): self.pop(k, None)
 
 
 class StateCommands:
@@ -111,11 +111,10 @@ class StateCommands:
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
         self.incidents_dir = incidents_dir
-        self._tick = None
         self._checked = False
         self._seen = set()
         self._new = []
-        self.unsettled = set()
+        self.unsettled = _Queue()
         self._retry = []
         self._misses = {}
         self._paths = {}
@@ -177,9 +176,9 @@ class StateCommands:
         self._scan(named)
         # at most SETTLE_BATCH a tick: the newest first, then the older ones
         todo = list(self._new)[:SETTLE_BATCH]
-        seen_new = {one[0] for one in todo}
-        todo += [one for one in list(self.unsettled) + list(self._retry)
-                 if one[0] not in seen_new][:max(0, SETTLE_BATCH - len(todo))]
+        have = set(todo)
+        todo += [one for one in self.unsettled if one not in have][
+            :SETTLE_BATCH - len(todo)]
         for sid, request_id in todo:
             path = self._paths.get((sid, request_id))
             if path is None:
@@ -194,7 +193,7 @@ class StateCommands:
             except Exception as exc:
                 named.append({"path": str(path),
                               "why": "%s: %s" % (type(exc).__name__, exc)})
-        self._settle_all(named)
+        self._settle_all(named, todo)
         try:
             self.publish()
         except Exception as exc:
@@ -255,6 +254,10 @@ class StateCommands:
                 self.unsettled.add(key)
                 if not first:
                     self._new.append(key)
+        for key in list(self._paths):
+            if not self._paths[key].is_file():
+                self._paths.pop(key, None)
+                self._seen.discard(key)
 
     def _row(self, sid, request_id):
         return self._conn.execute(
@@ -268,26 +271,31 @@ class StateCommands:
             return                      # final; settle handles the file
         try:
             raw = Path(path).read_bytes()
+        except FileNotFoundError:
+            # a vanished file without a row leaves the queue (B2)
+            self.unsettled.discard((sid, request_id))
+            return
         except OSError as exc:
-            # not readable now is not an answer: no row, no file (A5)
             misses = self._misses.get((sid, request_id), 0) + 1
             self._misses[(sid, request_id)] = misses
-            self._retry.append((sid, request_id))
             if misses >= 20:
                 named.append({"path": str(path),
                               "why": "not readable after %d ticks: %s"
                                      % (misses, exc)})
             return
         self._misses.pop((sid, request_id), None)
+        digest = hashlib.sha256(raw).hexdigest()
         try:
-            request = state_service.read_request(path)
+            request = state_service.parse_request(raw)
         except ifc.InterfaceRefused as exc:
-            if exc.code not in (ifc.SPOOL_UNREADABLE, ifc.REQUEST_INVALID):
-                raise
-            return self._record_refusal(sid, request_id, exc.code,
-                                        hashlib.sha256(raw).hexdigest(),
-                                        None)
-        return self.apply(request, digest=hashlib.sha256(raw).hexdigest())
+            # every file that was read gets a row (B3), also not_bound
+            return self._record_refusal(sid, request_id, exc.code, digest,
+                                        str(exc))
+        if (request.sid, request.request_id) != (sid, request_id):
+            return self._record_refusal(
+                sid, request_id, ifc.REQUEST_NOT_BOUND, digest,
+                f"the file says {request.sid}/{request.request_id}")
+        return self.apply(request, digest=digest)
 
     # -- one request -------------------------------------------------------
     def apply(self, request, digest=None):
@@ -295,17 +303,12 @@ class StateCommands:
         self._require_governor("apply")
         if digest is None:
             digest = _digest_of(_fields_without_time(request))
-        row = self._row(request.sid, request.request_id)
-        if row is not None and row["state"] != "received":
-            kept = json.loads(row["answer"] or "{}")
-            if kept.get("request_sha256") not in (None, digest):
-                raise CommandsRefused(
-                    "apply", ifc.REQUEST_ID_REUSED,
-                    f"{request.request_id} was used by another request")
-            return self._answer_from(kept)
         try:
             self._validate(request)
             revision = self._claim(request, digest)
+            if revision is None:
+                row = self._row(request.sid, request.request_id)
+                return self._answer_from(json.loads(row["answer"] or "{}"))
         except CommandsRefused as exc:
             if exc.code == ifc.LOCK_HELD:
                 raise
@@ -351,11 +354,25 @@ class StateCommands:
         if not isinstance(request.payload, dict):
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "the payload is an object")
+        for name in ("ticket_key", "resume_hash"):
+            value = getattr(request, name)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                      f"{name} is text or None")
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                      f"{name} cannot be encoded as UTF-8") \
+                    from None
         revision = request.register_revision
         if isinstance(revision, bool) or not isinstance(revision, int) \
-                or revision < 0:
+                or revision < 0 or revision > 2 ** 63 - 1:
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  "the register revision is a whole number")
+                                  "the register revision is a whole number a "
+                                  "store can hold")
 
     def _claim(self, request, digest):
         """The row and the revision checks, one short unit (R6, A4)."""
@@ -401,94 +418,86 @@ class StateCommands:
                            json.dumps({"request_sha256": digest})))
             return current
 
+    def _finish(self, request, answer, digest, event=None):
+        """The one writer of final rows (B5): a final row is changed by nobody."""
+        sid, request_id = request.sid, request.request_id
+        for _attempt in range(2):
+            with self._unit("apply") as conn:
+                row = conn.execute(
+                    "SELECT state, answer FROM spool_requests WHERE sid=? "
+                    "AND request_id=?", (sid, request_id)).fetchone()
+                if row is not None and row["state"] != "received":
+                    self.unsettled.add((sid, request_id))
+                    return self._answer_from(json.loads(row["answer"]))
+                if row is None:
+                    revision = getattr(request, "register_revision", 0)
+                    if isinstance(revision, bool) or not isinstance(
+                            revision, int) or not 0 <= revision <= 2 ** 63 - 1:
+                        revision = 0      # a value no store can hold
+                    conn.execute(
+                        "INSERT INTO spool_requests(request_id, sid, verb, "
+                        "register_revision, ticket_key, resume_hash, "
+                        "received_at, state, answer) VALUES(?, ?, ?, ?, ?, ?, "
+                        "?, 'received', ?)",
+                        (request_id, sid,
+                         str(getattr(request, "verb", "next") or "next"),
+                         revision, getattr(request, "ticket_key", None),
+                         getattr(request, "resume_hash", None),
+                         _utc(self._clock()),
+                         json.dumps({"request_sha256": digest})))
+                if event is not None:
+                    try:
+                        self._event(conn, request, event[0], event[1])
+                    except ifc.InterfaceRefused as exc:
+                        if exc.code != ifc.DUPLICATE_EVENT:
+                            raise CommandsRefused("apply", exc.code,
+                                                  str(exc)) from None
+                        continue        # another governor: read its row
+                body = dict(state_service.answer_body(answer))
+                body["request_sha256"] = digest
+                changed = conn.execute(
+                    "UPDATE spool_requests SET state=?, answer=? WHERE sid=? "
+                    "AND request_id=? AND state='received'",
+                    ("answered" if answer.ok else "refused",
+                     json.dumps(body, sort_keys=True), sid, request_id))
+                if changed.rowcount != 1:
+                    raise CommandsRefused("apply", ifc.SCHEMA_REFUSED,
+                                          "the row moved under the record")
+            self.unsettled.add((sid, request_id))
+            return answer
+        raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
+                              "another governor recorded this request")
+
     def _record(self, request, revision, payload, ok, code, digest):
-        """The ledger event and the final row, one unit (R6, A3, A4)."""
         answer = self._answer(request, ok=ok, code=code, payload=payload,
                               revision=revision)
-        with self._unit("apply") as conn:
-            try:
-                self._event(conn, request, payload, ok)
-            except ifc.InterfaceRefused as exc:
-                if exc.code != ifc.DUPLICATE_EVENT:
-                    raise CommandsRefused("apply", exc.code, str(exc)) \
-                        from None
-                stored = conn.execute(
-                    "SELECT state, answer FROM spool_requests WHERE sid=? "
-                    "AND request_id=?", (request.sid,
-                                         request.request_id)).fetchone()
-                if stored is not None and stored["state"] != "received":
-                    self.unsettled.add((request.sid, request.request_id))
-                    return self._answer_from(json.loads(stored["answer"]))
-                raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
-                                      "another governor is recording this "
-                                      "request") from None
-            body = dict(state_service.answer_body(answer))
-            body["request_sha256"] = digest
-            changed = conn.execute(
-                "UPDATE spool_requests SET state=?, answer=? WHERE sid=? AND "
-                "request_id=? AND state='received'",
-                ("answered" if ok else "refused",
-                 json.dumps(body, sort_keys=True), request.sid,
-                 request.request_id))
-            if changed.rowcount != 1:
-                stored = conn.execute(
-                    "SELECT state, answer FROM spool_requests WHERE sid=? "
-                    "AND request_id=?", (request.sid,
-                                         request.request_id)).fetchone()
-                if stored is None or stored["state"] == "received":
-                    raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
-                                          "another governor recorded this "
-                                          "request") from None
-                return self._answer_from(json.loads(stored["answer"]))
-        self.unsettled.add((request.sid, request.request_id))
-        return answer
+        return self._finish(request, answer, digest, event=(payload, ok))
 
     def _record_refusal(self, sid, request_id, code, digest, detail,
                         request=None):
-        """A row for a file that could not be applied (A1), never a file."""
+        """A row for a file that could not be applied (A1, B3); no file."""
         if request is None:
             request = ifc.StateRequest(request_id=request_id, sid=sid,
                                        verb="next", register_revision=0,
                                        payload={}, requested_at="")
         answer = self._answer(request, ok=False, code=code,
-                              payload={"detail": detail or "",
-                                       "sid": sid})
-        body = dict(state_service.answer_body(answer))
-        body["request_sha256"] = digest
+                              payload={"detail": detail or "", "sid": sid})
         try:
-            with self._unit("apply") as conn:
-                row = conn.execute(
-                    "SELECT state FROM spool_requests WHERE sid=? AND "
-                    "request_id=?", (sid, request_id)).fetchone()
-                if row is None:
-                    conn.execute(
-                        "INSERT INTO spool_requests(request_id, sid, verb, "
-                        "register_revision, ticket_key, resume_hash, "
-                        "received_at, state, answer) VALUES(?, ?, 'next', 0, "
-                        "NULL, NULL, ?, 'refused', ?)",
-                        (request_id, sid, _utc(self._clock()),
-                         json.dumps(body, sort_keys=True)))
-                elif row["state"] == "received":
-                    conn.execute(
-                        "UPDATE spool_requests SET state='refused', answer=? "
-                        "WHERE sid=? AND request_id=?",
-                        (json.dumps(body, sort_keys=True), sid, request_id))
-                else:
-                    return
+            return self._finish(request, answer, digest)
         except CommandsRefused:
             raise
         except sqlite3.Error:
             return None
-        self.unsettled.add((sid, request_id))
-        return answer
 
     # -- the one answer writer ---------------------------------------------
     def settle(self, sid, request_id):
         """Make the answer file equal to the final row; the only writer (A2)."""
-        try:
-            row = self._row(sid, request_id)
-        except sqlite3.Error:
-            return False
+        if not (self.spool_root / str(sid)
+                / ("req-%s.json" % request_id)).is_file():
+            # the request file is gone: nothing is written, no folder is made
+            self.unsettled.discard((sid, request_id))
+            return True
+        row = self._row(sid, request_id)        # an sqlite error raises (B7)
         if row is None or row["state"] == "received":
             return False
         try:
@@ -497,8 +506,10 @@ class StateCommands:
             raise CommandsRefused("settle", ifc.REQUEST_INVALID,
                                   f"the stored answer of {request_id} cannot "
                                   f"be read: {exc}") from None
-        if not answer.request_id:
-            return False
+        if not isinstance(answer.request_id, str) or not answer.request_id:
+            raise CommandsRefused("settle", ifc.REQUEST_INVALID,
+                                  f"the stored answer of {request_id} names "
+                                  f"no request")
         if not LANE_SHAPE.match(str(sid)) or not LANE_SHAPE.match(
                 str(request_id)):
             return False
@@ -522,7 +533,7 @@ class StateCommands:
                 raise
             return True
         except Exception:
-            return False
+            raise           # a failed write is named and the id stays (B7)
 
     @staticmethod
     def _same_file(path, answer):
@@ -532,12 +543,12 @@ class StateCommands:
             return False
         return kept == state_service.answer_body(answer)
 
-    def _settle_all(self, named):
+    def _settle_all(self, named, order):
         """New ids first, then at most SETTLE_BATCH old ones (A3)."""
-        order = [one for one in self._new if one in self.unsettled]
-        order += [one for one in sorted(self.unsettled)
-                  if one not in order][:SETTLE_BATCH]
         for sid, request_id in order:
+            if (sid, request_id) in self.unsettled:   # to the back
+                self.unsettled.discard((sid, request_id))
+                self.unsettled.add((sid, request_id))
             try:
                 if self.settle(sid, request_id):
                     self.unsettled.discard((sid, request_id))
@@ -712,7 +723,7 @@ class StateCommands:
         unknown_holds = self._unknown_hold_scopes(active_holds,
                                                   answered_tickets, lane)
         named, chosen = [], None
-        chosen_action, gating = None, None
+        gating = None
         leases_part, held = self._held_leases()
         for ticket in asks:
             if not isinstance(ticket, str) or not ticket.strip():
@@ -735,20 +746,21 @@ class StateCommands:
             hold_id = self._gating_hold(ticket, lane, action, holds_part,
                                         active_holds)
             if hold_id is not None:
+                gating = gating or hold_id
                 named.append({"ticket": ticket,
                               "why": f"gated_by_hold:{hold_id}"})
                 continue
-            blocked = self._lane_blocked(lane, incidents_part, open_rows)
+            blocked = self._lane_blocked(lane, incidents_part, open_rows,
+                                         ticket)
             if blocked is not None:
                 named.append({"ticket": ticket, "why": blocked})
                 continue
-            custody = self._custody(lane, ticket)
+            custody = self._custody(lane, ticket, incidents_part, open_rows)
             if custody is not None:
                 named.append({"ticket": ticket, "why": custody})
                 continue
             chosen = {"ticket": ticket, "lane": lane, "state": state,
                       "action": action, "gated": False}
-            chosen_action = action
             break
         if chosen is not None:
             return {"action": chosen, "reason": None, "gated": False,
@@ -780,13 +792,23 @@ class StateCommands:
         return lane, None
 
     @staticmethod
-    def _scope_covers(scope, lane, ticket, action):
+    @staticmethod
+    def _norm(text):
+        """One spelling for a scope or a lane: lower case, no trailing slash."""
+        return str(text or "").strip().rstrip("/").casefold()
+
+    @classmethod
+    def _scope_covers(cls, scope, lane, ticket, action):
         """A hold on a lane covers its children; one on a sprint covers it."""
-        if scope in (ticket, action):
+        text = cls._norm(scope)
+        if not text:
+            return False
+        if text in (cls._norm(ticket), cls._norm(action)):
             return True
         if not lane:
             return False
-        return lane == scope or lane.startswith(scope + "/")
+        name = cls._norm(lane)
+        return name == text or name.startswith(text + "/")
 
     def _read_holds(self):
         if self._register is None:
@@ -853,42 +875,55 @@ class StateCommands:
         return None
 
     def _unknown_hold_scopes(self, active_holds, tickets, lane):
-        """A hold on nothing this session can name gates nothing, and says so."""
-        known = set(tickets) | set(ACTIONS) | {lane}
+        """A hold on nothing the harness can name gates nothing, and says so."""
+        lanes = []
+        for row in self._conn.execute(
+                "SELECT sprint, lane FROM sessions WHERE lane IS NOT NULL"):
+            sprint, name = str(row[0] or ""), str(row[1] or "")
+            lanes.append((sprint + "/" + name) if sprint else name)
+        known = {self._norm(one) for one in list(tickets) + list(ACTIONS)
+                 + lanes}
+        known |= {self._norm(one.split("/")[0]) for one in lanes}
         if lane:
-            known |= {lane.split("/")[0]}
+            known.add(self._norm(lane))
         unknown = []
         for one in active_holds:
-            if one.scope in known or any(
-                    str(ticket).startswith(one.scope + "/")
-                    for ticket in tickets):
+            text = self._norm(getattr(one, "scope", None))
+            if text in known or any(name.startswith(text + "/")
+                                    for name in known):
                 continue
-            unknown.append({"hold_id": one.hold_id, "scope": one.scope,
+            unknown.append({"hold_id": getattr(one, "hold_id", None),
+                            "scope": getattr(one, "scope", None),
                             "why": "hold_scope_unknown"})
         return unknown
 
-    def _lane_blocked(self, lane, incidents_part, open_rows):
+    def _lane_blocked(self, lane, incidents_part, open_rows, ticket=None):
         if incidents_part["state"] != "read":
             return "incidents_" + incidents_part["state"]
         for row in open_rows:
-            if self._scope_covers(str(row["lane"]), lane, None, None):
+            if self._scope_covers(getattr(row, "lane", None)
+                                  if not hasattr(row, "keys")
+                                  else row["lane"], lane, ticket, None):
                 return f"lane_blocked:{row['id']}"
         return None
 
-    def _custody(self, lane, ticket):
-        """require_custody for the lane and each parent lane (N1)."""
-        families = [lane]
+    def _custody(self, lane, ticket, incidents_part, open_rows):
+        """require_custody for the lane and each parent, by the one rule (E a)."""
+        blocked = self._lane_blocked(lane, incidents_part, open_rows)
+        if blocked is not None:
+            return "custody_refused:" + blocked
         if lane:
             parts = lane.split("/")
             for cut in range(1, len(parts)):
-                families.append("/".join(parts[:cut]))
-        for one in families:
-            try:
-                incidents_store.require_custody(self._conn, lane=one,
-                                                target=ticket)
-            except Exception as exc:
-                return "custody_refused:%s" % (
-                    getattr(exc, "code", None) or type(exc).__name__)
+                parent = "/".join(parts[:cut])
+                if self._lane_blocked(parent, incidents_part, open_rows):
+                    return "custody_refused:parent_lane"
+        try:
+            incidents_store.require_custody(self._conn, lane=lane,
+                                            target=ticket)
+        except Exception as exc:
+            return "custody_refused:%s" % (
+                getattr(exc, "code", None) or type(exc).__name__)
         return None
 
     # -- the snapshot ------------------------------------------------------
