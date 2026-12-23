@@ -27,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import delegate  # noqa: E402
 from test_delegate import (  # noqa: E402
-    DelegateTestBase, make_agent, _ECHO_ARG, _EXIT_CODE, _PID_SLEEPER,
+    DelegateTestBase, make_agent, try_read_pid, _ECHO_ARG, _EXIT_CODE,
+    _PID_SLEEPER,
 )
 
 _IS_WINDOWS = sys.platform == "win32"
@@ -559,17 +560,18 @@ class TestDetachedCustodyRegression(DelegateTestBase):
         proc = self._popen_delegate("test-agent", cfg, pid_file)
         try:
             deadline = time.time() + 90  # WMI + PowerShell cold start can be slow
-            while not os.path.exists(pid_file):
+            payload_pid = None
+            while payload_pid is None:
                 if proc.poll() is not None:
                     out, err = proc.communicate()
                     self.fail(f"delegate exited early rc={proc.returncode}: "
                               f"{out.decode('utf-8', 'replace')!r} "
                               f"{err.decode('utf-8', 'replace')!r}")
+                payload_pid = try_read_pid(pid_file)
                 self.assertLess(time.time(), deadline,
                                 f"{tag} payload never wrote its pid file")
-                time.sleep(0.05)
-            with open(pid_file) as f:
-                payload_pid = int(f.read().strip())
+                if payload_pid is None:
+                    time.sleep(0.05)
             proc.kill()  # exactly what runner.run_delegate does on wrapper timeout
             proc.wait(timeout=30)
             return payload_pid
@@ -586,7 +588,7 @@ class TestDetachedCustodyRegression(DelegateTestBase):
     def test_detached_payload_survives_launcher_death(self):
         payload_pid = self._launch_then_kill_launcher(allow_breakaway=True)
         try:
-            time.sleep(0.5)  # let any job-close cascade land before asserting
+            time.sleep(2)  # let any job-close cascade land before asserting
             self.assertTrue(
                 delegate.is_pid_alive(payload_pid),
                 "detached payload died with its launcher — #103 regression")

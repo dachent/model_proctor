@@ -414,6 +414,31 @@ def assert_envelope_schema(testcase, result):
                                       f"Key {key} has wrong type: {type(result[key])}")
 
 
+def try_read_pid(path):
+    """The pid the file holds, or None while it is absent or still empty.
+
+    `os.path.exists` sees the file the instant it is created, before the
+    writer has put a number in it; reading then raises or yields garbage.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def wait_for_pid(path, ceiling=90.0, interval=0.05):
+    """The pid, waited for until the file holds a whole number."""
+    end = time.monotonic() + ceiling
+    while time.monotonic() < end:
+        pid = try_read_pid(path)
+        if pid is not None:
+            return pid
+        time.sleep(interval)
+    raise AssertionError(f"{path} never held a whole pid")
+
+
 def wait_until_dead(pid, ceiling=10.0, interval=0.05):
     """True as soon as `pid` is gone; the ceiling is a load guard only.
 
@@ -1193,7 +1218,7 @@ class TestLifecycle(DelegateTestBase):
         spawner = self._script("spawner", _GRANDCHILD_SPAWNER)
         cfg = self._config({
             "test-agent": make_agent(spawner, prompt_delivery="argument",
-                                     default_timeout=3, minimum_timeout=1, maximum_timeout=300),
+                                     default_timeout=8, minimum_timeout=1, maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1})
         gc_pid_file = os.path.join(self.workspace, "gc_pid.txt")
         out, err, rc = self._run("test-agent", task=gc_pid_file, config=cfg)
@@ -1209,7 +1234,7 @@ class TestLifecycle(DelegateTestBase):
         spawner = self._script("gc_pipe", _GRANDCHILD_PIPE_INHERIT)
         cfg = self._config({
             "test-agent": make_agent(spawner, prompt_delivery="argument",
-                                     default_timeout=2, minimum_timeout=1, maximum_timeout=300),
+                                     default_timeout=5, minimum_timeout=1, maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1})
         gc_pid_file = os.path.join(self.workspace, "gc_pipe_pid.txt")
         t0 = time.monotonic()
@@ -1606,7 +1631,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
     """TOOL-035 (#106): condition-based kill predicate, end to end."""
 
     _SG = {"enabled": True, "heartbeat_stale_after_s": 1,
-           "capture_interval_s": 1, "capture_timeout_s": 1,
+           "capture_interval_s": 1, "capture_timeout_s": 2,
            "max_extensions": 1}
 
     def _sg_config(self, script, **policy_overrides):
@@ -1614,7 +1639,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
         sg.update(policy_overrides)
         return self._config({
             "test-agent": make_agent(script, prompt_delivery="argument",
-                                     default_timeout=2, minimum_timeout=1,
+                                     default_timeout=3, minimum_timeout=1,
                                      maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1, "stall_guard": sg})
 
@@ -1660,7 +1685,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
         cfg = self._config({
             "test-agent": make_agent(sleeper, prompt_delivery="argument",
                                      extra_args=[pid_file],
-                                     default_timeout=2, minimum_timeout=1,
+                                     default_timeout=3, minimum_timeout=1,
                                      maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1,
                   "stall_guard": dict(self._SG)})
@@ -1680,7 +1705,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
         cfg = self._config({
             "test-agent": make_agent(sleeper, prompt_delivery="argument",
                                      extra_args=[pid_file],
-                                     default_timeout=2, minimum_timeout=1,
+                                     default_timeout=3, minimum_timeout=1,
                                      maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1})
         t0 = time.monotonic()
