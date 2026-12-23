@@ -768,6 +768,22 @@ class RemoteWriter:
             return Reading("doubt", None, False, "the content differs")
         return Reading("found", found, True, "")
 
+    def _attempted(self, stored):
+        """Did this store's own send path mark an attempt for this intent?
+
+        `claim` writes the attempt before the remote call — the result row and
+        `body_ref=lease:<id>` — and `_returned` writes the return mark
+        (`written_at`). Nothing else in the frozen schema says "this store tried
+        this write": an intent the store never claimed carries neither, and then
+        a settle has nothing to loosen, so it reads the tracker exactly as
+        `send` does. A row the restore brought back carries the marks of the
+        attempt it records — an attempt that did happen.
+        """
+        if not str(stored.body_ref or "").startswith("lease:"):
+            return False
+        result = self.result(stored.intent_id)
+        return result is not None and result.written_at is not None
+
     def settle(self, adapter, intent, lease):
         """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt."""
         self._require_gated(adapter, "settle")
@@ -779,7 +795,8 @@ class RemoteWriter:
             return WriteOutcome(stored, self.result(stored.intent_id), False,
                                 "already confirmed")
         current = self.result(stored.intent_id)
-        reading = self.look_at(adapter, stored)
+        strict = not self._attempted(stored)
+        reading = self.look_at(adapter, stored, demand_target=strict)
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
                                        f"confirmed", current)
@@ -787,6 +804,11 @@ class RemoteWriter:
             _kinds, uses_listing = _expected(stored.kind, adapter)
             return self._not_found(adapter, stored, lease, current,
                                    uses_listing)
+        if strict and not reading.compared:
+            return self._doubt(
+                stored, "the object is there but its content hash was not read, "
+                        "and this store did not attempt this write: in doubt, "
+                        "never confirmed", current)
         return self._land(stored, reading.found, current,
                           None if reading.compared else NOT_COMPARED)
 

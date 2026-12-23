@@ -766,7 +766,7 @@ class Restore(_Helpers):
         self.assertIn("not read since the restore: P-1",
                       refused.payload["detail"])
 
-    def test_a_reconcile_with_a_ticket_key_is_refused_while_unaccepted(self):
+    def test_a_reconcile_with_a_ticket_key_runs_while_unaccepted(self):
         # mutant 5: the gate is on the ticket as well as on `next`
         self.post(AT)
         self.drill()
@@ -1765,6 +1765,133 @@ class Shared(_Helpers):
         refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn("not been accepted", refused.payload["detail"])
+
+
+    # -- round 7, point 1: the second look is not a looser one ---------------
+    def _send_here(self, writer, key, target=ISSUE, body="x"):
+        import remote_writes
+        return writer.send(
+            self.adapter(), lambda gated, intent: gated.comment(
+                target, remote_writes.body_with_key(body, intent), intent),
+            kind="comment", target=target, body=body, key=key,
+            ticket_key=target)
+
+    def _state(self, key):
+        row = self.conn.execute("SELECT state FROM remote_write_intents WHERE "
+                                "key=?", (key,)).fetchone()
+        return None if row is None else row["state"]
+
+    def test_every_doubt_of_a_send_survives_the_second_look_and_the_reconcile(self):
+        """a1, a1b, a2 as a table: no doubt becomes a confirmation by looking
+        again — not the second send, not the sweep, not both — and the remote
+        with the object on the right ticket and the right body is what does."""
+        import remote_writes
+        writer = self.writer()
+        real_lookup = self.tracker.lookup_by_key
+        real_comments = self.tracker.read_comments
+
+        def other_ticket():
+            self.tracker.comment(ISSUE, "x\nbvh:r7-a", "bvh:r7-a")
+
+        def repair_other_ticket():
+            self.tracker.comments = [one for one in self.tracker.comments
+                                     if one[1].key != "bvh:r7-a"]
+            self.tracker.comment("P-7", "x\nbvh:r7-a", "bvh:r7-a")
+
+        def other_body():
+            self.tracker.comment(ISSUE, "ANOTHER TEXT\nbvh:r7-b", "bvh:r7-b")
+
+        def repair_other_body():
+            self.tracker.comments = [one for one in self.tracker.comments
+                                     if one[1].key != "bvh:r7-b"]
+            self.tracker.comment(ISSUE, "x\nbvh:r7-b", "bvh:r7-b")
+
+        def no_hash():
+            self.tracker.comment(ISSUE, "x\nbvh:r7-c", "bvh:r7-c")
+
+            def stripped(key):
+                found = real_lookup(key)
+                return ifc.Found(found.key, found.remote_id, found.kind, None)
+            self.tracker.lookup_by_key = stripped
+
+        def repair_no_hash():
+            self.tracker.lookup_by_key = real_lookup
+
+        def twin():
+            for _round in "ab":
+                self.tracker.comment(ISSUE, "x\nbvh:r7-d", "bvh:r7-d")
+
+        def repair_twin():
+            self.tracker.comments = [one for one in self.tracker.comments
+                                     if one[1].key != "bvh:r7-d"]
+            self.tracker.comment(ISSUE, "x\nbvh:r7-d", "bvh:r7-d")
+
+        def lookup_elsewhere():
+            self.tracker.comment(ISSUE, "x\nbvh:r7-e", "bvh:r7-e")
+            self.tracker.lookup_by_key = lambda key: ifc.Found(
+                "bvh:rw-other", "c9", "comment", "0" * 64)
+
+        def repair_lookup_elsewhere():
+            self.tracker.lookup_by_key = real_lookup
+
+        def lookup_down():
+            self.tracker.comment(ISSUE, "x\nbvh:r7-f", "bvh:r7-f")
+
+            def down(key):
+                raise OSError("the tracker is down")
+            self.tracker.lookup_by_key = down
+
+        def repair_lookup_down():
+            self.tracker.lookup_by_key = real_lookup
+
+        def listing_down():
+            self.tracker.comment(ISSUE, "x\nbvh:r7-g", "bvh:r7-g")
+
+            def down(key):
+                raise OSError("the tracker is down")
+            self.tracker.read_comments = down
+
+        def repair_listing_down():
+            self.tracker.read_comments = real_comments
+
+        table = [("another ticket", "bvh:r7-a", "P-7", other_ticket,
+                  repair_other_ticket),
+                 ("another body", "bvh:r7-b", ISSUE, other_body,
+                  repair_other_body),
+                 ("no content hash", "bvh:r7-c", ISSUE, no_hash,
+                  repair_no_hash),
+                 ("a twin", "bvh:r7-d", ISSUE, twin, repair_twin),
+                 ("a lookup about another key", "bvh:r7-e", ISSUE,
+                  lookup_elsewhere, repair_lookup_elsewhere),
+                 ("a lookup that fails", "bvh:r7-f", ISSUE, lookup_down,
+                  repair_lookup_down),
+                 ("a listing that fails", "bvh:r7-g", ISSUE, listing_down,
+                  repair_listing_down)]
+        for label, key, target, arrange, repair in table:
+            with self.subTest(label):
+                arrange()
+                seen = [self._send_here(writer, key, target)]
+                seen.append(self._send_here(writer, key, target))
+                sweep = [one for one in writer.reconcile(self.adapter())
+                         if one.intent.key == key]
+                seen.extend(sweep)
+                sweep_again = [one for one in writer.reconcile(self.adapter())
+                               if one.intent.key == key]
+                seen.extend(sweep_again)
+                for outcome in seen:
+                    self.assertFalse(outcome.sent, (label, outcome.why))
+                    self.assertNotEqual(outcome.intent.state, "CONFIRMED",
+                                        (label, outcome.why))
+                    self.assertNotIn("landed and confirmed", outcome.why, label)
+                self.assertEqual(self._state(key), "OUTCOME_UNKNOWN", label)
+                # the remote really has it on this ticket with this body now
+                repair()
+                landed = self._send_here(writer, key, target)
+                self.assertEqual(landed.intent.state, "CONFIRMED",
+                                 (label, landed.why))
+                self.assertFalse(landed.sent, (label, landed.why))
+        self.tracker.read_comments = real_comments
+        self.tracker.lookup_by_key = real_lookup
 
 
 def _raising(key):
