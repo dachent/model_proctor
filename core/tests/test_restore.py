@@ -1410,7 +1410,25 @@ class Restore(_Helpers):
         self.assertEqual(list(commands.unsettled), [])
 
     # -- round 9, point 2: an unreadable marker stops nothing -----------------
+    def test_an_unreadable_restore_marker_does_not_stop_the_tick(self):
+        import state_service
+        self.conn.execute(
+            "INSERT INTO restore_drills(id, at, backup_id, outcome, notes) "
+            "VALUES('drill-rowless', '2026-12-22T15:00:00', NULL, 'passed', "
+            "'x')")
+        self.conn.commit()
+        commands = self.commands()
+        self.put(rid="I1", verb="init")
+        answers, named = commands.take()      # no exception out of the tick
+        self.assertTrue(answers, named)
+        self.assertFalse(answers[0].ok)
+        self.assertEqual(answers[0].code, ifc.SCHEMA_REFUSED)
+        self.assertIn("restore marker cannot be read",
+                      str(answers[0].payload.get("detail")))
+        snapshot = state_service.read_snapshot(self.state_root)
+        self.assertTrue(snapshot.payload, "the board was published")
 
+    # -- round 9, point 3: a tick keeps places for the new files --------------
 
     def test_a_handler_request_is_not_judged_by_revision_or_resume(self):
         import state_service

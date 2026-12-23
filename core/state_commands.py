@@ -207,9 +207,15 @@ class StateCommands:
         self._require_governor("take")
         answers, named = [], []
         self._scan(named)
-        unaccepted = self._restore(self._conn).get("state") == "unaccepted"
+        try:
+            unaccepted = self._restore(self._conn).get(
+                "state") == "unaccepted"
+        except CommandsRefused:
+            # an unreadable marker stops nothing: every request is refused by
+            # name in `_claim`, and the board is still published (r9, c1)
+            unaccepted = False
         # one already named stays where it is until the act: the tick's cap is
-        # spent on the ones not yet named, and the order is the arrival's
+        # spent on the ones not yet named, and the order is the claim's
         # (r8, point 4)
         waiting = set(self._held_named) if unaccepted else set()
         todo = [one for one in self._held_todo()
