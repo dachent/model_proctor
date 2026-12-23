@@ -208,7 +208,9 @@ class Table(unittest.TestCase):
 
 class Controlled(unittest.TestCase):
     def test_every_case_is_an_answer_or_a_refusal(self):
-        """No third outcome: each row above ends in a number or a refusal."""
+        # No third outcome: each row above ends in a number or a refusal. No
+        # docstring on purpose: S4's runner reads the verdict after "...", and
+        # unittest prints a docstring between the name and the verdict.
         self.assertGreaterEqual(len(ODD), 26)
         self.assertGreaterEqual(len(MINE), 10)
 
