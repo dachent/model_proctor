@@ -2666,8 +2666,7 @@
         "run_incomplete",
         "run_invalid",
         "run_manifest_differs",
-        "spec_invalid",
-        "waiver_invalid"
+        "spec_invalid"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::ToolRefusals::test_every_code_of_the_tool",
       "reason": "plan 4.3 S11-inc (AB-1): the compare refuses its own inputs by code and gates admission; S10 wires it into the launch path, so no seed can reach these refusals from a shipped entry point yet"
@@ -2705,6 +2704,17 @@
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::StoreRefusals::test_every_code_of_the_store",
       "reason": "plan 4.3 S11-inc (AB-1): storage refuses a reused verdict id, a differing run row and an alias whose run is not complete; the ledger's own refusals pass through untouched"
+    },
+    {
+      "id": "ctl-ab-cli",
+      "requirement": "AB-1",
+      "module": "core/ab_cli.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "waiver_invalid"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::ToolRefusals::test_the_command_answers_waiver_invalid_with_exit_two",
+      "reason": "plan 4.3 S11-inc (AB-1): the command refuses a malformed waiver before it compares anything; the refusal is its own code and its own row"
     }
   ]
 }

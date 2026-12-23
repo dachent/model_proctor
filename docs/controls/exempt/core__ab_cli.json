@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/ab_cli.py",
+  "reason": "the command line of AB-1's compare: it dispatches and turns a refusal into exit 2, and gates admission only once S10 wires the compare into the launch path; its one refusal code is a pending row (ctl-ab-cli)"
+}
