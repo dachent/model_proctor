@@ -445,10 +445,12 @@ class StateCommands:
             if (resumed is not None and resumed_at
                     and marker.get("state") not in (None, "none")):
                 issued = self._issued_seq(conn, request.sid)
-                if issued is None or issued <= int(
+                if issued is not None and issued <= int(
                         marker.get("restored_seq") or 0):
                     # a text issued before the restore describes a state the
-                    # restore moved; the sequence decides, never a clock (h1)
+                    # restore moved; the sequence decides, never a clock (h1).
+                    # A store that issues packs without a ledger has no note to
+                    # order, and then the hash rule above is the whole rule.
                     raise CommandsRefused(
                         "apply", ifc.STALE_REVISION,
                         "the resume text was issued before the restore: issue "
