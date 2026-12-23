@@ -39,8 +39,10 @@ def _text(value, call, name):
 
 
 def split_name(name):
-    """`>> s1/<lane>` -> ("s1", "<lane>"); a child keeps the prefix it has."""
-    text = name[len(NAME_PREFIX):] if name.startswith(NAME_PREFIX) else name
+    """`>> >> s1/<lane>` -> ("s1", "<lane>"): every child prefix is stripped."""
+    text = name
+    while text.startswith(NAME_PREFIX):
+        text = text[len(NAME_PREFIX):]
     if "/" not in text:
         return (text or None), None
     sprint, lane = text.split("/", 1)

@@ -204,6 +204,33 @@ class Resume(_Base):
         self.assertEqual(len(directives), 1)
         self.assertIn(text, directives[0].line())
 
+    def test_each_ticket_line_carries_its_own_revision(self):
+        import uuid
+        for key, steps in (("P-1", ("PLAN_PUBLISHED", "PLAN_VERIFIED",
+                                    "CODING")),
+                           ("P-2", ("PLAN_PUBLISHED",)),
+                           ("P-3", ())):
+            self.ledger.create_ticket(self.conn, key, "t", at=AT)
+            for step in steps:
+                self.ledger.advance_ticket(
+                    self.conn, key, step,
+                    self.ledger.current_revision(self.conn, "ticket", key),
+                    at=AT)
+        pack = resume.build(self.conn, register=self.register,
+                            leases=self.leases, at=AT)
+        lines = {one.id: one.revision for one in pack.entries
+                 if one.kind == "commitment"}
+        for key in ("P-1", "P-2", "P-3"):
+            self.assertEqual(lines[key], self.register.revision(key))
+            # the first request after the resume carries exactly that number
+            self.assertIn("rev=%d" % self.register.revision(key),
+                          pack.text.splitlines()[
+                              [one.id for one in pack.entries
+                               if one.kind == "commitment"].index(key)
+                              + 1])
+        self.assertIn("REGISTER | revision=%d" % self.register.revision(None),
+                      pack.text)
+
     def test_the_pack_names_leases_and_remote_writes(self):
         import lease_store
         leases = lease_store.LeaseStore(self.db)

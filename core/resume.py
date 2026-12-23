@@ -178,15 +178,19 @@ def _directive_entries(conn):
     return out
 
 
-def _commitment_entries(conn):
+def _commitment_entries(conn, register=None):
+    """Each commitment shows register.revision(ticket) (D): the number a request
+    naming that ticket must carry."""
     out = []
     for row in conn.execute("SELECT DISTINCT entity_id FROM events WHERE "
                             "entity_type='ticket' ORDER BY entity_id"):
         state = _last_state(conn, "ticket", row["entity_id"])
         if state is None or state == "DONE":
             continue
-        out.append(Entry("commitment", row["entity_id"], "ledger",
-                         _revision(conn, "ticket", row["entity_id"]), state))
+        number = (register.revision(row["entity_id"]) if register is not None
+                  else _revision(conn, "ticket", row["entity_id"]))
+        out.append(Entry("commitment", row["entity_id"], "ledger", number,
+                         state))
     return out
 
 
@@ -262,7 +266,7 @@ def build(conn, *, register=None, leases=None, at=None, session_sid=None):
         collect("holds", _hold_entries, register, at)
         collect("relay_conflicts", _conflict_entries, register, conn)
     collect("directives", _directive_entries, conn)
-    collect("commitments", _commitment_entries, conn)
+    collect("commitments", _commitment_entries, conn, register)
     if leases is None:
         unreadable.append({"kind": "leases", "why": "not_given"})
     else:
@@ -277,11 +281,7 @@ def build(conn, *, register=None, leases=None, at=None, session_sid=None):
             raise ResumeRefused("build", ifc.ARGUMENT_MISSING,
                                 f"no session {session_sid!r} to issue a resume "
                                 f"to")
-    # the number a request naming one of these tickets must carry (S3)
-    ticket_keys = [one.id for one in entries if one.kind == "commitment"]
-    if register is not None and ticket_keys:
-        revision = max(register.revision(ticket_key)
-                       for ticket_key in ticket_keys)
+    # the header is the standing revision; each commitment carries its own (D)
     pack = Pack(entries, unreadable, register_revision=revision, at=at)
     if session_sid:
         conn.execute("UPDATE sessions SET resume_issued_hash=?, "

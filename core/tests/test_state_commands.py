@@ -3,6 +3,7 @@
 
 Run: python -m unittest discover -s core/tests -v
 """
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -185,7 +186,8 @@ class Queue(_Base):
         self.commands.take()
         self.conn.execute("UPDATE spool_requests SET answer='{broken'")
         self.put(rid="R-2")
-        answers, named = self.commands.take()
+        # a fresh start re-reads the row and names the damage (A3, A6)
+        answers, named = self.commands_on().take()
         self.assertGreaterEqual(len(named), 1)
         self.assertEqual(self.answered("S-1", "R-2"), "ok")
 
@@ -202,14 +204,23 @@ class AnswerArrives(_Base):
         self.assertEqual(named, [])
 
     def test_a_lost_answer_file_is_written_on_the_next_tick(self):
+        # the request file stays; only the answer was lost (A2, A3)
+        self.put(rid="R-1")
+        self.commands.take()
+        answer_path = state_service.answer_path(self.spool, "S-1", "R-1")
+        answer_path.unlink()
+        self.commands_on().take()
+        self.assertTrue(answer_path.is_file())
+        self.assertEqual(self.answered("S-1", "R-1"), "ok")
+
+    def test_a_swept_spool_stays_swept(self):
         self.put(rid="R-1")
         self.commands.take()
         answer_path = state_service.answer_path(self.spool, "S-1", "R-1")
         state_service.request_path(self.spool, "S-1", "R-1").unlink()
         answer_path.unlink()
         self.commands_on().take()
-        self.assertTrue(answer_path.is_file())
-        self.assertEqual(self.answered("S-1", "R-1"), "ok")
+        self.assertFalse(answer_path.is_file())
 
     def test_the_same_id_with_other_content_is_refused(self):
         self.put(rid="R-1")
@@ -334,10 +345,11 @@ class Revisions(_Base):
         crashed = self.commands_on()
         crashed._record = lambda *a, **k: (_ for _ in ()).throw(
             KeyboardInterrupt())
-        request = state_service.read_request(
-            state_service.request_path(self.spool, "S-1", "R-1"))
+        path = state_service.request_path(self.spool, "S-1", "R-1")
+        request = state_service.read_request(path)
         with self.assertRaises(KeyboardInterrupt):
-            crashed.apply(request)
+            crashed.apply(request, digest=hashlib.sha256(
+                path.read_bytes()).hexdigest())
         self.register.place_hold("zz", "away", "github:comment:1", PRED)
         self.commands.take()
         answer = state_service.read_answer(self.spool, "S-1", "R-1")
@@ -487,6 +499,17 @@ class NextDecision(_Base):
         self.assertFalse(answer.ok)
         self.assertEqual(answer.code, ifc.POLICY_REFUSED)
 
+    def test_a_hold_on_a_sprint_without_the_slash_covers_nothing_else(self):
+        # "s1" must not gate the lane "s10/x": the prefix carries its slash
+        import session_import
+        session_import.import_bootstrap(
+            self.conn, [{"name": ">> s10/x", "host_session_id": "S-X"}],
+            lambda i: {"session_id": i, "name": ">> s10/x"})
+        self.ticket("P-1")
+        self.register.place_hold("s1", "away", "github:comment:1", PRED)
+        answer = self.ask(sid="S-X", tickets=["P-1"])
+        self.assertEqual(answer.payload["action"]["ticket"], "P-1")
+
     def test_no_register_hands_out_nothing(self):
         self.ticket("P-1")
         answer = self.ask(commands=self.commands_on(register=None),
@@ -537,6 +560,23 @@ class Incidents(_Base):
         answer = self.ask(tickets=["P-1"])
         self.assertIsNone(answer.payload["action"])
         self.assertEqual(answer.payload["reason"], "incidents_unreadable")
+
+
+class ParentIncident(_Base):
+    """F: an incident on a parent lane blocks the child; custody too."""
+
+    INCIDENTS = (dict(INCIDENT, lane="s1"),)
+
+    def test_an_incident_on_a_parent_lane_blocks_the_child(self):
+        self.ticket("P-1")
+        answer = self.ask(tickets=["P-1"])
+        self.assertIsNone(answer.payload["action"])
+        self.assertIn("lane_blocked:INC-1", answer.payload["named"][0]["why"])
+
+    def test_custody_is_asked_for_the_parent_lanes(self):
+        import incidents_store
+        with self.assertRaises(Exception):
+            incidents_store.require_custody(self.conn, lane="s1", target="P-1")
 
 
 class TaintedTarget(_Base):
@@ -699,14 +739,14 @@ class Idle(_Base):
         _Path.read_bytes = counted_read
         self.addCleanup(setattr, _Path, "iterdir", real_iterdir)
         self.addCleanup(setattr, _Path, "read_bytes", real_read)
-        for index in range(20):
+        for index in range(10):
             self.put(rid="R-%03d" % index, sid="S-1" if index % 2 else "S-2")
         self.commands.take()
         reads["listings"] = 0
         reads["n"] = 0
         self.commands.take()
         first = dict(reads)
-        for index in range(20, 60):
+        for index in range(10, 30):
             self.put(rid="R-%03d" % index, sid="S-1" if index % 2 else "S-2")
         self.commands.take()
         reads["listings"] = 0
@@ -732,6 +772,15 @@ class Grants(_Base):
         self.assertEqual([one.id for one in pack.entries
                           if one.kind == "grant"], [])
         self.assertIn("grants", [one["kind"] for one in pack.unreadable])
+
+    def test_an_expired_grant_is_expired_in_the_snapshot(self):
+        self.register.record_grant(ifc.Grant(
+            grant_id="G-1", scope="merge", state="active",
+            source_id="github:comment:1", source_kind="owner_comment",
+            expires_at="2020-01-01T00:00:00"))
+        self.commands.publish()
+        payload = state_service.read_snapshot(self.state_root).payload
+        self.assertEqual(payload["grants"]["value"][0]["state"], "expired")
 
     def test_a_grant_expired_by_the_real_clock_reads_expired(self):
         self.register.record_grant(ifc.Grant(

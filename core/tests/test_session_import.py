@@ -79,6 +79,29 @@ class Bootstrap(_Base):
         self.assertIn("the host calls it", result["unreadable"][0]["why"])
         self.assertEqual(self.rows(), [])
 
+    def test_a_child_and_a_grandchild_import_on_the_parent_lane(self):
+        entries = [{"name": ">> s1/a", "host_session_id": "hs-1"},
+                   {"name": ">> >> s1/a", "host_session_id": "hs-2"},
+                   {"name": ">> >> >> s1/a", "host_session_id": "hs-3"}]
+        names = {one["host_session_id"]: one["name"] for one in entries}
+        result = session_import.import_bootstrap(
+            self.conn, entries,
+            lambda i: {"session_id": i, "name": names[i]})
+        self.assertEqual(len(result["imported"]), 3)
+        rows = self.rows()
+        self.assertEqual({(row["sprint"], row["lane"]) for row in rows},
+                         {("s1", "a")})
+
+    def test_imported_at_is_utc(self):
+        import grant_register
+        session_import.import_bootstrap(
+            self.conn, [{"name": ">> s1/a", "host_session_id": "hs-a"}],
+            lambda i: {"session_id": i, "name": ">> s1/a"})
+        stamp = self.rows()[0]["imported_at"]
+        self.assertRegex(stamp, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertLess(abs(int(stamp[11:13])
+                            - int(grant_register.utc_now()[11:13])), 2)
+
     def test_a_repeated_list_is_skipped_not_refused(self):
         entries = [{"name": ">> s1/a", "host_session_id": "hs-a"}]
         reader = Host({"hs-a": ">> s1/a"})

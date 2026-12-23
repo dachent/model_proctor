@@ -47,6 +47,7 @@ ACTION_OF = {"PLAN_VERIFIED": "code", "CODING": "code", "VERIFY": "verify",
 WORK_STATES = tuple(ACTION_OF)
 ACTIONS = tuple(sorted(set(ACTION_OF.values())))
 LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SETTLE_BATCH = 200
 
 
 def _utc(at=None):
@@ -74,6 +75,12 @@ def _part(read=False, unreadable=None, value=None):
 
 def _canonical(request):
     body = state_service.request_body(request)
+    return json.dumps(body, sort_keys=True, separators=(",", ":"))
+
+
+def _fields_without_time(request):
+    body = state_service.request_body(request)
+    body.pop("requested_at", None)
     return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
 
@@ -106,6 +113,12 @@ class StateCommands:
         self.incidents_dir = incidents_dir
         self._tick = None
         self._checked = False
+        self._seen = set()
+        self._new = []
+        self.unsettled = set()
+        self._retry = []
+        self._misses = {}
+        self._paths = {}
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -158,208 +171,149 @@ class StateCommands:
 
     # -- the entrance ------------------------------------------------------
     def take(self):
-        """Handle every request file by itself; publish one snapshot per tick."""
+        """One tick: new files, at most SETTLE_BATCH old ones, one board."""
         self._require_governor("take")
         answers, named = [], []
-        named.extend(self._bad_names())
-        self._recover(named)
-        for sid, request_id, path in self._request_files():
-            if not LANE_SHAPE.match(sid) or not LANE_SHAPE.match(request_id):
-                continue    # already named by _bad_names (N2)
+        self._scan(named)
+        # at most SETTLE_BATCH a tick: the newest first, then the older ones
+        todo = list(self._new)[:SETTLE_BATCH]
+        seen_new = {one[0] for one in todo}
+        todo += [one for one in list(self.unsettled) + list(self._retry)
+                 if one[0] not in seen_new][:max(0, SETTLE_BATCH - len(todo))]
+        for sid, request_id in todo:
+            path = self._paths.get((sid, request_id))
+            if path is None:
+                continue
             try:
-                answer = self._apply_file(sid, request_id, path)
+                answer = self._apply_file(sid, request_id, path, named)
+                if answer is not None:
+                    answers.append(answer)
             except CommandsRefused as exc:
-                answer = self._guard_refused(sid, request_id, exc)
-            except BaseException as exc:
-                answer = self._guard_refused(
-                    sid, request_id,
-                    CommandsRefused("take", ifc.REQUEST_INVALID,
-                                    f"{type(exc).__name__}: {exc}"))
-            if answer is None:
+                if exc.code != ifc.LOCK_HELD:
+                    named.append({"path": str(path), "why": exc.code})
+            except Exception as exc:
                 named.append({"path": str(path),
-                              "why": "no answer could be written"})
-            else:
-                answers.append(answer)
+                              "why": "%s: %s" % (type(exc).__name__, exc)})
+        self._settle_all(named)
         try:
             self.publish()
         except Exception as exc:
             named.append({"path": str(self.state_root),
-                          "why": f"the snapshot was not written: "
-                                 f"{type(exc).__name__}: {exc}"})
+                          "why": "the snapshot was not written: %s: %s"
+                                 % (type(exc).__name__, exc)})
         self._checked = True
         return answers, named
 
-    def _guard_refused(self, sid, request_id, exc):
-        if exc.code == ifc.LOCK_HELD:
-            return None      # the request stays and is retried (N3)
+    def _scan(self, named):
+        """One listing pass: new files, odd names, case twins (N2, N5, E)."""
+        self._new = []
+        if not self.spool_root.is_dir():
+            return
         try:
-            return self._refused_file(sid, request_id, exc.code, exc.detail)
-        except BaseException:
-            return None
-
-    def _request_files(self):
-        """Every folder listed once; a name that is not an id is named, not run."""
-        if not self.spool_root.is_dir():
-            return []
-        found = []
-        for session in sorted(one for one in self.spool_root.iterdir()
-                              if one.is_dir() is True):
-            for path in sorted(session.glob("req-*.json")):
-                request_id = path.name[len("req-"):-len(".json")]
-                found.append((session.name, request_id, path))
-        return found
-
-    def _bad_names(self):
-        """Folders and files whose names are not identifiers (N2)."""
-        bad = []
-        if not self.spool_root.is_dir():
-            return bad
-        for session in self.spool_root.iterdir():
-            if not session.is_dir():
+            folders = sorted(self.spool_root.iterdir())
+        except OSError as exc:
+            named.append({"path": str(self.spool_root),
+                          "why": "listing: %s" % exc})
+            return
+        try:
+            known = [row[0] for row in self._conn.execute("SELECT sid FROM "
+                                                          "sessions")]
+        except sqlite3.Error as exc:
+            named.append({"path": "sessions", "why": "listing: %s" % exc})
+            known = []
+        first = not self._seen
+        for folder in folders:
+            if not folder.is_dir():
                 continue
-            if not LANE_SHAPE.match(session.name):
-                bad.append({"path": str(session),
-                            "why": "the folder name is not an identifier"})
+            if not LANE_SHAPE.match(folder.name):
+                named.append({"path": str(folder),
+                              "why": "the folder name is not an identifier"})
                 continue
-            for path in session.glob("req-*.json"):
+            twins = [one for one in known
+                     if one.lower() == folder.name.lower()
+                     and one != folder.name]
+            if twins:
+                named.append({"path": str(folder),
+                              "why": "the folder name collides in case with "
+                                     "the known session %r" % twins[0]})
+            try:
+                files = sorted(folder.glob("req-*.json"))
+            except OSError as exc:
+                named.append({"path": str(folder), "why": "listing: %s" % exc})
+                continue
+            for path in files:
                 request_id = path.name[len("req-"):-len(".json")]
                 if not LANE_SHAPE.match(request_id):
-                    bad.append({"path": str(path),
-                                "why": "the file name is not an identifier"})
-        return bad
-
-    def _recover(self, named):
-        """A stored request with no answer file gets it now (R2, N3, R6)."""
-        for row in self._conn.execute(
-                "SELECT * FROM spool_requests WHERE state='received' "
-                "ORDER BY received_at").fetchall():
-            name = self.spool_root / str(row["sid"]) / (
-                "req-%s.json" % row["request_id"])
-            if name.is_file():
-                continue    # the file is read by the normal pass
-            try:
-                request = ifc.StateRequest(
-                    request_id=row["request_id"], sid=row["sid"],
-                    verb=row["verb"],
-                    register_revision=int(row["register_revision"]),
-                    ticket_key=row["ticket_key"], payload={},
-                    requested_at=row["received_at"],
-                    resume_hash=row["resume_hash"])
-            except (TypeError, ValueError) as exc:
-                named.append({"sid": row["sid"],
-                              "request_id": row["request_id"],
-                              "why": f"the claimed row cannot be read: {exc}"})
-                continue
-            try:
-                self.apply(request)
-            except BaseException as exc:
-                named.append({"sid": row["sid"],
-                              "request_id": row["request_id"],
-                              "why": f"{type(exc).__name__}: {exc}"})
-        for row in self._conn.execute(
-                "SELECT * FROM spool_requests WHERE state IN "
-                "('answered', 'refused') ORDER BY received_at").fetchall():
-            try:
-                answer = self._answer_from(json.loads(row["answer"] or "{}"))
-            except (TypeError, ValueError):
-                named.append({"sid": row["sid"],
-                              "request_id": row["request_id"],
-                              "why": "the stored answer cannot be read"})
-                continue
-            if not answer.request_id:
-                continue
-            try:
-                if not LANE_SHAPE.match(str(row["sid"])) or not \
-                        LANE_SHAPE.match(str(row["request_id"])):
-                    named.append({"sid": row["sid"],
-                                  "request_id": row["request_id"],
-                                  "why": "the stored id is not an identifier"})
+                    named.append({"path": str(path),
+                                  "why": "the file name is not an identifier"})
                     continue
-                path = (self.spool_root / row["sid"]
-                        / ("ans-%s.json" % row["request_id"]))
-                if path.is_file() and self._checked:
+                key = (folder.name, request_id)
+                self._paths[key] = path
+                if key in self._seen:
                     continue
-                if path.is_file() and not self._same_file(path, answer):
-                    self._replace_answer(row["sid"], answer)
-                elif not path.is_file():
-                    self._write_answer(row["sid"], answer)
-            except Exception as exc:
-                named.append({"sid": row["sid"],
-                              "request_id": row["request_id"],
-                              "why": f"{type(exc).__name__}: {exc}"})
+                self._seen.add(key)
+                self.unsettled.add(key)
+                if not first:
+                    self._new.append(key)
 
-    @staticmethod
-    def _same_file(path, answer):
+    def _row(self, sid, request_id):
+        return self._conn.execute(
+            "SELECT * FROM spool_requests WHERE sid=? AND request_id=?",
+            (sid, request_id)).fetchone()
+
+    def _apply_file(self, sid, request_id, path, named):
+        """One file: a row first, then the answer (A1, A5, B)."""
+        row = self._row(sid, request_id)
+        if row is not None and row["state"] != "received":
+            return                      # final; settle handles the file
         try:
-            kept = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        return kept == state_service.answer_body(answer)
-
-    def _refused_file(self, sid, request_id, code, detail=None):
-        answer = ifc.StateAnswer(request_id=request_id, ok=False, code=code,
-                                 payload={"sid": sid, "detail": detail or ""},
-                                 answered_at=_utc(self._clock()))
-        path = state_service.answer_path(self.spool_root, sid,
-                                         answer.request_id)
-        try:
-            if path.is_file():
-                return state_service.read_answer(self.spool_root, sid,
-                                                 answer.request_id)
-            self._write_answer(sid, answer)
-        except Exception:
-            return None
-        return answer
-
-    def _apply_file(self, sid, request_id, path):
-        if not LANE_SHAPE.match(sid) or not LANE_SHAPE.match(request_id):
-            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  "the folder or file name is not an "
-                                  "identifier")
-        done = self._conn.execute(
-            "SELECT state, answer FROM spool_requests WHERE sid=? AND "
-            "request_id=?", (sid, request_id)).fetchone()
-        if done is not None and done["state"] in ("answered", "refused"):
-            answer = self._answer_from(json.loads(done["answer"] or "{}"))
-            answer_path = self.spool_root / sid / ("ans-%s.json" % request_id)
-            if answer_path.is_file() and self._checked:
-                return answer       # nothing is read or hashed (N5)
-            if answer_path.is_file() and not self._same_file(answer_path,
-                                                             answer):
-                self._replace_answer(sid, answer)
-            elif not answer_path.is_file():
-                self._write_answer(sid, answer)
-            return answer
+            raw = Path(path).read_bytes()
+        except OSError as exc:
+            # not readable now is not an answer: no row, no file (A5)
+            misses = self._misses.get((sid, request_id), 0) + 1
+            self._misses[(sid, request_id)] = misses
+            self._retry.append((sid, request_id))
+            if misses >= 20:
+                named.append({"path": str(path),
+                              "why": "not readable after %d ticks: %s"
+                                     % (misses, exc)})
+            return
+        self._misses.pop((sid, request_id), None)
         try:
             request = state_service.read_request(path)
         except ifc.InterfaceRefused as exc:
-            return self._refused_file(sid, request_id, exc.code, str(exc))
-        # the parsed fields as the file states them, never a value we filled in
-        digest = _digest_of(_canonical(request))
-        if request.sid != sid or request.request_id != request_id:
-            return self._refused_file(sid, request_id, ifc.REQUEST_INVALID,
-                                      "the file names another request")
-        return self.apply(request, digest=digest)
+            if exc.code not in (ifc.SPOOL_UNREADABLE, ifc.REQUEST_INVALID):
+                raise
+            return self._record_refusal(sid, request_id, exc.code,
+                                        hashlib.sha256(raw).hexdigest(),
+                                        None)
+        return self.apply(request, digest=hashlib.sha256(raw).hexdigest())
 
     # -- one request -------------------------------------------------------
     def apply(self, request, digest=None):
-        """A request applied once: claim, work outside the lock, record."""
+        """A request applied once: claim, work outside the lock, record (B)."""
         self._require_governor("apply")
-        self._validate(request)
-        digest = digest or _digest_of(_canonical(request))
+        if digest is None:
+            digest = _digest_of(_fields_without_time(request))
+        row = self._row(request.sid, request.request_id)
+        if row is not None and row["state"] != "received":
+            kept = json.loads(row["answer"] or "{}")
+            if kept.get("request_sha256") not in (None, digest):
+                raise CommandsRefused(
+                    "apply", ifc.REQUEST_ID_REUSED,
+                    f"{request.request_id} was used by another request")
+            return self._answer_from(kept)
         try:
-            claimed = self._claim(request, digest)
+            self._validate(request)
+            revision = self._claim(request, digest)
         except CommandsRefused as exc:
             if exc.code == ifc.LOCK_HELD:
-                # N3: no file, no row state; the request is tried again
-                return self._answer(request, ok=False, code=ifc.LOCK_HELD,
-                                    payload={"detail": exc.detail or "",
-                                             "sid": request.sid})
-            return self._refused(request, digest, exc.code, exc.detail)
-        if claimed["answer"] is not None:
-            answer = self._answer_from(claimed["answer"])
-            self._write_answer(request.sid, answer)
-            return answer
+                raise
+            self._record_refusal(request.sid, request.request_id, exc.code,
+                                 digest, exc.detail, request)
+            return self._answer(request, ok=False, code=exc.code,
+                                payload={"detail": exc.detail or "",
+                                         "sid": request.sid})
         try:
             payload = self._dispatch(request)
             ok, code = True, None
@@ -367,18 +321,15 @@ class StateCommands:
             payload, ok, code = {"detail": exc.detail or ""}, False, exc.code
         except ifc.InterfaceRefused as exc:
             payload, ok, code = {"detail": str(exc)}, False, exc.code
-        except BaseException as exc:
-            payload = {"detail": f"{type(exc).__name__}: {exc}"}
+        except Exception as exc:
+            payload = {"detail": "%s: %s" % (type(exc).__name__, exc)}
             ok, code = False, ifc.REQUEST_INVALID
         if not ok and request.verb == "next":
-            payload.setdefault("action", None)
-            payload.setdefault("reason", code)
-            payload.setdefault("named", [])
-            payload.setdefault("hold", None)
-            payload.setdefault("blocked", [])
-        answer = self._record(request, claimed["revision"], payload, ok, code)
-        self._write_answer(request.sid, answer)
-        return answer
+            for key, value in (("action", None), ("reason", code),
+                               ("named", []), ("hold", None),
+                               ("blocked", [])):
+                payload.setdefault(key, value)
+        return self._record(request, revision, payload, ok, code, digest)
 
     def _validate(self, request):
         if not isinstance(request, ifc.StateRequest):
@@ -392,11 +343,11 @@ class StateCommands:
             if not isinstance(value, str) or not value.strip():
                 raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                       f"no {name}")
-        if request.ticket_key is not None:
-            if not isinstance(request.ticket_key, str) \
-                    or not request.ticket_key.strip():
-                raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                      "a ticket key is text")
+        if request.ticket_key is not None and (
+                not isinstance(request.ticket_key, str)
+                or not request.ticket_key.strip()):
+            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                  "a ticket key is text")
         if not isinstance(request.payload, dict):
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "the payload is an object")
@@ -405,15 +356,9 @@ class StateCommands:
                 or revision < 0:
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "the register revision is a whole number")
-        try:
-            _canonical(request)
-        except Exception as exc:
-            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  f"the request cannot be stored: {exc}") \
-                from None
 
     def _claim(self, request, digest):
-        """Phase (a): the row, the revision checks, the digest — one unit."""
+        """The row and the revision checks, one short unit (R6, A4)."""
         with self._unit("apply") as conn:
             stored = conn.execute(
                 "SELECT * FROM spool_requests WHERE sid=? AND request_id=?",
@@ -424,35 +369,27 @@ class StateCommands:
                     raise CommandsRefused(
                         "apply", ifc.REQUEST_ID_REUSED,
                         f"{request.request_id} was used by another request")
-                if stored["state"] == "received":
-                    kept = {}
-                if kept:
-                    return {"answer": kept, "revision": None}
+                if stored["state"] != "received":
+                    return None
             current = self._revision(request.ticket_key)
             if request.register_revision > current:
                 raise CommandsRefused(
                     "apply", ifc.REQUEST_INVALID,
-                    f"the request carries revision {request.register_revision}, "
-                    f"newer than the register's {current}")
+                    f"the request carries revision "
+                    f"{request.register_revision}, newer than the register's "
+                    f"{current}")
             if request.register_revision < current:
-                answer = self._answer(
-                    request, ok=False, code=ifc.STALE_REVISION,
-                    payload={"carried": request.register_revision,
-                             "current": current})
-                self._store(conn, request, answer, digest, "refused")
-                return {"answer": dict(state_service.answer_body(answer),
-                                       request_sha256=digest),
-                        "revision": current}
+                raise CommandsRefused(
+                    "apply", ifc.STALE_REVISION,
+                    f"the request carries revision "
+                    f"{request.register_revision}; the register is at "
+                    f"{current}")
             resumed = self._issued_resume(conn, request.sid)
             if resumed is not None and request.resume_hash != resumed:
-                answer = self._answer(
-                    request, ok=False, code=ifc.STALE_REVISION,
-                    payload={"resume_hash_required": True,
-                             "current": current})
-                self._store(conn, request, answer, digest, "refused")
-                return {"answer": dict(state_service.answer_body(answer),
-                                       request_sha256=digest),
-                        "revision": current}
+                raise CommandsRefused(
+                    "apply", ifc.STALE_REVISION,
+                    "the request does not carry the resume hash this session "
+                    "was issued")
             if stored is None:
                 conn.execute(
                     "INSERT INTO spool_requests(request_id, sid, verb, "
@@ -462,48 +399,153 @@ class StateCommands:
                            request.register_revision, request.ticket_key,
                            request.resume_hash, _utc(self._clock()),
                            json.dumps({"request_sha256": digest})))
-            else:
-                conn.execute(
-                    "UPDATE spool_requests SET state='received' WHERE sid=? "
-                    "AND request_id=?", (request.sid, request.request_id))
-            return {"answer": None, "revision": current}
+            return current
 
-    def _record(self, request, revision, payload, ok, code):
-        """Phase (c): the ledger event and the answer row, one unit."""
+    def _record(self, request, revision, payload, ok, code, digest):
+        """The ledger event and the final row, one unit (R6, A3, A4)."""
         answer = self._answer(request, ok=ok, code=code, payload=payload,
                               revision=revision)
-        digest = None
         with self._unit("apply") as conn:
-            row = conn.execute(
-                "SELECT answer FROM spool_requests WHERE sid=? AND "
-                "request_id=?", (request.sid, request.request_id)).fetchone()
-            if row is not None:
-                digest = json.loads(row["answer"] or "{}").get("request_sha256")
             try:
                 self._event(conn, request, payload, ok)
             except ifc.InterfaceRefused as exc:
-                # another governor recorded this request first: its row is the
-                # answer, and this one does not overwrite it (N3)
                 if exc.code != ifc.DUPLICATE_EVENT:
-                    raise CommandsRefused("apply", exc.code, str(exc)) from None
-                kept = conn.execute(
+                    raise CommandsRefused("apply", exc.code, str(exc)) \
+                        from None
+                stored = conn.execute(
                     "SELECT state, answer FROM spool_requests WHERE sid=? "
                     "AND request_id=?", (request.sid,
                                          request.request_id)).fetchone()
-                if kept is None or kept["state"] == "received":
-                    raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
-                                          "another governor is recording this "
-                                          "request") from None
-                return self._answer_from(json.loads(kept["answer"]))
+                if stored is not None and stored["state"] != "received":
+                    self.unsettled.add((request.sid, request.request_id))
+                    return self._answer_from(json.loads(stored["answer"]))
+                raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
+                                      "another governor is recording this "
+                                      "request") from None
             body = dict(state_service.answer_body(answer))
-            body["request_sha256"] = digest or _digest_of(_canonical(request))
-            conn.execute(
+            body["request_sha256"] = digest
+            changed = conn.execute(
                 "UPDATE spool_requests SET state=?, answer=? WHERE sid=? AND "
-                "request_id=?",
+                "request_id=? AND state='received'",
                 ("answered" if ok else "refused",
                  json.dumps(body, sort_keys=True), request.sid,
                  request.request_id))
+            if changed.rowcount != 1:
+                stored = conn.execute(
+                    "SELECT state, answer FROM spool_requests WHERE sid=? "
+                    "AND request_id=?", (request.sid,
+                                         request.request_id)).fetchone()
+                if stored is None or stored["state"] == "received":
+                    raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
+                                          "another governor recorded this "
+                                          "request") from None
+                return self._answer_from(json.loads(stored["answer"]))
+        self.unsettled.add((request.sid, request.request_id))
         return answer
+
+    def _record_refusal(self, sid, request_id, code, digest, detail,
+                        request=None):
+        """A row for a file that could not be applied (A1), never a file."""
+        if request is None:
+            request = ifc.StateRequest(request_id=request_id, sid=sid,
+                                       verb="next", register_revision=0,
+                                       payload={}, requested_at="")
+        answer = self._answer(request, ok=False, code=code,
+                              payload={"detail": detail or "",
+                                       "sid": sid})
+        body = dict(state_service.answer_body(answer))
+        body["request_sha256"] = digest
+        try:
+            with self._unit("apply") as conn:
+                row = conn.execute(
+                    "SELECT state FROM spool_requests WHERE sid=? AND "
+                    "request_id=?", (sid, request_id)).fetchone()
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO spool_requests(request_id, sid, verb, "
+                        "register_revision, ticket_key, resume_hash, "
+                        "received_at, state, answer) VALUES(?, ?, 'next', 0, "
+                        "NULL, NULL, ?, 'refused', ?)",
+                        (request_id, sid, _utc(self._clock()),
+                         json.dumps(body, sort_keys=True)))
+                elif row["state"] == "received":
+                    conn.execute(
+                        "UPDATE spool_requests SET state='refused', answer=? "
+                        "WHERE sid=? AND request_id=?",
+                        (json.dumps(body, sort_keys=True), sid, request_id))
+                else:
+                    return
+        except CommandsRefused:
+            raise
+        except sqlite3.Error:
+            return None
+        self.unsettled.add((sid, request_id))
+        return answer
+
+    # -- the one answer writer ---------------------------------------------
+    def settle(self, sid, request_id):
+        """Make the answer file equal to the final row; the only writer (A2)."""
+        try:
+            row = self._row(sid, request_id)
+        except sqlite3.Error:
+            return False
+        if row is None or row["state"] == "received":
+            return False
+        try:
+            answer = self._answer_from(json.loads(row["answer"] or "{}"))
+        except (TypeError, ValueError) as exc:
+            raise CommandsRefused("settle", ifc.REQUEST_INVALID,
+                                  f"the stored answer of {request_id} cannot "
+                                  f"be read: {exc}") from None
+        if not answer.request_id:
+            return False
+        if not LANE_SHAPE.match(str(sid)) or not LANE_SHAPE.match(
+                str(request_id)):
+            return False
+        path = self.spool_root / str(sid) / ("ans-%s.json" % request_id)
+        try:
+            if path.is_file() and self._same_file(path, answer):
+                return True
+            body = state_service.answer_body(answer)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle, temporary = tempfile.mkstemp(prefix=".ans-",
+                                                 dir=str(path.parent))
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                    json.dump(body, stream, indent=2, sort_keys=True)
+                os.replace(temporary, str(path))
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _same_file(path, answer):
+        try:
+            kept = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return kept == state_service.answer_body(answer)
+
+    def _settle_all(self, named):
+        """New ids first, then at most SETTLE_BATCH old ones (A3)."""
+        order = [one for one in self._new if one in self.unsettled]
+        order += [one for one in sorted(self.unsettled)
+                  if one not in order][:SETTLE_BATCH]
+        for sid, request_id in order:
+            try:
+                if self.settle(sid, request_id):
+                    self.unsettled.discard((sid, request_id))
+                    self._retry = [one for one in self._retry
+                                   if one != (sid, request_id)]
+            except Exception as exc:
+                named.append({"path": "%s/%s" % (sid, request_id),
+                              "why": "%s: %s" % (type(exc).__name__, exc)})
 
     def _answer(self, request, *, ok, code, payload, revision=None):
         body = dict(payload or {})
@@ -521,92 +563,6 @@ class StateCommands:
             code=body.get("code"), payload=body.get("payload") or {},
             answered_at=body.get("answered_at") or "",
             register_revision=body.get("register_revision"))
-
-    def _write_answer(self, sid, answer):
-        """The answer file; the final row wins over a different file (N3)."""
-        path = state_service.answer_path(self.spool_root, sid,
-                                         answer.request_id)
-        if path.exists():
-            if self._same_file(path, answer):
-                return path
-            return self._replace_answer(sid, answer)
-        body = state_service.answer_body(answer)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(prefix=".ans-", dir=str(path.parent))
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                json.dump(body, stream, indent=2, sort_keys=True)
-            os.replace(temporary, str(path))
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
-        return path
-
-    def _replace_answer(self, sid, answer):
-        """Replace a file that differs from the row (N3)."""
-        path = state_service.answer_path(self.spool_root, sid,
-                                         answer.request_id)
-        body = state_service.answer_body(answer)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(prefix=".ans-",
-                                             dir=str(path.parent))
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                json.dump(body, stream, indent=2, sort_keys=True)
-            os.replace(temporary, str(path))
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
-        return path
-
-    def _refused(self, request, digest, code, detail=None):
-        """A refusal decided before the row could be written (or overwritten)."""
-        answer = self._answer(request, ok=False, code=code,
-                              payload={"detail": detail or "",
-                                       "sid": request.sid})
-        with self._unit("apply") as conn:
-            row = conn.execute(
-                "SELECT 1 FROM spool_requests WHERE sid=? AND request_id=?",
-                (request.sid, request.request_id)).fetchone()
-            body = dict(state_service.answer_body(answer))
-            body["request_sha256"] = digest
-            if row is None:
-                self._store(conn, request, answer, digest, "refused")
-            else:
-                conn.execute(
-                    "UPDATE spool_requests SET state='refused', answer=? "
-                    "WHERE sid=? AND request_id=?",
-                    (json.dumps(body, sort_keys=True), request.sid,
-                     request.request_id))
-        self._write_answer(request.sid, answer)
-        return answer
-
-    def _store(self, conn, request, answer, digest, state):
-        body = dict(state_service.answer_body(answer))
-        body["request_sha256"] = digest
-        try:
-            conn.execute(
-                "INSERT INTO spool_requests(request_id, sid, verb, "
-                "register_revision, ticket_key, resume_hash, received_at, "
-                "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (request.request_id, request.sid, request.verb,
-                 request.register_revision, request.ticket_key,
-                 request.resume_hash, _utc(self._clock()), state,
-                 json.dumps(body, sort_keys=True)))
-        except sqlite3.IntegrityError:
-            # the same request, claimed earlier and now answered: the row is
-            # updated, never duplicated (the digest was checked upstream)
-            conn.execute(
-                "UPDATE spool_requests SET state=?, answer=?, received_at=? "
-                "WHERE sid=? AND request_id=?",
-                (state, json.dumps(body, sort_keys=True),
-                 _utc(self._clock()), request.sid, request.request_id))
 
     def _event(self, conn, request, payload, ok):
         entity = f"{request.sid}/{request.request_id}"
@@ -697,7 +653,12 @@ class StateCommands:
             payload["leases"] = _part()
         for key in (request.payload or {}).get("tickets") or ():
             payload["deviations"].extend(self._deviations(key))
-        payload["complete"] = bool(payload["settled"]) and             self._writer is not None and self._adapter is not None
+        tracker_failed = any("unreadable" in str(one.get("tracker"))
+                             for one in payload["deviations"])
+        payload["complete"] = (bool(payload["settled"])
+                               and self._writer is not None
+                               and self._adapter is not None
+                               and not tracker_failed)
         return payload
 
     def _deviations(self, ticket_key):
