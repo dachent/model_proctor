@@ -268,15 +268,16 @@ def _read_bytes(path, call="read_log"):
 
 
 def _records_of(raw, path, call="read_log", half_ok=False):
-    """`[(position, record, line_hash)]`, split on "\\n" only.
+    """`([(position, record, line_hash)], half)`, split on "\\n" only.
 
     `half_ok` reads a file whose last line was cut up to its last full line, by
-    the one bytes rule (`half_line.usable_bytes`); a cut inside a multi-byte
-    character is an ordinary half line.
+    the one bytes rule (`half_line.split`); a cut inside a multi-byte character
+    is an ordinary half line. `half` is the hash of what was left, or "".
     """
-    usable = half_line.usable_bytes(raw, half_ok)
+    usable, dropped = half_line.split(raw, half_ok)
+    half = hashlib.sha256(dropped).hexdigest() if dropped else ""
     if not usable.strip() and raw.strip():
-        return []                     # a file whose only line is half
+        return [], half               # a file whose only line is half
     try:
         body = usable.decode("utf-8")
     except UnicodeError as exc:
@@ -318,7 +319,7 @@ def _records_of(raw, path, call="read_log", half_ok=False):
         records.append((index + 1, record, digest))
     if not records:
         raise CountRefused("log_empty", call, str(path))
-    return records
+    return records, half
 
 
 SCOPES = ((None,), ("message",), ("event",), ("event", "message"))
@@ -528,13 +529,14 @@ def read_log(path, final=False, half_ok=False):
     raw = _read_bytes(path)
     if not raw:
         raise CountRefused("log_empty", "read_log", str(path))
-    records = _records_of(raw, path, half_ok=half_ok)
+    records, half = _records_of(raw, path, half_ok=half_ok)
     if not records and half_ok and raw.strip():
         return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
                 "bytes": len(raw), "records": 0,
                 "user_records": 0, "count": 0, "ids": {},
                 "doubles": [], "without_id": [], "problems": [],
-                "pending": [], "notices": [], "host_activation": 0}
+                "pending": [], "notices": [], "host_activation": 0,
+                "half_last_line": half}
     ids = {}
     without_id = []
     problems = {}
@@ -592,7 +594,7 @@ def read_log(path, final=False, half_ok=False):
             "without_id": without_id,
             "problems": [problems[key] for key in sorted(problems)],
             "pending": pending, "notices": sorted(notices),
-            "host_activation": activations}
+            "host_activation": activations, "half_last_line": half}
 
 
 def _is_activation(record):
@@ -1402,6 +1404,9 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others,
                                % (session, item.name, exc.code))
                 continue
             infos[Path(item)] = info
+            if info.get("half_last_line"):
+                notes.append("session %s: half last line dropped in %s"
+                             % (session, item))
             if not item.name.startswith(".tmp-") \
                     and item.name.rsplit(".", 1)[-1] != info["sha256"]:
                 reasons.append("session %s: %s is not named by its hash"

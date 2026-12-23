@@ -225,6 +225,24 @@ class Inputs(_Registered):
             owner_count.read_log(self.log_path)
         self.assertEqual(caught.exception.code, "log_truncated")
 
+    def test_the_half_last_line_is_reported_beside_the_count(self):
+        """Point 3: half_ok reads to the last full line and names what it left."""
+        self.log_path.write_text(json.dumps(prompt("m-1")) + "\n" +
+                                 '{"type": "turn.pro', encoding="utf-8")
+        info = owner_count.read_log(self.log_path, half_ok=True)
+        self.assertEqual(info["count"], 1)
+        self.assertEqual(info["half_last_line"],
+                         hashlib.sha256(b'{"type": "turn.pro').hexdigest())
+        self.assertEqual(info["problems"], [])
+
+    def test_a_bom_and_one_full_line_are_one_record(self):
+        """Point 3: the BOM is stripped before the bytes rule."""
+        self.log_path.write_bytes(b"\xef\xbb\xbf"
+                                  + json.dumps(prompt("m-1")).encode())
+        info = owner_count.read_log(self.log_path, half_ok=True)
+        self.assertEqual(info["count"], 1)
+        self.assertEqual(info["half_last_line"], "")
+
     def test_a_log_reached_through_a_junction_is_refused(self):
         target = self.tmp / "real-logs"
         write_log(target / "main.jsonl", [prompt("m-1")])
@@ -1546,6 +1564,34 @@ class Invariant(_Registered):
         self.assertIn("m-2", self.stored())
         done = self.pass_over(["m-1", "m-2"])
         self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_half_last_line_is_a_note_not_a_reason(self):
+        """Point 3: the pass drops the half line and says so, without refusing."""
+        self.capture(self.p())
+        self.close(self.p())
+        body = self.log_path.read_bytes() + b'{"type": "turn.pro'
+        path = (self.custody / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.write_bytes(body)
+        result = self.pass_over(["m-1"])
+        self.assertTrue(result["complete"], result["reasons"])
+        self.assertIn("half last line dropped in %s" % path,
+                      " ".join(result["notes"]))
+        self.assertFalse([reason for reason in result["reasons"]
+                          if "half" in reason])
+
+    def test_a_bom_and_one_full_line_hold_a_message(self):
+        """Point 3: a BOM does not hide the one line after it."""
+        self.capture(self.p())
+        self.close(self.p())
+        body = (b"\xef\xbb\xbf"
+                + json.dumps(prompt("m-2", "two", at=self.A + 5000)).encode())
+        path = (self.custody / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.write_bytes(body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-2 is in %s" % path, " ".join(result["reasons"]))
 
     def test_a_foreign_file_is_stored_like_any_other(self):
         """Point 1 (withdrawn): capture now stores what its own log holds."""

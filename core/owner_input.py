@@ -388,6 +388,10 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
 
     added, skipped, moved = [], [], []
     problems = list(log.problems)
+    if log.half_last_line:
+        problems.append({"position": len(log.records) + 1, "type": "",
+                         "reason": "half-last-line",
+                         "line_hash": log.half_last_line})
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:

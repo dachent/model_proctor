@@ -205,12 +205,13 @@ class Capture(_Base):
         self.assertEqual(caught.exception.code, "log_empty")
 
     def test_a_half_last_line_is_read_to_its_last_full_line(self):
-        """V2: capture reads a cut last line up to its last full line."""
+        """V2: capture reads a cut last line up to its last full line (point 3)."""
         self.log_path.write_text(json.dumps(prompt("m-1")) + "\n" +
                                  '{"type": "prompt.steer', encoding="utf-8")
         result = owner_input.capture(self.conn, SESSION, self.log_path)
         self.assertEqual(result["added"], ["m-1"])
-        self.assertEqual(result["problems"], [])
+        self.assertEqual([problem["reason"] for problem in result["problems"]],
+                         ["half-last-line"])
 
     def test_a_log_reached_through_a_junction_is_refused(self):
         target = self.tmp / "real-logs"
@@ -311,6 +312,26 @@ class Capture(_Base):
                                            steer("m-2", "x", at=2000)])["problems"]),
                          0)
         self.assertEqual(sorted(self.rows()), ["m-1", "m-2"])
+
+    def test_a_half_last_line_is_a_named_problem(self):
+        """Point 3: the capture names the half line, and the walk goes on."""
+        self.log_path.write_bytes(
+            (json.dumps(prompt("m-1")) + "\n").encode() + b'{"type": "turn.pr')
+        result = owner_input.capture(self.conn, SESSION, self.log_path,
+                                     final=True)
+        self.assertEqual(result["added"], ["m-1"])
+        self.assertEqual([problem["reason"] for problem in result["problems"]],
+                         ["half-last-line"])
+        self.assertEqual(result["problems"][0]["position"], 2)
+
+    def test_a_bom_does_not_hide_one_full_line(self):
+        """Point 3: the BOM goes before the bytes rule, so the line counts."""
+        self.log_path.write_bytes(b"\xef\xbb\xbf"
+                                  + json.dumps(prompt("m-1")).encode())
+        result = owner_input.capture(self.conn, SESSION, self.log_path,
+                                     final=True)
+        self.assertEqual(result["added"], ["m-1"])
+        self.assertEqual(result["problems"], [])
 
     def test_a_skill_activation_is_counted_not_stored(self):
         record = {**prompt("m-2", "/ship do it", at=1100),

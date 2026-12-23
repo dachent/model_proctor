@@ -110,6 +110,8 @@ class Log:
     turns: List[Dict[str, Any]] = field(default_factory=list)
     notices: set = field(default_factory=set)
     uses: Dict[Tuple[str, str], Dict[str, int]] = field(default_factory=dict)
+    #: The hash of the half last line `half_ok` dropped, or "".
+    half_last_line: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -145,9 +147,10 @@ def read_bytes(path):
 
 
 def _records(raw, path, half_ok=False):
-    usable = half_line.usable_bytes(raw, half_ok)
+    usable, dropped = half_line.split(raw, half_ok)
+    half = hashlib.sha256(dropped).hexdigest() if dropped else ""
     if not usable.strip() and raw.strip():
-        return []                     # a file whose only line is half: no records
+        return [], half               # a file whose only line is half: no records
     try:
         body = usable.decode("utf-8")
     except UnicodeError as exc:
@@ -187,7 +190,7 @@ def _records(raw, path, half_ok=False):
                                    ).hexdigest()))
     if not out:
         raise LogRefused("log_empty", str(path))
-    return out
+    return out, half
 
 
 # ---------------------------------------------------------------------------
@@ -598,13 +601,14 @@ def read(path, *, final=False, half_ok=False):
     """The whole log as `Log`; a bad record is a problem, the file a refusal.
 
     `half_ok` reads a file whose last line was cut up to its last full line; a
-    live log that is closed is read without it.
+    live log that is closed is read without it. `Log.half_last_line` is the hash
+    of the half line `half_ok` left, so a caller can name it.
     """
     path = Path(path)
     raw = read_bytes(path)
-    records = _records(raw, path, half_ok)
+    records, half = _records(raw, path, half_ok)
     log = Log(path=str(path), sha256=hashlib.sha256(raw).hexdigest(),
-              bytes=len(raw), records=records)
+              bytes=len(raw), records=records, half_last_line=half)
     problems: Dict[int, Dict[str, Any]] = {}
 
     def named(position, record, reason, line_hash):
