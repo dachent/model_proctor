@@ -276,6 +276,8 @@ def write_marker(loop_root, db, import_id, at=None):
     """Write the mode down, atomically, before any file is renamed."""
     body = {"schema": MARKER_SCHEMA, "store": str(Path(db)),
             "import_id": str(import_id), "at": utc_now(at)}
+    # the frozen module's one atomic writer (temp + fsync + rename); the mode
+    # must never be a half-written file
     state_service._atomic_write(marker_path(loop_root),
                                 json.dumps(body, indent=2, sort_keys=True) + "\n",
                                 call="mode")
@@ -1092,7 +1094,10 @@ def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
             reports.append(importer.state_dir(Path(directory).expanduser()))
         for journal in journals or ():
             reports.append(importer.journal(Path(journal).expanduser()))
-        write_marker(root, db, import_id)
+        did_work = any(report.get("files") or report.get("rows")
+                       for report in reports)
+        if did_work or not marker_path(root).exists():
+            write_marker(root, db, import_id)
         if rename:
             for report in reports:
                 for path in report.get("sources") or ():
@@ -1120,7 +1125,8 @@ def _at_work(state_dir, journals):
             holder = None
         if isinstance(holder, dict):
             age = now_ms() - int(holder.get("acquired_at") or 0)
-            if 0 <= age <= LOCK_MAX_AGE_MS:
+            ttl = int(holder.get("ttl_ms") or 0)
+            if 0 <= age <= max(ttl + 120_000, LOCK_MAX_AGE_MS):
                 _refuse("import", ifc.LOCK_HELD,
                         f"the fire's lock {lock} is held (pid "
                         f"{holder.get('pid')}, {age} ms); a busy root is never "
