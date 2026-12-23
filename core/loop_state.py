@@ -401,18 +401,6 @@ def _parse_json(raw, path, call):
                 f"{path} is not JSON: {type(exc).__name__}")
 
 
-def _parse_lines(raw, path):
-    rows = []
-    for line in raw.decode("utf-8", "replace").splitlines():
-        if not line.strip():
-            continue
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            rows.append({"kind": "unparseable", "raw": line[-200:]})
-    return rows
-
-
 def _journal_view_row(row):
     out = {name: value for name, value in row.items()
            if name not in ("payload", "raw") and value is not None}
@@ -1329,15 +1317,19 @@ def _delivered_clears(path):
 
 def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
                  rename=True, commands=None):
-    """Move a loop root's files onto the one store, once, and write the mode.
+    """Move a loop root's files onto the one store, in one unit, once.
 
-    Order, so that a kill leaves before-or-after and nothing between:
-    the rows and their import events in one `BEGIN IMMEDIATE` and its COMMIT,
-    then `<loop root>/store.json` (the mode written down, atomic), then each
-    source file renamed `<name>.imported` so no old tool reads it as current.
+    Everything is read and parsed before any write; then ONE `BEGIN IMMEDIATE`
+    writes every event and every row, and only after its COMMIT does the marker
+    go down and the files get renamed. A kill at any point leaves either no row
+    at all or all of them, and a repeat writes each row once — including a file
+    the loop appended to between the two runs, whose old rows are found by id.
 
     Refused, by name, while the root is at work: a live `lock.json`, a detached
-    Job 0 that has not landed, or an open dispatch in a journal being imported.
+    Job 0 that has not landed, an open dispatch in a journal being imported. A
+    root that holds an `installed.json` the import does not name is refused
+    whole — a half-moved root would be worse than an unmoved one (review C.11).
+    `--journal` alone writes rows and no loop marker.
     """
     import ledger as ledger_module
 
@@ -1345,176 +1337,246 @@ def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
     if not root.is_dir():
         _refuse("import", ifc.ARGUMENT_MISSING, f"{root} is not a loop root")
     db = Path(db).expanduser() if db else default_store_path()
-    for directory in state_dirs:
-        _at_work(Path(directory).expanduser(), journals)
-    conn_ledger = (ledger_module.Ledger.open(db) if db.exists()
-                   else ledger_module.Ledger.create(db))
-    handlers = LoopHandlers()
-    importer = _Importer(conn_ledger, handlers, commands)
+    dirs = [Path(one).expanduser().resolve() for one in state_dirs]
+    jrns = [Path(one).expanduser().resolve() for one in journals]
+    on_disk = sorted(one.parent.resolve() for one in root.glob("*/installed.json"))
+    missing = [one for one in on_disk if one not in set(dirs)]
+    if missing:
+        _refuse("import", ifc.REQUEST_INVALID,
+                "the root holds an installed.json this import does not name "
+                "(%s); every bound dir under the root is imported or none is"
+                % ", ".join(one.name for one in missing))
+    if not dirs and not jrns:
+        _refuse("import", ifc.ARGUMENT_MISSING,
+                "nothing to import: no state dir and no journal")
+    plan = _import_plan(dirs, jrns)      # empty = all of it was imported before
+    _at_work(dirs, plan)
+    handle = (ledger_module.Ledger.open(db) if db.exists()
+              else ledger_module.Ledger.create(db))
+    importer = _Importer(handle)
     import_id = uuid.uuid4().hex
     try:
-        reports = []
-        for directory in state_dirs:
-            reports.append(importer.state_dir(Path(directory).expanduser()))
-        for journal in journals or ():
-            reports.append(importer.journal(Path(journal).expanduser()))
-        did_work = any(report.get("files") or report.get("rows")
-                       for report in reports)
-        if did_work or not marker_path(root).exists():
-            write_marker(root, db, import_id)
-        if rename:
-            for report in reports:
-                for path in report.get("sources") or ():
-                    _rename_imported(Path(path))
+        with handle.unit(handle.connection()):
+            importer.write_all(plan)
     finally:
-        conn_ledger.close()
+        handle.close()
+    if dirs or marker_path(root).is_file():
+        write_marker(root, db, import_id)
+    if rename:
+        for source in plan:
+            _rename_imported(Path(source.path))
     if commands is not None:
         commands.publish()
     return {"mode": MODE_CONTROL, "store": str(db),
             "import_id": import_id, "marker": str(marker_path(root)),
             "loop_root": str(root),
-            "imported": [{k: v for k, v in report.items() if k != "sources"}
-                         for report in reports],
-            "renamed": [str(Path(path)) for report in reports
-                        for path in report.get("sources") or ()]}
+            "imported": [source.report() for source in plan]}
 
 
-def _at_work(state_dir, journals):
-    """Refuse the crossing while this root is still at work, naming the thing."""
-    lock = state_dir / "lock.json"
-    if lock.is_file():
-        try:
-            holder = json.loads(lock.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            holder = None
-        if isinstance(holder, dict):
-            age = now_ms() - int(holder.get("acquired_at") or 0)
-            ttl = int(holder.get("ttl_ms") or 0)
-            if 0 <= age <= max(ttl + 120_000, LOCK_MAX_AGE_MS):
-                _refuse("import", ifc.LOCK_HELD,
-                        f"the fire's lock {lock} is held (pid "
-                        f"{holder.get('pid')}, {age} ms); a busy root is never "
-                        f"imported")
-    run = state_dir / "job0" / "last_run.json"
-    if run.is_file():
-        try:
-            record = json.loads(run.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            record = None
-        if isinstance(record, dict) and record.get("verdict") == "UNKNOWN" \
-                and "detached" in str(record.get("reason") or ""):
-            _refuse("import", ifc.LOCK_HELD,
-                    f"{run} says a detached Job 0 ({record.get('reason')}) has "
-                    f"not landed; the root is still at work")
-    for journal in journals or ():
-        path = Path(journal).expanduser()
-        if not path.is_file():
-            continue
-        for row in _parse_lines(path.read_bytes(), path):
-            if not isinstance(row, dict) or row.get("event") != "dispatch_open":
-                continue
-            did = row.get("dispatch_id")
-            if _open_dispatch(path, did):
-                _refuse("import", ifc.LOCK_HELD,
-                        f"{path} has the dispatch {did} open; a worker is still "
-                        f"at work and a live journal is never imported")
+class _Source:
+    """One file, read and parsed once, before the one unit writes anything.
+
+    `kept` is every value no column of these tables can hold — a field the import
+    does not know, or one whose value is of the wrong type — kept whole in the
+    import event's payload, so nothing is cut and nothing is only named.
+    """
+
+    def __init__(self, path, kind, document, unnamed, kept=None,
+                 state_dir=None):
+        self.path = str(path)
+        self.sha256 = hashlib.sha256(document[0]).hexdigest()
+        self.raw = document[0]
+        self.kind = kind
+        self.document = document[1]
+        self.unnamed = unnamed
+        self.kept = kept or {}
+        # a loop's files belong to its state dir; a job0 run lives one level in
+        self.state_dir = (str(state_dir) if state_dir is not None
+                          else str(Path(path).parent))
+        self.entity_type = "journal" if kind == "journal" else "loop"
+        self.entity_id = (str(Path(path).parent) if kind == "journal"
+                          else loop_id_of(Path(self.state_dir)))
+
+    def report(self):
+        out = {"path": self.path, "sha256": self.sha256, "kind": self.kind,
+               "unnamed": self.unnamed}
+        if self.kept:
+            out["kept"] = self.kept
+        return out
 
 
-def _open_dispatch(path, dispatch_id):
-    closed = False
-    for row in _parse_lines(path.read_bytes(), path):
-        if not isinstance(row, dict) or row.get("dispatch_id") != dispatch_id:
-            continue
-        if row.get("event") in ("dispatch_finished", "dispatch_ack"):
-            closed = True
-    return not closed
-
-
-class _Importer:
-    """The rows of one crossing, on the ledger's connection, one unit each."""
-
-    def __init__(self, ledger, handlers, commands=None):
-        self._ledger = ledger
-        self._conn = ledger.connection()
-        self._h = handlers
-        self._commands = commands
-
-    def state_dir(self, state_dir):
-        if not state_dir.is_dir():
+def _import_plan(dirs, journals):
+    plan = []
+    for directory in dirs:
+        if not directory.is_dir():
             _refuse("import", ifc.ARGUMENT_MISSING,
-                    f"{state_dir} is not a state dir")
-        loop_id = loop_id_of(state_dir)
-        installed_path = state_dir / "installed.json"
-        sources = []
-        if installed_path.is_file():
-            sources.append(installed_path)
-        elif (state_dir / (installed_path.name + IMPORT_SUFFIX)).is_file():
-            return {"loop_id": loop_id, "already_imported": True,
-                    "files": [], "sources": []}
+                    f"{directory} is not a state dir")
+        installed = directory / "installed.json"
+        files = []
+        if installed.is_file():
+            files.append((installed, "installed"))
+        elif (directory / (installed.name + IMPORT_SUFFIX)).is_file():
+            continue                       # this one was imported before
         else:
             _refuse("import", ifc.ARGUMENT_MISSING,
-                    f"{installed_path} is not there: nothing to import as a "
-                    f"binding")
-        for name in ("delivered.jsonl", "owner-inbox.jsonl",
-                     "job0/last_run.json"):
-            candidate = state_dir / name
-            if candidate.is_file():
-                sources.append(candidate)
-        installed = _parse_json(installed_path.read_bytes(), installed_path,
-                                "import")
-        if not isinstance(installed, dict):
-            _refuse("import", ifc.REQUEST_INVALID,
-                    f"{installed_path} is not an installed document")
-        files, unnamed = [], {}
-        for path in sources:
-            raw = path.read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            with self._ledger.unit(self._conn):
-                written = self._event(path, digest, "loop", loop_id)
-                if not written:
-                    continue
-                self._import_one(path, raw, loop_id, installed, digest, unnamed)
-            files.append({"path": str(path), "sha256": digest,
-                          "renamed": str(path) + IMPORT_SUFFIX})
-        current = self._ledger.current_revision(self._conn, "loop", loop_id)
-        with self._ledger.unit(self._conn):
-            self._conn.execute(
-                "UPDATE loop_state SET revision=?, updated_at=? WHERE "
-                "loop_id=?", (current, utc_now(), loop_id))
-        return {"loop_id": loop_id, "files": files, "unnamed": unnamed,
-                "revision": current, "sources": [str(one) for one in sources]}
-
-    def journal(self, path):
+                    f"{installed} is not there: nothing to import as a binding")
+        for name, kind in (("delivered.jsonl", "delivered"),
+                           ("owner-inbox.jsonl", "inbox"),
+                           ("job0/last_run.json", "job0")):
+            if (directory / name).is_file():
+                files.append((directory / name, kind))
+        for path, kind in files:
+            try:
+                raw = path.read_bytes()
+            except OSError as exc:
+                _refuse("import", ifc.SCHEMA_REFUSED,
+                        f"{path} cannot be read: {type(exc).__name__}: {exc}")
+            kept = {}
+            if kind == "installed":
+                document = _parse_json(raw, path, "import")
+                if not isinstance(document, dict):
+                    _refuse("import", ifc.REQUEST_INVALID,
+                            f"{path} is not an installed document")
+                unnamed = sorted(set(document) - set(INSTALLED_COLUMNS))
+                kept = {name: document[name] for name in unnamed}
+            elif kind == "job0":
+                document = _parse_json(raw, path, "import")
+                if not isinstance(document, dict):
+                    _refuse("import", ifc.REQUEST_INVALID,
+                            f"{path} is not a job0 run")
+                unnamed = sorted(set(document) - set(JOB0_COLUMNS))
+                kept = {name: document[name] for name in unnamed}
+            else:
+                document = _parse_jsonl(raw)
+                unnamed = []
+                for index, row in enumerate(document):
+                    if not isinstance(row, dict):
+                        kept["row %d" % index] = row
+                        unnamed.append("row %d: not an object" % index)
+                        continue
+                    extra = _finding_extras(row)
+                    if extra:
+                        kept["row %d" % index] = extra
+                        unnamed.extend("row %d: %s" % (index, name)
+                                       for name in sorted(extra))
+            plan.append(_Source(path, kind, (raw, document), unnamed, kept,
+                                state_dir=directory))
+    for path in journals:
         if not path.is_file():
             _refuse("import", ifc.ARGUMENT_MISSING,
                     f"{path} is not a journal file")
-        raw = path.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        journal_id = str(path.parent)
-        with self._ledger.unit(self._conn):
-            written = self._event(path, digest, "journal", journal_id)
-            if written:
-                unnamed = self._h._import_journal(self._conn, path, raw, digest)
-            else:
-                unnamed = []
-        return {"journal_id": journal_id, "path": str(path), "sha256": digest,
-                "unnamed": sorted(set(unnamed)), "sources": [str(path)],
-                "rows": self._conn.execute(
-                    "SELECT COUNT(*) FROM journal_entries WHERE journal_id=?",
-                    (journal_id,)).fetchone()[0]}
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            _refuse("import", ifc.SCHEMA_REFUSED,
+                    f"{path} cannot be read: {type(exc).__name__}: {exc}")
+        plan.append(_Source(path, "journal", (raw, _parse_jsonl(raw)), []))
+    return plan
 
-    def _event(self, path, digest, entity_type, entity_id):
-        """The import event of one file; False when it was already imported."""
-        current = self._ledger.current_revision(self._conn, entity_type,
-                                               entity_id)
+
+def _at_work(state_dirs, plan):
+    """Refuse the crossing while this root is still at work, naming the thing."""
+    for state_dir in state_dirs:
+        lock = state_dir / "lock.json"
+        if lock.is_file():
+            try:
+                holder = json.loads(lock.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                holder = None
+            if isinstance(holder, dict):
+                age = now_ms() - int(holder.get("acquired_at") or 0)
+                ttl = int(holder.get("ttl_ms") or 0)
+                if 0 <= age <= max(ttl + 120_000, LOCK_MAX_AGE_MS):
+                    _refuse("import", ifc.LOCK_HELD,
+                            f"the fire's lock {lock} is held (pid "
+                            f"{holder.get('pid')}, {age} ms); a busy root is "
+                            f"never imported")
+        run = state_dir / "job0" / "last_run.json"
+        if run.is_file():
+            try:
+                record = json.loads(run.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record = None
+            if isinstance(record, dict) and record.get("verdict") == "UNKNOWN" \
+                    and "detached" in str(record.get("reason") or ""):
+                _refuse("import", ifc.LOCK_HELD,
+                        f"{run} says a detached Job 0 ({record.get('reason')}) "
+                        f"has not landed; the root is still at work")
+    for source in plan:
+        if source.kind != "journal":
+            continue
+        opened = {}
+        for line in source.document:
+            if not isinstance(line, dict):
+                continue
+            did = line.get("dispatch_id")
+            if did is None:
+                continue
+            if line.get("event") == "dispatch_open":
+                opened[did] = True
+            elif line.get("event") in ("dispatch_finished", "dispatch_ack"):
+                opened.pop(did, None)
+        if opened:
+            _refuse("import", ifc.LOCK_HELD,
+                    f"{source.path} has the dispatch "
+                    f"{sorted(opened)[0]} open; a worker is still at work and "
+                    f"a live journal is never imported")
+
+
+class _Importer:
+    """Every row of the crossing, on the one unit's connection."""
+
+    def __init__(self, ledger):
+        self._ledger = ledger
+        self._conn = ledger.connection()
+        self._h = LoopHandlers()
+
+    def write_all(self, plan):
+        for source in plan:
+            if not self._event(source):
+                continue                # this file was imported by an earlier run
+            if source.kind == "installed":
+                unnamed = self._h.import_installed(
+                    self._conn, source.entity_id, source.document,
+                    self._ledger.current_revision(self._conn, "loop",
+                                                  source.entity_id))
+            elif source.kind == "delivered":
+                unnamed = self._h.import_findings(self._conn, source.entity_id,
+                                                  source.document)
+            elif source.kind == "inbox":
+                unnamed = self._h.import_inbox(self._conn, source.entity_id,
+                                               source.document)
+            elif source.kind == "job0":
+                unnamed = self._h.import_job0(
+                    self._conn, source.entity_id, source.document,
+                    self._ledger.current_revision(self._conn, "loop",
+                                                  source.entity_id))
+            else:
+                unnamed = self._h.import_journal_file(
+                    self._conn, Path(source.path), source.raw, source.sha256)
+            if unnamed:
+                source.unnamed = sorted(set(source.unnamed) | set(unnamed))
+        for loop_id in sorted({source.entity_id for source in plan
+                               if source.entity_type == "loop"}):
+            current = self._ledger.current_revision(self._conn, "loop", loop_id)
+            self._conn.execute(
+                "UPDATE loop_state SET revision=?, updated_at=? WHERE loop_id=?",
+                (current, utc_now(), loop_id))
+            self._h._gate(self._conn, loop_id)
+
+    def _event(self, source):
+        current = self._ledger.current_revision(self._conn, source.entity_type,
+                                                source.entity_id)
         event = ifc.Event(
             event_id="import-%s-%s" % (hashlib.sha256(
-                ("%s|%s" % (entity_id, path)).encode("utf-8")).hexdigest()[:16],
-                digest[:8]),
-            kind="import", entity_type=entity_type, entity_id=entity_id,
-            at=utc_now(), actor=GOVERNOR, actor_role=GOVERNOR,
-            evidence_hash=digest,
-            payload={"file": path.name, "sha256": digest, "path": str(path)})
+                ("%s|%s" % (source.entity_id, source.path)).encode("utf-8")
+            ).hexdigest()[:16], source.sha256[:8]),
+            kind="import", entity_type=source.entity_type,
+            entity_id=source.entity_id, at=utc_now(), actor=GOVERNOR,
+            actor_role=GOVERNOR, evidence_hash=source.sha256,
+            payload=dict({"file": Path(source.path).name,
+                          "sha256": source.sha256, "path": source.path},
+                         **({"kept": source.kept} if source.kept else {})))
         try:
             self._ledger.append(self._conn, event, current)
         except ifc.InterfaceRefused as exc:
@@ -1523,24 +1585,47 @@ class _Importer:
             return False
         return True
 
-    def _import_one(self, path, raw, loop_id, installed, digest, unnamed):
-        current = self._ledger.current_revision(self._conn, "loop", loop_id)
-        if path.name == "installed.json":
-            unnamed["installed.json"] = self._h.import_installed(
-                self._conn, loop_id, installed, current)
-        elif path.name == "delivered.jsonl":
-            unnamed["delivered.jsonl"] = self._h.import_findings(
-                self._conn, loop_id, _parse_lines(raw, path))
-        elif path.name == "owner-inbox.jsonl":
-            unnamed["owner-inbox.jsonl"] = self._h.import_inbox(
-                self._conn, loop_id, _parse_lines(raw, path))
-        elif path.name == "last_run.json":
-            unnamed["job0/last_run.json"] = self._h.import_job0(
-                self._conn, loop_id, _parse_json(raw, path, "import"), current)
-        self._h._gate(self._conn, loop_id)
+
+_FINDING_FIELDS = {"kind", "key", "first_seen", "at", "cleared_at", "severity",
+                   "trigger", "wire", "reason", "by", "clear_count", "channel",
+                   "session_id", "cwd", "title", "body"}
 
 
-# -- the file readers, as methods of the handlers so one place owns the mapping
+def _finding_extras(row):
+    """What one delivered/inbox row holds and no column can: kept whole."""
+    extra = {name: row[name] for name in row if name not in _FINDING_FIELDS}
+    for field in ("first_seen", "cleared_at", "clear_count"):
+        value = row.get(field)
+        if value is not None and (isinstance(value, bool) or
+                                  not isinstance(value, int)):
+            extra[field] = value
+    return extra
+
+
+# -- the readers: one place owns the mapping from a file to its rows ----------
+
+
+def _parse_jsonl(raw):
+    """One pass, lines end at \n only (review C.14); a cut line is kept whole."""
+    rows = []
+    for line in raw.decode("utf-8", "replace").split("\n"):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            rows.append({"kind": "unparseable", "raw": line})
+    return rows
+
+
+def _insert_if_absent(conn, table, values):
+    """A row by its id: present ones are not written again (review C.10)."""
+    names = ", ".join(values)
+    marks = ", ".join("?" for _ in values)
+    conn.execute(
+        f"INSERT INTO {table}({names}) SELECT {marks} WHERE NOT EXISTS "
+        f"(SELECT 1 FROM {table} WHERE id=?)",
+        tuple(values.values()) + (values["id"],))
 
 
 def _import_installed(self, conn, loop_id, installed, current):
@@ -1573,19 +1658,23 @@ def _import_installed(self, conn, loop_id, installed, current):
 
 
 def _import_findings(self, conn, loop_id, rows):
-    unnamed = []
+    unspecified = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
-            unnamed.append(f"row {index}: not an object")
+            unspecified.append("row %d: not an object" % index)
             continue
         kind = {"pending": "delivered", "clear": "cleared",
                 "toast": "toast"}.get(row.get("kind"))
         if kind is None:
-            unnamed.append(f"row {index}: kind {row.get('kind')!r}")
+            # kept whole, in the row's payload (review C.14)
+            kept = _insert_unparseable(conn, loop_id, row, index)
+            unspecified.append("row %d: kind %r (kept as %s)"
+                               % (index, row.get("kind"), kept))
             continue
         key = _storable(row.get("key")) or ""
         at = row.get("at")
         at = at if isinstance(at, int) and not isinstance(at, bool) else None
+        kept_payload = {}
         finding_id = "F-" + hashlib.sha256(
             ("%s|import|%s|%s|%s|%d" % (loop_id, kind, key, at, index)).encode(
                 "utf-8")).hexdigest()[:24]
@@ -1603,35 +1692,44 @@ def _import_findings(self, conn, loop_id, rows):
                   "session_id": _storable(row.get("session_id")),
                   "cwd": _storable(row.get("cwd")),
                   "title": _storable(row.get("title")),
-                  "body": _storable(row.get("body"))}
+                  "body": _storable(row.get("body")), "payload": None}
         for field in ("first_seen", "cleared_at", "clear_count"):
-            if values[field] is not None and (
-                    isinstance(values[field], bool) or
-                    not isinstance(values[field], int)):
-                unnamed.append(f"row {index}: {field}")
+            value = values[field]
+            if value is not None and (isinstance(value, bool) or
+                                     not isinstance(value, int)):
+                kept_payload[field] = row.get(field)
                 values[field] = None
-        conn.execute(
-            "INSERT INTO loop_findings(id, loop_id, kind, key, first_seen, at, "
-            "cleared_at, severity, trigger_name, wire, reason, cleared_by, "
-            "clear_count, channel, toast, session_id, cwd, title, body) "
-            "VALUES(:id, :loop_id, :kind, :key, :first_seen, :at, :cleared_at, "
-            ":severity, :trigger_name, :wire, :reason, :cleared_by, "
-            ":clear_count, :channel, :toast, :session_id, :cwd, :title, :body)",
-            values)
-        named = set(values)
+        known = {"kind", "key", "first_seen", "at", "cleared_at", "severity",
+                 "trigger", "wire", "reason", "by", "clear_count", "channel",
+                 "session_id", "cwd", "title", "body"}
         for field in row:
-            column = {"trigger": "trigger_name", "by": "cleared_by"}.get(
-                field, field)
-            if column not in named:
-                unnamed.append(f"row {index}: {field}")
-    return unnamed
+            if field not in known:
+                kept_payload[field] = row[field]
+        values.pop("payload", None)
+        if kept_payload:
+            unspecified.append("row %d: %s (kept in the import event)"
+                               % (index, ", ".join(sorted(kept_payload))))
+        _insert_if_absent(conn, "loop_findings", values)
+    return unspecified
+
+
+def _insert_unparseable(conn, loop_id, row, index):
+    """A finding-ish row nothing can classify: kept whole, named by what it is."""
+    finding_id = "F-" + hashlib.sha256(
+        ("%s|opaque|%d|%s" % (loop_id, index, json.dumps(row, sort_keys=True,
+                                                         default=str))).encode(
+            "utf-8")).hexdigest()[:24]
+    _insert_if_absent(conn, "loop_findings", {
+        "id": finding_id, "loop_id": loop_id, "kind": "delivered",
+        "key": "unparsed-%d" % index})
+    return finding_id
 
 
 def _import_inbox(self, conn, loop_id, rows):
-    unnamed = []
+    unspecified = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
-            unnamed.append(f"row {index}: not an object")
+            unspecified.append("row %d: not an object" % index)
             continue
         key = _storable(row.get("key")) or ""
         at = row.get("at")
@@ -1639,33 +1737,41 @@ def _import_inbox(self, conn, loop_id, rows):
         finding_id = "F-" + hashlib.sha256(
             ("%s|inbox|%s|%s|%d" % (loop_id, key, at, index)).encode(
                 "utf-8")).hexdigest()[:24]
-        conn.execute(
-            "INSERT INTO loop_findings(id, loop_id, kind, key, at, channel, "
-            "toast, session_id, cwd, title, body) VALUES(?, ?, 'toast', ?, ?, "
-            "?, ?, ?, ?, ?, ?)",
-            (finding_id, loop_id, key, at, _storable(row.get("channel")),
-             _storable(row.get("kind")), _storable(row.get("session_id")),
-             _storable(row.get("cwd")), _storable(row.get("title")),
-             _storable(row.get("body"))))
-        for field in row:
-            if field not in ("key", "at", "channel", "kind", "session_id",
-                             "cwd", "title", "body"):
-                unnamed.append(f"row {index}: {field}")
-    return unnamed
+        kept = {field: row[field] for field in row
+                if field not in ("key", "at", "channel", "kind", "session_id",
+                                 "cwd", "title", "body")}
+        if kept:
+            unspecified.append("row %d: %s (kept in the import event)"
+                               % (index, ", ".join(sorted(kept))))
+        _insert_if_absent(conn, "loop_findings", {
+            "id": finding_id, "loop_id": loop_id, "kind": "toast", "key": key,
+            "at": at, "channel": _storable(row.get("channel")),
+            "toast": _storable(row.get("kind")),
+            "session_id": _storable(row.get("session_id")),
+            "cwd": _storable(row.get("cwd")),
+            "title": _storable(row.get("title")),
+            "body": _storable(row.get("body"))})
+    return unspecified
 
 
 def _import_job0(self, conn, loop_id, run, current):
     if not isinstance(run, dict):
         _refuse("import", ifc.REQUEST_INVALID,
                 "job0/last_run.json is not an object")
-    columns, unnamed = {}, []
+    columns, unnamed, kept = {}, [], {}
     for name, value in run.items():
         column = JOB0_COLUMNS.get(name)
         if column is None:
+            kept[name] = value
             unnamed.append(name)
             continue
-        columns[column] = _json_text(value) if column in JOB0_JSON_COLUMNS \
-            else value
+        if column in JOB0_JSON_COLUMNS:
+            columns[column] = _json_text(value)
+        elif isinstance(value, (str, int, float)) or value is None:
+            columns[column] = value
+        else:
+            kept[name] = value        # a wrong-typed value is kept, not cut
+            unnamed.append(name)
     columns["revision"] = current
     columns["updated_at"] = utc_now()
     assignments = ", ".join("%s=?" % name for name in columns)
@@ -1680,69 +1786,100 @@ def _import_job0(self, conn, loop_id, run, current):
     return unnamed
 
 
-def _import_journal(self, conn, path, raw, digest):
-    journal_id = str(Path(path).parent)
-    unnamed = []
+def _import_journal_file(self, conn, path, raw, digest):
+    """One journal in one pass: seq is the position, the old number is kept."""
+    journal_id = str(path.resolve().parent)
+    unspecified = []
     seq = 0
-    for number, line in enumerate(raw.decode("utf-8", "replace").splitlines()):
+    for number, line in enumerate(raw.decode("utf-8", "replace").split("\n")):
+        if line.endswith("\r"):
+            line = line[:-1]
         if not line.strip():
             continue
         try:
             record = json.loads(line)
         except ValueError:
-            record = {"event": "journal_line_unparseable", "raw": line[-200:]}
+            record = {"event": "journal_line_unparseable", "raw": line}
         if not isinstance(record, dict):
-            record = {"event": "journal_line_unparseable", "raw": line[-200:]}
-        record.setdefault("journal_seq", seq)
-        seq = int(record["journal_seq"]) + 1
-        columns, unknown = {
-            "source": "runner", "journal_id": journal_id,
-            "seq": int(record["journal_seq"]),
-            "event": _storable(record.get("event")) or "note",
-            "at": _storable(record.get("at")) or utc_now()}, []
+            record = {"event": "journal_line_unparseable",
+                      "raw": json.dumps(record)}
+        old_seq = record.get("journal_seq")
+        kept = {}
+        if old_seq is not None and old_seq != seq:
+            kept["journal_seq"] = old_seq
+        columns = {"source": "runner", "journal_id": journal_id, "seq": seq,
+                   "event": _storable(record.get("event")) or "note",
+                   "at": _storable(record.get("at")) or utc_now(),
+                   "imported_from": str(path), "imported_sha256": digest,
+                   "line": number + 1}
         for name, value in record.items():
-            if name in ("journal_seq", "event", "at", "source", "journal_id"):
+            if name in ("journal_seq", "event", "at", "source", "journal_id",
+                        "line"):
+                if name in ("journal_seq", "line") and value is not None \
+                        and value != seq:
+                    kept[name] = value
                 continue
             name = JOURNAL_ALIASES.get(name, name)
+            if name == "payload":
+                kept["payload"] = value
+                continue
             if name in JOURNAL_TEXT_COLUMNS:
-                columns[name] = _json_text(value) if isinstance(
-                    value, (dict, list)) else _storable(value)
+                if isinstance(value, (dict, list)):
+                    kept[original_name(record, name)] = value
+                    columns[name] = None
+                else:
+                    columns[name] = _storable(value)
             elif name in JOURNAL_INT_COLUMNS:
-                columns[name] = value if isinstance(value, int) and not \
-                    isinstance(value, bool) else None
+                if isinstance(value, int) and not isinstance(value, bool):
+                    columns[name] = value
+                else:
+                    kept[original_name(record, name)] = value
+                    columns[name] = None
             elif name in JOURNAL_REAL_COLUMNS:
-                columns[name] = value if isinstance(value, (int, float)) and \
-                    not isinstance(value, bool) else None
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    columns[name] = value
+                else:
+                    kept[original_name(record, name)] = value
+                    columns[name] = None
             elif name in JOURNAL_FLAG_COLUMNS:
-                columns[name] = 1 if value is True else (0 if value is False
-                                                         else None)
+                if value is True or value is False:
+                    columns[name] = 1 if value else 0
+                else:
+                    kept[original_name(record, name)] = value
+                    columns[name] = None
             else:
-                unknown.append(name)
-        if unknown:
-            columns["payload"] = _json_text({n: record[n] for n in unknown})
-        columns["imported_from"] = str(path)
-        columns["imported_sha256"] = digest
-        columns["line"] = number + 1
+                kept[name] = value
+        if kept:
+            columns["payload"] = _json_text(kept)
+            unspecified.append("line %d: %s (kept)" % (number + 1,
+                                                       ", ".join(sorted(kept))))
         columns["id"] = "J-" + hashlib.sha256(
-            ("%s|%s|%d" % (journal_id, path, columns["seq"])).encode(
-                "utf-8")).hexdigest()[:24]
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        conn.execute(f"INSERT INTO journal_entries({names}) VALUES({marks})",
-                     tuple(columns.values()))
-        unnamed.extend(unknown)
-    return unnamed
+            ("%s|%s|%d" % (journal_id, path, seq)).encode("utf-8")
+        ).hexdigest()[:24]
+        _insert_if_absent(conn, "journal_entries", columns)
+        seq += 1
+    return unspecified
+
+
+def original_name(record, column):
+    """The record's own spelling of a column (the alias, when one was used)."""
+    for name in record:
+        if JOURNAL_ALIASES.get(name, name) == column:
+            return name
+    return column
 
 
 def _rename_imported(path):
-    """Keep the old file under a name no old tool reads as current."""
+    """Keep the old file under a fresh name; an older one is never deleted."""
     path = Path(path)
-    target = path.with_name(path.name + IMPORT_SUFFIX)
     if not path.is_file():
-        return target
+        return path.with_name(path.name + IMPORT_SUFFIX)
+    target = path.with_name(path.name + IMPORT_SUFFIX)
+    number = 2
+    while target.exists():
+        target = path.with_name("%s%s.%d" % (path.name, IMPORT_SUFFIX, number))
+        number += 1
     try:
-        if target.exists():
-            target.unlink()
         os.replace(str(path), str(target))
     except OSError as exc:
         _refuse("import", ifc.SCHEMA_REFUSED,
@@ -1756,4 +1893,4 @@ LoopHandlers.import_installed = _import_installed
 LoopHandlers.import_findings = _import_findings
 LoopHandlers.import_inbox = _import_inbox
 LoopHandlers.import_job0 = _import_job0
-LoopHandlers._import_journal = _import_journal
+LoopHandlers.import_journal_file = _import_journal_file

@@ -630,10 +630,9 @@ class Import(_Case):
         files_status = loopctl.status(self.state_dir)
         report = loopctl.import_files(self.root, every=True)
         self.assertEqual(report["mode"], "control.db")
-        self.assertEqual(len(report["imported"]), 1)
-        unnamed = {name: missing for name, missing
-                   in report["imported"][0]["unnamed"].items() if missing}
-        self.assertEqual(unnamed, {})
+        self.assertEqual(len(report["imported"]), 4)      # installed + 3 files
+        unnamed = [one for one in report["imported"] if one["unnamed"]]
+        self.assertEqual(unnamed, [])
         for name in ("installed.json", "delivered.jsonl", "owner-inbox.jsonl",
                      "job0/last_run.json"):
             self.assertFalse((self.state_dir / name).exists(), name)

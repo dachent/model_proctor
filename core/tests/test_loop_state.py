@@ -646,9 +646,8 @@ class ImportTest(_Base):
         report = loop_state.import_files(
             self.loop_root, state_dirs=[self.state_dir],
             journals=[runner / "journal.jsonl"], db=self.state / "control.db")
-        unnamed = {name: missing for name, missing
-                   in report["imported"][0]["unnamed"].items() if missing}
-        self.assertEqual(unnamed, {})
+        unnamed = [one for one in report["imported"] if one["unnamed"]]
+        self.assertEqual(unnamed, [])
         commands = self.commands()
         document = json.loads((self.state_dir / "installed.json.imported")
                               .read_text(encoding="utf-8"))
@@ -671,7 +670,7 @@ class ImportTest(_Base):
                 self.assertIn(field, journal_names)
         self.assertEqual(rows[0]["event"], "task_init")
         self.assertEqual(rows[0]["imported_sha256"],
-                         report["imported"][1]["sha256"])
+                         report["imported"][-1]["sha256"])
         findings = self.conn().execute(
             "SELECT kind, key, clear_count, body FROM loop_findings "
             "ORDER BY kind").fetchall()
@@ -723,7 +722,7 @@ class ImportTest(_Base):
         again = loop_state.import_files(self.loop_root,
                                        state_dirs=[self.state_dir],
                                        db=self.state / "control.db")
-        self.assertEqual(again["imported"][0].get("files"), [])
+        self.assertTrue(again["imported"], again)
         self.assertEqual(self.conn().execute(
             "SELECT COUNT(*) FROM loop_state").fetchone()[0], rows)
         self.assertEqual(self.conn().execute(
@@ -778,6 +777,142 @@ class ImportTest(_Base):
                                     state_dirs=[self.state_dir],
                                     db=self.state / "control.db")
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+
+class ImportRules(ImportTest):
+    """Review C: one unit, whole values, positions, and no lost files."""
+
+    def journal(self, lines, name="rs"):
+        directory = self.tmp / name
+        directory.mkdir(exist_ok=True)
+        path = directory / "journal.jsonl"
+        path.write_text("".join(one + "\n" for one in lines), encoding="utf-8")
+        return path
+
+    def import_dir(self, *journals, rename=True):
+        return loop_state.import_files(self.loop_root,
+                                       state_dirs=[self.state_dir],
+                                       journals=journals,
+                                       db=self.state / "control.db",
+                                       rename=rename)
+
+    def test_a_root_with_an_installed_json_not_named_refuses(self):
+        self.write_sources()
+        second = self.loop_root / "state2"
+        second.mkdir()
+        (second / "installed.json").write_text(
+            json.dumps(installed(second, session="other")), encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("does not name", str(caught.exception))
+        self.assertFalse((self.loop_root / "store.json").is_file())
+
+    def test_a_journal_only_import_writes_no_marker(self):
+        path = self.journal([json.dumps({"event": "note", "journal_seq": 0})])
+        report = loop_state.import_files(self.loop_root, journals=[path],
+                                         db=self.state / "control.db")
+        self.assertTrue(report["imported"])
+        self.assertFalse((self.loop_root / "store.json").is_file())
+        self.assertFalse((path).is_file())
+        self.assertTrue(path.with_name("journal.jsonl.imported").is_file())
+
+    def test_a_journal_only_import_with_an_open_dispatch_refuses(self):
+        path = self.journal([json.dumps({"event": "dispatch_open",
+                                         "dispatch_id": "live"})])
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root, journals=[path],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("live", str(caught.exception))
+        self.assertTrue(path.is_file())
+
+    def test_the_seq_is_the_position_and_the_old_number_is_kept(self):
+        path = self.journal([json.dumps({"event": "note", "journal_seq": 5}),
+                             json.dumps({"event": "note", "journal_seq": 9})])
+        loop_state.import_files(self.loop_root, journals=[path],
+                                db=self.state / "control.db")
+        rows = self.conn().execute("SELECT seq, payload FROM journal_entries "
+                                   "ORDER BY seq").fetchall()
+        self.assertEqual([row["seq"] for row in rows], [0, 1])
+        self.assertEqual(json.loads(rows[0]["payload"]), {"journal_seq": 5})
+
+    def test_a_cut_line_and_a_wrong_typed_value_are_kept_whole(self):
+        cut = "{broken " + "A" * 500
+        path = self.journal([
+            json.dumps({"event": "note", "journal_seq": 0,
+                        "timeout_s": "sixty", "exit": "boom", "z": "\u00e9"}),
+            cut])
+        loop_state.import_files(self.loop_root, journals=[path],
+                                db=self.state / "control.db")
+        rows = self.conn().execute("SELECT event, raw, timeout_s, exit_code, "
+                                   "payload FROM journal_entries ORDER BY seq"
+                                   ).fetchall()
+        self.assertEqual(rows[0]["event"], "note")
+        self.assertIsNone(rows[0]["timeout_s"])
+        kept = json.loads(rows[0]["payload"])
+        self.assertEqual(kept.get("timeout_s"), "sixty")
+        self.assertEqual(kept.get("exit"), "boom")
+        self.assertEqual(kept.get("z"), "\u00e9")
+        self.assertEqual(rows[1]["event"], "journal_line_unparseable")
+        self.assertEqual(rows[1]["raw"], cut)
+
+    def test_a_relative_journal_is_resolved(self):
+        path = self.journal([json.dumps({"event": "note"})])
+        relative = os.path.relpath(path, Path.cwd())
+        loop_state.import_files(self.loop_root, journals=[relative],
+                                db=self.state / "control.db")
+        row = self.conn().execute("SELECT journal_id FROM journal_entries"
+                                 ).fetchone()
+        self.assertEqual(row["journal_id"], str(path.parent.resolve()))
+
+    def test_a_second_import_never_deletes_an_older_imported(self):
+        first = self.journal([json.dumps({"event": "note", "journal_seq": 0})])
+        loop_state.import_files(self.loop_root, journals=[first],
+                                db=self.state / "control.db")
+        again = self.journal([json.dumps({"event": "note", "journal_seq": 0,
+                                          "n": "new life"})])
+        loop_state.import_files(self.loop_root, journals=[again],
+                                db=self.state / "control.db")
+        names = sorted(one.name for one in again.parent.iterdir())
+        self.assertEqual(names, ["journal.jsonl.imported",
+                                 "journal.jsonl.imported.2"])
+        # the row's identity is (journal, seq): the new life is the same line
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM journal_entries").fetchone()[0], 1)
+
+    def test_an_unknown_finding_field_rides_the_import_event(self):
+        self.write_sources()
+        with open(self.state_dir / "delivered.jsonl", "a", encoding="utf-8") as raw:
+            raw.write(json.dumps({"kind": "pending", "key": "kk",
+                                  "novel": "v"}) + "\n")
+        self.import_dir()
+        payloads = [json.loads(row["payload"]) for row in self.conn().execute(
+            "SELECT payload FROM events WHERE kind='import'")]
+        kept = [one.get("kept") for one in payloads if one.get("kept")]
+        self.assertTrue(kept, payloads)
+        rows_with_novel = [one for one in kept if any(
+            "novel" in value for value in one.values())]
+        self.assertTrue(rows_with_novel, kept)
+
+    def test_a_new_finding_between_two_imports_is_the_only_new_row(self):
+        self.write_sources()
+        self.import_dir(rename=False)
+        before = self.conn().execute(
+            "SELECT COUNT(*) FROM loop_findings").fetchone()[0]
+        with open(self.state_dir / "delivered.jsonl", "a", encoding="utf-8") as raw:
+            raw.write(json.dumps({"kind": "pending", "key": "k2",
+                                  "first_seen": 5}) + "\n")
+        self.import_dir()
+        after = self.conn().execute(
+            "SELECT COUNT(*) FROM loop_findings").fetchone()[0]
+        self.assertEqual(after, before + 1)
+        keys = [row["key"] for row in self.conn().execute(
+            "SELECT key FROM loop_findings WHERE kind='delivered'")]
+        self.assertIn("k2", keys)
+
 
 
 if __name__ == "__main__":

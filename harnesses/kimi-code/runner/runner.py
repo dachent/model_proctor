@@ -677,6 +677,7 @@ def _receipt_path(root, task_id):
 
 
 JOURNAL_WAIT_S = 2.0
+IMPORT_SUFFIX = ".imported"
 
 
 class JournalUnreadable(Exception):
@@ -735,6 +736,16 @@ def _journal_store(root):
     """
     named = os.environ.get("MODEL_PROCTOR_CONTROL_DB")
     if not named:
+        # a journal that was moved to a store must not quietly journal to the
+        # file again (review C.13): the store has to be named
+        moved = sorted(Path(root).glob("journal.jsonl" + IMPORT_SUFFIX + "*"))
+        if moved:
+            raise SystemExit(_emit({
+                "error": "journal_imported_without_store",
+                "detail": f"{moved[0]} is here, so this journal was imported; "
+                          f"name the store in MODEL_PROCTOR_CONTROL_DB (or pass "
+                          f"--control-db) instead of writing to the file again",
+                "imported": str(moved[0])}, 1))
         return None
     module = _loop_state()
     if module is None:
