@@ -175,25 +175,6 @@ class RefusalCodes(unittest.TestCase):
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
 
-    def test_the_count_floor_names_its_code(self):
-        temporary = Path(tempfile.mkdtemp(prefix="w2a-floor-"))
-        try:
-            base = {"s": {"failed": 0, "ran": 5, "skipped": 0}}
-            short = {"s": {"failed": 0, "ran": 1, "skipped": 0}}
-            (temporary / "base.json").write_text(json.dumps(base),
-                                                 encoding="utf-8")
-            (temporary / "short.json").write_text(json.dumps(short),
-                                                  encoding="utf-8")
-            run = self.run_cli([str(ROOT / "scripts" / "check_baseline.py"),
-                                "--baseline", str(temporary / "base.json"),
-                                "--current", str(temporary / "short.json")])
-            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-            self.assertIn("ran 1 < baseline 5", run.stdout)
-            self.assertEqual(json.loads(run.stdout[run.stdout.index("{"):])["code"],
-                             "baseline_below_floor")
-        finally:
-            shutil.rmtree(temporary, ignore_errors=True)
-
 
 class StrayPowerShell(unittest.TestCase):
     """No child may write PowerShell's module cache into the checkout.

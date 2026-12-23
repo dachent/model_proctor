@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "scripts/check_baseline.py",
+  "reason": "the count floor is a control, and its file is one the pinned check owns: a step PR may not change scripts/check_baseline.py, so the code it needs is the owner's change on main. Until then the floor is enforced by its own CI step and the pinned check, and the row stays pending"
+}

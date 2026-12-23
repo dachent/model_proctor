@@ -3,28 +3,140 @@
   "note": "Every control of a merged step that is not live, and every control the plan names that no step has built yet. A row is resolved by registering the control, never by deleting it.",
   "controls": [
     {
-      "id": "ctl-sto-1-write-allowlist",
+      "id": "ctl-aut-1-grants",
+      "requirement": "AUT-1",
+      "module": "core/grant_register.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_grant_register.py::Clock::test_an_expiry_two_hours_ago_in_utc_is_refused_when_the_clock_is_utc",
+      "reason": "plan 4.3 S7a: the governor evaluates hold predicates each tick (AUT-1); the register is a library"
+    },
+    {
+      "id": "ctl-count-floor",
+      "requirement": "S0",
+      "module": "scripts/check_baseline.py",
+      "owner_step": "S4",
+      "acceptance_test": "scripts/tests/test_check_baseline.py::CompareTest::test_fewer_tests_fails",
+      "reason": "the count floor is a control, and its file is one the pinned check owns: a step PR may not change scripts/check_baseline.py, so the code it needs is the owner's change on main. Until then the floor is enforced by its own CI step and the pinned check, and the row stays pending"
+    },
+    {
+      "id": "ctl-ctl-4-host-gate",
+      "requirement": "CTL-4",
+      "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
+      "owner_step": "S7a",
+      "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
+      "reason": "plan 4.3 S7a installs the host hook; it is a PowerShell PreToolUse gate, not a python module with a __main__ guard, so the seed runner cannot enter through it"
+    },
+    {
+      "id": "ctl-gov-6-floor",
+      "requirement": "GOV-6",
+      "module": "core/quota.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_quota.py::TickTest::test_free_space_below_the_floor_pauses_in_one_tick",
+      "reason": "plan 4.3 S7a: the free-space floor stops dispatch in the governor's tick"
+    },
+    {
+      "id": "ctl-led-1-revision",
+      "requirement": "LED-1",
+      "module": "core/ledger.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_ledger.py::Cas::test_a_stale_expected_revision_is_refused",
+      "reason": "plan 4.3 S7a: the governor is the only writer of the ledger; the module is a library with no shipped CLI"
+    },
+    {
+      "id": "ctl-led-1-schema-version",
+      "requirement": "LED-1",
+      "module": "core/state_schema.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_state_schema.py::VersionTest::test_a_newer_file_refuses_to_open",
+      "reason": "plan 4.3 S7a: a governor of another schema version refuses to start; the file is frozen at S2-IF, so no CONTROLS marker can be added to it"
+    },
+    {
+      "id": "ctl-led-3-receipts",
+      "requirement": "LED-3",
+      "module": "core/receipt_store.py",
+      "owner_step": "S5",
+      "acceptance_test": "core/tests/test_receipt_store.py::Tree::test_a_receipt_for_another_tree_is_rejected",
+      "reason": "plan 4.3 S5: the governor bar reads receipts and refuses one from another tree; the store is a library"
+    },
+    {
+      "id": "ctl-led-4-remote-writes",
+      "requirement": "LED-4",
+      "module": "core/remote_writes.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_remote_writes.py::SameKeyTest::test_another_target_under_one_key_is_refused",
+      "reason": "plan 4.3 S7a: every remote write the governor makes carries an intent row and a result; the module is a library"
+    },
+    {
+      "id": "ctl-plan-1-3-close-untracked",
       "requirement": "STO-1",
-      "module": "core/paths.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_out_of_root_write_is_refused",
-      "reason": "plan 4.3 S7a: the governor's dispatch is the shipped path an agent write takes; the resolver refuses in-process, and `--probe` records refused-or-possible rather than an exit code a seed could name"
+      "module": null,
+      "owner_step": "S6",
+      "acceptance_test": null,
+      "reason": "plan 1.3: close fails on untracked output. Not built; plan 4.3 S6 has the closure record and the residual check"
     },
     {
-      "id": "ctl-sto-3-custody-writes",
-      "requirement": "STO-3",
-      "module": "core/paths.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_custody_delete_and_overwrite_refused",
-      "reason": "plan 4.3 S7a: custody writes are refused on the governor's and the state service's write path, which S7a ships as the only writer"
+      "id": "ctl-plan-1-3-commit-denylist",
+      "requirement": "STO-1",
+      "module": null,
+      "owner_step": "S5",
+      "acceptance_test": null,
+      "reason": "plan 1.3, files in wrong place: a machine-local denylist at commit. Not built; plan 4.3 S5 ships the pre-push manifest, the command a commit passes through"
     },
     {
-      "id": "ctl-sto-6-outbound-stub",
-      "requirement": "STO-6",
-      "module": "core/outbound_scan.py",
+      "id": "ctl-plan-1-3-duplicate-ticket",
+      "requirement": "LED-4",
+      "module": null,
+      "owner_step": "S9",
+      "acceptance_test": null,
+      "reason": "plan 1.3, remote and cloud: a ticket de-dup check. Not built; plan 4.3 S9 has the tracker view"
+    },
+    {
+      "id": "ctl-plan-1-3-tags-only-harness",
+      "requirement": "MRG-4",
+      "module": null,
+      "owner_step": "S5",
+      "acceptance_test": null,
+      "reason": "plan 1.3, worktrees, branches, tags: tags only by the harness. Not built; plan 4.3 S5 has the governor bar and MRG-4 drift"
+    },
+    {
+      "id": "ctl-plan-1-3-tracker-content-filter",
+      "requirement": "STO-4",
+      "module": null,
+      "owner_step": "S9",
+      "acceptance_test": null,
+      "reason": "plan 1.3: a content filter for tracker writes. Not built; plan 4.3 S9 has the ask and tracker renderers, and S10 the publish path"
+    },
+    {
+      "id": "ctl-run-4-skill-pins",
+      "requirement": "RUN-4",
+      "module": "core/skill_pins.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_outbound_scan.py::StubTest::test_stub_refuses_every_write",
-      "reason": "plan 4.3 S7a: the stub was S1a's fail-closed seam; the engine that replaces it ships behind the governor's adapters, and a library rule is not a CLI a seed can enter"
+      "acceptance_test": "core/tests/test_skill_pins.py::SeedTest::test_a_drifted_source_is_refused_and_nothing_is_copied",
+      "reason": "plan 4.3 S7a: the child home is seeded at dispatch; the module is a library"
+    },
+    {
+      "id": "ctl-s2-if-closed-codes",
+      "requirement": "S2-IF",
+      "module": "core/interfaces.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_interfaces.py::DocumentationTest::test_a_code_outside_the_list_cannot_be_raised",
+      "reason": "plan 4.3 S7a: the closed code list refuses through the adapters the governor runs; the module's CLI only prints the list"
+    },
+    {
+      "id": "ctl-s2-if-contract-suite",
+      "requirement": "S2-IF",
+      "module": "core/contract_suite.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_contract_suite.py::StubModeTest::test_every_stub_refuses_in_stub_mode",
+      "reason": "plan 4.3 S7a: the suite is run by the governor against every adapter it loads; the module is a library"
+    },
+    {
+      "id": "ctl-sto-1-quota",
+      "requirement": "STO-1",
+      "module": "core/quota.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_quota.py::TickTest::test_an_over_quota_class_pauses_in_one_tick",
+      "reason": "plan 4.3 S7a: the tick that pauses dispatch is the governor's; the quota module is a library"
     },
     {
       "id": "ctl-sto-1-release-lock",
@@ -33,6 +145,46 @@
       "owner_step": "S7a",
       "acceptance_test": "scripts/tests/test_lock_release.py::ReleaseLockTest::test_locked_file_is_refused",
       "reason": "plan 3.5 and 4.3 S7a: the governor's installer runs the release lock; its probe records refused-or-possible (plan 3.1), which is not a code"
+    },
+    {
+      "id": "ctl-sto-1-sandbox",
+      "requirement": "STO-1",
+      "module": "core/sandbox.py",
+      "owner_step": "S10",
+      "acceptance_test": "core/tests/test_sandbox.py::DryRunTest::test_a_remote_write_is_refused_before_the_adapter_runs",
+      "reason": "plan 4.3 S10: the launch preflight, argv wrappers and publish gate are the launchers a dry run goes through"
+    },
+    {
+      "id": "ctl-sto-1-sweeper",
+      "requirement": "STO-1",
+      "module": "core/sweeper.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_sweeper.py::LongPathTest::test_an_undeletable_long_path_fails_the_sweep_with_a_count",
+      "reason": "plan 4.3 S7a: the sweep runs in the governor's tick; the module is a library"
+    },
+    {
+      "id": "ctl-sto-1-write-allowlist",
+      "requirement": "STO-1",
+      "module": "core/paths.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_out_of_root_write_is_refused",
+      "reason": "plan 4.3 S7a: the governor's dispatch is the shipped path an agent write takes; the resolver refuses in-process, and `--probe` records refused-or-possible rather than an exit code a seed could name"
+    },
+    {
+      "id": "ctl-sto-2-leases",
+      "requirement": "STO-2",
+      "module": "core/lease_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_lease_store.py::RemoteWrite::test_a_second_holder_is_refused",
+      "reason": "plan 4.3 S7a: leases are taken by the governor's dispatch; the module is a library"
+    },
+    {
+      "id": "ctl-sto-3-custody-writes",
+      "requirement": "STO-3",
+      "module": "core/paths.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_custody_delete_and_overwrite_refused",
+      "reason": "plan 4.3 S7a: custody writes are refused on the governor's and the state service's write path, which S7a ships as the only writer"
     },
     {
       "id": "ctl-sto-4-incidents",
@@ -59,94 +211,6 @@
       "reason": "plan 4.3 S7a: dispatch refuses a target whose config is invalid (STO-7) and writes are gated there; the policy validator is a library"
     },
     {
-      "id": "ctl-sto-1-quota",
-      "requirement": "STO-1",
-      "module": "core/quota.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_quota.py::TickTest::test_an_over_quota_class_pauses_in_one_tick",
-      "reason": "plan 4.3 S7a: the tick that pauses dispatch is the governor's; the quota module is a library"
-    },
-    {
-      "id": "ctl-gov-6-floor",
-      "requirement": "GOV-6",
-      "module": "core/quota.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_quota.py::TickTest::test_free_space_below_the_floor_pauses_in_one_tick",
-      "reason": "plan 4.3 S7a: the free-space floor stops dispatch in the governor's tick"
-    },
-    {
-      "id": "ctl-sto-1-sweeper",
-      "requirement": "STO-1",
-      "module": "core/sweeper.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_sweeper.py::LongPathTest::test_an_undeletable_long_path_fails_the_sweep_with_a_count",
-      "reason": "plan 4.3 S7a: the sweep runs in the governor's tick; the module is a library"
-    },
-    {
-      "id": "ctl-sto-1-sandbox",
-      "requirement": "STO-1",
-      "module": "core/sandbox.py",
-      "owner_step": "S10",
-      "acceptance_test": "core/tests/test_sandbox.py::DryRunTest::test_a_remote_write_is_refused_before_the_adapter_runs",
-      "reason": "plan 4.3 S10: the launch preflight, argv wrappers and publish gate are the launchers a dry run goes through"
-    },
-    {
-      "id": "ctl-run-4-skill-pins",
-      "requirement": "RUN-4",
-      "module": "core/skill_pins.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_skill_pins.py::SeedTest::test_a_drifted_source_is_refused_and_nothing_is_copied",
-      "reason": "plan 4.3 S7a: the child home is seeded at dispatch; the module is a library"
-    },
-    {
-      "id": "ctl-ctl-4-host-gate",
-      "requirement": "CTL-4",
-      "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
-      "owner_step": "S7a",
-      "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
-      "reason": "plan 4.3 S7a installs the host hook; it is a PowerShell PreToolUse gate, not a python module with a __main__ guard, so the seed runner cannot enter through it"
-    },
-    {
-      "id": "ctl-led-1-revision",
-      "requirement": "LED-1",
-      "module": "core/ledger.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_ledger.py::Cas::test_a_stale_expected_revision_is_refused",
-      "reason": "plan 4.3 S7a: the governor is the only writer of the ledger; the module is a library with no shipped CLI"
-    },
-    {
-      "id": "ctl-led-4-remote-writes",
-      "requirement": "LED-4",
-      "module": "core/remote_writes.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_remote_writes.py::SameKeyTest::test_another_target_under_one_key_is_refused",
-      "reason": "plan 4.3 S7a: every remote write the governor makes carries an intent row and a result; the module is a library"
-    },
-    {
-      "id": "ctl-led-3-receipts",
-      "requirement": "LED-3",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_receipt_store.py::Tree::test_a_receipt_for_another_tree_is_rejected",
-      "reason": "plan 4.3 S5: the governor bar reads receipts and refuses one from another tree; the store is a library"
-    },
-    {
-      "id": "ctl-sto-2-leases",
-      "requirement": "STO-2",
-      "module": "core/lease_store.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_lease_store.py::RemoteWrite::test_a_second_holder_is_refused",
-      "reason": "plan 4.3 S7a: leases are taken by the governor's dispatch; the module is a library"
-    },
-    {
-      "id": "ctl-aut-1-grants",
-      "requirement": "AUT-1",
-      "module": "core/grant_register.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_grant_register.py::Clock::test_an_expiry_two_hours_ago_in_utc_is_refused_when_the_clock_is_utc",
-      "reason": "plan 4.3 S7a: the governor evaluates hold predicates each tick (AUT-1); the register is a library"
-    },
-    {
       "id": "ctl-sto-6-outbound-gate",
       "requirement": "STO-6",
       "module": "core/outbound_gate.py",
@@ -155,68 +219,12 @@
       "reason": "plan 4.3 S5: the remote gate is the bar's, where a write is approved or refused before it leaves; the module is a library"
     },
     {
-      "id": "ctl-led-1-schema-version",
-      "requirement": "LED-1",
-      "module": "core/state_schema.py",
+      "id": "ctl-sto-6-outbound-stub",
+      "requirement": "STO-6",
+      "module": "core/outbound_scan.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_state_schema.py::VersionTest::test_a_newer_file_refuses_to_open",
-      "reason": "plan 4.3 S7a: a governor of another schema version refuses to start; the file is frozen at S2-IF, so no CONTROLS marker can be added to it"
-    },
-    {
-      "id": "ctl-s2-if-closed-codes",
-      "requirement": "S2-IF",
-      "module": "core/interfaces.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_interfaces.py::DocumentationTest::test_a_code_outside_the_list_cannot_be_raised",
-      "reason": "plan 4.3 S7a: the closed code list refuses through the adapters the governor runs; the module's CLI only prints the list"
-    },
-    {
-      "id": "ctl-s2-if-contract-suite",
-      "requirement": "S2-IF",
-      "module": "core/contract_suite.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_contract_suite.py::StubModeTest::test_every_stub_refuses_in_stub_mode",
-      "reason": "plan 4.3 S7a: the suite is run by the governor against every adapter it loads; the module is a library"
-    },
-    {
-      "id": "ctl-plan-1-3-commit-denylist",
-      "requirement": "STO-1",
-      "module": null,
-      "owner_step": "S5",
-      "acceptance_test": null,
-      "reason": "plan 1.3, files in wrong place: a machine-local denylist at commit. Not built; plan 4.3 S5 ships the pre-push manifest, the command a commit passes through"
-    },
-    {
-      "id": "ctl-plan-1-3-close-untracked",
-      "requirement": "STO-1",
-      "module": null,
-      "owner_step": "S6",
-      "acceptance_test": null,
-      "reason": "plan 1.3: close fails on untracked output. Not built; plan 4.3 S6 has the closure record and the residual check"
-    },
-    {
-      "id": "ctl-plan-1-3-tags-only-harness",
-      "requirement": "MRG-4",
-      "module": null,
-      "owner_step": "S5",
-      "acceptance_test": null,
-      "reason": "plan 1.3, worktrees, branches, tags: tags only by the harness. Not built; plan 4.3 S5 has the governor bar and MRG-4 drift"
-    },
-    {
-      "id": "ctl-plan-1-3-duplicate-ticket",
-      "requirement": "LED-4",
-      "module": null,
-      "owner_step": "S9",
-      "acceptance_test": null,
-      "reason": "plan 1.3, remote and cloud: a ticket de-dup check. Not built; plan 4.3 S9 has the tracker view"
-    },
-    {
-      "id": "ctl-plan-1-3-tracker-content-filter",
-      "requirement": "STO-4",
-      "module": null,
-      "owner_step": "S9",
-      "acceptance_test": null,
-      "reason": "plan 1.3: a content filter for tracker writes. Not built; plan 4.3 S9 has the ask and tracker renderers, and S10 the publish path"
+      "acceptance_test": "core/tests/test_outbound_scan.py::StubTest::test_stub_refuses_every_write",
+      "reason": "plan 4.3 S7a: the stub was S1a's fail-closed seam; the engine that replaces it ships behind the governor's adapters, and a library rule is not a CLI a seed can enter"
     }
   ]
 }
