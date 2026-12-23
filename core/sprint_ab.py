@@ -779,10 +779,12 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         if not manifest["test_steps"].get(workflow):
             problems.append("workflow `%s` has no test step named" % workflow)
     if manifest.get("source") == "head":
-        if not any(one.get("name") == "Pinned check"
-                   for one in (facts.get("host") or {}).get("runs") or []) \
-                and "Pinned check" not in (manifest.get("workflows") or []):
-            problems.append("the pinned check ran and the new manifest does not count it")
+        pinned_ran = any(one.get("name") == "Pinned check"
+                         and one.get("head_sha") == git.get("head_sha")
+                         for one in (facts.get("host") or {}).get("runs") or [])
+        if pinned_ran and "Pinned check" not in (manifest.get("workflows") or []):
+            problems.append("the pinned check ran and the new manifest does not "
+                            "count it")
     if problems:
         return _stop(result, NOT_MEASURED, "manifest_incomplete", "; ".join(problems),
                      problems)
