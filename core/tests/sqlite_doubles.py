@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""sqlite_doubles — TEST CODE ONLY: a Ledger and a LeaseStore on the real schema.
+"""sqlite_doubles — TEST CODE ONLY: the four stores on the real schema.
 
-These two are **test doubles**, not the implementations. P02 owns the ledger and
-P05 the lease store; neither has been written yet, and these exist only so the
+These are **test doubles**, not the implementations. P02 owns the ledger, P05
+the lease store, P04 the receipts and P07 the register; these exist only so the
 contract suite can be exercised against an implementation that really stores
 things on `control.db` (foreign keys on, the guards live, the CHECKs live)
 instead of in a dictionary. They are written from the docstrings in
 `core/interfaces.py` and from the columns in `core/state_schema.py`, nothing
-else: no policy, no clock, no side channel. When P02 and P05 land, their
-implementations replace these in the suite, and this file stays as the smaller
-reference they are measured against.
+else: no policy, no clock, no side channel. When the implementations land, they
+replace these in the suite, and this file stays as the smaller reference they
+are measured against.
 
-Both run twice in one process: every instance makes its own `:memory:` store,
+Each runs twice in one process: every instance makes its own `:memory:` store,
 and no connection is module-global.
 """
 import json
@@ -43,6 +43,34 @@ def _utc_shaped(text):
     import re
     return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
                              str(text)))
+
+
+def _store_refused(interface, call, error):
+    """A guarded-table violation, said in the contract's own words."""
+    text = str(error).lower()
+    for marker, code in (
+            ("grant_source_consumed", ifc.GRANT_CONSUMED),
+            ("grant_already_consumed", ifc.GRANT_CONSUMED),
+            ("grant_transition", ifc.ILLEGAL_TRANSITION),
+            ("grant_not_active", ifc.GRANT_MISSING),
+            ("definitional_closed", ifc.ADJUDICATION_OPEN),
+            ("ruling_candidates_closed", ifc.ADJUDICATION_OPEN),
+            ("measurement_final", ifc.ADJUDICATION_OPEN),
+            ("receipt_already_passed", ifc.RECEIPT_EXISTS),
+            ("unique constraint failed: receipts.id", ifc.RECEIPT_EXISTS),
+            ("unique", ifc.DUPLICATE_EVENT)):
+        if marker in text:
+            return ifc.InterfaceRefused(interface, call, code, str(error))
+    return ifc.InterfaceRefused(interface, call, ifc.SCHEMA_REFUSED, str(error))
+
+
+def _insert(interface, call, conn, sql, args):
+    """An INSERT whose guards refuse in the store, not in Python."""
+    import sqlite3
+    try:
+        return conn.execute(sql, args)
+    except sqlite3.IntegrityError as error:
+        raise _store_refused(interface, call, error) from None
 
 
 class SqliteLedger:
@@ -281,7 +309,12 @@ class SqliteLeaseStore:
     def overdue(self, now=None, grace_seconds=60):
         """Held leases past their end **beyond the grace**, as page rows."""
         when = now or NOW
-        if not _utc_shaped(when) or not isinstance(grace_seconds, int):
+        if isinstance(grace_seconds, bool) or not isinstance(
+                grace_seconds, (int, float)) or grace_seconds < 0:
+            raise ifc.InterfaceRefused("LeaseStore", "overdue",
+                                       ifc.ARGUMENT_MISSING,
+                                       f"grace {grace_seconds!r}")
+        if not _utc_shaped(when):
             raise ifc.InterfaceRefused("LeaseStore", "overdue",
                                        ifc.LEASE_INVALID, when)
         pages = []
@@ -388,6 +421,12 @@ class SqliteReceiptStore:
             issued_at=row["issued_at"], evidence_hash=row["evidence_hash"])
 
     def issue(self, receipt):
+        if receipt.receipt_id and self._conn.execute(
+                "SELECT 1 FROM events WHERE id=?",
+                ("receipt:%s" % receipt.receipt_id,)).fetchone():
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.DUPLICATE_EVENT,
+                                        "the event id belongs to another entity")
         for field in ifc.Receipt.EVIDENCE_FIELDS:
             if not getattr(receipt, field, None):
                 raise ifc.InterfaceRefused(
@@ -416,8 +455,8 @@ class SqliteReceiptStore:
         if not receipt.receipt_id:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                         ifc.ARGUMENT_MISSING)
-        self._conn.execute(
-            "INSERT INTO receipts(id, ticket_key, run_id, acceptance_item, "
+        _insert("ReceiptStore", "issue", self._conn,
+                "INSERT INTO receipts(id, ticket_key, run_id, acceptance_item, "
             "assignment_id, provider_kind, provider_id, origin, input_hash, "
             "artifact_hash, tree_hash, observed_tree_hash, terminal_status, "
             "verified_tree, usage_id, usage_state, issued_by, issued_at, "
@@ -482,8 +521,13 @@ class SqliteAuthorityRegister:
         if not ruling.ruling_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
                                         ifc.ARGUMENT_MISSING)
-        self._conn.execute(
-            "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
+        if ruling.author_kind == "owner" and str(ruling.source_id).lower(
+                ).startswith(("prompt:", "transcript:", "steer:", "user_message:",
+                              "message:")):
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
+                                        ifc.TRANSCRIPT_NOT_APPROVAL)
+        _insert("AuthorityRegister", "record_ruling", self._conn,
+                "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
             "author_kind, verbatim, manifest_id, created_at) VALUES(?, ?, ?, ?, "
             "?, ?, ?, ?, ?)",
             (ruling.ruling_id, ruling.kind, ruling.text, ruling.text_hash,
@@ -504,8 +548,8 @@ class SqliteAuthorityRegister:
         if grant.state not in schema.GRANT_STATES:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
                                         ifc.ARGUMENT_MISSING, grant.state)
-        self._conn.execute(
-            "INSERT INTO grants(id, scope, state, source_id, source_kind, "
+        _insert("AuthorityRegister", "record_grant", self._conn,
+                "INSERT INTO grants(id, scope, state, source_id, source_kind, "
             "relay_session, relay_seq, manifest_id, expires_at, created_at) "
             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (grant.grant_id, grant.scope, grant.state, grant.source_id,
@@ -517,8 +561,8 @@ class SqliteAuthorityRegister:
         if not relay.relay_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_relay",
                                         ifc.ARGUMENT_MISSING)
-        self._conn.execute(
-            "INSERT INTO relays(id, session_id, session_name, seq, "
+        _insert("AuthorityRegister", "record_relay", self._conn,
+                "INSERT INTO relays(id, session_id, session_name, seq, "
             "ruling_claimed, text, text_hash, created_at) VALUES(?, ?, ?, ?, ?, "
             "?, ?, ?)",
             (relay.relay_id, relay.session_id, relay.session_name, relay.seq,
@@ -584,6 +628,7 @@ class SqliteAuthorityRegister:
         return self._grant(live[0])
 
     def consume_grant(self, grant_id, action_id, event_id):
+        self._event_once("consume_grant", event_id)
         if not grant_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
                                         ifc.ARGUMENT_MISSING)
@@ -618,7 +663,27 @@ class SqliteAuthorityRegister:
                          row["source_id"], row["state"], predicates,
                          row["released_at"], row["release_reason"])
 
+    def _event_once(self, call, event_id):
+        if self._conn.execute("SELECT 1 FROM events WHERE id=?",
+                              (event_id,)).fetchone():
+            raise ifc.InterfaceRefused("AuthorityRegister", call,
+                                        ifc.DUPLICATE_EVENT, "the id is used")
+
+    def _hold_source(self, call, source_id):
+        row = self._conn.execute("SELECT author_kind FROM rulings WHERE "
+                                 "source_id=?", (source_id,)).fetchone()
+        if row is not None and row["author_kind"] != "owner":
+            raise ifc.InterfaceRefused(
+                "AuthorityRegister", call,
+                ifc.GRANT_RELAY_ACTIVE if row["author_kind"] == "relay"
+                else ifc.TRANSCRIPT_NOT_APPROVAL)
+        if str(source_id).startswith(("prompt:", "transcript:", "steer:",
+                                      "user_message:", "message:")):
+            raise ifc.InterfaceRefused("AuthorityRegister", call,
+                                        ifc.TRANSCRIPT_NOT_APPROVAL)
+
     def place_hold(self, scope, reason, source_id, predicates):
+        self._hold_source("place_hold", source_id)
         if not scope or not reason or not source_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
                                         ifc.ARGUMENT_MISSING)
@@ -654,6 +719,7 @@ class SqliteAuthorityRegister:
                 if scope is None or row["scope"] == scope]
 
     def evaluate_hold(self, hold_id, facts):
+        self._event_once("evaluate_hold", "hold:%s:released:1" % (hold_id,))
         if not hold_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "evaluate_hold",
                                         ifc.ARGUMENT_MISSING)
@@ -677,6 +743,8 @@ class SqliteAuthorityRegister:
         return hold
 
     def release_hold(self, hold_id, reason, source_id):
+        self._hold_source("release_hold", source_id)
+        self._event_once("release_hold", "hold:%s:released:1" % (hold_id,))
         if not hold_id or not reason or not source_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "release_hold",
                                         ifc.ARGUMENT_MISSING)
@@ -721,8 +789,8 @@ class SqliteAuthorityRegister:
             raise ifc.InterfaceRefused("AuthorityRegister",
                                         "record_definitional",
                                         ifc.MEASUREMENT_UNREGISTERED)
-        self._conn.execute(
-            "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
+        _insert("AuthorityRegister", "record_definitional", self._conn,
+                "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
             "condition_text, condition_state, measurement_script_path, "
             "measurement_script_sha256, measurement_script_commit, "
             "condition_met_at, condition_evidence, created_at) VALUES(?, ?, ?, "
@@ -757,8 +825,8 @@ class SqliteAuthorityRegister:
                                         "record_measurement",
                                         ifc.MEASUREMENT_NOT_DISCRIMINATING,
                                         "one result for every candidate")
-        self._conn.execute(
-            "INSERT INTO measurements(id, definitional_id, attempt_no, "
+        _insert("AuthorityRegister", "record_measurement", self._conn,
+                "INSERT INTO measurements(id, definitional_id, attempt_no, "
             "script_path, script_sha256, script_commit, run_by, started_at, "
             "ended_at, results, discriminating) VALUES(?, ?, ?, ?, ?, ?, ?, ?, "
             "?, ?, ?)",
@@ -770,6 +838,8 @@ class SqliteAuthorityRegister:
         return measurement
 
     def record_condition_met(self, ruling_id, at, evidence):
+        self._event_once("record_condition_met",
+                         "definitional:%s:condition:1" % (ruling_id,))
         row = self._ruling_row(ruling_id) if ruling_id else None
         if row is None or not at or not evidence:
             raise ifc.InterfaceRefused("AuthorityRegister",

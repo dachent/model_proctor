@@ -56,6 +56,7 @@ NOW = "2026-12-21T00:00:00"
 class BenchStateService:
     def __init__(self):
         self.seen = set()
+        self.sids = {}
         self.current_revision = 1
 
     def submit(self, request):
@@ -73,9 +74,16 @@ class BenchStateService:
             raise ifc.InterfaceRefused("StateService", "submit", ifc.STALE_REVISION,
                                        f"the register is at "
                                        f"{self.current_revision}")
+        folded = request.sid.casefold()
+        if folded in self.sids and self.sids[folded] != request.sid:
+            raise ifc.InterfaceRefused("StateService", "submit",
+                                       ifc.CASE_COLLISION,
+                                       f"{request.sid!r} differs only in case "
+                                       f"from {self.sids[folded]!r}")
         if request.request_id in self.seen:
             raise ifc.InterfaceRefused("StateService", "submit",
                                        ifc.REQUEST_ID_REUSED)
+        self.sids[folded] = request.sid
         self.seen.add(request.request_id)
         return ifc.StateAnswer(request.request_id, True, answered_at=NOW,
                                register_revision=request.register_revision)
@@ -196,6 +204,11 @@ class BenchLeaseStore:
 
     def overdue(self, now=None, grace_seconds=60):
         when = now or NOW
+        if isinstance(grace_seconds, bool) or not isinstance(
+                grace_seconds, (int, float)) or grace_seconds < 0:
+            raise ifc.InterfaceRefused("LeaseStore", "overdue",
+                                       ifc.ARGUMENT_MISSING,
+                                       f"grace {grace_seconds!r}")
         if not _utc_shaped(when):
             raise ifc.InterfaceRefused("LeaseStore", "overdue",
                                        ifc.LEASE_INVALID, when)
@@ -244,6 +257,8 @@ class BenchLeaseStore:
 class BenchReceiptStore:
     def __init__(self):
         self.rows = {}
+        # the seed's one event id that belongs to another entity (contract_suite.seed)
+        self.used_event_ids = {suite.CLASH_EVENT}
 
     def issue(self, receipt):
         for name in ifc.Receipt.EVIDENCE_FIELDS:
@@ -263,12 +278,20 @@ class BenchReceiptStore:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                        ifc.RECEIPT_TREE_MISMATCH,
                                        "a passed receipt verifies its own tree")
+        if receipt.receipt_id in self.rows:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                       ifc.RECEIPT_EXISTS, "the id is used")
+        event_id = "receipt:%s" % receipt.receipt_id
+        if event_id in self.used_event_ids:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                       ifc.DUPLICATE_EVENT,
+                                       "the event id belongs to another entity")
         key = (receipt.ticket_key, receipt.acceptance_item, receipt.tree_hash)
         for row in self.rows.values():
             if (row.terminal_status == "passed"
                     and (row.ticket_key, row.acceptance_item, row.tree_hash) == key):
                 raise ifc.InterfaceRefused("ReceiptStore", "issue",
-                                           ifc.RECEIPT_INCOMPLETE,
+                                           ifc.RECEIPT_EXISTS,
                                            "one passed receipt per tree")
         self.rows[receipt.receipt_id] = receipt
         return receipt
@@ -294,6 +317,8 @@ class BenchReceiptStore:
 class BenchAuthorityRegister:
     def __init__(self):
         self.holds_by_id = {}
+        # the ids a store would already hold (contract_suite._take_event)
+        self.taken_event_ids = set()
         self.live_grants = {}
         self.rulings = {}
         self.relays = {}
@@ -313,6 +338,19 @@ class BenchAuthorityRegister:
         if not ruling.ruling_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
                                        ifc.ARGUMENT_MISSING)
+        if str(ruling.source_id).lower().startswith(
+                ("prompt:", "transcript:", "steer:", "user_message:", "message:")):
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
+                                       ifc.TRANSCRIPT_NOT_APPROVAL)
+        stored = self.rulings.get(ruling.ruling_id)
+        if stored is not None:
+            if (stored.text_hash == ruling.text_hash
+                    and stored.kind == ruling.kind
+                    and stored.author_kind == ruling.author_kind):
+                return stored
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_ruling",
+                                       ifc.DUPLICATE_EVENT,
+                                       "the id is stored with other content")
         self.rulings[ruling.ruling_id] = ruling
         return ruling
 
@@ -326,6 +364,12 @@ class BenchAuthorityRegister:
         if grant.source_kind == "user_message":
             raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
                                        ifc.TRANSCRIPT_NOT_APPROVAL)
+        for row in self.live_grants.values():
+            if (row.scope == grant.scope and row.source_id == grant.source_id
+                    and row.consumed_at):
+                raise ifc.InterfaceRefused("AuthorityRegister", "record_grant",
+                                           ifc.GRANT_CONSUMED,
+                                           "the source is spent")
         self.live_grants[grant.grant_id] = grant
         return grant
 
@@ -333,6 +377,9 @@ class BenchAuthorityRegister:
         if not relay.relay_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_relay",
                                        ifc.ARGUMENT_MISSING)
+        if relay.relay_id in self.relays:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_relay",
+                                       ifc.DUPLICATE_EVENT, "the id is used")
         self.relays[relay.relay_id] = relay
         return relay
 
@@ -372,6 +419,7 @@ class BenchAuthorityRegister:
         if grant is None:
             raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
                                        ifc.GRANT_MISSING)
+        self._event_once("consume_grant", event_id)
         if grant.consumed_at:
             raise ifc.InterfaceRefused("AuthorityRegister", "consume_grant",
                                        ifc.GRANT_CONSUMED)
@@ -385,7 +433,22 @@ class BenchAuthorityRegister:
         self.live_grants[grant_id] = consumed
         return consumed
 
+    def _hold_source(self, call, source_id):
+        """The register's source rule: a relay is no authority, a transcript
+        is no approval (the bench stores rulings, so it knows a relayed one)."""
+        for ruled in self.rulings.values():
+            if ruled.source_id == source_id and ruled.author_kind != "owner":
+                raise ifc.InterfaceRefused(
+                    "AuthorityRegister", call,
+                    ifc.GRANT_RELAY_ACTIVE if ruled.author_kind == "relay"
+                    else ifc.TRANSCRIPT_NOT_APPROVAL)
+        if source_id.startswith(("prompt:", "transcript:", "steer:",
+                                 "user_message:", "message:")):
+            raise ifc.InterfaceRefused("AuthorityRegister", call,
+                                       ifc.TRANSCRIPT_NOT_APPROVAL)
+
     def place_hold(self, scope, reason, source_id, predicates):
+        self._hold_source("place_hold", source_id)
         if not scope:
             raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
                                        ifc.ARGUMENT_MISSING)
@@ -406,11 +469,17 @@ class BenchAuthorityRegister:
         return [hold for hold in self.holds_by_id.values()
                 if scope is None or hold.scope == scope]
 
+    def _event_once(self, call, event_id):
+        if event_id in self.taken_event_ids:
+            raise ifc.InterfaceRefused("AuthorityRegister", call,
+                                       ifc.DUPLICATE_EVENT, "the id is used")
+
     def evaluate_hold(self, hold_id, facts):
         hold = self.holds_by_id.get(hold_id)
         if hold is None:
             raise ifc.InterfaceRefused("AuthorityRegister", "evaluate_hold",
                                        ifc.ARGUMENT_MISSING)
+        self._event_once("evaluate_hold", "hold:%s:released:1" % hold_id)
         for predicate in hold.predicates:
             if predicate.predicate_type == "ticket_status":
                 actual = (facts.get("ticket_status") or {}).get(predicate.ticket_key)
@@ -434,6 +503,8 @@ class BenchAuthorityRegister:
                         "released", hold.predicates, NOW, "met")
 
     def release_hold(self, hold_id, reason, source_id):
+        self._hold_source("release_hold", source_id)
+        self._event_once("release_hold", "hold:%s:released:1" % hold_id)
         hold = self.holds_by_id.get(hold_id)
         if hold is None or not reason or not source_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "release_hold",
@@ -453,6 +524,9 @@ class BenchAuthorityRegister:
         if not ruling.candidates or not registered:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_definitional",
                                        ifc.MEASUREMENT_UNREGISTERED)
+        if self.definitional.get(ruling.ruling_id) is not None:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_definitional",
+                                       ifc.ADJUDICATION_OPEN, "closed and final")
         self.definitional[ruling.ruling_id] = ruling
         return ruling
 
@@ -460,6 +534,10 @@ class BenchAuthorityRegister:
         if not measurement.measurement_id or not measurement.definitional_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
                                        ifc.ARGUMENT_MISSING)
+        ruling = self.definitional.get(measurement.definitional_id)
+        if ruling is not None and ruling.condition_state == "CLOSED":
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
+                                       ifc.ADJUDICATION_OPEN, "closed and final")
         if measurement.ended_at is None or measurement.refused_reason:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
                                        ifc.MEASUREMENT_REFUSED,
@@ -472,10 +550,19 @@ class BenchAuthorityRegister:
         if measurement.discriminating is False:
             raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
                                        ifc.MEASUREMENT_NOT_DISCRIMINATING)
+        ruling = self.definitional.get(measurement.definitional_id)
+        if ruling is not None and ruling.condition_state == "CLOSED":
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
+                                       ifc.ADJUDICATION_OPEN, "closed and final")
+        if measurement.measurement_id in self.measurements:
+            raise ifc.InterfaceRefused("AuthorityRegister", "record_measurement",
+                                       ifc.DUPLICATE_EVENT, "the id is used")
         self.measurements[measurement.measurement_id] = measurement
         return measurement
 
     def record_condition_met(self, ruling_id, at, evidence):
+        self._event_once("record_condition_met",
+                         "definitional:%s:condition:1" % ruling_id)
         ruling = self.definitional.get(ruling_id)
         if ruling is None or not at or not evidence:
             raise ifc.InterfaceRefused("AuthorityRegister",

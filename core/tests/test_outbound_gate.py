@@ -46,6 +46,7 @@ import incidents_store as store  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import outbound_gate as gate_mod  # noqa: E402
 import outbound_scan  # noqa: E402
+import state_schema  # noqa: E402
 
 
 def synthetic(kind="aws"):
@@ -1284,8 +1285,9 @@ class StoreCostTest(_WriteCase):
         gate = self.fresh_gate()
         tracker = gate.gated_tracker(RecordingTracker())
         tracker.comment("PROJ-1", "body", "bvh:1")
-        self.conn.execute("UPDATE schema_meta SET value='2' WHERE "
-                          "key='schema_version'")
+        self.conn.execute("UPDATE schema_meta SET value=? WHERE "
+                          "key='schema_version'",
+                          (str(state_schema.CONTROL_VERSION + 1),))
         with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
             tracker.comment("PROJ-1", "body", "bvh:2")
         self.assertEqual(caught.exception.code, "lane_blocked")

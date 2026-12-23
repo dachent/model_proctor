@@ -186,7 +186,8 @@ class VersionTest(_Base):
         schema.open_control(self.db, create=True).close()
         conn = sqlite3.connect(str(self.db), isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("UPDATE schema_meta SET value='2' WHERE key='schema_version'")
+        conn.execute("UPDATE schema_meta SET value=? WHERE key='schema_version'",
+                     (str(schema.CONTROL_VERSION + 1),))
         before = sha256(self.db)
         wal = Path(str(self.db) + "-wal")
         self.assertTrue(wal.is_file())
