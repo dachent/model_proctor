@@ -700,6 +700,14 @@ class StateCommands:
 
     def _event(self, conn, request, payload, ok):
         entity = f"{request.sid}/{request.request_id}"
+        body = {k: payload.get(k) for k in
+                ("intents", "deviations", "found", "read", "action", "reason",
+                 "complete") if k in payload}
+        if isinstance(payload.get("own"), dict):
+            # this request's own view only: the aggregate is derived from the
+            # events by `resume.since_restore`, nowhere else (R11)
+            for name in ("read", "found", "deviations"):
+                body[name] = payload["own"].get(name) or []
         event = ifc.Event(
             event_id="spool-" + hashlib.sha256(
                 (entity + ":" + request.verb).encode("utf-8")).hexdigest()[:24],
@@ -707,11 +715,7 @@ class StateCommands:
             entity_id=entity, at=_utc(self._clock()), actor=self.actor,
             actor_role=self.role, ticket_key=request.ticket_key,
             register_revision=request.register_revision,
-            payload={"verb": request.verb, "ok": ok,
-                     "answer": {k: payload.get(k) for k in
-                                ("intents", "deviations", "found", "read",
-                                 "action", "reason", "complete")
-                                if k in payload}})
+            payload={"verb": request.verb, "ok": ok, "answer": body})
         self._ledger.append(conn, event,
                             self._ledger.current_revision(
                                 conn, "spool_request", entity))
@@ -815,7 +819,14 @@ class StateCommands:
             payload["found"].extend(findings)
             if read_ok:
                 payload["read"].append(str(key))
-        payload.update(self._restore_reading(payload["read"], payload["found"]))
+        # the event carries what THIS request read, found and missed; the answer
+        # and the board carry the aggregate, and there is one aggregation only:
+        # `resume.since_restore`
+        own = {"read": list(payload["read"]), "found": list(payload["found"]),
+               "deviations": list(payload["deviations"])}
+        reading = self._restore_reading(payload["read"], payload["found"])
+        payload.update(reading)
+        payload["own"] = own
         asked = [str(one) for one in (request.payload or {}).get("tickets") or ()]
         unread_asked = [one for one in asked if one not in payload["read"]]
         tracker_failed = any("unreadable" in str(one.get("tracker"))

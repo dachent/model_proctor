@@ -576,7 +576,7 @@ class Restore(_Base):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.register.activate_grant("G-P")
         self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
-        self.assertIn("not later than it", str(caught.exception))
+        self.assertIn("not an owner ruling later than it", str(caught.exception))
         self.assertEqual(self.register.grant("G-P").state, "pending")
 
     def test_a_second_record_of_a_held_source_is_refused_by_name(self):
@@ -731,6 +731,147 @@ class Restore(_Base):
         for one in findings:
             self.assertNotIn(one.kind, ("comment:no-intent",
                                         "comment:duplicate"))
+
+    # -- round 4: an approval through its ruling, and one aggregation ---------
+    def ruling(self, rid="R7", source="github:comment:24", created_at=None,
+               kind="grant", author="owner"):
+        return ifc.Ruling(rid, kind, "merge it", "", source, author,
+                          created_at="" if created_at is None else created_at)
+
+    def mk(self, gid, scope="merge", state="active",
+           source="github:comment:24"):
+        """A grant from the fixture's owner comment, live today."""
+        return self.register.record_grant(ifc.Grant(
+            grant_id=gid, scope=scope, state=state, source_id=source,
+            source_kind="owner_comment", expires_at="2099-01-01T00:00:00"))
+
+    def test_g7_an_old_comment_rerecorded_as_a_ruling_is_not_a_new_approval(self):
+        self.post(AT)
+        self.drill()
+        self.mk("G7")
+        self.register.consume_grant("G7", "act", "use:7")
+        self.restore()
+        self.accept()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.mk("G7")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        # recording the old ruling again stores it (as before) — it is its time
+        # that decides, and this one is not later than the restore
+        self.register.record_ruling(self.ruling(created_at=AT))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.mk("G7")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("new comment of the owner", str(caught.exception))
+        self.assertEqual(self.register.grants("merge"), [])
+        with self.assertRaises(ifc.InterfaceRefused):
+            self.register.consume_grant("G7", "act", "use:7")
+
+    def test_a_new_owner_comment_works_once(self):
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        later = "2027-01-01T00:00:00"
+        self.register.record_ruling(self.ruling("R-NEW", "github:comment:77",
+                                                created_at=later))
+        grant = self.register.record_grant(ifc.Grant(
+            grant_id="G-NEW", scope="merge", state="active",
+            source_id="github:comment:77", source_kind="owner_comment",
+            expires_at="2099-01-01T00:00:00"))
+        self.assertEqual(grant.state, "active")
+        self.assertEqual([one.grant_id for one in self.register.grants("merge")],
+                         ["G-NEW"])
+        self.register.consume_grant("G-NEW", "act", "use:new")
+        with self.assertRaises(ifc.InterfaceRefused):
+            self.register.consume_grant("G-NEW", "act", "use:new2")
+
+    def test_a_ruling_without_its_own_time_is_refused_after_a_restore(self):
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.record_ruling(self.ruling("R-NOTIME"))
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+        self.assertIn("created_at", str(caught.exception))
+
+    def test_a_decide_grant_or_a_grant_event_is_not_a_later_act(self):
+        self.grant(expires_at="2099-01-01T00:00:00")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        self.register.decide_grant("G-24H", "active", "the-owner", "not spent")
+        # the act's event and the grant's own event both name the source, and
+        # neither is an approval: another scope from it is still refused
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.mk("G-SCOPE", scope="review")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("new comment of the owner", str(caught.exception))
+
+    def test_a_second_scope_from_the_same_old_source_is_refused(self):
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.mk("G-OTHER", scope="review")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+
+    def test_a_reconcile_before_the_restore_does_not_count(self):
+        # point 3: the events carry what each request saw, and `since_restore`
+        # is the only place they are added up — over the events after the restore
+        self.post(AT)
+        self.drill()
+        # a reconcile that ran before the restore: its read is not a read since
+        # the restore, so it cannot count (the events are cut by sequence)
+        self.ask(self.commands(), self.put(rid="Q0", verb="reconcile",
+                                           tickets=["P-1"]))
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("no reconcile has run since the restore",
+                      refused.payload["detail"])
+
+    def test_a_done_ticket_is_not_owed_a_read(self):
+        # mutant 4: a ticket in a final state cannot have been touched by a lost
+        # write, so it is not required
+        self.ledger.create_ticket(self.conn, "P-2", "t", at=AT)
+        for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING", "VERIFY",
+                     "REVIEW", "INTEGRATE", "DONE"):
+            self.ledger.advance_ticket(
+                self.conn, "P-2", step,
+                self.ledger.current_revision(self.conn, "ticket", "P-2"),
+                at=AT)
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                    tickets=["P-1"]))
+        handed = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+        self.assertNotIn("P-2", handed.payload.get("detail") or "")
+
+    def test_an_open_comment_intent_target_is_owed_a_read(self):
+        # mutant 3: a comment-kind intent still open is where a lost write went
+        self.post(AT)
+        writer = self.writer()
+        writer.begin(self.adapter(), "comment", ISSUE, body="x",
+                     key="bvh:rw-open", ticket_key=ISSUE)
+        writer.close()
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                    tickets=["P-1"]))
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn(ISSUE, refused.payload["detail"])
 
     def write_comment(self, key="bvh:rw-drill"):
         """One comment on ISSUE through the writer, which is closed afterwards."""

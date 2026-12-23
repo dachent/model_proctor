@@ -159,7 +159,7 @@ def _restored(conn, call):
 
 
 def _restore_seq(conn, call):
-    """(the restore event's seq or None, its drill id) — any state, by seq."""
+    """(seq, drill, at) of the latest restore event, or (None, None, None)."""
     import resume
     try:
         marker = resume.restore_state(conn)
@@ -167,18 +167,35 @@ def _restore_seq(conn, call):
         _refuse(call, getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                 f"the restore marker cannot be read: {type(exc).__name__}: {exc}")
     if marker.get("state") in (None, "none"):
-        return None, None
-    return int(marker.get("restored_seq") or 0), marker.get("drill")
+        return None, None, None
+    return (int(marker.get("restored_seq") or 0), marker.get("drill"),
+            marker.get("restored_at") or "")
 
 
-def _source_after(conn, source, seq):
-    """Is there a ledger event for this source, later than `seq`? (by seq only)"""
-    row = conn.execute(
-        "SELECT MAX(seq) FROM events WHERE seq > ? AND ("
-        "json_extract(payload, '$.source_id') = ? OR "
-        "json_extract(payload, '$.source') = ?)",
-        (int(seq), source, source)).fetchone()
-    return row is not None and row[0] is not None
+def _source_after(conn, source, restored_at):
+    """An owner **ruling** on this source whose own act is later than the restore.
+
+    Only `entity_type='ruling'` counts, and only one authored by the owner: a
+    grant event, a `decide_grant` or a second record names the same source too,
+    and none of them is a new approval. The act's time is the ruling's own
+    `created_at`, which the caller must give after a restore — so this is the one
+    place where two clocks are compared. Who types a wrong `created_at` gets past
+    it: under one login that is Detect, like everything else behind the rules.
+    """
+    rows = conn.execute(
+        "SELECT at, payload FROM events WHERE entity_type='ruling' AND at IS "
+        "NOT NULL AND json_extract(payload, '$.source') = ?",
+        (source,)).fetchall()
+    for row in rows:
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if body.get("author_kind") != "owner":
+            continue
+        if str(row["at"]) > str(restored_at):
+            return True
+    return False
 
 
 def _named(call, code, detail):
@@ -802,7 +819,15 @@ class AuthorityRegister:
             _refuse("record_ruling", ifc.ARGUMENT_MISSING,
                     f"{ruling.author_kind!r} is not an author kind "
                     f"{list(schema.AUTHOR_KINDS)}")
-        when = _utc("record_ruling", "created_at", ruling.created_at) or self.now()
+        when = _utc("record_ruling", "created_at", ruling.created_at)
+        if not when:
+            seq, drill, _at = _restore_seq(self.connection(), "record_ruling")
+            if seq is not None:
+                _refuse("record_ruling", ifc.ARGUMENT_MISSING,
+                        f"the store was restored ({drill}): a ruling recorded "
+                        f"now carries the created_at of its own act, or it could "
+                        f"pass for an approval that predates the restore")
+            when = self.now()
         # the stored hash is always the text's own: a hash the caller supplies is
         # a cache, never authority (AUT-2: the object that counts is the text)
         digest = ledger.text_hash(ruling.text)
@@ -1261,24 +1286,25 @@ class AuthorityRegister:
                         f"({row['id']}); a new approval is a new owner comment")
 
     def _check_source_after_restore(self, conn, source, call):
-        """In a restored store a grant is usable only from a later source act.
+        """In a restored store an approval is usable only from a later act.
 
-        The store cannot tell a source it already acted on from one the restore
-        removed, so the only source it can vouch for is one whose act the ledger
-        holds **after** the restore (by sequence, never by a clock). Anything
-        else is refused by name: it would be a grant that works again.
+        The store cannot tell an approval it already acted on from one the
+        restore removed, so the only source it can vouch for is an **owner
+        ruling** recorded after the restore whose own `created_at` is later than
+        it. Anything else (an old comment re-recorded, a second record, a
+        `decide_grant`) is refused by name, with the two ways out.
         """
-        seq, drill = _restore_seq(conn, call)
+        seq, drill, at = _restore_seq(conn, call)
         if seq is None:
             return
-        if _source_after(conn, source, seq):
+        if _source_after(conn, source, at):
             return
         _refuse(call, ifc.POLICY_REFUSED,
                 f"the store was restored ({drill}) and the source act "
-                f"{source!r} is not later than it: a grant recorded or "
-                f"activated now could not be told from one the restore lost. "
-                f"Record the ruling that owns it after the restore, or "
-                f"decide_grant the held row")
+                f"{source!r} is not an owner ruling later than it: a grant from "
+                f"it could be one the restore already spent. Two ways out: "
+                f"decide_grant a held row of that source, or a new comment of the "
+                f"owner (record its ruling with its own created_at)")
 
     def grant(self, grant_id: str) -> ifc.Grant:
         """One grant by its id, checked against its ledger events."""
