@@ -208,6 +208,13 @@ def _run(argv, cwd, timeout):
     env = dict(os.environ)
     env[ACTIVE_ENV] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    # A child that starts PowerShell (a hook, a launcher) keeps its module cache
+    # under LOCALAPPDATA; with none it writes `Microsoft\Windows\PowerShell`
+    # beside its working directory — which is this repository for an acceptance
+    # test. One scratch folder per run, removed after it.
+    scratch = tempfile.mkdtemp(prefix="bvh-appdata-")
+    env["LOCALAPPDATA"] = scratch
+    env["APPDATA"] = scratch
     try:
         run = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                              timeout=timeout, env=env,
@@ -216,6 +223,8 @@ def _run(argv, cwd, timeout):
         return None, "", "", "timeout"
     except OSError as exc:
         return None, "", f"{type(exc).__name__}: {exc}", "oserror"
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     return run.returncode, run.stdout or "", run.stderr or "", None
 
 

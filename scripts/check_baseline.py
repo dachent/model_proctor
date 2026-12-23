@@ -10,6 +10,9 @@ import argparse
 import json
 import sys
 
+# The control ids this module declares, read by core/control_registry.py.
+CONTROLS = ("ctl-count-floor",)
+
 
 def compare(baseline, current):
     """Violations of `current` against `baseline`, one string each; [] when clean."""
@@ -38,6 +41,11 @@ def main(argv=None):
     violations = compare(baseline, current)
     for v in violations:
         print(v)
+    if violations:
+        # The code beside the same lines and the same exit status: a seed in
+        # docs/controls/registry names it (CTL-1 R11).
+        print(json.dumps({"code": "baseline_below_floor",
+                          "violations": violations}, indent=2))
     return 1 if violations else 0
 
 

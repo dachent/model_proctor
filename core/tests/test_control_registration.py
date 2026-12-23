@@ -10,6 +10,7 @@ prints a code (CTL-1 R11). These tests pin three consequences of the inventory i
 - no exemption still promises that a later wave will register it — an exemption
   is a lasting reason, not a deferral.
 """
+import ast
 import importlib.util
 import json
 import os
@@ -119,6 +120,113 @@ class CiStep(unittest.TestCase):
                          "if ($LASTEXITCODE -ne 0) { exit 1 }")
         self.assertTrue(lines[index - 1].startswith("run:"),
                         "the command is the first line of its own step")
+
+
+class RefusalCodes(unittest.TestCase):
+    """The three CLIs that shipped without a code now print one (CTL-1 R11).
+
+    The refusal, its exit status and its text are unchanged; a JSON code is
+    added beside them so a seed can name the exact one. Each case is the same
+    violation its registry seed uses.
+    """
+
+    def run_cli(self, argv):
+        return subprocess.run([sys.executable, *argv], capture_output=True,
+                              text=True, timeout=300)
+
+    def test_the_agent_file_scan_names_its_code(self):
+        temporary = Path(tempfile.mkdtemp(prefix="w2a-paths-"))
+        try:
+            (temporary / "pkg").mkdir()
+            (temporary / "pkg" / "CLAUDE.md").write_text("# rules\n",
+                                                         encoding="utf-8")
+            run = self.run_cli([str(ROOT / "core" / "paths.py"),
+                                "--scan-agent-files", str(temporary)])
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn("agent rule file outside", run.stdout)
+            report = json.loads(run.stdout[run.stdout.index("{"):])
+            self.assertEqual(report["code"], "agent_rule_file_outside")
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
+
+    def test_the_preflight_names_its_code(self):
+        temporary = Path(tempfile.mkdtemp(prefix="w2a-preflight-"))
+        try:
+            lock = {"schema": "bvh.versions/v1", "components": {
+                "kimi_code": {"version": "2.10.1", "licence": "proprietary"},
+                "superpowers": {"version": "7.0.1", "licence": "MIT"},
+                "gitleaks": {"version": "8.28.0", "licence": "MIT",
+                             "sha256": "a" * 64},
+                "python": {"version": "3.10", "licence": "PSF-2.0"}}}
+            seen = {"kimi_code": {"version": "2.10.1", "sha256": None},
+                    "superpowers": {"version": "7.0.1", "sha256": None},
+                    "gitleaks": {"version": "8.29.0", "sha256": "a" * 64},
+                    "python": {"version": "3.10.5", "sha256": None}}
+            (temporary / "lock.json").write_text(json.dumps(lock),
+                                                 encoding="utf-8")
+            (temporary / "seen.json").write_text(json.dumps(seen),
+                                                 encoding="utf-8")
+            run = self.run_cli([str(ROOT / "core" / "preflight.py"),
+                                "--lock", str(temporary / "lock.json"),
+                                "--observed", str(temporary / "seen.json"),
+                                "--json"])
+            self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+            self.assertEqual(json.loads(run.stdout)["code"], "preflight_refused")
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
+
+    def test_the_count_floor_names_its_code(self):
+        temporary = Path(tempfile.mkdtemp(prefix="w2a-floor-"))
+        try:
+            base = {"s": {"failed": 0, "ran": 5, "skipped": 0}}
+            short = {"s": {"failed": 0, "ran": 1, "skipped": 0}}
+            (temporary / "base.json").write_text(json.dumps(base),
+                                                 encoding="utf-8")
+            (temporary / "short.json").write_text(json.dumps(short),
+                                                  encoding="utf-8")
+            run = self.run_cli([str(ROOT / "scripts" / "check_baseline.py"),
+                                "--baseline", str(temporary / "base.json"),
+                                "--current", str(temporary / "short.json")])
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn("ran 1 < baseline 5", run.stdout)
+            self.assertEqual(json.loads(run.stdout[run.stdout.index("{"):])["code"],
+                             "baseline_below_floor")
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
+
+
+class StrayPowerShell(unittest.TestCase):
+    """No child may write PowerShell's module cache into the checkout.
+
+    PowerShell without LOCALAPPDATA writes `Microsoft/Windows/PowerShell`
+    beside its working directory — for the WMI launcher, the checkout. The
+    launcher's environment is minimal on purpose, so it carries a scratch one.
+    """
+
+    def test_the_wmi_launcher_gives_powershell_a_scratch_appdata(self):
+        source = (ROOT / "harnesses" / "kimi-code" / "delegate" /
+                  "delegate.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        launcher = None
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            names = {inner.id for inner in ast.walk(node)
+                     if isinstance(inner, ast.Name)}
+            if "_WMI_CREATE_PS" in names:
+                launcher = node
+                break
+        self.assertIsNotNone(launcher, "the WMI launcher is not in the module")
+        assigned = set()
+        for inner in ast.walk(launcher):
+            if not isinstance(inner, ast.Assign):
+                continue
+            for target in inner.targets:
+                if isinstance(target, ast.Subscript) and \
+                        isinstance(target.slice, ast.Constant):
+                    assigned.add(target.slice.value)
+        self.assertIn("LOCALAPPDATA", assigned)
+        self.assertIn("APPDATA", assigned)
 
 
 if __name__ == "__main__":

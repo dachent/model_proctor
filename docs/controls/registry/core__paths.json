@@ -1,0 +1,34 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/paths.py",
+  "controls": [
+    {
+      "id": "ctl-8-agent-rule-files",
+      "requirement": "CTL-8",
+      "owner_step": "S1a",
+      "module": "core/paths.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/paths.py",
+        "--scan-agent-files",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "pkg/CLAUDE.md": "# rules for this package\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "agent_rule_file_outside"
+      },
+      "twin": {
+        "files": {
+          "pkg/README.md": "no agent rule file here\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_agent_files.py::RepoScanTest::test_cli_scan_fails_on_nested_claude_md",
+      "note": "agent rules live only in the root AGENTS.md; the scan names every other AGENTS.md/CLAUDE.md and prints the code beside its lines and its exit 1"
+    }
+  ]
+}

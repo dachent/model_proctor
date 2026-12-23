@@ -1,5 +1,0 @@
-{
-  "schema": "bvh.controls.exempt/1",
-  "module": "core/preflight.py",
-  "reason": "RUN-1's launch preflight is a control; its CLI prints `problems: [...]` and exits 2, with no refusal code, so no seed can name one (S4 part A). test_preflight covers the rule, including the CLI exit; a coded refusal belongs to the module's owner."
-}

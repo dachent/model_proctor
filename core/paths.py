@@ -59,6 +59,8 @@ WRITE_OPS = ("write", "append", "overwrite", "delete", "rename", "install")
 OPS = (READ,) + WRITE_OPS
 
 AGENT_RULE_NAMES = ("AGENTS.MD", "CLAUDE.MD")
+# The control ids this module declares, read by core/control_registry.py.
+CONTROLS = ("ctl-8-agent-rule-files",)
 
 # Governor-owned roots: an agent never writes them (plan 3.4 D2/D3, gov runtime).
 _GOV_ONLY = ("state", "custody", "gov", "gov_tmp", "loop_state")
@@ -609,6 +611,12 @@ def main(argv=None):
     offenders = agent_rule_files(args.scan_agent_files)
     for path in offenders:
         print(f"agent rule file outside the root AGENTS.md: {path}")
+    if offenders:
+        # The code beside the same lines and the same exit status: a seed in
+        # docs/controls/registry names it (CTL-1 R11).
+        print(json.dumps({"code": "agent_rule_file_outside",
+                          "offenders": [str(path) for path in offenders]},
+                         indent=2))
     return 1 if offenders else 0
 
 

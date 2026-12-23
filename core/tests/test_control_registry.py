@@ -551,6 +551,99 @@ class Cli(Base):
         self.assertEqual(json.loads(run.stdout)["code"], "control_unregistered")
 
 
+class Pending(Base):
+    """docs/controls/pending.json: every control that is not live is a row here.
+
+    A row that names a step the plan does not have, a module or a test that is
+    not in the tree, an id that is registered anyway, or a row the base had and
+    this tree dropped is a refusal of its own — and `--release` refuses any
+    pending row at all.
+    """
+
+    ROW = {
+        "id": "ctl-x-pending",
+        "requirement": "STO-1",
+        "module": "tool.py",
+        "owner_step": "S4",
+        "acceptance_test": "core/tests/test_stub.py::Stub::test_ok",
+        "reason": "the step that ships the command this control refuses through "
+                  "has not been built yet, which is why the row exists",
+    }
+
+    def write_pending(self, rows):
+        path = self.tmp / "docs" / "controls" / "pending.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema": "bvh.controls.pending/1",
+                                    "controls": rows}, indent=2),
+                        encoding="utf-8", newline="")
+
+    def test_a_good_pending_row_is_green_and_counted(self):
+        self.write_pending([self.ROW])
+        report = self.check()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["pending"], 1)
+
+    def test_a_pending_row_names_a_step_of_the_plan(self):
+        self.write_pending([dict(self.ROW, owner_step="S99")])
+        self.assertEqual(self.check()["code"], "pending_owner_unknown")
+
+    def test_a_pending_row_names_a_module_in_the_tree(self):
+        self.write_pending([dict(self.ROW, module="gone.py")])
+        self.assertEqual(self.check()["code"], "pending_module_missing")
+
+    def test_a_pending_row_names_a_test_that_exists(self):
+        self.write_pending([dict(self.ROW,
+                                 acceptance_test="core/tests/test_stub.py::Stub"
+                                                 "::test_not_there")])
+        self.assertEqual(self.check()["code"], "pending_test_missing")
+
+    def test_a_test_named_in_the_text_but_not_defined_is_not_enough(self):
+        # The name is in the file, as a comment; ast is the only proof.
+        self.module("core/tests/test_stub.py", STUB_TEST +
+                    "\n# def test_not_there(self): pass\n")
+        self.write_pending([dict(self.ROW,
+                                 acceptance_test="core/tests/test_stub.py::Stub"
+                                                 "::test_not_there")])
+        self.assertEqual(self.check()["code"], "pending_test_missing")
+
+    def test_a_control_already_registered_may_not_be_pending(self):
+        self.write_pending([dict(self.ROW, id="ctl-x-one")])
+        self.assertEqual(self.check()["code"], "pending_registered")
+
+    def test_a_pending_file_of_the_wrong_shape_is_refused(self):
+        path = self.tmp / "docs" / "controls" / "pending.json"
+        path.write_text(json.dumps({"schema": "bvh.controls.pending/1",
+                                    "controls": [{"id": "ctl-x-pending"}]}),
+                        encoding="utf-8", newline="")
+        self.assertEqual(self.check()["code"], "pending_unreadable")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_pending_row_that_vanishes_is_refused(self):
+        self.write_pending([self.ROW])
+        subprocess.run(["git", "init", "-q", str(self.tmp)], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(self.tmp), "-c", "user.name=t", "-c",
+                        "user.email=t@e", "add", "-A"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(self.tmp), "-c", "user.name=t", "-c",
+                        "user.email=t@e", "commit", "-qm", "with the row"],
+                       check=True, capture_output=True)
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        self.write_pending([])
+        self.assertEqual(self.check(base=base)["code"], "pending_vanished")
+
+    def test_release_refuses_a_pending_row(self):
+        self.write_pending([self.ROW])
+        report = self.mod.check(root=self.tmp, local=True, release=True)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["code"], "release_refused")
+
+    def test_release_is_green_when_nothing_is_pending(self):
+        report = self.mod.check(root=self.tmp, local=True, release=True)
+        self.assertTrue(report["ok"], report)
+
+
 class RealRegistry(unittest.TestCase):
     def test_this_repository_registry_matches_the_tree(self):
         mod = load()

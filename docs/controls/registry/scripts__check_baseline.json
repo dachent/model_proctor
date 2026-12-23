@@ -1,0 +1,38 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "scripts/check_baseline.py",
+  "controls": [
+    {
+      "id": "ctl-count-floor",
+      "requirement": "S0",
+      "owner_step": "S4",
+      "module": "scripts/check_baseline.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/scripts/check_baseline.py",
+        "--baseline",
+        "{tree}/baseline.json",
+        "--current",
+        "{tree}/current.json"
+      ],
+      "seed": {
+        "files": {
+          "baseline.json": "{\n  \"s\": {\n    \"failed\": 0,\n    \"ran\": 5,\n    \"skipped\": 0\n  }\n}\n",
+          "current.json": "{\n  \"s\": {\n    \"failed\": 0,\n    \"ran\": 1,\n    \"skipped\": 0\n  }\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "baseline_below_floor"
+      },
+      "twin": {
+        "files": {
+          "baseline.json": "{\n  \"s\": {\n    \"failed\": 0,\n    \"ran\": 5,\n    \"skipped\": 0\n  }\n}\n",
+          "current.json": "{\n  \"s\": {\n    \"failed\": 0,\n    \"ran\": 5,\n    \"skipped\": 0\n  }\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "scripts/tests/test_check_baseline.py::CompareTest::test_fewer_tests_fails",
+      "note": "the suite floor: a run below the committed count, or one that gains a skip or runs nothing, fails; the code joins the printed violations and the exit 1"
+    }
+  ]
+}
