@@ -41,6 +41,8 @@ UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
 #: The record types that carry a message.
 MESSAGE_TYPES = ("turn.prompt", "prompt.steered", "context.append_message",
                  "turn.steer")
+#: The kinds one message is written as: one of each is one use (R5).
+USE_KINDS = ("turn.prompt", "prompt.steered", "context.append_message")
 #: The host's own origins: a record of one of these is not a person's message.
 HOST_ORIGINS = ("injection", "task", "cron_job", "skill_activation",
                 "system_trigger")
@@ -95,6 +97,7 @@ class Log:
     activations: int = 0
     turns: List[Dict[str, Any]] = field(default_factory=list)
     notices: set = field(default_factory=set)
+    uses: Dict[Tuple[str, str], Dict[str, int]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +200,24 @@ def identity(text, extra):
 
 def text_hash(text):
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def first_use(kinds):
+    """One of each of the host's kinds for one id and hash is one use (R5).
+
+    `kinds` is the list of record kinds or the `{kind: count}` table. A second
+    record of a kind is a second use; a kind the host does not write for a
+    message is never one use either.
+    """
+    if isinstance(kinds, dict):
+        counts = dict(kinds)
+    else:
+        counts = {}
+        for kind in kinds or ():
+            counts[kind] = counts.get(kind, 0) + 1
+    if any(kind not in USE_KINDS for kind in counts):
+        return False
+    return bool(counts) and all(count == 1 for count in counts.values())
 
 
 # ---------------------------------------------------------------------------
@@ -568,6 +589,9 @@ def read(path, *, final=False):
             continue
         if message is not None:
             log.messages.append(message)
+            for msg_id in message.ids:
+                counts = log.uses.setdefault((msg_id, message.hash), {})
+                counts[message.kind] = counts.get(message.kind, 0) + 1
             continue
         try:
             if kind not in MESSAGE_TYPES and looks_like_message(record) \

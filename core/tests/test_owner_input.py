@@ -497,6 +497,14 @@ class Attribution(_Base):
         self.assertEqual(self.rows()["p-gov-1"]["attribution"], "governor")
         self.assertEqual(len(self.rows()), 1)
 
+    def test_a_steer_a_prompt_and_an_append_are_one_use_in_any_order(self):
+        """S1: one of each kind is one use, whatever their order."""
+        self.record("p-gov-1", "go and read the file")
+        self.capture([steer("p-gov-1", "go and read the file", at=1000),
+                      prompt("p-gov-1", "go and read the file", at=1000),
+                      appended("p-gov-1", "go and read the file", at=1000)])
+        self.assertEqual(self.rows()["p-gov-1"]["attribution"], "governor")
+
     def test_a_same_kind_second_entry_with_the_recorded_id_is_unattributed(self):
         """R24: a lane copying id and text looks like a second prompt."""
         self.record("p-gov-1", "go and read the file")

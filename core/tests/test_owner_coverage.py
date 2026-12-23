@@ -46,6 +46,12 @@ def prompt(msg_id, text="do the thing", origin="user", at=1000):
     return record
 
 
+def steered(msg_id, text="do the thing", at=1000):
+    return {"type": "prompt.steered", "agentId": "main",
+            "messageId": msg_id, "promptIds": [msg_id],
+            "content": [{"type": "text", "text": text}], "time": at}
+
+
 def injection(msg_id, at=1000):
     return message(msg_id, text="<system-reminder>date</system-reminder>",
                    origin="injection", at=at)
@@ -219,6 +225,37 @@ class Count(_Temp):
         self.assertTrue(report.unattributed)
         self.assertFalse(report.complete)
 
+
+    def test_a_governor_id_used_twice_is_unattributed(self):
+        """S1: one of each kind is one use; a second record is a second use."""
+        import hashlib
+        digest = hashlib.sha256(b"lane, continue").hexdigest()
+        report = self.check(
+            [prompt("msg_g", text="lane, continue"),
+             prompt("msg_g", text="lane, continue", at=1001)],
+            captured_ids=["msg_g"], covered_ids=["msg_g"],
+            governor_prompts=[{"id": "msg_g", "text_sha256": digest,
+                               "session": SESSION,
+                               "at": "1970-01-01T00:00:00"}])
+        self.assertEqual(report.governor, [], "a second use is not the governor's")
+        self.assertIn("msg_g", [item["id"] for item in report.unattributed])
+        self.assertFalse(report.complete)
+
+    def test_a_steer_a_prompt_and_an_append_are_one_use(self):
+        """S1: the three kinds of one message are one use, in any order."""
+        import hashlib
+        digest = hashlib.sha256(b"lane, continue").hexdigest()
+        report = self.check(
+            [steered("msg_g", text="lane, continue"),
+             prompt("msg_g", text="lane, continue", at=1000),
+             message("msg_g", text="lane, continue", at=1000)],
+            captured_ids=["msg_g"], covered_ids=["msg_g"],
+            governor_prompts=[{"id": "msg_g", "text_sha256": digest,
+                               "session": SESSION,
+                               "at": "1970-01-01T00:00:00"}])
+        self.assertEqual(report.governor, ["msg_g"])
+        self.assertEqual(report.total, 0)
+        self.assertTrue(report.complete, report.summary())
 
     def test_a_log_with_no_owner_message_says_there_was_nothing_to_attribute(self):
         report = self.check([injection("msg_x")])
@@ -510,6 +547,30 @@ class Om1Reproduction(_Temp):
 
 
 class CommandLine(_Temp):
+    def test_the_cli_exits_one_when_a_governor_id_is_used_twice(self):
+        """S1: the command line shows the second use as unattributed."""
+        import contextlib
+        import hashlib
+        import io
+        log = self.log([prompt("msg_g", "lane, continue"),
+                        prompt("msg_g", "lane, continue", at=1001)])
+        record = self.tmp / "record.json"
+        record.write_text(json.dumps({
+            "schema_version": 1,
+            "sessions": [{"session": SESSION, "captured_ids": ["msg_g"],
+                          "covered_ids": ["msg_g"], "unread": []}],
+            "governor_prompts": [{
+                "id": "msg_g",
+                "text_sha256": hashlib.sha256(b"lane, continue").hexdigest(),
+                "session": SESSION, "at": "1970-01-01T00:00:00"}]}),
+            encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = owner_coverage.main(["--log", str(log), "--session", SESSION,
+                                        "--coverage", str(record)])
+        self.assertEqual(code, 1)
+        self.assertIn("unattributed", out.getvalue())
+
     def test_the_cli_exits_one_on_an_incomplete_pass(self):
         log = self.log([prompt("msg_1")])
         record = self.tmp / "record.json"

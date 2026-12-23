@@ -56,8 +56,6 @@ INTERFACE = "OwnerInput"
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
 SOURCE = "host_log"
 PROMPT_KINDS = ("prompt", "steer")
-#: The kinds of one message: one of each is one use (R5).
-USE_KINDS = ("turn.prompt", "prompt.steered", "context.append_message")
 #: Codes this module names itself (the log's own codes come from host_log).
 REFUSALS = ()
 
@@ -127,10 +125,7 @@ def _parse_at(value):
 
 def _first_use(kinds):
     """One of each of the host's kinds for one id and hash is one use (R5)."""
-    counts = {kind: kinds.count(kind) for kind in set(kinds)}
-    if any(kind not in USE_KINDS for kind in counts):
-        return False
-    return all(count == 1 for count in counts.values()) and bool(counts)
+    return host_log.first_use(kinds)
 
 
 def _attribution(msg_id, digest, hashes, kinds, first_time_only, recorded,

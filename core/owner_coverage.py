@@ -208,8 +208,9 @@ def _candidates(path: Path, final: bool = True):
     """Every user message of the log, one per id, and what cannot be placed.
 
     The log is read by `core/host_log.py` — the one reader — so the coverage and
-    the capture see the same messages by construction. `problems` are the records
-    that reader could not place; the count names them and the pass is incomplete.
+    the capture see the same messages by construction, and the first-use rule is
+    that one reader's too. `problems` are the records that reader could not
+    place; the count names them and the pass is incomplete.
     """
     try:
         log = host_log.read(path, final=final)
@@ -248,7 +249,7 @@ def _candidates(path: Path, final: bool = True):
                 {"id": msg_id, "at_ms": message.at_ms, "text_only": False,
                  "reason": "the same id carries more than one text"}
                 for message in messages if message.id == msg_id)
-    return messages, unattributed, len(log.records), user_records, log.problems
+    return (messages, unattributed, log, user_records, log.problems)
 
 
 def _load_record(record) -> Dict[str, Any]:
@@ -331,7 +332,8 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
     log = Path(spec["log"])
     session_id = str(spec.get("session") or log.parent.parent.parent.name)
     report = Report(session=session_id, log=str(log))
-    messages, unattributed, _, user_records, problems = _candidates(log, final)
+    messages, unattributed, read_log, user_records, problems = _candidates(
+        log, final)
     report.user_records = user_records
     report.problems = problems
     data = _load_record(record)
@@ -373,6 +375,13 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
 
     owner: List[Message] = []
     for message in messages:
+        uses = read_log.uses.get((message.id, message.sha256), {})
+        if uses and not host_log.first_use(uses):
+            report.unattributed.append({
+                "id": message.id, "at_ms": message.at_ms,
+                "reason": "a second record of this id and text is a second use, "
+                          "so the id does not attribute it"})
+            continue
         verdict = governor_verdict(message)
         if verdict is True:
             report.governor.append(message.id)
