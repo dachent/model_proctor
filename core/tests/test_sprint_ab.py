@@ -152,5 +152,91 @@ class Console(unittest.TestCase):
                 json.loads((one.dir / "verdict.json").read_text(encoding="utf-8"))
 
 
+class Survivors(unittest.TestCase):
+    """One test per mutant of the second review: each is red with the mutation in."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = lib.Shop()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shop.close()
+
+    def quiet(self):
+        line = self.shop.line().pr(11, {lib.SOURCE: "def add():\n    return 2\n"})
+        self.shop.flush()
+        return lib.Evidence(line)
+
+    def verdict(self, out):
+        return out.verdict, out.reason
+
+    def test_the_first_run_is_the_earliest_by_its_clock_not_by_the_list(self):
+        """m2: the list order decides which green run counts."""
+        one = self.quiet()
+        one.runs = [lib.host_run(7001, lib.CI, "success", start=8),
+                    lib.host_run(6999, lib.CI, "success", start=9),
+                    lib.host_run(8001, lib.PINNED, "success", start=1)]
+        self.assertEqual(self.verdict(one.go()), ("NO OUTPUT CHANGE",
+                                                  "no_output_change_or_none_declared"))
+
+    def test_the_pinned_summary_must_name_the_attempt_the_host_has(self):
+        """m3: a summary of another attempt of the same run is believed."""
+        one = self.quiet()
+        one.pinned["run_attempt"] = 2
+        self.assertEqual(self.verdict(one.go())[0], "NOT_MEASURED")
+        self.assertEqual(one.compare().reason, "pinned_summary_foreign")
+
+    def test_a_pinned_summary_that_says_failure_is_a_fail(self):
+        """m4: the pinned check's own conclusion is ignored."""
+        one = self.quiet()
+        one.pinned["conclusion"] = "failure"
+        self.assertEqual(self.verdict(one.go()), ("FAIL", "pinned_failed"))
+
+    def test_a_run_row_never_changes_its_status(self):
+        """m8: a stored run row takes another status quietly."""
+        line = self.shop.line().pr(11, {lib.SOURCE: "def add():\n    return 3\n"})
+        self.shop.flush()
+        green = lib.Evidence(line).host(
+            lib.host_run(7001, lib.CI, "success"),
+            lib.host_run(8001, lib.PINNED, "success", start=1))
+        green.b["attempt"] = 1
+        red = lib.Evidence(line).host(
+            lib.host_run(7001, lib.CI, "failure"),
+            lib.host_run(8001, lib.PINNED, "success", start=1))
+        red.b["attempt"] = 1
+        database = self.shop.database()
+        green.collect()
+        first = green.store(database, "V-green")
+        self.assertEqual(first.exit, 0, str(first))
+        red.collect()
+        second = red.store(database, "V-red")
+        self.assertEqual((second.exit, second.reason), (2, "run_differs"), str(second))
+
+    def test_a_candidate_that_is_short_of_a_result_is_not_measured(self):
+        """m10: the candidate's own counts are not checked."""
+        one = self.quiet()
+        one.set(lib.BASKET + "::Basket.test_weigh", None)
+        out = one.go()
+        self.assertEqual(out.verdict, "NOT_MEASURED")
+        self.assertEqual(out.reason, "results_short")
+
+    def test_a_merge_no_pull_request_names_is_unattributed(self):
+        """m11: a home-made merge passes for a pull request."""
+        shop = self.shop
+        root = shop.line().base
+        base = shop.commit(dict(shop.trees[root], **{lib.SOURCE: "def add():\n    return 5\n"}),
+                           root, message="base")
+        line = lib.Line(shop, base)
+        noop = shop.commit(line.tree(), base, root, message="a merge of an ancestor")
+        line.head = noop
+        line.prs = []
+        self.shop.flush()
+        one = lib.Evidence(line)
+        out = one.go()
+        self.assertEqual(out.verdict, "NOT_MEASURED")
+        self.assertEqual(out.reason, "unattributed_commit")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -148,6 +148,8 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
                         and (seen["arm"], seen["tree_sha"], seen["manifest_hash"]) == \
                         (row["arm"], row["tree_sha"], row["manifest_hash"]):
                     revision = ledger.current_revision(conn, "ab_run", row["id"])
+                    revision = ledger.advance_ab_run(conn, row["id"], "running",
+                                                     expected_revision=revision, at=at)
                     ledger.advance_ab_run(conn, row["id"], row["status"],
                                           expected_revision=revision, at=at)
                     continue
