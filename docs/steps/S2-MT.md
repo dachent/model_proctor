@@ -49,7 +49,12 @@ unfinished record and completes it as landed or not landed against the remote,
 and an error after the merge never drops the record. Records are ordered by a
 number that only grows over the folder (a record written before that number
 existed sorts first), so the newest record has the last word on a PR and head
-however the batch numbers restart; each record also carries its run's id.
+however the batch numbers restart; each record also carries its run's id. **The
+records folder is the train's memory: never clean it, move it, or point a run at
+another one.** With it gone, a lost change is not known, so a PR whose change was
+lost can be counted as landed again (its head is on the base), and an open batch
+cannot be told from a landed one; ancestry still answers what is on the base, and
+a person re-reads the batch PRs by hand.
 
 **A stale `index.lock` stops the train by name.** A killed process can leave one
 in the train's own scratch clone; the next `checkout` then refuses with the full
@@ -103,7 +108,9 @@ a script, a module or any other executable file as an input would hand a PR's
 code to the run, which is the one thing this design keeps out.
 
 **A rename whose source someone else changed (rule 7, part c).** The train
-reads a rename as a delete plus an add, and when the source was changed by the
+reads the pairs from `git diff -M --diff-filter=R` between the PR's fork and its
+head, with the rename limit set so a large PR does not lose them, and when the
+source was changed by the
 base since the PR forked or by another PR of the batch, the target is a path
 two hands touched: git's merge decides its bytes. The train still requires that
 the target exists, that the source is gone, and that the other's edit was

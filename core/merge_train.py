@@ -57,6 +57,14 @@ class HostUnreadable(RuntimeError):
     """A head, a run or a PR the host could not read (raised by an adapter)."""
 
 
+class HostGone(HostUnreadable):
+    """The host says it is not there (a 404): the entry is left out by name."""
+
+
+class EntryGone(TrainRefused):
+    """A head or run the host says is gone: that PR is left out, the rest land."""
+
+
 class BaseMoved(RuntimeError):
     """The host refused the merge: the integration head is not the composed base."""
 
@@ -340,6 +348,7 @@ def _git(args, cwd=None, git_dir=None, timeout=DEFAULT_TIMEOUT_S, extra_env=None
     if git_dir:
         command += ["--git-dir", str(git_dir)]
     command += ["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false",
+                "-c", "diff.renameLimit=2000",
                 "-c", "advice.detachedHead=false",
                 "-c", "core.longpaths=true",
                 "-c", f"core.hooksPath={_hooks_dir(hooks)}",
@@ -1278,7 +1287,7 @@ class LocalGitHost:
                    git_dir=self.remote, hooks=self.hooks)
         sha = out.stdout.strip()
         if out.returncode != 0 or not sha:
-            raise HostUnreadable(f"no head for {ref!r} on the host")
+            raise HostGone(f"no head for {ref!r} on the host")
         return sha
 
     def tree_of(self, rev):
@@ -1591,6 +1600,8 @@ def _call(target, name, *args, **kwargs):
         raise TrainRefused(f"{type(target).__name__} cannot {name.replace('_', ' ')}")
     try:
         return method(*args, **kwargs)
+    except HostGone as exc:
+        raise EntryGone(f"{name}: {exc}")
     except HostUnreadable as exc:
         raise TrainRefused(f"{name}: {exc}")
 
@@ -1737,9 +1748,11 @@ class MergeTrain:
                 report["recovered"].append({"record": record.get("record_path"),
                                             "state": "unconfirmed", "base": base,
                                             "composed_sha": composed})
-                report["pages"].append(f"record {record.get('record_path')}: "
-                                       f"{str(composed)[:12]} is nowhere, so "
-                                       f"whether it is on {base} cannot be decided")
+                report["pages"].append(
+                    f"record {record.get('record_path')}: {str(composed)[:12]} is "
+                    f"nowhere, so whether it is on {base} cannot be decided: a person "
+                    f"settles it -- land or discard that batch by hand, then run the "
+                    f"train again")
                 for number in record.get("would_merge") or ():
                     self.held_prs.add(int(number))
                 continue
@@ -1832,9 +1845,18 @@ class MergeTrain:
                         record.setdefault("change_lost", []).append(
                             {"number": number, "paths": sorted(paths),
                              "head": by_number.get(number)})
+                        lost_head = by_number.get(number)
+                        def stacked_with(other_head):
+                            return bool(other_head and lost_head) and (
+                                self.repo.is_ancestor(lost_head, other_head) is True
+                                or self.repo.is_ancestor(other_head, lost_head) is True)
+                        stacked = any(stacked_with(other_head)
+                                      for other, other_head in by_number.items()
+                                      if other != number)
+                        tail = ("queue the two one after the other" if stacked
+                                else "it needs a run of its own")
                         self._note(record, number,
-                                   f"left out: change lost: {sorted(paths)} (it needs a "
-                                   f"run of its own)")
+                                   f"left out: change lost: {sorted(paths)} ({tail})")
                         self.gone.add(number)
                     before = {entry.number for entry, _head in remaining}
                     remaining = self._drop_dependents(remaining, set(lost), record,
@@ -1909,7 +1931,11 @@ class MergeTrain:
             if entry.ready_at > self.clock():
                 row["decision"] = "held: not ready"
                 continue
-            head = _call(self.host, "read_head", entry.ref)
+            try:
+                head = _call(self.host, "read_head", entry.ref)
+            except EntryGone as exc:
+                row["decision"] = f"not composed: {exc}"
+                continue
             row["head_sha"] = head
             heads[entry.number] = head
             if entry.head_sha and entry.head_sha != head:
@@ -1932,7 +1958,11 @@ class MergeTrain:
             if not entry.entry_run:
                 row["decision"] = "not entered: no entry run"
                 continue
-            state = _call(self.host, "read_run", entry.entry_run)
+            try:
+                state = _call(self.host, "read_run", entry.entry_run)
+            except EntryGone as exc:
+                row["decision"] = f"not entered: {exc}"
+                continue
             row["entry_run_sha"] = state.sha
             row["entry_run_status"] = state.status
             if state.sha != head:
@@ -1997,16 +2027,19 @@ class MergeTrain:
         return "lost" if self._lost_by_record(number, head) else "standing"
 
     def _head_from_records(self, number):
-        """The last head a record names for this PR, or None.
+        """The newest head a record says the PR landed or was lost with, or None.
 
-        A dependency that is not in the queue still has a head: the record of
-        the batch it landed in says which commit it was, and whether it landed
-        or was lost is the same `_stands` question.
+        Only a record in which the PR landed (`state` landed/merged and the
+        number among the merged) or was lost (a `change_lost` row) speaks for
+        it; one that merely names it -- left it out, composed it and never
+        landed -- says nothing about where its change went.
         """
         for record in reversed(self.records.all_records()):
-            head = (record.get("pr_heads") or {}).get(str(number))
-            if head:
-                return head
+            heads = record.get("pr_heads") or {}
+            if (record.get("state") in ("landed", "merged")
+                    and str(number) in heads
+                    and number in (record.get("would_merge") or ())):
+                return heads[str(number)]
             for item in record.get("change_lost") or ():
                 if item.get("number") == number and item.get("head"):
                     return item["head"]
@@ -2156,8 +2189,15 @@ class MergeTrain:
                     links = [path for path in under_inputs
                              if (modes.get(path) or ("", ""))[0] == "120000"]
                     if links:
-                        aborted = (entry, f"a link under a declared input: {links}",
-                                   "left out: a link under a declared input")
+                        named = sorted({rule.path for rule in rules
+                                        for item in rule.inputs
+                                        if any(_overlaps(link, item)
+                                               for link in links)})
+                        where = ", ".join(named) or "an unnamed rule"
+                        aborted = (entry, f"a link under a declared input: {links} "
+                                          f"(rule {where})",
+                                   f"left out: a link under a declared input "
+                                   f"(rule {where})")
                         break
                 attr = sorted({path for _status, path in own if _is_attribute_path(path)})
                 if attr:
@@ -2411,7 +2451,7 @@ class MergeTrain:
         fork_index = {}
         for number, fork in forks.items():
             fork_index[number] = self.repo.blobs(fork, sorted(candidates))
-        renames = self._renames(composition, forks, heads)
+        renames = self._renames(forks, heads)
         for path, number in sorted(candidates.items()):
             if base_index.get(path) != fork_index[number].get(path):
                 continue  # the base changed it since the PR forked
@@ -2430,29 +2470,28 @@ class MergeTrain:
                 lost.setdefault(number, []).append(path)
         return lost
 
-    def _renames(self, composition, forks, heads):
-        """{PR: {new path: old path}} for exact renames in that PR's own diff.
+    def _renames(self, forks, heads):
+        """{PR: {new path: old path}} from git's own rename detection.
 
-        `--no-renames` reports a rename as a delete plus an add; the pair is a
-        rename when the add's blob is the delete's blob at the PR's fork.
+        `git diff -M` against the PR's fork names the pairs, with the rename
+        limit set so a large PR does not silently lose them; comparing blobs by
+        hand cannot see a rename that also edits the file.
         """
         out = {}
         for number, head in heads.items():
-            own = composition.statuses.get(number) or {}
-            deleted = [path for path, status in own.items() if status.startswith("D")]
-            added = [path for path, status in own.items() if status.startswith("A")]
-            if not deleted or not added or number not in forks:
+            if number not in forks:
                 continue
-            fork_tree = self.repo.tree_index(forks[number])
-            head_tree = self.repo.tree_index(head)
-            for new in added:
-                blob = head_tree.get(new)
-                if blob is None:
-                    continue
-                for old in deleted:
-                    found = fork_tree.get(old)
-                    if found is not None and found[1] == blob[1]:
-                        out.setdefault(number, {})[new] = old
+            got = self.repo._git(["diff", "-M", "--diff-filter=R", "--name-status",
+                                  "-z", forks[number], head], cwd=self.repo.path)
+            if got.returncode != 0:
+                raise TrainRefused(f"the renames of {str(head)[:12]} cannot be read")
+            tokens = got.stdout.split("\0")
+            index = 0
+            while index + 2 < len(tokens):
+                status, old, new = tokens[index], tokens[index + 1], tokens[index + 2]
+                index += 3
+                if status.startswith("R") and old and new:
+                    out.setdefault(number, {})[new] = old
         return out
 
     def _source_touched_elsewhere(self, source, number, base_tree, forks, statuses):
@@ -2562,7 +2601,9 @@ class MergeTrain:
                                                         differing})),
                                     add=bool(new_paths))
         index = self.repo.tree_index(head)
-        hidden = sorted({path for _rule, path in differing if path not in index})
+        hidden = sorted({path for _rule, path in differing
+                         if path not in index
+                         and os.path.isfile(_extended(data / path))})
         if hidden:
             return (f"the regeneration of {differing[0][0].path} wrote {hidden}, "
                     f"which .gitignore keeps out of the commit: the base would keep "
