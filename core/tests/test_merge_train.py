@@ -675,6 +675,20 @@ class PureRuleTest(unittest.TestCase):
         with self.assertRaises(mt.TrainRefused):
             store.pending()
 
+    def test_a_record_that_does_not_name_its_file_refuses(self):
+        # a written record names its own file; one that does not is unreadable,
+        # never an empty batch and never a KeyError
+        work = self.work() / "nameless"
+        store = mt.RecordStore(work)
+        (work / "batch-1-x.json").write_text(json.dumps({"batch": 1,
+                                                         "state": "pending"}))
+        with self.assertRaises(mt.TrainRefused):
+            store.pending()
+        with self.assertRaises(mt.TrainRefused):
+            store.all_records()
+        with self.assertRaises(mt.TrainRefused):
+            store.complete({"batch": 1, "state": "pending"}, state="landed")
+
     def test_the_cli_refuses_an_unknown_resolution_key(self):
         work = Path(tempfile.mkdtemp(prefix="queue-"))
         self.addCleanup(shutil.rmtree, str(work), True)

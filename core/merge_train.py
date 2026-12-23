@@ -1282,8 +1282,23 @@ class RecordStore:
         return path
 
     def complete(self, record, **fields):
+        if not isinstance(record.get("record_path"), str) or not record["record_path"]:
+            raise TrainRefused("the record does not name its own file: it cannot "
+                               "be completed and is not read as landed")
         record.update(fields)
         self._write(Path(record["record_path"]), record)
+
+    def _read(self, path):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise TrainRefused(f"the record {path} cannot be read")
+        if not isinstance(doc, dict):
+            raise TrainRefused(f"the record {path} is not an object")
+        if not isinstance(doc.get("record_path"), str) or not doc["record_path"]:
+            # a written record names its file; one that does not is unreadable
+            raise TrainRefused(f"the record {path} does not name its own file")
+        return doc
 
     def _write(self, path, record):
         path = Path(path)
@@ -1299,12 +1314,7 @@ class RecordStore:
         without its read-back."""
         out = []
         for path in sorted(self.dir.glob("batch-*.json")):
-            try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                raise TrainRefused(f"the record {path} cannot be read")
-            if not isinstance(doc, dict):
-                raise TrainRefused(f"the record {path} is not an object")
+            doc = self._read(path)
             state = doc.get("state")
             if state in self.FINAL:
                 continue
@@ -1318,13 +1328,7 @@ class RecordStore:
         out = []
         for path in sorted(self.dir.glob("batch-*.json"),
                            key=lambda one: (int(one.stem.split("-")[1]), one.name)):
-            try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                raise TrainRefused(f"the record {path} cannot be read")
-            if not isinstance(doc, dict):
-                raise TrainRefused(f"the record {path} is not an object")
-            out.append(doc)
+            out.append(self._read(path))
         return out
 
     def unsettled(self):
