@@ -37,6 +37,32 @@ def load(path, name):
     return module
 
 
+def git_bash():
+    """Git's bash, not `bash` on PATH: on a Windows runner that is the WSL stub,
+    which exits 1 with "no installed distributions" and proves nothing."""
+    candidates = []
+    try:
+        exec_path = subprocess.run(["git", "--exec-path"], capture_output=True,
+                                   text=True, timeout=60).stdout.strip()
+    except OSError:
+        exec_path = ""
+    if exec_path:
+        root = Path(exec_path)
+        for parent in (root.parents[1] if len(root.parents) > 1 else root,
+                       root.parents[2] if len(root.parents) > 2 else root):
+            candidates.append(parent / "bin" / "bash.exe")
+    which = shutil.which("bash")
+    if which:
+        candidates.append(Path(which))
+    for candidate in candidates:
+        if candidate.is_file() and "system32" not in str(candidate).lower():
+            return str(candidate)
+    return None
+
+
+BASH = git_bash()
+
+
 class FreezeRefusal(unittest.TestCase):
     def test_the_cli_names_the_code_of_its_refusal(self):
         """A seed can name an exact code only if the CLI prints one."""
@@ -231,8 +257,10 @@ class ScopeGate(unittest.TestCase):
 
     SCRIPT = ROOT / "scripts" / "scope_gate.sh"
 
+    @unittest.skipUnless(BASH, "Git's bash is not installed")
+
     def test_it_passes_the_tree_and_refuses_a_planted_string(self):
-        run = subprocess.run(["bash", str(self.SCRIPT)], cwd=str(ROOT),
+        run = subprocess.run([BASH, str(self.SCRIPT)], cwd=str(ROOT),
                              capture_output=True, text=True, timeout=300)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         temporary = Path(tempfile.mkdtemp(prefix="w2a-scope-"))
@@ -245,7 +273,7 @@ class ScopeGate(unittest.TestCase):
                 encoding="utf-8")
             subprocess.run(["git", "-C", str(temporary), "add", "-A"], check=True,
                            capture_output=True)
-            planted = subprocess.run(["bash", str(self.SCRIPT)], cwd=str(temporary),
+            planted = subprocess.run([BASH, str(self.SCRIPT)], cwd=str(temporary),
                                      capture_output=True, text=True, timeout=300)
             self.assertEqual(planted.returncode, 1,
                              planted.stdout + planted.stderr)
