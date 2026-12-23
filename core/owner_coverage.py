@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import host_log
 import sweeper
 
 #: A run of uncovered messages within this gap is one undumped window.
@@ -99,6 +100,7 @@ class Report:
     windows: List[Dict[str, Any]] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     recorded_uncovered: List[str] = field(default_factory=list)
+    problems: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def unattributed_not_covered(self) -> List[Dict[str, Any]]:
@@ -192,6 +194,7 @@ class Report:
                 "total": self.total, "user_records": self.user_records,
                 "owner_ids": self.owner_ids,
                 "recorded_uncovered": self.recorded_uncovered,
+                "problems": self.problems,
                 "uncovered": self.uncovered,
                 "not_captured": self.not_captured, "unread": self.unread,
                 "unknown_coverage": self.unknown_coverage,
@@ -201,208 +204,39 @@ class Report:
                 "windows": self.windows, "notes": self.notes}
 
 
-def _content_of(parts) -> Tuple[str, str]:
-    """The text of the parts and the canonical form of everything not text.
+def _candidates(path: Path, final: bool = True):
+    """Every user message of the log, one per id, and what cannot be placed.
 
-    The same spelling as the capture and the count: a string is itself, text
-    parts are joined, and any other part is canonicalised beside them so two
-    messages that differ only by an image are two messages.
+    The log is read by `core/host_log.py` — the one reader — so the coverage and
+    the capture see the same messages by construction. `problems` are the records
+    that reader could not place; the count names them and the pass is incomplete.
     """
-    if isinstance(parts, str):
-        return parts, ""
-    if not isinstance(parts, (list, tuple)) and parts is not None:
-        raise _Skip("content that is not a string or a list")
-    text, extra = [], []
-    for part in parts or ():
-        if isinstance(part, dict) and part.get("type") == "text" \
-                and isinstance(part.get("text"), str):
-            text.append(part["text"])
-        elif isinstance(part, dict):
-            extra.append(json.dumps(part, sort_keys=True, ensure_ascii=False))
-        elif part is not None:
-            extra.append(json.dumps(part, sort_keys=True, ensure_ascii=False))
-    return "".join(text), "\x00".join(extra)
-
-
-def _text_of(parts) -> str:
-    return _content_of(parts)[0]
-
-
-def _identity(text: str, extra: str) -> str:
-    material = text if not extra else text + "\x01" + extra
-    return hashlib.sha256(material.encode("utf-8", "surrogatepass")).hexdigest()
-
-
-def _origin_of(record, where: str):
-    """The origin kind; an origin that is not an object skips the record."""
-    origin = record.get("origin")
-    if origin is None:
-        return None
-    if not isinstance(origin, dict):
-        raise _Skip(f"an origin that is not an object at {where}")
-    return origin.get("kind")
-
-
-def _task_ids(records) -> set:
-    """The ids of the host's own notices, from its own task-origin records."""
-    out = set()
-    for _, record in records:
-        try:
-            if record.get("type") == "turn.prompt":
-                if _origin_of(record, "log") != "task":
-                    continue
-                if isinstance(record.get("promptId"), str):
-                    out.add(record["promptId"])
-            elif record.get("type") == "context.append_message":
-                message = record.get("message")
-                if isinstance(message, dict) and _origin_of(message, "log") == "task" \
-                        and isinstance(message.get("id"), str):
-                    out.add(message["id"])
-        except CoverageRefused:
-            continue
-    return out
-
-
-class _Skip(Exception):
-    """One record the coverage cannot read; skipped unless it is fatal."""
-
-    def __init__(self, detail, fatal=False):
-        self.fatal = fatal
-        super().__init__(detail)
-
-
-def _one_record(record, where, task_ids):
-    """`(role_user, origin, id, text, extra)` for one record, or `_Skip`."""
-    kind = record.get("type")
-    if kind == "turn.prompt":
-        return (True, _origin_of(record, where), record.get("promptId"),
-                *_content_of(record.get("input")))
-    if kind == "prompt.steered":
-        listed = record.get("promptIds") or []
-        if not isinstance(listed, list):
-            raise _Skip("promptIds is not a list")
-        msg_id = record.get("messageId") or next(iter(listed), None)
-        ids = [msg_id] + [one for one in listed if one != msg_id]
-        if any(isinstance(one, str) and one.startswith("task:")
-               and one in task_ids for one in ids):
-            return (False, "task", msg_id, "", "")
-        return (True, "user", msg_id, *_content_of(record.get("content")))
-    if kind == "context.append_message":
-        message = record.get("message")
-        if not isinstance(message, dict):
-            raise _Skip("no message object", fatal=True)
-        origin = _origin_of(message, where)
-        role = message.get("role")
-        if not isinstance(role, str) or not role.strip():
-            raise _Skip("an append_message whose message has no role")
-        return (role.casefold() == "user", origin, message.get("id"),
-                *_content_of(message.get("content")))
-    return (False, None, None, "", "")
-
-
-def _candidates(path: Path):
-    """Every user-role record, as owner / host / unattributed, and its count."""
-    if not os.path.exists(sweeper.extended_path(path)):
-        raise CoverageRefused("log_missing", str(path))
-    component = _reparse_component(Path(os.path.abspath(str(path))))
-    if component is not None:
-        raise CoverageRefused("log_refused",
-                              f"{component} is a reparse point and is not followed")
     try:
-        with open(sweeper.extended_path(path), "rb") as stream:
-            raw = stream.read()
-    except PermissionError:
-        raise CoverageRefused("log_locked", str(path)) from None
-    except OSError as exc:
-        raise CoverageRefused("log_unreadable",
-                              f"{path}: {type(exc).__name__}") from None
-    if not raw:
-        raise CoverageRefused("log_empty", str(path))
-    try:
-        body = raw.decode("utf-8")
-    except UnicodeError as exc:
-        raise CoverageRefused("log_unreadable",
-                              f"{path}: {type(exc).__name__}") from None
-    if body.startswith("\ufeff"):
-        body = body[1:]
-    lines = body.split("\n")
-    newline_ended = raw.endswith(b"\n")
-    records: List[Tuple[int, Dict[str, Any]]] = []
-    for index, line in enumerate(lines):
-        if line.endswith("\r"):
-            line = line[:-1]
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            if index == len(lines) - 1 and not newline_ended:
-                raise CoverageRefused(
-                    "log_unreadable", f"{path}[{index + 1}]: a half last line") \
-                    from None
-            raise CoverageRefused(
-                "log_unreadable", f"{path}[{index + 1}]: not JSON") from None
-        if not isinstance(record, dict):
-            raise CoverageRefused(
-                "log_unreadable",
-                f"{path}[{index + 1}]: a line that is not an object") from None
-        records.append((index + 1, record))
-    if not records:
-        raise CoverageRefused("log_empty", str(path))
-    task_ids = _task_ids(records)
-
+        log = host_log.read(path, final=final)
+    except host_log.LogRefused as exc:
+        raise CoverageRefused(exc.code, exc.detail) from None
     owner: Dict[Tuple[str, str], Message] = {}
     unattributed: List[Dict[str, Any]] = []
     ids_with_texts: Dict[str, set] = {}
     user_records = 0
-    for number, record in records:
-        where = f"{path}[{number}]"
-        try:
-            role_user, origin, msg_id, text, extra = _one_record(
-                record, where, task_ids)
-        except _Skip as exc:
-            if exc.fatal:
-                raise CoverageRefused("log_unreadable",
-                                      f"{where}: {exc}") from None
-            continue          # a problem of one record; the count names it
-        if not role_user:
-            continue
-        at = record.get("time")
-        if isinstance(at, bool) or not isinstance(at, (int, float)) or \
-                (isinstance(at, float) and not math.isfinite(at)):
-            at = None
-        digest = _identity(text, extra)
-        if not msg_id:
-            if origin in HOST_ORIGINS:
-                continue
-            user_records += 1
-            unattributed.append({"id": None, "at_ms": at, "text_only": not extra,
+    for message in log.messages:
+        at = message.at_ms
+        text_only = not message.extra
+        user_records += 1
+        if not message.ids:
+            unattributed.append({"id": None, "at_ms": at,
+                                 "text_only": text_only,
                                  "reason": "user message with no id"})
             continue
-        if origin is None:
-            user_records += 1
-            unattributed.append({"id": str(msg_id), "at_ms": at,
-                                 "text_only": not extra,
-                                 "reason": "user message with no origin"})
+        for msg_id in message.ids:
+            digest = message.hash
             ids_with_texts.setdefault(str(msg_id), set()).add(digest)
-            continue
-        if origin != "user":
-            if origin in HOST_ORIGINS:
-                continue          # the host's own text, not the owner's
-            user_records += 1
-            unattributed.append({"id": str(msg_id), "at_ms": at,
-                                 "text_only": not extra,
-                                 "reason": f"unknown origin {origin!r}"})
-            ids_with_texts.setdefault(str(msg_id), set()).add(digest)
-            continue
-        user_records += 1
-        ids_with_texts.setdefault(str(msg_id), set()).add(digest)
-        key = (str(msg_id), digest)
-        previous = owner.get(key)
-        message = Message(str(msg_id), at, digest)
-        message.text_only = not extra
-        if previous is None or previous.at_ms is None:
-            owner[key] = message
+            key = (str(msg_id), digest)
+            previous = owner.get(key)
+            item = Message(str(msg_id), at, digest)
+            item.text_only = text_only
+            if previous is None or previous.at_ms is None:
+                owner[key] = item
     messages = sorted(owner.values(), key=lambda item: (item.at_ms or 0, item.id))
     for msg_id, digests in ids_with_texts.items():
         if len(digests) > 1:
@@ -414,20 +248,7 @@ def _candidates(path: Path):
                 {"id": msg_id, "at_ms": message.at_ms, "text_only": False,
                  "reason": "the same id carries more than one text"}
                 for message in messages if message.id == msg_id)
-    return messages, unattributed, len(records), user_records
-
-
-def _reparse_component(path: Path) -> Optional[Path]:
-    """The first reparse point on the way to `path`, itself included.
-
-    A log reached through a junction is another tree's log; counting it would
-    report the wrong session's owner messages (a junction is not a symlink to
-    `os.path.islink`; `core/sweeper.py` has the shipped test).
-    """
-    for item in [path] + list(path.parents):
-        if sweeper.is_reparse_point(item):
-            return item
-    return None
+    return messages, unattributed, len(log.records), user_records, log.problems
 
 
 def _load_record(record) -> Dict[str, Any]:
@@ -503,15 +324,16 @@ def _window_runs(ordered: List[Tuple[Dict[str, Any], bool]]) -> List[Dict[str, A
             for run in runs]
 
 
-def check(spec: Dict[str, Any], record) -> Report:
+def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
     """One session's coverage, against the log and the record."""
     if not isinstance(spec, dict) or not spec.get("log"):
         raise CoverageRefused("spec_invalid", "a session spec needs a log")
     log = Path(spec["log"])
     session_id = str(spec.get("session") or log.parent.parent.parent.name)
     report = Report(session=session_id, log=str(log))
-    messages, unattributed, _, user_records = _candidates(log)
+    messages, unattributed, _, user_records, problems = _candidates(log, final)
     report.user_records = user_records
+    report.problems = problems
     data = _load_record(record)
     sessions = {str(entry.get("session")): entry for entry in data["sessions"]
                 if isinstance(entry, dict)}

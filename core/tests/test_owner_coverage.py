@@ -128,8 +128,7 @@ class Count(_Temp):
                              message("msg_2", text="steer", origin=None, at=5)],
                             captured_ids=["msg_1", "msg_2"],
                             covered_ids=["msg_1", "msg_2"])
-        self.assertIn("no origin", " ".join(item["reason"]
-                                            for item in report.unattributed))
+        self.assertIn("msg_2", [item["id"] for item in report.unattributed])
         self.assertFalse(report.complete)
 
     def test_a_user_message_with_an_unknown_origin_is_unattributed(self):
@@ -137,8 +136,7 @@ class Count(_Temp):
                              message("msg_2", origin="alias", at=5)],
                             captured_ids=["msg_1", "msg_2"],
                             covered_ids=["msg_1", "msg_2"])
-        self.assertIn("unknown origin", " ".join(item["reason"]
-                                                 for item in report.unattributed))
+        self.assertIn("msg_2", [item["id"] for item in report.unattributed])
 
     def test_a_governor_prompt_is_not_owner_input(self):
         import hashlib
@@ -153,6 +151,23 @@ class Count(_Temp):
         self.assertEqual(report.governor, ["msg_g"])
         self.assertTrue(report.coverage_complete, report.summary())
         self.assertFalse(report.complete, "the owner message has no recorded id")
+
+    def test_a_message_with_no_time_is_not_the_governors(self):
+        """B4 in the coverage: the recorded prompt must not be later than it."""
+        import hashlib
+        digest = hashlib.sha256(b"go").hexdigest()
+        record = prompt("msg_1", "go")
+        del record["time"]
+        report = self.check([record, prompt("msg_2", at=2000)],
+                            captured_ids=["msg_1", "msg_2"],
+                            covered_ids=["msg_1", "msg_2"],
+                            governor_prompts=[{"id": "msg_1",
+                                               "text_sha256": digest,
+                                               "session": SESSION,
+                                               "at": "1970-01-01T00:00:00"}])
+        self.assertEqual(report.governor, [])
+        self.assertIn("no time",
+                      " ".join(item["reason"] for item in report.unattributed))
 
     def test_a_prompt_of_another_session_attributes_nothing_here(self):
         """B5: coverage reads this session's prompts only."""
@@ -388,7 +403,7 @@ class Inputs(_Temp):
         with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
             owner_coverage.check({"log": str(path), "session": SESSION},
                                  self.record())
-        self.assertEqual(ctx.exception.code, "log_unreadable")
+        self.assertEqual(ctx.exception.code, "log_truncated")
 
     def test_a_line_that_is_not_an_object_refuses(self):
         path = self.tmp / "array.jsonl"
@@ -417,10 +432,12 @@ class Inputs(_Temp):
         self.assertEqual(report.total, 1)
         self.assertTrue(report.coverage_complete, report.summary())
 
-    def test_a_time_that_is_not_a_number_is_kept_and_named(self):
+    def test_a_time_that_is_not_a_number_is_named_not_refused(self):
         report = self.check([prompt("msg_1", at="2026"), prompt("msg_2", at=5)],
                             captured_ids=["msg_1", "msg_2"], covered_ids=[])
-        self.assertEqual(len(report.uncovered), 2)
+        self.assertEqual(len(report.uncovered), 1, "msg_2 is read; msg_1 is named")
+        self.assertEqual([item["reason"] for item in report.problems],
+                         ["malformed-time"])
 
 
 class Reparse(_Temp):
