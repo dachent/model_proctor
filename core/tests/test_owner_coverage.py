@@ -8,6 +8,7 @@ that claims an id the log does not hold. The pass is INCOMPLETE while any user
 message is unattributed, uncovered or uncaptured.
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -145,11 +146,43 @@ class Count(_Temp):
         report = self.check([prompt("msg_1"), prompt("msg_g", text="lane, continue")],
                             captured_ids=["msg_1"], covered_ids=["msg_1"],
                             governor_prompts=[{"id": "msg_g",
-                                               "text_sha256": digest}])
+                                               "text_sha256": digest,
+                                               "session": SESSION,
+                                               "at": "1970-01-01T00:00:00"}])
         self.assertEqual(report.total, 1)
         self.assertEqual(report.governor, ["msg_g"])
         self.assertTrue(report.coverage_complete, report.summary())
         self.assertFalse(report.complete, "the owner message has no recorded id")
+
+    def test_a_prompt_of_another_session_attributes_nothing_here(self):
+        """B5: coverage reads this session's prompts only."""
+        import hashlib
+        digest = hashlib.sha256(b"lane, continue").hexdigest()
+        report = self.check([prompt("msg_1"), prompt("msg_g", text="lane, continue")],
+                            captured_ids=["msg_1", "msg_g"],
+                            covered_ids=["msg_1", "msg_g"],
+                            governor_prompts=[{"id": "msg_g",
+                                               "text_sha256": digest,
+                                               "session": "another-session",
+                                               "at": "1970-01-01T00:00:00"}])
+        self.assertEqual(report.governor, [])
+        self.assertIn("msg_g", report.owner_ids,
+                      "another session's prompt is nobody's here")
+
+    def test_a_prompt_recorded_after_the_message_attributes_nothing(self):
+        import hashlib
+        digest = hashlib.sha256(b"lane, continue").hexdigest()
+        report = self.check([prompt("msg_1"),
+                             prompt("msg_g", text="lane, continue", at=1000)],
+                            captured_ids=["msg_1", "msg_g"],
+                            covered_ids=["msg_1", "msg_g"],
+                            governor_prompts=[{"id": "msg_g",
+                                               "text_sha256": digest,
+                                               "session": SESSION,
+                                               "at": "1970-01-01T00:00:02"}])
+        self.assertEqual(report.governor, [])
+        self.assertIn("recorded after the message",
+                      " ".join(item["reason"] for item in report.unattributed))
 
     def test_a_copied_prompt_id_with_other_text_is_unattributed(self):
         import hashlib
@@ -157,7 +190,9 @@ class Count(_Temp):
         report = self.check([prompt("msg_1"), prompt("msg_g", text="something else")],
                             captured_ids=["msg_1"], covered_ids=["msg_1"],
                             governor_prompts=[{"id": "msg_g",
-                                               "text_sha256": digest}])
+                                               "text_sha256": digest,
+                                               "session": SESSION,
+                                               "at": "1970-01-01T00:00:00"}])
         self.assertIn("recorded prompt id with other text",
                       " ".join(item["reason"] for item in report.unattributed))
         self.assertFalse(report.complete)
@@ -276,6 +311,37 @@ class Coverage(_Temp):
 
 
 class Inputs(_Temp):
+    def test_a_locked_log_is_lock_held(self):
+        path = self.log([prompt("m-1")])
+        if os.name != "nt":
+            self.skipTest("sharing on Windows")
+        import ctypes
+        import threading
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32,
+                                         ctypes.c_uint32, ctypes.c_void_p,
+                                         ctypes.c_uint32, ctypes.c_uint32,
+                                         ctypes.c_void_p]
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)
+        self.assertNotIn(handle, (None, ctypes.c_void_p(-1).value))
+        state = {"closed": False}
+
+        def release():
+            if not state["closed"]:
+                state["closed"] = True
+                kernel32.CloseHandle(handle)
+        timer = threading.Timer(0.4, release)
+        timer.start()
+        self.addCleanup(timer.join, 5)
+        self.addCleanup(release)
+        with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
+            owner_coverage.check({"log": str(path), "session": SESSION},
+                                 self.record())
+        release()
+        self.assertEqual(ctx.exception.code, "log_locked")
+
     def test_a_missing_log_refuses(self):
         with self.assertRaises(owner_coverage.CoverageRefused) as ctx:
             owner_coverage.check({"log": str(self.tmp / "absent.jsonl"),
