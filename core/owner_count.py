@@ -41,7 +41,10 @@ texts across files is named and a person must decide.
 **Custody (R9).** The host log and `trace.db` are both agent-written, so at
 session end the governor copies the log into custody, hashes the bytes, records
 `host_log_copies`, and the count runs on **that copy**. A copy is written to a
-temporary name and renamed to `<log>.<sha256>`. Every close that ends without a
+temporary name and renamed to `<log>.<sha256>`. A session has one custody
+folder: it is recorded in `control.db` before the first file is written into it,
+a close into another folder refuses by name, and the pass scans the recorded
+folder and every folder a row names. Every close that ends without a
 refusal records **the copy it closed** as a `note` event; THE CLOSED COPY is the
 last such record by event **seq**, and `copied_at` decides nothing. The prefix
 rule compares the new bytes with the closed copy (by the row's byte count, or up
@@ -126,7 +129,7 @@ MAX_TIME_MS = 4102444800000
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
             "log_locked", "log_refused", "log_changed_during_copy",
             "log_rewritten", "custody_copy_exists", "custody_unwritable",
-            "copy_changed")
+            "custody_folder_changed", "copy_changed")
 
 
 class CountRefused(RuntimeError):
@@ -907,6 +910,44 @@ def settle_rewrite(control_conn, sid, actor, reason, *, at=None):
             "event_id": event_id}
 
 
+def _same_folder(one, two):
+    """One spelling of one folder: case and separators decide nothing."""
+    return os.path.normcase(os.path.abspath(str(one))) == \
+        os.path.normcase(os.path.abspath(str(two)))
+
+
+def _recorded_custody_folder(control_conn, session):
+    """The folder recorded before the session's first file, or None (older rows)."""
+    event = _last_control_event(control_conn, session, "custody_folder")
+    if event is None:
+        return None
+    folder = event["payload"].get("folder")
+    return folder or None
+
+
+def _custody_folder_in_force(control_conn, session, call="copy_to_custody"):
+    """The recorded folder; for an older tree, the folder of its first row."""
+    folder = _recorded_custody_folder(control_conn, session)
+    if folder is not None:
+        return folder
+    try:
+        row = control_conn.execute(
+            "SELECT path FROM host_log_copies WHERE sid=? "
+            "ORDER BY copied_at, id LIMIT 1", (session,)).fetchone()
+    except sqlite3.Error as exc:
+        raise _store_refusal(call, exc) from None
+    return None if row is None else str(Path(row["path"]).parent)
+
+
+def _record_custody_folder(control_conn, session, folder, stamp):
+    """Record the one folder of a session, inside the caller's write unit."""
+    revision = ledger.Ledger(conn=control_conn).current_revision(
+        control_conn, "session", session)
+    _control_event(control_conn, session, "custody_folder",
+                   {"control": "custody_folder", "folder": folder}, None, stamp,
+                   event_id="custody_folder:%s:%d" % (session, revision + 1))
+
+
 def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                     reader=None):
     """Copy the log into custody under its digest; record the copy.
@@ -956,6 +997,29 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     digest = hashlib.sha256(raw).hexdigest()
 
     destination = _destination(custody_dir, session, source, digest)
+    folder = str(Path(destination).parent)
+    stamp = _stamp(at)
+    try:
+        control_conn.execute("BEGIN IMMEDIATE")
+        try:
+            in_force = _custody_folder_in_force(control_conn, session)
+            if in_force is None:
+                _record_custody_folder(control_conn, session, folder, stamp)
+            elif not _same_folder(in_force, folder):
+                raise CountRefused(
+                    "custody_folder_changed", "copy_to_custody",
+                    f"the custody folder of session {session} is {in_force}; a "
+                    f"close writes only there")
+            control_conn.execute("COMMIT")
+        except BaseException:
+            try:
+                control_conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    except sqlite3.Error as exc:
+        raise _store_refusal("copy_to_custody", exc) from None
+
     reused = False
     if os.path.exists(sweeper.extended_path(destination)):
         try:
@@ -1014,7 +1078,6 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     except CountRefused as exc:
         role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
     row_id = "copy:%s:%s" % (session, digest)
-    stamp = _stamp(at)
     try:
         control_conn.execute("BEGIN IMMEDIATE")
         try:
@@ -1195,18 +1258,22 @@ def _copy_rows(control_conn, session):
     return reasons, rows
 
 
-def _custody_folders(closed, rows):
-    """Every folder that holds a copy: the closed copy's and each row's."""
+def _custody_folders(closed, rows, recorded=None):
+    """Every folder that holds a copy: recorded first, then the closed and each row."""
     folders, seen = [], set()
-    for item in ([closed] if closed else []) + list(rows):
-        path = item.get("path") if isinstance(item, dict) else None
-        if not path:
-            continue
-        folder = Path(path).parent
+
+    def add(folder):
         key = os.path.normcase(os.path.abspath(str(folder)))
         if key not in seen:
             seen.add(key)
-            folders.append(folder)
+            folders.append(Path(folder))
+
+    if recorded:
+        add(recorded)
+    for item in ([closed] if closed else []) + list(rows):
+        path = item.get("path") if isinstance(item, dict) else None
+        if path:
+            add(Path(path).parent)
     return folders
 
 
@@ -1284,7 +1351,8 @@ def _open_readonly(path):
     return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
 
 
-def _scan_custody(session, closed, rows, stored, covered, unread, others):
+def _scan_custody(session, closed, rows, stored, covered, unread, others,
+                  recorded=None):
     """THE INVARIANT: every message in every file of every custody folder.
 
     Each file's name must be its hash (a `.tmp-` file is read without that
@@ -1301,7 +1369,7 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others):
     """
     reasons, notes = [], []
     infos = {}
-    for folder in _custody_folders(closed, rows):
+    for folder in _custody_folders(closed, rows, recorded):
         try:
             items = sorted(folder.iterdir())
         except OSError as exc:
@@ -1507,9 +1575,10 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
         row_reasons, rows = _copy_rows(control_conn, session)
         reasons.extend(row_reasons)
         unread_ids = {str(one["id"]) for one in entry.get("unread") or []}
+        recorded = _recorded_custody_folder(control_conn, session)
         scan_reasons, scan_notes, excused, comparison = _scan_custody(
             session, closed, rows, stored, covered.get(session, set()),
-            unread_ids, others)
+            unread_ids, others, recorded)
         reasons.extend(scan_reasons)
         notes.extend(scan_notes)
         if settlement is not None and (

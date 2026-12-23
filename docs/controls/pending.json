@@ -2825,6 +2825,17 @@
       ]
     },
     {
+      "id": "ctl-owner-count-custody-folder-changed",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Folder::test_a_close_into_another_folder_is_refused_by_name",
+      "reason": "Point 2: the custody folder of a session is recorded in control.db before its first file; a close into another folder refuses by name and names the folder in force, so no file ever lands where the pass does not look.",
+      "codes": [
+        "custody_folder_changed"
+      ]
+    },
+    {
       "id": "ctl-owner-count-request-id-reused",
       "requirement": "LED-6",
       "module": "core/owner_count.py",

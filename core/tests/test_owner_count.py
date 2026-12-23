@@ -808,13 +808,19 @@ class Custody(_Registered):
         hold()
 
     def test_the_same_bytes_under_another_custody_root_are_refused(self):
-        """One copy of one byte string has one row."""
+        """One copy of one byte string has one row (under the folder in force)."""
         self.log([prompt("m-1")])
-        owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                    self.custody)
+        info = owner_count.read_log(self.log_path)
+        destination = self.custody / SESSION / ("main.jsonl.%s" % info["sha256"])
+        self.control.execute(
+            "INSERT INTO host_log_copies(id, sid, path, sha256, bytes, copied_at, "
+            "role_counts) VALUES(?, ?, ?, ?, ?, ?, NULL)",
+            ("copy:%s:%s" % (SESSION, info["sha256"]), SESSION, str(destination),
+             info["sha256"], 1, "1970-01-01T00:00:00.000000"))
+        self.control.commit()
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.tmp / "other-custody")
+                                        self.custody)
         self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
 
     def test_the_count_runs_on_the_copy_and_records_both_sides(self):
@@ -1393,22 +1399,26 @@ class Invariant(_Registered):
                               if item.name.startswith(".tmp-")])
 
     def test_every_custody_folder_of_a_row_is_scanned(self):
-        """V1c: a later close in another folder does not hide the first."""
+        """V1c (and point 2): a folder an older row names is still scanned."""
         a = self.A
         self.capture(self.p())
-        self.close(self.p2())                 # the closed copy holds m-2
-        self.log(self.p())
-        with self.assertRaises(owner_count.CountRefused):
-            self.close()                      # P is a rewrite of P2
-        owner_count.settle_rewrite(self.control, SESSION, "sam", "ok")
-        owner_count.close_session(self.control, self.tconn, SESSION,
-                                  self.log_path, self.tmp / "custody2")
-        self.assertEqual(len({Path(row["path"]).parent for row in self.copies()}),
-                         2)
+        self.close(self.p())                  # the folder in force is recorded
+        body = (json.dumps(prompt("m-2", "two", at=a + 5000)) + "\n").encode()
+        folder = self.tmp / "older" / SESSION
+        folder.mkdir(parents=True)
+        path = folder / ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest())
+        path.write_bytes(body)
+        self.control.execute(
+            "INSERT INTO host_log_copies(id, sid, path, sha256, bytes, copied_at, "
+            "role_counts) VALUES(?, ?, ?, ?, ?, ?, NULL)",
+            ("copy:%s:%s" % (SESSION, hashlib.sha256(body).hexdigest()), SESSION,
+             str(path), hashlib.sha256(body).hexdigest(), len(body),
+             "2026-01-01T00:00:00.000000"))
+        self.control.commit()
         result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
         self.assertIn("m-2 is in", " ".join(result["reasons"]),
-                      "the first folder is still scanned")
+                      "a folder a row names is still scanned")
 
     def test_a_subfolder_in_the_custody_folder_is_named(self):
         """V1d: a subfolder (or a link) is named, not walked."""
@@ -1685,6 +1695,81 @@ class Others(_Registered):
         self.assertEqual(len(calls), len(set(calls)),
                          "no store is opened twice in one pass")
         self.assertEqual(len(calls), 3, "one open per imported store")
+
+
+class Folder(_Registered):
+    """Point 2: one custody folder per session, recorded before its first file."""
+
+    A = 1700000000000
+
+    def p(self):
+        return [prompt("m-1", at=self.A)]
+
+    def p2(self):
+        return [prompt("m-1", at=self.A),
+                prompt("m-2", "two", at=self.A + 5000)]
+
+    def test_the_folder_is_recorded_before_the_first_file(self):
+        self.assertIsNone(owner_count._last_control_event(
+            self.control, SESSION, "custody_folder"),
+            "nothing is recorded before a close")
+        self.close(self.p())
+        recorded = owner_count._last_control_event(
+            self.control, SESSION, "custody_folder")
+        self.assertEqual(recorded["payload"]["folder"],
+                         str(self.custody / SESSION))
+
+    def test_a_close_into_another_folder_is_refused_by_name(self):
+        self.capture(self.p())
+        self.close(self.p())
+        self.log(self.p2())
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.close_session(self.control, self.tconn, SESSION,
+                                      self.log_path, self.tmp / "custody2")
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
+        self.assertIn(str(self.custody / SESSION), str(caught.exception.detail))
+        self.assertFalse((self.tmp / "custody2" / SESSION).exists(),
+                         "no file is written into the other folder")
+
+    def test_the_recorded_folder_is_scanned_before_any_row(self):
+        """A close killed after its file, before its row: the folder is scanned."""
+        self.capture(self.p())
+        self.log(self.p2())
+        original = owner_count.read_log
+
+        def boom(*args, **kwargs):
+            raise KeyboardInterrupt
+        owner_count.read_log = boom
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.close()
+        finally:
+            owner_count.read_log = original
+        self.assertEqual(self.copies(), [], "the kill left no row")
+        self.assertIsNone(owner_count._closed_copy(self.control, SESSION))
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-2 is in", " ".join(result["reasons"]))
+
+    def test_an_older_row_sets_the_folder_when_there_is_no_record(self):
+        """Sessions from before the record: their first row's folder counts."""
+        body = (json.dumps(prompt("m-1", at=self.A)) + "\n").encode()
+        older = self.tmp / "older" / SESSION
+        older.mkdir(parents=True)
+        path = older / ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest())
+        path.write_bytes(body)
+        self.control.execute(
+            "INSERT INTO host_log_copies(id, sid, path, sha256, bytes, copied_at, "
+            "role_counts) VALUES(?, ?, ?, ?, ?, ?, NULL)",
+            ("copy:%s:%s" % (SESSION, hashlib.sha256(body).hexdigest()), SESSION,
+             str(path), hashlib.sha256(body).hexdigest(), len(body),
+             "2026-01-01T00:00:00.000000"))
+        self.control.commit()
+        self.log(self.p())
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.close()
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
+        self.assertIn(str(older), str(caught.exception.detail))
 
 
 class Closed(_Registered):
