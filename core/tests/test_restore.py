@@ -767,14 +767,17 @@ class Restore(_Helpers):
                       refused.payload["detail"])
 
     def test_a_reconcile_with_a_ticket_key_runs_while_unaccepted(self):
-        # mutant 5: the gate is on the ticket as well as on `next`
+        # round 7, point 4: the gate is an allow-list of verbs; a reconcile
+        # states no ticket's state, so it runs with a ticket as well
         self.post(AT)
         self.drill()
         self.restore()
         commands = self.commands(writer=self.writer(), adapter=self.adapter())
-        refused = self.ask(commands, self.put(rid="Q1", verb="reconcile",
-                                              ticket="P-1",
-                                              tickets=["P-1"]))
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             ticket="P-1",
+                                             tickets=["P-1"]))
+        self.assertTrue(answer.ok, answer.code)
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn("not been accepted", refused.payload["detail"])
 
@@ -1991,6 +1994,42 @@ class Shared(_Helpers):
         refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn("bvh:rw-free", refused.payload["detail"])
+
+
+    # -- round 7, point 4: the gate is an allow-list, and a handler waits ------
+    def test_an_unaccepted_restore_holds_every_verb_but_its_two(self):
+        self.post(AT)
+        self.drill()
+        self.restore()
+        marker = resume.restore_state(self.conn)
+        self.assertEqual(resume.unaccepted_restore(self.conn), marker["drill"])
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(writer=self.writer(), adapter=self.adapter(),
+                                 handlers={"loop_step": loop_step})
+        # the two verbs of the allow-list still run
+        self.assertTrue(commands.apply(self.put(rid="I1", verb="init")).ok)
+        self.put(rid="H1", verb="loop_step")
+        answers, named = commands.take()
+        self.assertEqual(answers, [])
+        self.assertTrue(any("H1" in str(one) and "restore" in str(one)
+                            for one in named), named)
+        self.assertEqual(did, [])
+        # work and a decision are refused by name
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn(marker["drill"], refused.payload["detail"])
+        # the act: the handler runs, without waiting for a reconcile
+        import anchor
+        post = self.post(LATER)
+        anchor.accept_restored(self.ledger, post, "the-owner", "the drill")
+        self.assertIsNone(resume.unaccepted_restore(self.conn))
+        answers, named = commands.take()
+        self.assertEqual(did, ["H1"])
+        self.assertTrue(answers and answers[0].ok, (answers, named))
 
 
 def _raising(key):

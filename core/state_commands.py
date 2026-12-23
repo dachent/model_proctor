@@ -41,6 +41,11 @@ import state_service
 
 INTERFACE = "StateCommands"
 VERBS = ("init", "reconcile", "next")
+#: While a restore is not accepted, only these verbs run; every other verb is
+#: refused, and a handler verb waits in the spool (r7, point 4).
+ALLOWED_UNACCEPTED = ("init", "reconcile")
+#: `apply`'s answer when a request is held for the restore's sake.
+_HELD = object()
 GOVERNOR_ROLE = "governor"
 GOVERNOR_ACTOR = "governor"
 OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
@@ -109,7 +114,7 @@ class StateCommands:
     def __init__(self, db_path, spool_root, state_root, *, role=GOVERNOR_ROLE,
                  actor=GOVERNOR_ACTOR, ledger=None, register=None, leases=None,
                  writer=None, adapter=None, tracker=None, clock=None,
-                 incidents_dir=None):
+                 incidents_dir=None, handlers=None):
         self.db_path = Path(db_path)
         self.spool_root = Path(spool_root)
         self.state_root = Path(state_root)
@@ -124,6 +129,12 @@ class StateCommands:
         self._writer = writer
         self._adapter = adapter
         self._tracker = tracker
+        # every verb but the three of this module comes as a handler: it records
+        # facts, so it is never refused for the restore's sake — it waits
+        self._handlers = dict(handlers or {})
+        self._held = set()
+        #: what this process held for the restore's sake, in order
+        self.held = []
         # `incidents_dir` is accepted for callers of the earlier shape; the
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
@@ -327,7 +338,13 @@ class StateCommands:
             return self._record_refusal(
                 sid, request_id, ifc.REQUEST_NOT_BOUND, digest,
                 f"the file says {request.sid}/{request.request_id}")
-        return self.apply(request, digest=digest)
+        answer = self.apply(request, digest=digest)
+        if answer is None and (sid, request_id) in self._held:
+            named.append({"sid": sid, "request_id": request_id,
+                          "why": "held: the store holds a restore that is not "
+                                 "accepted; it runs after accept_restored"})
+            self.held.append((sid, request_id))
+        return answer
 
     # -- one request -------------------------------------------------------
     def apply(self, request, digest=None):
@@ -340,6 +357,12 @@ class StateCommands:
             if request.verb == "next":
                 self._check_set_asides()
             revision = self._claim(request, digest)
+            if revision is _HELD:
+                # a handler verb in a store whose restore is not accepted: the
+                # row stays as received, the tick names it, and it runs after
+                # the act (r7, point 4)
+                self._held.add((request.sid, request.request_id))
+                return None
             if revision is None:
                 row = self._row(request.sid, request.request_id)
                 return self._answer_from(json.loads(row["answer"] or "{}"))
@@ -369,9 +392,10 @@ class StateCommands:
         if not isinstance(request, ifc.StateRequest):
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "not a StateRequest")
-        if request.verb not in VERBS:
+        if request.verb not in VERBS and request.verb not in self._handlers:
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  f"{request.verb!r} is not one of {VERBS}")
+                                  f"{request.verb!r} is not a verb this governor "
+                                  f"has a handler for ({VERBS})")
         for name in ("request_id", "sid"):
             value = getattr(request, name)
             if not isinstance(value, str) or not value.strip():
@@ -420,16 +444,19 @@ class StateCommands:
                 if stored["state"] != "received":
                     return None
             marker = self._restore(conn)
-            if marker["state"] == "unaccepted" and (
-                    request.verb == "next" or request.ticket_key is not None):
-                # the restored ledger is not the history the outside world holds
-                # until `anchor.accept_restored` records the act (LED-1)
-                raise CommandsRefused(
-                    "apply", ifc.POLICY_REFUSED,
-                    f"the store holds a restore that has not been accepted "
-                    f"({marker.get('drill')}); nothing that depends on the "
-                    f"restored ledger is handed out until accept_restored "
-                    f"records the act")
+            if marker["state"] == "unaccepted":
+                if request.verb not in ALLOWED_UNACCEPTED:
+                    if request.verb in self._handlers:
+                        # a handler records facts: hold it, never lose it
+                        return _HELD
+                    # the restored ledger is not the history the outside world
+                    # holds until `anchor.accept_restored` records the act
+                    raise CommandsRefused(
+                        "apply", ifc.POLICY_REFUSED,
+                        f"the store holds a restore that has not been accepted "
+                        f"({marker.get('drill')}); nothing that depends on the "
+                        f"restored ledger is handed out until accept_restored "
+                        f"records the act")
             current = self._revision(request.ticket_key)
             if request.register_revision > current:
                 raise CommandsRefused(
@@ -819,11 +846,34 @@ class StateCommands:
 
     # -- the verbs ---------------------------------------------------------
     def _dispatch(self, request):
+        if request.verb in self._handlers:
+            return self._run_handler(request)
         if request.verb == "init":
             return self._init(request)
         if request.verb == "reconcile":
             return self._reconcile(request)
         return self._next(request)
+
+    def _run_handler(self, request):
+        """A handler verb records facts; its answer is a mapping or a refusal."""
+        handler = self._handlers[request.verb]
+        if not callable(handler):
+            raise CommandsRefused(request.verb, ifc.REQUEST_INVALID,
+                                  f"the handler for {request.verb!r} is not "
+                                  f"callable")
+        try:
+            answer = handler(self._conn, self._ledger, request)
+        except CommandsRefused:
+            raise
+        except ifc.InterfaceRefused as exc:
+            raise CommandsRefused(request.verb, exc.code, str(exc)) from None
+        except Exception as exc:
+            raise CommandsRefused(request.verb, ifc.REQUEST_INVALID,
+                                  f"{type(exc).__name__}: {exc}") from None
+        if not isinstance(answer, dict):
+            raise CommandsRefused(request.verb, ifc.REQUEST_INVALID,
+                                  "a handler answers with a mapping")
+        return answer
 
     def _init(self, request):
         holder = f"{self.actor}:{request.sid}:{request.request_id}"
