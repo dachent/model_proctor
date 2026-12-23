@@ -2590,6 +2590,74 @@ class ResultCheckTest(TrainCase):
         self.assertEqual(fx.show(fx.head(BASE_REF), "a.txt"), "one" + nl)
         self.assertIsNone(fx.show(fx.head(BASE_REF), "junk9.txt"))
 
+    def test_a_conflicting_pr_does_not_hold_the_prs_behind_it(self):
+        # B1: a failed merge leaves HEAD where the base is, so "HEAD is already
+        # the base" says nothing about the index and the MERGE_HEAD a conflict
+        # left behind. The clone is cleaned on every reset, so the PRs behind
+        # the conflict land -- in this run and in the next one, same clone.
+        nl = chr(10)
+        fx = self.fixture(base_files={"a.txt": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one" + nl, "k1.txt": "1" + nl})
+        moved = fx.branch("tmpbase", {"a.txt": "the base moved" + nl})
+        fx.move_base(moved)
+        fx.branch("pr/2", {"inputs/2.txt": "2" + nl})
+        fx.branch("pr/3", {"inputs/3.txt": "3" + nl})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"},
+                 {"number": 3, "ref": "pr/3"}]))
+        batch = self.batch(report)
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertIn("conflict", rows[1])
+        self.assertEqual(sorted(merge["number"] for merge in batch["merges"]), [2, 3])
+        self.assertTrue(batch["landed"], batch)
+        landed = fx.head(BASE_REF)
+        self.assertIsNotNone(fx.show(landed, "inputs/2.txt"))
+        self.assertIsNotNone(fx.show(landed, "inputs/3.txt"))
+        self.assertIsNone(fx.show(landed, "k1.txt"))
+        # the same clone, the next run: the conflict is met again and cleaned
+        fx.branch("pr/4", {"inputs/4.txt": "4" + nl})
+        second = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2"},
+                 {"number": 3, "ref": "pr/3"}, {"number": 4, "ref": "pr/4"}]))
+        self.assertIsNone(second["refused"], second)
+        self.assertEqual(second["landed"], [[4]])
+        rows = {row["number"]: row["decision"]
+                for batch in second["batches"] + second["idle"]
+                for row in batch["prs"]}
+        self.assertIn("conflict", rows[1])
+        self.assertEqual(rows[2], "already merged")
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/4.txt"))
+
+    def test_a_hand_resolution_after_a_conflicted_pr_still_lands_the_rest(self):
+        # the same cleanup with a resolution in the batch: PR 1 conflicts and
+        # is left out, PR 2 conflicts and is resolved by hand, PR 3 lands
+        nl = chr(10)
+        fx = self.fixture(base_files={"a.txt": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one" + nl, "k1.txt": "1" + nl})
+        moved = fx.branch("tmpbase", {"a.txt": "the base moved" + nl})
+        fx.move_base(moved)
+        fx.branch("pr/2", {"a.txt": "two" + nl, "k2.txt": "2" + nl})
+        fx.branch("pr/3", {"inputs/3.txt": "3" + nl})
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
+                                  {"number": 2, "ref": "pr/2"},
+                                  {"number": 3, "ref": "pr/3"}])
+        entries[1] = mt.QueueEntry(
+            2, "pr/2", entry_run=entries[1].entry_run,
+            resolution=mt.Resolution(take={"a.txt": "pr"},
+                                     dropped={"a.txt": "PR 2's line is kept"}))
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertIn("conflict", rows[1])
+        self.assertEqual(sorted(merge["number"] for merge in batch["merges"]), [2, 3])
+        self.assertTrue(batch["landed"], batch)
+        landed = fx.head(BASE_REF)
+        self.assertEqual(fx.show(landed, "a.txt"), "two" + nl)
+        self.assertIsNotNone(fx.show(landed, "k2.txt"))
+        self.assertIsNotNone(fx.show(landed, "inputs/3.txt"))
+
     def test_a_landed_pr_whose_file_another_pr_changes_still_depends(self):
         # honest work: PR 1 landed, PR 3 changes the same file later, PR 4
         # depends on PR 1 and lands

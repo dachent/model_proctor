@@ -1014,9 +1014,14 @@ class ScratchRepo:
     # -- writing -------------------------------------------------------
 
     def reset(self, sha, clean=False):
+        """Put the clone on `sha` with a clean index and work tree, every time.
+
+        "HEAD is already `sha`" says nothing: a failed merge leaves HEAD where
+        it was and the conflicted index, the `MERGE_HEAD` and the files a
+        killed process left behind stay in the clone. The checkout and the
+        clean happen on every reset; the clone is the train's own.
+        """
         self.ensure(sha)
-        if not clean and not self._dirty and self.head() == sha:
-            return  # already there, and nothing of ours to clean
         self._clear_merge_state()
         out = self._git(["checkout", "--quiet", "--force", "--detach", sha], cwd=self.path)
         if out.returncode != 0:
@@ -1029,7 +1034,11 @@ class ScratchRepo:
             self._dirty = False
 
     def _clear_merge_state(self):
-        """Forget a merge, cherry-pick or revert a killed process left behind."""
+        """Forget a merge, cherry-pick or revert a killed process left behind.
+
+        The work tree may hold anything a merge left: the dirty flag makes the
+        clean in `reset` unconditional, so it can only add work, never skip it.
+        """
         git_dir = self.path / ".git"
         self._dirty = True
         for name in ("MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "CHERRY_PICK_HEAD",
