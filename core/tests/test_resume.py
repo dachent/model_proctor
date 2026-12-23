@@ -76,9 +76,13 @@ class _Double:
         return [one for holder, one in self.comments if holder == key]
 
     def lookup_by_key(self, intent_key):
+        import remote_writes
         for _holder, one in self.comments:
             if one.key == intent_key:
-                return ifc.Found(intent_key, one.comment_id, "comment")
+                digest = (remote_writes.body_hash(one.body)
+                          if isinstance(one.body, str) else None)
+                return ifc.Found(intent_key, one.comment_id, "comment",
+                                 digest)
         raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
                                    ifc.KEY_LOOKUP_MISSING, intent_key)
 
@@ -494,7 +498,9 @@ class Restore(_Base):
 
         marker = self.restore()
         self.assertEqual(marker["state"], "unaccepted", marker)
-        commands = self.commands()
+        # a governor that can read the tracker: the reconcile after the act has
+        # to be able to read P-1, or nothing is handed out (R11)
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
         # the resume text issued before the restore was kept in the copy ...
         self.assertEqual(self.issued_hash(), issued.sha256)
 
@@ -544,7 +550,8 @@ class Restore(_Base):
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn(marker["drill"], refused.payload["detail"])
 
-        # the act, and then work goes on
+        # the act, and then work still waits for a reconcile that has read the
+        # live tickets: the acceptance alone does not vouch for them (R11)
         anchor.accept_restored(self.ledger, withheld, "the-owner",
                                "the drill restored an older copy")
         marker = resume.restore_state(self.conn)
@@ -554,6 +561,17 @@ class Restore(_Base):
                              leases=self.leases, at=LATER, session_sid="S-1")
         self.assertNotEqual(after.sha256, pack.sha256)
         self.assertIn("state=accepted", after.text)
+        waiting = self.ask(commands, self.put(rid="R-wait", tickets=["P-1"],
+                                              resume_hash=after.sha256))
+        self.assertEqual(waiting.code, "policy_refused")
+        self.assertIn("not read since the restore: P-1",
+                      waiting.payload["detail"])
+        read = self.ask(commands, self.put(rid="R-rec", verb="reconcile",
+                                           tickets=["P-1"],
+                                           resume_hash=after.sha256))
+        self.assertTrue(read.ok, read.code)
+        self.assertEqual(read.payload["read"], ["P-1"])
+        self.assertTrue(read.payload["complete"], read.payload)
         nxt = self.put(rid="R-next2", tickets=["P-1"],
                        resume_hash=after.sha256)
         handed = self.ask(commands, nxt)
@@ -597,9 +615,24 @@ class Restore(_Base):
         self.assertEqual(len(grants), 1, pack.text)
         self.assertEqual(grants[0].state, "OUTCOME_UNKNOWN")
         self.assertIn("state=OUTCOME_UNKNOWN", pack.text)
-        # the register itself still answers `active`: its writer is P07's
-        self.assertEqual([one.grant_id for one in self.register.grants("merge")],
-                         ["G-24H"])
+        # the register itself hands out no usable grant while the restore is
+        # unaccepted: whoever asks it (the merge tool does) gets nothing (R11)
+        self.assertEqual(self.register.grants("merge"), [])
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.consume_grant("G-24H", "act-drill", "grant-use:x:1")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn(marker["drill"], str(caught.exception))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.require_grant("merge")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn(marker["drill"], str(caught.exception))
+        # the one act applies to a held grant, never to a live one
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.decide_grant("G-24H", "active", "the-owner", "r")
+        self.assertEqual(caught.exception.code, ifc.ILLEGAL_TRANSITION)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.register.decide_grant("G-24H", "expired", "the-owner", "r")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
 
         commands = self.commands(writer=self.writer(), adapter=self.adapter())
         # reconcile finds the object by its key and settles nothing as complete
@@ -624,10 +657,235 @@ class Restore(_Base):
         anchor.accept_restored(self.ledger, withheld, "the-owner",
                                "the drill restored an older copy")
         self.assertEqual(resume.restore_state(self.conn)["state"], "accepted")
+        # the act held every grant that was active at that moment, in its unit
+        held = self.register.grant("G-24H")
+        self.assertEqual(held.state, "OUTCOME_UNKNOWN")
+        self.assertEqual(self.register.grants("merge"), [])
         refused = self.ask(commands, self.put(rid="R-next", tickets=["P-1"]))
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn("bvh:rw-drill", refused.payload["detail"])
+        self.assertIn("adopt(", refused.payload["detail"])
         self.assertEqual(self.tracker.count(ISSUE), 1)
+
+    # -- A to D of the round-2 review, and the way out ----------------------
+    def post(self, at=LATER):
+        import anchor
+        return anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=at,
+                           author="governor-bot")
+
+    def accept(self, at=LATER):
+        import anchor
+        post = self.post(at)
+        anchor.accept_restored(self.ledger, post, "the-owner",
+                               "the drill restored an older copy")
+        return post
+
+    def test_A_a_restore_after_the_last_anchor_is_accepted(self):
+        # the most ordinary restore: the backup is newer than the last anchor,
+        # so nothing outside is longer, the post answers confirmed and there is
+        # no deviation to withhold (A)
+        first = self.post(AT)
+        self.assertEqual(first.state, "confirmed", first)
+        self.drill()
+        self.restore()
+        again = self.post(LATER)
+        self.assertEqual(again.state, "confirmed", again)
+        self.assertEqual(again.deviations, ())
+        import anchor
+        anchor.accept_restored(self.ledger, again, "the-owner", "the drill")
+        marker = resume.restore_state(self.conn)
+        self.assertEqual(marker["state"], "accepted", marker)
+        self.assertEqual(marker["accepted_by"], "the-owner")
+        # and the acceptance is an act with a record, never automatic
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='anchor_acceptance'"
+        ).fetchone()[0]
+        self.assertEqual(row, 1)
+
+    def test_A_a_confirmed_post_from_before_the_restore_is_not_an_act(self):
+        first = self.post(AT)
+        self.drill()
+        imported = self.restore()
+        self.assertEqual(imported["state"], "unaccepted")
+        import anchor
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            anchor.accept_restored(self.ledger, first, "the-owner", "stale")
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+        self.assertIn("not later than the restore", str(caught.exception))
+        self.assertEqual(resume.restore_state(self.conn)["state"], "unaccepted")
+
+    def test_B_next_needs_a_reconcile_since_the_restore(self):
+        self.grant(expires_at="2099-01-01T00:00:00")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("no reconcile has run since the restore",
+                      refused.payload["detail"])
+        self.assertIn("not read since the restore: P-1",
+                      refused.payload["detail"])
+
+    def test_C_a_later_reconcile_keeps_the_findings(self):
+        self.post(AT)
+        self.drill()
+        self.write_comment()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                    tickets=[ISSUE]))
+        second = self.ask(commands, self.put(rid="Q2", verb="reconcile"))
+        self.assertEqual([one["key"] for one in second.payload["found"]],
+                         ["bvh:rw-drill"])
+        self.assertFalse(second.payload["complete"])
+        # a third one, with two reconcile events behind it: the findings of the
+        # first are still there, and the board shows them too (R11)
+        third = self.ask(commands, self.put(rid="Q3", verb="reconcile"))
+        self.assertEqual([one["key"] for one in third.payload["found"]],
+                         ["bvh:rw-drill"])
+        import state_service
+        snapshot = state_service.read_snapshot(self.state_root)
+        self.assertEqual([one["key"] for one in snapshot.payload["found"]],
+                         ["bvh:rw-drill"])
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("bvh:rw-drill", refused.payload["detail"])
+
+    def test_D_a_listing_that_failed_is_not_read_and_not_complete(self):
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+
+        def down(key):
+            raise OSError("the tracker is down")
+
+        self.tracker.read_comments = down
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=[ISSUE]))
+        self.assertEqual([one["why"] for one in answer.payload["found"]],
+                         ["listing:not-checked"])
+        self.assertEqual(answer.payload["read"], [])
+        self.assertFalse(answer.payload["complete"])
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertIn("not read since the restore", refused.payload["detail"])
+
+    def test_an_empty_listing_is_read_unless_a_written_row_contradicts_it(self):
+        import remote_writes
+        writer = self.writer()
+        # an honest ticket with no comments: read, nothing found
+        self.assertEqual(writer.drift(self.adapter(), "P-1"), [])
+        # ... but an empty listing over a row this store wrote is no read at all
+        self.write_comment()
+        self.tracker.read_comments = lambda key: []
+        findings = writer.drift(self.adapter(), ISSUE)
+        self.assertEqual([one.kind for one in findings], ["listing:emptied"])
+        self.assertIn("listing:emptied", remote_writes.LISTING_UNREAD)
+
+    def test_adopt_records_a_found_object_and_settles_the_refusal(self):
+        self.grant(expires_at="2099-01-01T00:00:00")
+        self.post(AT)
+        self.drill()
+        self.write_comment()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                    tickets=[ISSUE, "P-1"]))
+        before = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertIn("adopt(", before.payload["detail"])
+        adopted = self.writer().adopt(self.adapter(), "bvh:rw-drill", ISSUE,
+                                      "the-owner", "the drill's own write")
+        self.assertEqual(adopted.state, "CONFIRMED")
+        self.assertEqual(adopted.key, "bvh:rw-drill")
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+        # the key left the list: it has a row, and the object was not re-sent
+        after = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
+        self.assertTrue(after.ok, after.code)
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+
+    def test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row(self):
+        import remote_writes
+        writer = self.writer()
+        adapter = self.adapter()
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(adapter, "bvh:rw-missing", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
+        for _ in (1, 2):
+            self.tracker.comment(ISSUE, "x", "bvh:rw-twin")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(adapter, "bvh:rw-twin", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+        writer.begin(adapter, "comment", ISSUE, key="bvh:rw-row", body="x")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(adapter, "bvh:rw-row", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
+
+    def test_adopt_refuses_an_object_whose_hash_was_not_read(self):
+        import remote_writes
+
+        class NoHash(_Double):
+            def lookup_by_key(self, intent_key):
+                return ifc.Found(intent_key, "c1", "comment")
+
+        self.tracker = NoHash()
+        self.tracker.comment(ISSUE, "x", "bvh:rw-nohash")
+        writer = self.writer()
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(self.adapter(), "bvh:rw-nohash", ISSUE, "o", "r")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+        self.assertIn("content hash was not read", str(caught.exception))
+        self.assertIsNone(writer.intent_by_key("bvh:rw-nohash"))
+
+    def test_the_whole_way_after_a_restore(self):
+        self.grant(expires_at="2099-01-01T00:00:00")
+        self.post(AT)
+        self.drill()
+        self.write_comment()
+        self.register.consume_grant("G-24H", "act-drill", "grant-use:whole:1")
+        self.restore()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        # 1: the restore is not accepted yet
+        step = self.ask(commands, self.put(rid="S1", tickets=["P-1"]))
+        self.assertEqual(step.code, "policy_refused")
+        self.assertIn("not been accepted", step.payload["detail"])
+        # 2: the act
+        self.accept()
+        # 3: the object is still unaccounted for
+        self.ask(commands, self.put(rid="S2", verb="reconcile",
+                                    tickets=[ISSUE, "P-1"]))
+        step = self.ask(commands, self.put(rid="S3", tickets=["P-1"]))
+        self.assertIn("adopt(", step.payload["detail"])
+        # 4: adopt, and the key is settled
+        self.writer().adopt(self.adapter(), "bvh:rw-drill", ISSUE,
+                            "the-owner", "the drill's own write")
+        # 5: the grant is held; one act brings it back
+        self.assertEqual(self.register.grant("G-24H").state, "OUTCOME_UNKNOWN")
+        self.register.decide_grant("G-24H", "active", "the-owner",
+                                   "the write is accounted for")
+        self.assertEqual([one.grant_id for one in self.register.grants("merge")],
+                         ["G-24H"])
+        # 6: work goes on
+        step = self.ask(commands, self.put(rid="S4", tickets=["P-1"]))
+        self.assertTrue(step.ok, step.code)
+        self.assertEqual(step.payload["action"]["ticket"], "P-1")
+
+    def write_comment(self, key="bvh:rw-drill"):
+        """One comment on ISSUE through the writer, which is closed afterwards."""
+        import remote_writes
+        writer = self.writer()
+        try:
+            return writer.send(
+                self.adapter(), lambda gated, intent: gated.comment(
+                    ISSUE, remote_writes.body_with_key("x", intent), intent),
+                kind="comment", target=ISSUE, body="x", key=key,
+                ticket_key=ISSUE)
+        finally:
+            writer.close()
 
     def writer(self):
         import remote_writes

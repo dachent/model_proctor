@@ -635,16 +635,30 @@ class DoubtMessagesTest(_Base):
         self.assertEqual([found.kind for found in findings],
                          ["listing:not-checked"])
 
-    def test_an_empty_listing_is_not_checked(self):
+    def test_an_empty_listing_is_read_unless_a_row_contradicts_it(self):
+        # R11 (S2-P01-B, rule 3): an empty listing is an honest ticket with no
+        # comments and counts as read; the store's own written row contradicts
+        # it, and then it is not read — the two are told apart, not merged
         class Empty(Remote):
             def read_comments(self, ticket):
                 return []
 
-        findings = self.project.writer.drift(
-            self.project.gate.gated_tracker(Empty(self.project.remote_path)),
-            "PROJ-1")
+        writer = self.project.writer
+        gate = self.project.gate
+        self.assertEqual(
+            writer.drift(gate.gated_tracker(Empty(self.project.remote_path)),
+                         "PROJ-1"), [])
+        adapter = gate.gated_tracker(Empty(self.project.remote_path))
+        writer.send(adapter,
+                    lambda gated, key: gated.comment(
+                        "PROJ-1", remote_writes.body_with_key("a note", key),
+                        key),
+                    kind="comment", target="PROJ-1", body="a note",
+                    ticket_key="PROJ-1")
+        findings = writer.drift(
+            gate.gated_tracker(Empty(self.project.remote_path)), "PROJ-1")
         self.assertEqual([found.kind for found in findings],
-                         ["listing:not-checked"])
+                         ["listing:emptied"])
 
 
 class Drift(_Base):

@@ -63,6 +63,9 @@ KEY_PREFIX = "bvh:"
 TABLES = ("remote_write_intents", "remote_write_results")
 KINDS = schema.REMOTE_WRITE_KINDS
 OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
+#: The drift findings that mean the listing was NOT read. An empty listing is
+#: read (an honest ticket with no comments) unless it contradicts a written row.
+LISTING_UNREAD = ("listing:not-checked", "listing:emptied")
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SETTLE_SECONDS = 120
 SETTLE_MINIMUM = 30
@@ -1020,6 +1023,15 @@ class RemoteWriter:
 
     # -- drift -------------------------------------------------------------
     def drift(self, adapter, ticket_key):
+        """What the remote holds that this store has no intent row for.
+
+        A listing that failed or came back as something other than a list is
+        **not read** (`listing:not-checked`), and an empty listing is not the
+        same thing: it is an honest ticket with no comments and counts as read —
+        unless this store holds a written object for that ticket, which an empty
+        listing contradicts (`listing:emptied`, not read). `LISTING_UNREAD` is
+        the closed list of the two.
+        """
         self._require_gated(adapter, "drift")
         findings = []
         reader = getattr(adapter, "read_comments", None)
@@ -1032,10 +1044,18 @@ class RemoteWriter:
         except Exception:
             return [Drift("", str(ticket_key), "listing:not-checked",
                           "the listing failed; nothing is clean")]
-        if not isinstance(comments, list) or not comments:
+        if not isinstance(comments, list):
             return [Drift("", str(ticket_key), "listing:not-checked",
-                          "the listing is empty or not a list; nothing is "
-                          "clean")]
+                          "the listing is not a list; nothing is clean")]
+        if not comments:
+            written = [one for one in self.intents()
+                       if str(one.ticket_key or "") == str(ticket_key)
+                       and one.state in ("WRITTEN", "CONFIRMED")]
+            if written:
+                return [Drift("", str(ticket_key), "listing:emptied",
+                              "the listing is empty but this store holds "
+                              f"{written[0].intent_id} written for it: not read")]
+            return []
         by_key = {}
         for comment in comments:
             key = getattr(comment, "key", None)
@@ -1059,3 +1079,103 @@ class RemoteWriter:
                                       "the object carries a key with no intent "
                                       "row: written outside this path"))
         return findings
+
+    # -- adopt: the way out of a restore that removed a row ------------------
+    def adopt(self, adapter, key, ticket, actor, reason):
+        """Record an object found by its key, writing nothing to the remote.
+
+        A restore can remove the intent row of a write that landed, and then the
+        key is the only thing that finds the object again (`drift` says so). This
+        is the one act that puts a row back: it reads the object again by its
+        key, and one unit writes the intent and the result from what was read.
+        It never sends anything, and it refuses a key with no object, two
+        objects, an object whose content hash was not read, and a key that
+        already has a row: a guess is not an adoption.
+        """
+        self._require_gated(adapter, "adopt")
+        key = _text(key, "adopt", "key")
+        ticket = _text(ticket, "adopt", "target")
+        actor = _text(actor, "adopt", "actor")
+        reason = _text(reason, "adopt", "reason")
+        if not key.startswith(KEY_PREFIX) or len(key) == len(KEY_PREFIX):
+            raise RemoteWriteRefused("adopt", ifc.INTENT_KEY_REQUIRED,
+                                     f"a key is {KEY_PREFIX}<intent id>")
+        if self.intent_by_key(key) is not None:
+            raise RemoteWriteRefused(
+                "adopt", ifc.REQUEST_ID_REUSED,
+                f"the key {key} already has a row; nothing is adopted")
+        reader = getattr(adapter, "read_comments", None)
+        try:
+            listing = reader(ticket) if callable(reader) else None
+        except Exception:
+            listing = None
+        if not isinstance(listing, list):
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"{ticket} cannot be listed; without the listing an object "
+                f"found twice cannot be told from one: nothing is adopted")
+        carrying = [one for one in listing
+                    if getattr(one, "key", None) == key]
+        if len(carrying) > 1:
+            raise RemoteWriteRefused(
+                "adopt", ifc.DUPLICATE_EVENT,
+                f"{len(carrying)} objects carry {key}; nothing is adopted")
+        try:
+            found = adapter.lookup_by_key(key)
+        except ifc.InterfaceRefused as exc:
+            raise RemoteWriteRefused(
+                "adopt", ifc.KEY_LOOKUP_MISSING if exc.code ==
+                ifc.KEY_LOOKUP_MISSING else ifc.ADAPTER_UNKNOWN,
+                f"the lookup answered {exc.code}: nothing is adopted") from None
+        except Exception as exc:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                f"the lookup failed ({type(exc).__name__}): nothing is "
+                f"adopted") from None
+        if getattr(found, "key", None) != key:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                "the lookup answered another key: nothing is adopted")
+        digest = getattr(found, "body_hash", None)
+        if not digest:
+            raise RemoteWriteRefused(
+                "adopt", ifc.ADAPTER_UNKNOWN,
+                "the object was found but its content hash was not read; "
+                "nothing is adopted")
+        kind = getattr(found, "kind", None)
+        kind = kind if kind in KINDS else "comment"
+        intent_id = key[len(KEY_PREFIX):]
+        intent = Intent(intent_id=intent_id, key=key, kind=kind,
+                        state="CONFIRMED", target=ticket,
+                        key_placement="comment:last-line", ticket_key=ticket,
+                        run_id=None, body_hash=digest, body_ref=None,
+                        created_by=actor, created_at=self._now())
+        with self._writing("adopt") as conn:
+            if conn.execute("SELECT 1 FROM remote_write_intents WHERE key=?",
+                            (key,)).fetchone() is not None:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.REQUEST_ID_REUSED,
+                    f"the key {key} was claimed by another writer: nothing is "
+                    f"adopted")
+            conn.execute(
+                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+                "target, key_placement, ticket_key, run_id, body_hash, "
+                "body_ref, created_by, created_at) VALUES(?, ?, ?, 'WRITTEN', "
+                "?, ?, ?, NULL, ?, NULL, ?, ?)",
+                (intent_id, key, kind, ticket, intent.key_placement, ticket,
+                 digest, actor, intent.created_at))
+            conn.execute(
+                "INSERT INTO remote_write_results(intent_id, outcome, "
+                "remote_id, read_back, body_hash, written_at, confirmed_at, "
+                "reconcile_seq) VALUES(?, 'LANDED', ?, ?, ?, ?, ?, 0)",
+                (intent_id, getattr(found, "remote_id", None),
+                 f"adopted by {actor}: {reason}", digest, intent.created_at,
+                 intent.created_at))
+            changed = conn.execute(
+                "UPDATE remote_write_intents SET state='CONFIRMED' WHERE "
+                "intent_id=? AND state='WRITTEN'", (intent_id,))
+            if changed.rowcount != 1:
+                raise RemoteWriteRefused(
+                    "adopt", ifc.ILLEGAL_TRANSITION,
+                    "the row moved under the adoption; nothing is adopted")
+        return intent

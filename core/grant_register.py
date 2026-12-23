@@ -144,6 +144,58 @@ def _refuse(call, code, detail=None):
     raise ifc.InterfaceRefused(INTERFACE, call, code, detail)
 
 
+def _restored(conn, call):
+    """The unaccepted restore this store holds, or None (4.3 S2 R11).
+
+    A marker that cannot be read refuses: "no restore" is a fact, not a default.
+    """
+    import resume
+    try:
+        marker = resume.restore_state(conn)
+    except Exception as exc:
+        _refuse(call, getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}")
+    return marker if marker.get("state") == "unaccepted" else None
+
+
+def hold_active_grants(store, conn, at, drill_id):
+    """Every grant active at this moment is held as OUTCOME_UNKNOWN (R11).
+
+    Runs inside the acceptance's own unit, so the act and the holds are one
+    transaction: no grant is usable behind a restore that has been set aside.
+    The row and its event carry the same transition, which is what `grants()`
+    and `_verified_grant` read.
+    """
+    when = at if isinstance(at, str) and at.strip() else utc_now()
+    rows = conn.execute(
+        "SELECT id FROM grants WHERE state='active' AND consumed_at IS NULL "
+        "ORDER BY id").fetchall()
+    held = []
+    for row in rows:
+        event_id = "grant:%s:restore:%s" % (row["id"], drill_id)
+        if conn.execute("SELECT 1 FROM events WHERE id=?",
+                        (event_id,)).fetchone() is not None:
+            held.append(str(row["id"]))
+            continue
+        revision = store.current_revision(conn, "grant", row["id"])
+        store.append(conn, ifc.Event(
+            event_id=event_id, kind="grant", entity_type="grant",
+            entity_id=row["id"], at=when, state_from="active",
+            state_to="OUTCOME_UNKNOWN",
+            payload={"action": "restore", "drill": drill_id,
+                     "reason": "the state behind this grant was restored, so "
+                               "whether it was spent cannot be told from this "
+                               "store"}), revision)
+        changed = conn.execute(
+            "UPDATE grants SET state='OUTCOME_UNKNOWN' WHERE id=? AND "
+            "state='active'", (row["id"],))
+        if changed.rowcount != 1:
+            _refuse("accept_restored", ifc.SCHEMA_REFUSED,
+                    f"grant {row['id']!r} moved under the hold")
+        held.append(str(row["id"]))
+    return held
+
+
 def _store_refusal(call, error):
     """A raw store error, said in words a caller can act on."""
     if isinstance(error, sqlite3.ProgrammingError):
@@ -1201,6 +1253,10 @@ class AuthorityRegister:
         rows = _readable(conn, "SELECT * FROM grants ORDER BY created_at, id", (),
                          "grants")
         checked = [_verified_grant(conn, row, "grants") for row in rows]
+        if _restored(conn, "grants") is not None:
+            # the store cannot tell whether a live grant was spent after the
+            # backup, so it hands out none until the acceptance held them (R11)
+            return []
         return [one for one in checked
                 if one.scope == scope and one.state == "active"
                 and one.consumed_at is None
@@ -1212,6 +1268,12 @@ class AuthorityRegister:
                     "a grant is required for a named scope")
         when = _utc("require_grant", "at", at) or self.now()
         conn = self.connection()
+        held = _restored(conn, "require_grant")
+        if held is not None:
+            _refuse("require_grant", ifc.POLICY_REFUSED,
+                    f"the store holds a restore that has not been accepted "
+                    f"({held.get('drill')}): every grant it holds reads "
+                    f"OUTCOME_UNKNOWN until accept_restored records the act")
         everything = _readable(conn, "SELECT * FROM grants ORDER BY created_at, "
                                      "id", (), "require_grant")
         for candidate in everything:
@@ -1322,6 +1384,52 @@ class AuthorityRegister:
             return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
                                           (grant_id,)).fetchone())
 
+    def decide_grant(self, grant_id: str, state: str, actor: str,
+                     reason: str, at: str = "") -> ifc.Grant:
+        """The one act on a grant held after a restore: back to active, or revoked.
+
+        `hold_active_grants` holds every grant a restore made untrustworthy; this
+        is how a person settles one, with their own name and reason. It applies
+        only to a held grant: an active or a revoked grant is not a question this
+        act answers.
+        """
+        _text("decide_grant", "grant_id", grant_id, required=True)
+        _text("decide_grant", "actor", actor, required=True)
+        _text("decide_grant", "reason", reason, required=True)
+        if state not in ("active", "revoked"):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "decide_grant", ifc.REQUEST_INVALID,
+                f"{state!r} is not a state this act sets (active or revoked)")
+        when = _utc("decide_grant", "at", at) or self.now()
+        conn = self.connection()
+        with _Unit(conn, "decide_grant"):
+            row = conn.execute("SELECT * FROM grants WHERE id=?",
+                               (grant_id,)).fetchone()
+            if row is None:
+                raise ifc.InterfaceRefused(INTERFACE, "decide_grant",
+                                           ifc.GRANT_MISSING, grant_id)
+            row = _verified_grant(conn, row, "decide_grant")
+            if row.state != "OUTCOME_UNKNOWN":
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "decide_grant", ifc.ILLEGAL_TRANSITION,
+                    f"{grant_id} is {row.state}, not held after a restore")
+            revision = self.ledger.current_revision(conn, "grant", grant_id)
+            self.ledger.append(conn, ifc.Event(
+                event_id="grant:%s:decide:%d" % (grant_id, revision + 1),
+                kind="grant", entity_type="grant", entity_id=grant_id, at=when,
+                state_from="OUTCOME_UNKNOWN", state_to=state,
+                payload={"action": "decide", "actor": actor,
+                         "reason": reason, "at": when}), revision)
+            changed = conn.execute(
+                "UPDATE grants SET state=? WHERE id=? AND "
+                "state='OUTCOME_UNKNOWN'", (state, grant_id))
+            if changed.rowcount != 1:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "decide_grant", ifc.GRANT_MISSING,
+                    f"{grant_id} moved under the act")
+            return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
+                                          (grant_id,)).fetchone())
+
     def expire_grants(self, now: Optional[str] = None) -> List[str]:
         """End every unconsumed grant past its expiry; a consumed one is final.
 
@@ -1358,6 +1466,12 @@ class AuthorityRegister:
         _text("consume_grant", "event_id", event_id, required=True)
         conn = self.connection()
         with _Unit(conn, "consume_grant"):
+            held = _restored(conn, "consume_grant")
+            if held is not None:
+                _refuse("consume_grant", ifc.POLICY_REFUSED,
+                        f"the store holds a restore that has not been accepted "
+                        f"({held.get('drill')}): no grant it holds can be spent "
+                        f"until accept_restored records the act")
             row = conn.execute("SELECT * FROM grants WHERE id=?",
                                (grant_id,)).fetchone()
             if row is None:

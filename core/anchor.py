@@ -474,6 +474,21 @@ def _checked_deviations(deviations, call):
     return tuple(clean)
 
 
+def _restored(conn):
+    """The unaccepted restore this store holds, or None (4.3 S2 R11)."""
+    import resume
+    marker = resume.restore_state(conn)
+    return marker if marker.get("state") == "unaccepted" else None
+
+
+def _post_seq(conn, anchor_id):
+    """The ledger sequence of the post's own event, or None if it wrote none."""
+    row = conn.execute(
+        "SELECT MAX(seq) FROM events WHERE entity_type=? AND entity_id=?",
+        (ANCHOR_ENTITY, anchor_id)).fetchone()
+    return int(row[0]) if row is not None and row[0] is not None else None
+
+
 @_guarded
 def accept_restored(store, withheld, actor, reason, at=None):
     """Record the act that sets aside the deviations seen now.
@@ -484,17 +499,22 @@ def accept_restored(store, withheld, actor, reason, at=None):
     changed one. The act needs no local head, so it works for a backup older
     than the first anchor and for a deleted comment alike, and it is never
     automatic.
+
+    A restore whose backup is newer than the last anchor leaves nothing to
+    withhold: the tracker holds no longer chain, the post answers `confirmed`
+    with no deviation, and the store is short of nothing the outside world knows.
+    That post is accepted too (deviations []), but only when this store holds an
+    unaccepted restore and the post came after it; the acceptance then holds
+    every grant that is active at that moment as OUTCOME_UNKNOWN, in the same
+    unit, because the store cannot tell which of them a lost write spent.
     """
-    if not isinstance(withheld, AnchorPost) or withheld.state != "withheld":
-        raise ifc.InterfaceRefused("anchor", "accept_restored",
-                                   ifc.ARGUMENT_MISSING,
-                                   "an acceptance names a withheld post")
-    deviations = _checked_deviations(withheld.deviations, "accept_restored")
-    if not deviations:
+    if not isinstance(withheld, AnchorPost) or withheld.state not in (
+            "withheld", "confirmed"):
         raise ifc.InterfaceRefused(
             "anchor", "accept_restored", ifc.ARGUMENT_MISSING,
-            "this withholding saw no deviation to set aside; a store whose own "
-            "log does not recompute is not a restored history")
+            "an acceptance names a withheld post, or the confirmed post that "
+            "followed an accepted restore")
+    deviations = _checked_deviations(withheld.deviations, "accept_restored")
     if any(kind == "broken_chain" for kind, _key, _seq, _head in deviations):
         raise ifc.InterfaceRefused(
             "anchor", "accept_restored", ifc.ARGUMENT_MISSING,
@@ -505,6 +525,20 @@ def accept_restored(store, withheld, actor, reason, at=None):
                                        ifc.ARGUMENT_MISSING,
                                        f"an acceptance carries its {name}")
     conn = store.connection()
+    restored = _restored(conn)
+    if restored is not None:
+        later = _post_seq(conn, withheld.anchor_id)
+        if later is None or later <= int(restored.get("restored_seq") or 0):
+            raise ifc.InterfaceRefused(
+                "anchor", "accept_restored", ifc.ARGUMENT_MISSING,
+                f"the post is not later than the restore it would set aside "
+                f"({restored.get('drill')}): post again first, so the "
+                f"acceptance names a post that saw the restored store")
+    if not deviations and restored is None:
+        raise ifc.InterfaceRefused(
+            "anchor", "accept_restored", ifc.ARGUMENT_MISSING,
+            "this withholding saw no deviation to set aside; a store whose own "
+            "log does not recompute is not a restored history")
     seq, head = store.chain_head(conn)
     acceptance_id = "acc-%s" % hashlib.sha256(
         ("%s|%s|%s" % (withheld.anchor_id, json.dumps(
@@ -519,10 +553,16 @@ def accept_restored(store, withheld, actor, reason, at=None):
                      "reason": reason, "withheld_id": withheld.anchor_id,
                      "deviations": [list(item) for item in deviations],
                      "count": len(deviations),
+                     "post_state": withheld.state,
+                     "restore": (restored or {}).get("drill"),
                      "tracker_id": withheld.tracker_id,
                      "tracker_seq": withheld.tracker_seq,
                      "tracker_head": withheld.tracker_head,
                      "local_seq": seq, "local_head": head}), 0)
+        if restored is not None:
+            import grant_register
+            grant_register.hold_active_grants(
+                store, conn, ledger._clock(at), restored.get("drill"))
     return acceptance_id
 
 

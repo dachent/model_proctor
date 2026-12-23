@@ -35,6 +35,7 @@ import grant_register
 import incidents_store
 import interfaces as ifc
 import ledger as ledger_module
+import remote_writes
 import resume
 import state_service
 
@@ -453,12 +454,12 @@ class StateCommands:
                     f"restore at {marker.get('restored_at')}: issue a new one")
             if request.verb == "next":
                 unaccounted = self._unaccounted(conn, marker)
-                if unaccounted:
+                if unaccounted["unaccounted"] or unaccounted["missing"] \
+                        or (marker.get("state") not in (None, "none")
+                            and not unaccounted["reconciles"]):
                     raise CommandsRefused(
                         "apply", ifc.POLICY_REFUSED,
-                        f"the remote holds object(s) this store has no intent "
-                        f"for ({', '.join(unaccounted[:3])}); no action is "
-                        f"handed out until they are settled")
+                        self._restore_reason(unaccounted))
             if stored is None:
                 conn.execute(
                     "INSERT INTO spool_requests(request_id, sid, verb, "
@@ -471,21 +472,47 @@ class StateCommands:
             return current
 
     def _unaccounted(self, conn, marker):
-        """Keys the last reconcile found with no intent row, after a restore.
+        """What a restore still holds back, between the reconciles (R11).
 
-        Without a restore a drift finding is reported by `reconcile` and gates
-        nothing; with one it means the store lost the row of a write the remote
-        already holds, so an action could write it twice.
+        Without a restore nothing is held: a drift finding is reported by
+        `reconcile` and gates nothing. With one, `next` needs a reconcile since
+        it that has read every live ticket and every intent target, beside the
+        acceptance, and every key another one found settled by a row.
         """
         if marker.get("state") in (None, "none"):
-            return []
+            return {"reconciles": 0, "read": [], "found": [],
+                    "unaccounted": [], "missing": []}
         try:
-            return resume.unaccounted_keys(conn)
+            prior = resume.since_restore(conn, marker.get("restored_seq") or 0)
         except resume.ResumeRefused as exc:
             raise CommandsRefused(
                 "apply", exc.code,
-                f"the last reconcile cannot be read: {exc.detail or ''}"
-            ) from None
+                f"the reconciles since the restore cannot be read: "
+                f"{exc.detail or ''}") from None
+        unaccounted = [one for one in prior["found"] if one.get("key") and
+                       conn.execute("SELECT 1 FROM remote_write_intents WHERE "
+                                    "key=?", (one["key"],)).fetchone() is None]
+        missing = [one for one in self._required_reads(conn)
+                   if one not in prior["read"]]
+        return dict(prior, unaccounted=unaccounted, missing=missing)
+
+    @staticmethod
+    def _restore_reason(state):
+        """The refusal's words: what is missing, so the caller can ask for it."""
+        parts = []
+        if state["unaccounted"]:
+            keys = [str(one["key"]) for one in state["unaccounted"]]
+            parts.append(
+                "the remote holds %s this store has no intent for (%s): "
+                "adopt(<key>, <ticket>, actor, reason) settles one"
+                % ("an object" if len(keys) == 1 else "objects",
+                   ", ".join(keys[:3])))
+        if state["missing"]:
+            parts.append("not read since the restore: %s; ask reconcile for them"
+                         % ", ".join(state["missing"][:3]))
+        if not state["reconciles"]:
+            parts.append("no reconcile has run since the restore; ask for one")
+        return "; ".join(parts) + "; no action is handed out until then"
 
     def _finish(self, request, answer, digest, event=None):
         """The one writer of final rows (B5): a final row is changed by nobody."""
@@ -673,8 +700,9 @@ class StateCommands:
             register_revision=request.register_revision,
             payload={"verb": request.verb, "ok": ok,
                      "answer": {k: payload.get(k) for k in
-                                ("intents", "deviations", "found", "action",
-                                 "reason", "complete") if k in payload}})
+                                ("intents", "deviations", "found", "read",
+                                 "action", "reason", "complete")
+                                if k in payload}})
         self._ledger.append(conn, event,
                             self._ledger.current_revision(
                                 conn, "spool_request", entity))
@@ -728,7 +756,8 @@ class StateCommands:
     def _reconcile(self, request):
         """Phase (b) of a reconcile: no transaction is open here (R6)."""
         payload = {"intents": [], "leases": _part(), "deviations": [],
-                   "found": [], "settled": True, "complete": False}
+                   "found": [], "read": [], "missing": [], "unaccounted": [],
+                   "settled": True, "complete": False}
         open_intents = self._conn.execute(
             "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
             "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0]
@@ -765,40 +794,108 @@ class StateCommands:
             payload["leases"] = _part()
         for key in (request.payload or {}).get("tickets") or ():
             payload["deviations"].extend(self._deviations(key))
-            payload["found"].extend(self._drift(key))
+            read_ok, findings = self._drift(key)
+            payload["found"].extend(findings)
+            if read_ok:
+                payload["read"].append(str(key))
+        payload.update(self._restore_reading(payload["read"], payload["found"]))
         tracker_failed = any("unreadable" in str(one.get("tracker"))
                              for one in payload["deviations"])
-        unaccounted = any(one["key"] for one in payload["found"])
         payload["complete"] = (bool(payload["settled"])
                                and self._writer is not None
                                and self._adapter is not None
                                and not tracker_failed
-                               and not unaccounted)
+                               and not payload["missing"]
+                               and not payload["unaccounted"])
         return payload
 
+    def _restore_reading(self, read, found):
+        """What the reconciles since the restore between them have settled (R11).
+
+        The findings add up and the reads add up: a later reconcile that asks
+        about no ticket cannot make an earlier read, an earlier object or an
+        earlier failed listing disappear. A key leaves only when the store holds
+        an intent row for it — an `adopt`, or a write of its own.
+        """
+        marker = self._restore(self._conn)
+        if marker.get("state") in (None, "none"):
+            return {"read": list(read), "found": list(found),
+                    "unaccounted": [], "missing": [], "reconciles": 0}
+        try:
+            prior = resume.since_restore(self._conn,
+                                         marker.get("restored_seq") or 0)
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused("reconcile", exc.code,
+                                  f"the reconciles cannot be read: "
+                                  f"{exc.detail or ''}") from None
+        merged_read = list(prior["read"])
+        for one in read:
+            if str(one) not in merged_read:
+                merged_read.append(str(one))
+        merged = list(prior["found"])
+        seen = [(one.get("key"), one.get("why"), one.get("ticket"))
+                for one in merged]
+        for one in found:
+            if (one.get("key"), one.get("why"), one.get("ticket")) not in seen:
+                merged.append(one)
+                seen.append((one.get("key"), one.get("why"), one.get("ticket")))
+        unaccounted = [one for one in merged if one.get("key") and
+                       self._conn.execute("SELECT 1 FROM remote_write_intents "
+                                          "WHERE key=?",
+                                          (one["key"],)).fetchone() is None]
+        missing = [one for one in self._required_reads(self._conn)
+                   if one not in merged_read]
+        return {"read": merged_read, "found": merged,
+                "unaccounted": unaccounted, "missing": missing,
+                "reconciles": prior["reconciles"]}
+
+    def _required_reads(self, conn):
+        """The tickets a reconcile since a restore has to have read (R11).
+
+        Every ticket of this store that is not in a final state, and every target
+        an intent row names — the two things a lost write could have touched.
+        """
+        out = []
+        for row in conn.execute(
+                "SELECT DISTINCT entity_id FROM events WHERE "
+                "entity_type='ticket' ORDER BY entity_id"):
+            state = self._ledger.current_state(conn, "ticket", row[0])
+            if state not in (None, "DONE") and str(row[0]) not in out:
+                out.append(str(row[0]))
+        for row in conn.execute("SELECT DISTINCT target FROM "
+                                "remote_write_intents ORDER BY target"):
+            if row[0] is not None and str(row[0]) not in out:
+                out.append(str(row[0]))
+        return out
+
     def _drift(self, ticket_key):
-        """Objects on the remote this store has no intent row for (P03's drift).
+        """(read, findings): objects here that this store has no intent row for.
 
         One remote object, one key: a restore can remove the intent row of a
         write that landed, and then the key is the only thing that finds it
-        again. `complete` stays false while one is unaccounted for.
+        again. A listing that failed — or an empty one over a written row — is
+        not a read, and the ticket is then neither read nor complete (D).
         """
         if self._writer is None or self._adapter is None:
-            return []
+            return False, []
         try:
             findings = self._writer.drift(self._adapter, ticket_key)
         except Exception as exc:
-            return [{"key": "", "ticket": str(ticket_key),
-                     "remote_id": "", "why": "unreadable",
-                     "detail": f"{type(exc).__name__}: {exc}"}]
+            return False, [{"key": "", "ticket": str(ticket_key),
+                            "remote_id": "", "why": "unreadable",
+                            "detail": f"{type(exc).__name__}: {exc}"}]
         out = []
+        unread = False
         for one in findings:
+            kind = getattr(one, "kind", "") or ""
+            if kind in remote_writes.LISTING_UNREAD:
+                unread = True
             out.append({"key": getattr(one, "key", "") or "",
                         "ticket": str(ticket_key),
                         "remote_id": getattr(one, "remote_id", "") or "",
-                        "why": getattr(one, "kind", "") or "",
+                        "why": kind,
                         "detail": getattr(one, "why", "") or ""})
-        return out
+        return not unread, out
 
     def _deviations(self, ticket_key):
         if not isinstance(ticket_key, str):
@@ -1121,6 +1218,15 @@ class StateCommands:
         except Exception as exc:
             restored = _part(unreadable=getattr(exc, "code", None)
                              or ifc.SCHEMA_REFUSED)
+        if restored["state"] == "read" and \
+                restored["value"].get("state") != "none":
+            # the board shows what every reconcile since the restore found, not
+            # only what the last one happened to ask about (R11)
+            try:
+                found = self._restore_reading([], [])["found"]
+            except CommandsRefused as exc:
+                found = [{"key": "", "why": "unreadable",
+                          "detail": exc.detail or exc.code}]
         return {
             "tickets": tickets,
             "register_revision": self._revision(None),
@@ -1137,7 +1243,12 @@ class StateCommands:
             "store": str(self.db_path)}
 
     def _read_grants(self):
-        """Grants by id, each through the register; a missing row is named."""
+        """Grants by id, each through the register; a missing row is named.
+
+        While the store holds an unaccepted restore, a live grant is shown as
+        `OUTCOME_UNKNOWN` (R11): the register already hands out none of them, and
+        the board must not say `active` about a grant that cannot be used.
+        """
         if self._register is None:
             return _part()
         ids = [row[0] for row in self._conn.execute("SELECT id FROM grants")]
@@ -1145,6 +1256,12 @@ class StateCommands:
                                       "entity_type='grant'"):
             if row[0] not in ids:
                 ids.append(row[0])
+        try:
+            marker = resume.restore_state(self._conn)
+        except Exception as exc:
+            return _part(unreadable=getattr(exc, "code", None)
+                         or ifc.SCHEMA_REFUSED)
+        held = marker.get("state") == "unaccepted"
         found, unreadable = [], None
         for grant_id in sorted(ids):
             try:
@@ -1152,11 +1269,13 @@ class StateCommands:
             except Exception as exc:
                 unreadable = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
                 continue
+            state = ("expired" if one.expires_at
+                     and str(one.expires_at) <= _utc(self._clock())
+                     else one.state)
+            if held and state == "active":
+                state = "OUTCOME_UNKNOWN"
             found.append({"grant_id": one.grant_id, "scope": one.scope,
-                          "state": "expired" if one.expires_at
-                          and str(one.expires_at)
-                          <= _utc(self._clock()) else one.state,
-                          "expires_at": one.expires_at})
+                          "state": state, "expires_at": one.expires_at})
         if unreadable is not None:
             return _part(unreadable=unreadable)
         return _part(True, value=found)

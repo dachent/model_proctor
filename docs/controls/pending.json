@@ -583,6 +583,31 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses adjudication_open through grant_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-grant-register-restore-held",
+      "module": "core/grant_register.py",
+      "owner_step": "S7a",
+      "requirement": "AUT-1",
+      "codes": [
+        "policy_refused",
+        "request_invalid"
+      ],
+      "acceptance_test": "core/tests/test_resume.py::Restore::test_the_whole_way_after_a_restore",
+      "reason": "plan 4.3 S2 R11 / S7a: while a restore is unaccepted the register hands out no usable grant and refuses consume_grant and require_grant by name (policy_refused); decide_grant refuses anything but active|revoked (request_invalid). The governor path that calls them is S7a's"
+    },
+    {
+      "id": "ctl-remote-writes-adopt",
+      "module": "core/remote_writes.py",
+      "owner_step": "S7a",
+      "requirement": "LED-4",
+      "codes": [
+        "adapter_unknown",
+        "duplicate_event",
+        "key_lookup_missing"
+      ],
+      "acceptance_test": "core/tests/test_resume.py::Restore::test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row",
+      "reason": "plan 4.3 S2 R11 / S7a: adopt is the way out of a restore that removed an intent row. It refuses a key with no object (key_lookup_missing), two objects (duplicate_event) and an object whose hash was not read or a listing that failed (adapter_unknown). The governor path that offers it is S7a's"
+    },
+    {
       "id": "ctl-grant-register-duplicate-event",
       "module": "core/grant_register.py",
       "owner_step": "S7a",

@@ -156,35 +156,45 @@ def restore_state(conn):
     return marker
 
 
-def unaccounted_keys(conn):
-    """Remote objects the last reconcile found with no intent row (drift, P03).
+def since_restore(conn, after_seq):
+    """What every reconcile after `after_seq` read and found (4.3 S2 R11).
 
-    A restore can remove the intent row of a write the tracker already holds, so
-    the object is known only by its key. They are named here, and nothing that
-    could write them again is handed out until they are settled.
+    Findings add up: a second reconcile that asks about no ticket cannot make an
+    object another one found disappear, nor hide a listing that failed. `read`
+    is the tickets whose listing was obtained (an empty one counts, per
+    `remote_writes.LISTING_UNREAD`), and `found` is the findings themselves —
+    a key somebody still has to settle, or a listing that was not read. What the
+    store holds a row for is filtered by the caller, because only it can answer
+    that.
     """
+    read, found, reconciles = [], [], 0
     try:
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT payload FROM events WHERE entity_type='spool_request' AND "
-            "json_extract(payload, '$.verb')='reconcile' ORDER BY seq DESC "
-            "LIMIT 1").fetchone()
+            "json_extract(payload, '$.verb')='reconcile' AND seq > ? "
+            "ORDER BY seq", (int(after_seq),)).fetchall()
     except sqlite3.Error as exc:
         raise ResumeRefused(
             "unaccounted", ifc.SCHEMA_REFUSED,
-            f"the last reconcile cannot be read: {type(exc).__name__}: {exc}"
+            f"the reconciles cannot be read: {type(exc).__name__}: {exc}"
         ) from None
-    if row is None:
-        return []
-    try:
-        body = json.loads(row["payload"] or "{}")
-    except ValueError:
-        return []
-    found = (body.get("answer") or {}).get("found") or []
-    keys = []
-    for one in found:
-        if isinstance(one, dict) and one.get("key"):
-            keys.append(str(one["key"]))
-    return keys
+    for row in rows:
+        reconciles += 1
+        try:
+            answer = (json.loads(row["payload"] or "{}").get("answer") or {})
+        except ValueError:
+            continue
+        for one in answer.get("read") or ():
+            if str(one) not in read:
+                read.append(str(one))
+        for one in answer.get("found") or ():
+            if not isinstance(one, dict):
+                continue
+            seen = (one.get("key"), one.get("why"), one.get("ticket"))
+            if seen not in [(Two.get("key"), Two.get("why"), Two.get("ticket"))
+                            for Two in found]:
+                found.append(one)
+    return {"reconciles": reconciles, "read": read, "found": found}
 
 
 def _restore_entries(marker):
@@ -405,21 +415,11 @@ def build(conn, *, register=None, leases=None, at=None, session_sid=None,
         unreadable.append({"kind": "restore",
                            "why": f"{exc.code}: {exc.detail or ''}"})
     entries.extend(_restore_entries(marker))
-    # what makes a live grant untrustworthy: an unaccepted restore, or an object
-    # on the remote that the store has no intent row for (P03 drift)
+    # what makes a live grant untrustworthy: the acceptance holds them in the
+    # register itself; before it, nothing is held and the pack must say so
     held = None
     if marker.get("state") == "unaccepted":
         held = "a restore has not been accepted yet"
-    elif marker.get("state") == "accepted":
-        try:
-            keys = unaccounted_keys(conn)
-        except ResumeRefused as exc:
-            keys = []
-            unreadable.append({"kind": "found",
-                               "why": f"{exc.code}: {exc.detail or ''}"})
-        if keys:
-            held = "%d remote object(s) with no intent row (%s)" % (
-                len(keys), ", ".join(keys[:3]))
 
     def collect(kind, reader, *args):
         try:
