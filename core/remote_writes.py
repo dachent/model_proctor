@@ -1402,7 +1402,8 @@ class RemoteWriter:
                 "adopt", ifc.DUPLICATE_EVENT if carrying else
                 ifc.KEY_LOOKUP_MISSING,
                 f"{len(carrying)} objects carry {key} on {ticket}; an adoption "
-                f"needs exactly one, and a guess is not an adoption")
+                f"needs exactly one: delete all but one on the tracker, then "
+                f"reconcile")
         try:
             found = adapter.lookup_by_key(key)
         except ifc.InterfaceRefused as exc:
@@ -1423,8 +1424,9 @@ class RemoteWriter:
         if not digest:
             raise RemoteWriteRefused(
                 "adopt", ifc.ADAPTER_UNKNOWN,
-                "the object was found but its content hash was not read; "
-                "nothing is adopted")
+                "the object was found but its content hash was not read: an "
+                "adoption needs the content to tell this object from another, "
+                "so the adapter must deliver body_hash, and nothing is adopted")
         kind = getattr(found, "kind", None)
         kind = kind if kind in KINDS else "comment"
         intent_id = key[len(KEY_PREFIX):]

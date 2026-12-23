@@ -907,6 +907,92 @@ class Restore(_Helpers):
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
         self.assertEqual(resume.restore_state(self.conn)["state"], "unaccepted")
 
+    # -- round 6, point 4: every refusal names a way out that works ----------
+    def test_every_refusal_of_adopt_set_aside_and_next_names_a_way_out(self):
+        import remote_writes
+        self.post(AT)
+        self.drill()
+        self.write_comment()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        writer = self.writer()
+
+        # 1: the listing fails: no act can tell a failure from an absence, so
+        # the text names the cause and the only way out (the tracker answers)
+        def down(key):
+            raise OSError("the tracker is down")
+        self.tracker.read_comments = down
+        self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                    tickets=["P-1"]))
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("not read since the restore: P-1",
+                      refused.payload["detail"])
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(self.adapter(), "P-1", "o", "r", witness=ISSUE)
+        self.assertIn("does not answer", str(caught.exception))
+        self.tracker.read_comments = _Double.read_comments.__get__(self.tracker)
+        self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                    tickets=["P-1"]))
+        handed = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
+        # 2: two objects with one key: adopt, set_aside and `next` all say what
+        # to do, and doing it settles the key
+        self.tracker.comment(ISSUE, "x\nbvh:rw-drill", "bvh:rw-drill")
+        self.ask(commands, self.put(rid="Q3", verb="reconcile",
+                                    tickets=[ISSUE]))
+        refused = self.ask(commands, self.put(rid="R3", tickets=["P-1"]))
+        self.assertIn("delete all but one on the tracker, then reconcile",
+                      refused.payload["detail"])
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(self.adapter(), "bvh:rw-drill", ISSUE, "o", "r")
+        self.assertIn("delete all but one on the tracker, then reconcile",
+                      str(caught.exception))
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(self.adapter(), "bvh:rw-drill", "o", "r",
+                             witness=ISSUE)
+        self.assertIn("delete all but one on the tracker, then reconcile",
+                      str(caught.exception))
+        self.tracker.comments = self.tracker.comments[:-1]
+        self.ask(commands, self.put(rid="Q4", verb="reconcile",
+                                    tickets=[ISSUE]))
+        self.assertEqual(writer.adopt(self.adapter(), "bvh:rw-drill", ISSUE,
+                                      "the-owner", "it is ours").state,
+                         "CONFIRMED")
+        handed = self.ask(commands, self.put(rid="R4", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
+        # 3: the object's content hash was not read: adopt and set_aside name the
+        # adapter and what it must deliver, and it does
+        self.tracker.comment(ISSUE, "x\nbvh:rw-nohash", "bvh:rw-nohash")
+        real = self.tracker.lookup_by_key
+
+        def no_hash(key):
+            found = real(key)
+            return ifc.Found(found.key, found.remote_id, found.kind, None)
+        self.tracker.lookup_by_key = no_hash
+        self.ask(commands, self.put(rid="Q5", verb="reconcile",
+                                    tickets=[ISSUE]))
+        refused = self.ask(commands, self.put(rid="R5", tickets=["P-1"]))
+        self.assertIn("body_hash", refused.payload["detail"])
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(self.adapter(), "bvh:rw-nohash", ISSUE, "o", "r")
+        self.assertIn("body_hash", str(caught.exception))
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(self.adapter(), "bvh:rw-nohash", "o", "r",
+                             witness=ISSUE)
+        self.assertIn("body_hash", str(caught.exception))
+        self.tracker.lookup_by_key = real
+        self.ask(commands, self.put(rid="Q6", verb="reconcile",
+                                    tickets=[ISSUE]))
+        self.assertEqual(writer.adopt(self.adapter(), "bvh:rw-nohash", ISSUE,
+                                      "the-owner", "it is ours").state,
+                         "CONFIRMED")
+        handed = self.ask(commands, self.put(rid="R6", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
     def test_set_aside_needs_a_witness_and_a_failure_is_not_an_absence(self):
         # v1: a ticket that cannot be read because the tracker is down is not a
         # ticket that is gone; the act names a ticket the tracker answers for
