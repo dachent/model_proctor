@@ -79,6 +79,22 @@ class Bootstrap(_Base):
         self.assertIn("the host calls it", result["unreadable"][0]["why"])
         self.assertEqual(self.rows(), [])
 
+    def test_a_repeated_list_is_skipped_not_refused(self):
+        entries = [{"name": ">> s1/a", "host_session_id": "hs-a"}]
+        reader = Host({"hs-a": ">> s1/a"})
+        first = session_import.import_bootstrap(self.conn, entries, reader)
+        self.assertEqual(len(first["imported"]), 1)
+        again = session_import.import_bootstrap(self.conn, entries, reader)
+        self.assertEqual(again["imported"], [])
+        self.assertEqual(again["skipped"][0]["sid"], "hs-a")
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_a_host_that_gives_no_name_reads_name_not_checked(self):
+        session_import.import_bootstrap(
+            self.conn, [{"name": ">> s1/a", "host_session_id": "hs-a"}],
+            lambda i: {"session_id": i})
+        self.assertEqual(self.rows()[0]["read_back"], "name not checked")
+
     def test_a_name_alone_is_never_a_key(self):
         entries = [{"name": ">> s1/a", "host_session_id": "hs-a"},
                    {"name": ">> s1/a", "host_session_id": "hs-b"}]

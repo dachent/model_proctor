@@ -41,7 +41,12 @@ VERBS = ("init", "reconcile", "next")
 GOVERNOR_ROLE = "governor"
 GOVERNOR_ACTOR = "governor"
 OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
-WORK_STATES = ("CODING", "VERIFY", "REVIEW", "INTEGRATE")
+# One closed table: a ticket's state names the action a session would take.
+ACTION_OF = {"PLAN_VERIFIED": "code", "CODING": "code", "VERIFY": "verify",
+             "REVIEW": "review", "INTEGRATE": "merge"}
+WORK_STATES = tuple(ACTION_OF)
+ACTIONS = tuple(sorted(set(ACTION_OF.values())))
+LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def _utc(at=None):
@@ -100,6 +105,7 @@ class StateCommands:
         # a directory or the JSON file.
         self.incidents_dir = incidents_dir
         self._tick = None
+        self._checked = False
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -155,49 +161,140 @@ class StateCommands:
         """Handle every request file by itself; publish one snapshot per tick."""
         self._require_governor("take")
         answers, named = [], []
+        named.extend(self._bad_names())
         self._recover(named)
         for sid, request_id, path in self._request_files():
+            if not LANE_SHAPE.match(sid) or not LANE_SHAPE.match(request_id):
+                continue    # already named by _bad_names (N2)
             try:
-                answers.append(self._apply_file(sid, request_id, path))
+                answer = self._apply_file(sid, request_id, path)
             except CommandsRefused as exc:
-                answers.append(self._refused_file(sid, request_id, exc.code,
-                                                  exc.detail))
+                answer = self._guard_refused(sid, request_id, exc)
             except BaseException as exc:
-                answers.append(self._refused_file(
-                    sid, request_id, ifc.REQUEST_INVALID,
-                    f"{type(exc).__name__}: {exc}"))
-            if answers and answers[-1] is None:
-                answers.pop()
+                answer = self._guard_refused(
+                    sid, request_id,
+                    CommandsRefused("take", ifc.REQUEST_INVALID,
+                                    f"{type(exc).__name__}: {exc}"))
+            if answer is None:
                 named.append({"path": str(path),
                               "why": "no answer could be written"})
-        self.publish()
-        return [one for one in answers if one is not None], named
+            else:
+                answers.append(answer)
+        try:
+            self.publish()
+        except Exception as exc:
+            named.append({"path": str(self.state_root),
+                          "why": f"the snapshot was not written: "
+                                 f"{type(exc).__name__}: {exc}"})
+        self._checked = True
+        return answers, named
+
+    def _guard_refused(self, sid, request_id, exc):
+        if exc.code == ifc.LOCK_HELD:
+            return None      # the request stays and is retried (N3)
+        try:
+            return self._refused_file(sid, request_id, exc.code, exc.detail)
+        except BaseException:
+            return None
 
     def _request_files(self):
+        """Every folder listed once; a name that is not an id is named, not run."""
         if not self.spool_root.is_dir():
             return []
         found = []
         for session in sorted(one for one in self.spool_root.iterdir()
-                              if one.is_dir()):
+                              if one.is_dir() is True):
             for path in sorted(session.glob("req-*.json")):
                 request_id = path.name[len("req-"):-len(".json")]
                 found.append((session.name, request_id, path))
         return found
 
+    def _bad_names(self):
+        """Folders and files whose names are not identifiers (N2)."""
+        bad = []
+        if not self.spool_root.is_dir():
+            return bad
+        for session in self.spool_root.iterdir():
+            if not session.is_dir():
+                continue
+            if not LANE_SHAPE.match(session.name):
+                bad.append({"path": str(session),
+                            "why": "the folder name is not an identifier"})
+                continue
+            for path in session.glob("req-*.json"):
+                request_id = path.name[len("req-"):-len(".json")]
+                if not LANE_SHAPE.match(request_id):
+                    bad.append({"path": str(path),
+                                "why": "the file name is not an identifier"})
+        return bad
+
     def _recover(self, named):
-        """A stored request with no answer file gets it now (R2)."""
+        """A stored request with no answer file gets it now (R2, N3, R6)."""
         for row in self._conn.execute(
-                "SELECT * FROM spool_requests WHERE state IN ('received', "
-                "'answered', 'refused') ORDER BY received_at").fetchall():
-            answer = self._answer_from(json.loads(row["answer"] or "{}"))
-            if row["state"] == "received" or not answer.request_id:
+                "SELECT * FROM spool_requests WHERE state='received' "
+                "ORDER BY received_at").fetchall():
+            name = self.spool_root / str(row["sid"]) / (
+                "req-%s.json" % row["request_id"])
+            if name.is_file():
+                continue    # the file is read by the normal pass
+            try:
+                request = ifc.StateRequest(
+                    request_id=row["request_id"], sid=row["sid"],
+                    verb=row["verb"],
+                    register_revision=int(row["register_revision"]),
+                    ticket_key=row["ticket_key"], payload={},
+                    requested_at=row["received_at"],
+                    resume_hash=row["resume_hash"])
+            except (TypeError, ValueError) as exc:
+                named.append({"sid": row["sid"],
+                              "request_id": row["request_id"],
+                              "why": f"the claimed row cannot be read: {exc}"})
                 continue
             try:
-                self._write_answer(row["sid"], answer)
+                self.apply(request)
+            except BaseException as exc:
+                named.append({"sid": row["sid"],
+                              "request_id": row["request_id"],
+                              "why": f"{type(exc).__name__}: {exc}"})
+        for row in self._conn.execute(
+                "SELECT * FROM spool_requests WHERE state IN "
+                "('answered', 'refused') ORDER BY received_at").fetchall():
+            try:
+                answer = self._answer_from(json.loads(row["answer"] or "{}"))
+            except (TypeError, ValueError):
+                named.append({"sid": row["sid"],
+                              "request_id": row["request_id"],
+                              "why": "the stored answer cannot be read"})
+                continue
+            if not answer.request_id:
+                continue
+            try:
+                if not LANE_SHAPE.match(str(row["sid"])) or not \
+                        LANE_SHAPE.match(str(row["request_id"])):
+                    named.append({"sid": row["sid"],
+                                  "request_id": row["request_id"],
+                                  "why": "the stored id is not an identifier"})
+                    continue
+                path = (self.spool_root / row["sid"]
+                        / ("ans-%s.json" % row["request_id"]))
+                if path.is_file() and self._checked:
+                    continue
+                if path.is_file() and not self._same_file(path, answer):
+                    self._replace_answer(row["sid"], answer)
+                elif not path.is_file():
+                    self._write_answer(row["sid"], answer)
             except Exception as exc:
                 named.append({"sid": row["sid"],
                               "request_id": row["request_id"],
                               "why": f"{type(exc).__name__}: {exc}"})
+
+    @staticmethod
+    def _same_file(path, answer):
+        try:
+            kept = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return kept == state_service.answer_body(answer)
 
     def _refused_file(self, sid, request_id, code, detail=None):
         answer = ifc.StateAnswer(request_id=request_id, ok=False, code=code,
@@ -215,12 +312,30 @@ class StateCommands:
         return answer
 
     def _apply_file(self, sid, request_id, path):
-        raw = Path(path).read_bytes()
-        digest = _digest_of(raw.decode("utf-8", "replace"))
+        if not LANE_SHAPE.match(sid) or not LANE_SHAPE.match(request_id):
+            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
+                                  "the folder or file name is not an "
+                                  "identifier")
+        done = self._conn.execute(
+            "SELECT state, answer FROM spool_requests WHERE sid=? AND "
+            "request_id=?", (sid, request_id)).fetchone()
+        if done is not None and done["state"] in ("answered", "refused"):
+            answer = self._answer_from(json.loads(done["answer"] or "{}"))
+            answer_path = self.spool_root / sid / ("ans-%s.json" % request_id)
+            if answer_path.is_file() and self._checked:
+                return answer       # nothing is read or hashed (N5)
+            if answer_path.is_file() and not self._same_file(answer_path,
+                                                             answer):
+                self._replace_answer(sid, answer)
+            elif not answer_path.is_file():
+                self._write_answer(sid, answer)
+            return answer
         try:
             request = state_service.read_request(path)
         except ifc.InterfaceRefused as exc:
             return self._refused_file(sid, request_id, exc.code, str(exc))
+        # the parsed fields as the file states them, never a value we filled in
+        digest = _digest_of(_canonical(request))
         if request.sid != sid or request.request_id != request_id:
             return self._refused_file(sid, request_id, ifc.REQUEST_INVALID,
                                       "the file names another request")
@@ -235,6 +350,11 @@ class StateCommands:
         try:
             claimed = self._claim(request, digest)
         except CommandsRefused as exc:
+            if exc.code == ifc.LOCK_HELD:
+                # N3: no file, no row state; the request is tried again
+                return self._answer(request, ok=False, code=ifc.LOCK_HELD,
+                                    payload={"detail": exc.detail or "",
+                                             "sid": request.sid})
             return self._refused(request, digest, exc.code, exc.detail)
         if claimed["answer"] is not None:
             answer = self._answer_from(claimed["answer"])
@@ -300,12 +420,12 @@ class StateCommands:
                 (request.sid, request.request_id)).fetchone()
             if stored is not None:
                 kept = json.loads(stored["answer"] or "{}")
-                if stored["state"] == "received":
-                    kept = {}
-                elif kept.get("request_sha256") not in (None, digest):
+                if kept.get("request_sha256") not in (None, digest):
                     raise CommandsRefused(
                         "apply", ifc.REQUEST_ID_REUSED,
                         f"{request.request_id} was used by another request")
+                if stored["state"] == "received":
+                    kept = {}
                 if kept:
                     return {"answer": kept, "revision": None}
             current = self._revision(request.ticket_key)
@@ -388,11 +508,13 @@ class StateCommands:
             register_revision=body.get("register_revision"))
 
     def _write_answer(self, sid, answer):
-        """The answer file, written once; the answer names its session."""
+        """The answer file; the final row wins over a different file (N3)."""
         path = state_service.answer_path(self.spool_root, sid,
                                          answer.request_id)
         if path.exists():
-            return path
+            if self._same_file(path, answer):
+                return path
+            return self._replace_answer(sid, answer)
         body = state_service.answer_body(answer)
         path.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(prefix=".ans-", dir=str(path.parent))
@@ -408,24 +530,40 @@ class StateCommands:
             raise
         return path
 
+    def _replace_answer(self, sid, answer):
+        """Replace a file that differs from the row (N3)."""
+        path = state_service.answer_path(self.spool_root, sid,
+                                         answer.request_id)
+        body = state_service.answer_body(answer)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=".ans-",
+                                             dir=str(path.parent))
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                json.dump(body, stream, indent=2, sort_keys=True)
+            os.replace(temporary, str(path))
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+        return path
+
     def _refused(self, request, digest, code, detail=None):
-        """A refusal that had to be decided before the row existed."""
-        row = self._conn.execute(
-            "SELECT * FROM spool_requests WHERE sid=? AND request_id=?",
-            (request.sid, request.request_id)).fetchone()
-        if row is not None and row["answer"]:
-            kept = json.loads(row["answer"])
-            if kept.get("request_sha256") not in (None, digest):
-                return self._answer_from(kept)
+        """A refusal decided before the row could be written (or overwritten)."""
         answer = self._answer(request, ok=False, code=code,
                               payload={"detail": detail or "",
                                        "sid": request.sid})
         with self._unit("apply") as conn:
+            row = conn.execute(
+                "SELECT 1 FROM spool_requests WHERE sid=? AND request_id=?",
+                (request.sid, request.request_id)).fetchone()
+            body = dict(state_service.answer_body(answer))
+            body["request_sha256"] = digest
             if row is None:
                 self._store(conn, request, answer, digest, "refused")
             else:
-                body = dict(state_service.answer_body(answer))
-                body["request_sha256"] = digest
                 conn.execute(
                     "UPDATE spool_requests SET state='refused', answer=? "
                     "WHERE sid=? AND request_id=?",
@@ -447,9 +585,13 @@ class StateCommands:
                  request.resume_hash, _utc(self._clock()), state,
                  json.dumps(body, sort_keys=True)))
         except sqlite3.IntegrityError:
-            raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
-                                  "another writer recorded this request") \
-                from None
+            # the same request, claimed earlier and now answered: the row is
+            # updated, never duplicated (the digest was checked upstream)
+            conn.execute(
+                "UPDATE spool_requests SET state=?, answer=?, received_at=? "
+                "WHERE sid=? AND request_id=?",
+                (state, json.dumps(body, sort_keys=True),
+                 _utc(self._clock()), request.sid, request.request_id))
 
     def _event(self, conn, request, payload, ok):
         entity = f"{request.sid}/{request.request_id}"
@@ -503,14 +645,19 @@ class StateCommands:
     def _reconcile(self, request):
         """Phase (b) of a reconcile: no transaction is open here (R6)."""
         payload = {"intents": [], "leases": _part(), "deviations": [],
-                   "settled": True, "complete": True}
-        if self._writer is not None and self._adapter is not None:
+                   "settled": True, "complete": False}
+        open_intents = self._conn.execute(
+            "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
+            "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0]
+        if self._writer is None or self._adapter is None:
+            payload["intents"] = _part()          # not_given (N6b)
+            payload["settled"] = not open_intents
+        else:
             try:
                 outcomes = self._writer.reconcile(self._adapter)
             except Exception as exc:
                 payload["intents"] = _part(unreadable=ifc.ADAPTER_UNKNOWN)
                 payload["settled"] = False
-                payload["complete"] = False
                 payload["detail"] = f"{type(exc).__name__}: {exc}"
                 outcomes = []
             for outcome in outcomes:
@@ -535,8 +682,7 @@ class StateCommands:
             payload["leases"] = _part()
         for key in (request.payload or {}).get("tickets") or ():
             payload["deviations"].extend(self._deviations(key))
-        if not payload["settled"]:
-            payload["complete"] = False
+        payload["complete"] = bool(payload["settled"]) and             self._writer is not None and self._adapter is not None
         return payload
 
     def _deviations(self, ticket_key):
@@ -559,26 +705,38 @@ class StateCommands:
 
     # -- next --------------------------------------------------------------
     def _next(self, request):
-        """One legal action from the ledger, or a named reason (R4)."""
+        """One legal action from the ledger, or a named reason (R4, N4)."""
         holds_part, active_holds = self._read_holds()
         incidents_part, open_rows = self._read_incidents()
         lane, why = self._session_lane(request.sid)
         if lane is None:
             raise CommandsRefused("next", ifc.POLICY_REFUSED, why)
+        asked_lane = (request.payload or {}).get("lane")
+        if asked_lane not in (None, "") and asked_lane != lane:
+            raise CommandsRefused(
+                "next", ifc.POLICY_REFUSED,
+                f"the request names the lane {asked_lane!r}; this session is "
+                f"{lane!r}")
         asks = (request.payload or {}).get("tickets") or ()
         if not isinstance(asks, (list, tuple)):
             raise CommandsRefused("next", ifc.REQUEST_INVALID,
                                   "tickets is a list of keys")
+        answered_tickets = [one for one in
+                            self._conn.execute(
+                                "SELECT DISTINCT entity_id FROM events WHERE "
+                                "entity_type='ticket'")]
+        parts = {"holds": holds_part, "incidents": incidents_part}
         if holds_part["state"] != "read" or incidents_part["state"] != "read":
             reason = ("holds_" + holds_part["state"]
                       if holds_part["state"] != "read"
                       else "incidents_" + incidents_part["state"])
             return {"action": None, "reason": reason, "gated": True,
                     "hold": None, "tickets": list(asks), "named": [],
-                    "parts": {"holds": holds_part,
-                              "incidents": incidents_part,
-                              "leases": _part()}}
+                    "blocked": [], "parts": parts}
+        unknown_holds = self._unknown_hold_scopes(active_holds,
+                                                  answered_tickets, lane)
         named, chosen = [], None
+        chosen_action, gating = None, None
         leases_part, held = self._held_leases()
         for ticket in asks:
             if not isinstance(ticket, str) or not ticket.strip():
@@ -589,56 +747,70 @@ class StateCommands:
                 named.append({"ticket": ticket,
                               "why": "no ticket in the ledger"})
                 continue
-            if state not in WORK_STATES:
+            action = ACTION_OF.get(state)
+            if action is None:
                 named.append({"ticket": ticket, "why": f"the ticket is {state}"})
                 continue
-            blocker = self._other_session_lease(ticket, request.sid,
+            blocker = self._other_session_lease(ticket, request.sid, lane,
                                                 leases_part, held)
             if blocker is not None:
                 named.append({"ticket": ticket, "why": blocker})
                 continue
-            gated = self._gating_hold(ticket, lane, holds_part, active_holds)
-            if gated is not None:
+            hold_id = self._gating_hold(ticket, lane, action, holds_part,
+                                        active_holds)
+            if hold_id is not None:
                 named.append({"ticket": ticket,
-                              "why": f"gated_by_hold:{gated}"})
+                              "why": f"gated_by_hold:{hold_id}"})
                 continue
             blocked = self._lane_blocked(lane, incidents_part, open_rows)
             if blocked is not None:
                 named.append({"ticket": ticket, "why": blocked})
                 continue
-            try:
-                incidents_store.require_custody(self._conn, lane=lane,
-                                                target=ticket)
-            except Exception as exc:
-                named.append({"ticket": ticket,
-                              "why": "custody_refused:%s" % (
-                                  getattr(exc, "code", None)
-                                  or type(exc).__name__)})
+            custody = self._custody(lane, ticket)
+            if custody is not None:
+                named.append({"ticket": ticket, "why": custody})
                 continue
             chosen = {"ticket": ticket, "lane": lane, "state": state,
-                      "gated": False}
+                      "action": action, "gated": False}
+            chosen_action = action
             break
-        parts = {"holds": holds_part, "incidents": incidents_part,
-                 "leases": leases_part}
-        hold_id = None
-        if active_holds and chosen is None:
-            hold_id = active_holds[0].hold_id
         if chosen is not None:
             return {"action": chosen, "reason": None, "gated": False,
                     "hold": None, "tickets": list(asks), "named": named,
-                    "blocked": [one for one in named
-                                if "lane_blocked" in str(one.get("why"))],
-                    "parts": parts}
+                    "hold_scope_unknown": unknown_holds, "blocked": [],
+                    "parts": dict(parts, leases=leases_part)}
         reason = "nothing_to_do"
-        if holds_part["state"] != "read":
-            reason = "holds_" + holds_part["state"]
-        elif incidents_part["state"] != "read":
-            reason = "incidents_" + incidents_part["state"]
+        hold_id = None
+        if gating is not None:
+            hold_id = gating
         return {"action": None, "reason": reason, "gated": True,
                 "hold": hold_id, "tickets": list(asks), "named": named,
+                "hold_scope_unknown": unknown_holds,
                 "blocked": [one for one in named
                             if "lane_blocked" in str(one.get("why"))],
-                "parts": parts}
+                "parts": dict(parts, leases=leases_part)}
+
+    def _session_lane(self, sid):
+        """The lane as the stores spell it: "<sprint>/<lane>" (N1)."""
+        row = self._conn.execute("SELECT lane, sprint FROM sessions WHERE "
+                                 "sid=?", (sid,)).fetchone()
+        if row is None:
+            return None, f"session {sid!r} is not imported"
+        if not row["lane"]:
+            return None, f"session {sid!r} names no lane"
+        lane = row["lane"]
+        if row["sprint"] and not lane.startswith(row["sprint"] + "/"):
+            lane = f"{row['sprint']}/{lane}"
+        return lane, None
+
+    @staticmethod
+    def _scope_covers(scope, lane, ticket, action):
+        """A hold on a lane covers its children; one on a sprint covers it."""
+        if scope in (ticket, action):
+            return True
+        if not lane:
+            return False
+        return lane == scope or lane.startswith(scope + "/")
 
     def _read_holds(self):
         if self._register is None:
@@ -651,7 +823,8 @@ class StateCommands:
             return _part(unreadable=getattr(exc, "code", None)
                          or ifc.SCHEMA_REFUSED), []
         return _part(True, value=[{"hold_id": one.hold_id, "scope": one.scope,
-                                   "state": one.state} for one in active]),             active
+                                   "state": one.state} for one in active]), \
+            active
 
     def _read_incidents(self):
         """In the store on this connection; the JSON file is no fallback (R5)."""
@@ -663,50 +836,83 @@ class StateCommands:
         return _part(True, value=[{"id": row["id"], "lane": row["lane"]}
                                   for row in rows]), rows
 
-    def _session_lane(self, sid):
-        row = self._conn.execute("SELECT lane FROM sessions WHERE sid=?",
-                                 (sid,)).fetchone()
-        if row is None:
-            return None, f"session {sid!r} is not imported"
-        if not row["lane"]:
-            return None, f"session {sid!r} names no lane"
-        return row["lane"], None
-
     def _held_leases(self):
         if self._leases is None:
             return _part(), []
         try:
             return _part(True, value=[one.lease_id for one in
-                                      self._leases.held()]),                 list(self._leases.held())
+                                      self._leases.held()]), \
+                list(self._leases.held())
         except Exception as exc:
             return _part(unreadable=getattr(exc, "code", None)
                          or ifc.SCHEMA_REFUSED), []
 
-    def _other_session_lease(self, ticket, sid, leases_part, held):
+    @staticmethod
+    def _own_lease(owner_id, sid, lane):
+        return owner_id in (sid, lane) or (
+            lane and str(owner_id).startswith(lane + "/"))
+
+    def _other_session_lease(self, ticket, sid, lane, leases_part, held):
+        """A lease on the ticket is held until the store releases it (S1)."""
         if leases_part["state"] == "not_given":
-            return None      # no lease store is no evidence of a lease
+            return None
         if leases_part["state"] == "unreadable":
             return "leases_unreadable"
         for lease in held:
-            if lease.scope == ticket and lease.owner_id != sid:
-                if str(lease.ends_at) > _utc(self._clock()):
-                    return f"leased_by:{lease.owner_id}"
+            if lease.scope != ticket:
+                continue
+            if lease.state != "held":
+                continue
+            if self._own_lease(lease.owner_id, sid, lane):
+                continue
+            return f"leased_by:{lease.owner_id}"
         return None
 
-    def _gating_hold(self, ticket, lane, holds_part, active_holds):
+    def _gating_hold(self, ticket, lane, action, holds_part, active_holds):
         if holds_part["state"] != "read":
             return None
         for one in active_holds:
-            if one.scope in (ticket, lane):
+            if self._scope_covers(one.scope, lane, ticket, action):
                 return one.hold_id
         return None
+
+    def _unknown_hold_scopes(self, active_holds, tickets, lane):
+        """A hold on nothing this session can name gates nothing, and says so."""
+        known = set(tickets) | set(ACTIONS) | {lane}
+        if lane:
+            known |= {lane.split("/")[0]}
+        unknown = []
+        for one in active_holds:
+            if one.scope in known or any(
+                    str(ticket).startswith(one.scope + "/")
+                    for ticket in tickets):
+                continue
+            unknown.append({"hold_id": one.hold_id, "scope": one.scope,
+                            "why": "hold_scope_unknown"})
+        return unknown
 
     def _lane_blocked(self, lane, incidents_part, open_rows):
         if incidents_part["state"] != "read":
             return "incidents_" + incidents_part["state"]
         for row in open_rows:
-            if row["lane"] == lane:
+            if self._scope_covers(str(row["lane"]), lane, None, None):
                 return f"lane_blocked:{row['id']}"
+        return None
+
+    def _custody(self, lane, ticket):
+        """require_custody for the lane and each parent lane (N1)."""
+        families = [lane]
+        if lane:
+            parts = lane.split("/")
+            for cut in range(1, len(parts)):
+                families.append("/".join(parts[:cut]))
+        for one in families:
+            try:
+                incidents_store.require_custody(self._conn, lane=one,
+                                                target=ticket)
+            except Exception as exc:
+                return "custody_refused:%s" % (
+                    getattr(exc, "code", None) or type(exc).__name__)
         return None
 
     # -- the snapshot ------------------------------------------------------
@@ -755,43 +961,56 @@ class StateCommands:
         pending = self._conn.execute(
             "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
             "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0]
-        last = self._conn.execute(
-            "SELECT payload FROM events WHERE entity_type='spool_request' "
-            "ORDER BY seq DESC LIMIT 1").fetchone()
         deviations = []
-        if last is not None:
+        for event in self._conn.execute(
+                "SELECT payload FROM events WHERE entity_type='spool_request' "
+                "AND json_extract(payload, '$.verb')='reconcile' "
+                "ORDER BY seq DESC LIMIT 1"):
             try:
-                deviations = (json.loads(last["payload"] or "{}").get("answer")
-                              or {}).get("deviations") or []
+                deviations = (json.loads(event["payload"] or "{}").get(
+                    "answer") or {}).get("deviations") or []
             except ValueError:
                 deviations = [{"unreadable": "the last reconcile event"}]
+        leases_part = self._held_leases()[0]
+        unknown_holds = self._unknown_hold_scopes(
+            active_holds, [key for key in tickets], None)
         return {
             "tickets": tickets,
             "register_revision": self._revision(None),
             "holds": holds_part,
             "incidents": incidents_part,
             "grants": grants_part,
+            "leases": leases_part,
+            "hold_scope_unknown": unknown_holds,
             "open_remote_writes": int(pending),
             "deviations": deviations,
             "ledger_head": self._ledger.chain_head(self._conn),
             "store": str(self.db_path)}
 
     def _read_grants(self):
+        """Grants by id, each through the register; a missing row is named."""
         if self._register is None:
             return _part()
-        scopes = [row[0] for row in self._conn.execute(
-            "SELECT DISTINCT scope FROM grants ORDER BY scope")]
+        ids = [row[0] for row in self._conn.execute("SELECT id FROM grants")]
+        for row in self._conn.execute("SELECT entity_id FROM events WHERE "
+                                      "entity_type='grant'"):
+            if row[0] not in ids:
+                ids.append(row[0])
         found, unreadable = [], None
-        for scope in scopes:
+        for grant_id in sorted(ids):
             try:
-                for one in self._register.grants(scope, at=_utc(self._clock())):
-                    found.append({"grant_id": one.grant_id, "scope": scope,
-                                  "state": one.state,
-                                  "expires_at": one.expires_at})
+                one = self._register.grant(grant_id)
             except Exception as exc:
                 unreadable = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
-        return _part(unreadable is None, value=found) if unreadable is None \
-            else _part(unreadable=unreadable)
+                continue
+            found.append({"grant_id": one.grant_id, "scope": one.scope,
+                          "state": "expired" if one.expires_at
+                          and str(one.expires_at)
+                          <= _utc(self._clock()) else one.state,
+                          "expires_at": one.expires_at})
+        if unreadable is not None:
+            return _part(unreadable=unreadable)
+        return _part(True, value=found)
 
 
 def _operational(call, exc):

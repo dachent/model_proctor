@@ -10,6 +10,7 @@ path belongs in this repository; the tests use invented ids.
 import sqlite3
 import time
 
+import grant_register
 import interfaces as ifc
 
 INTERFACE = "SessionImport"
@@ -28,7 +29,7 @@ class ImportRefused(RuntimeError):
 
 
 def _now(at=None):
-    return at or time.strftime("%Y-%m-%dT%H:%M:%S")
+    return at or grant_register.utc_now()
 
 
 def _text(value, call, name):

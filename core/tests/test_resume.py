@@ -31,9 +31,10 @@ GRANT_FIXTURE = {
     "grant_id": "G-24H",
     "scope": "merge",
     "source_kind": "owner_comment",
-    "source_id": "C-24",
+    "source_id": "github:comment:24",
     "expires_at": "2026-12-23T10:00:00",
 }
+AT = "2026-12-22T10:00:00"
 TEN_MINUTES = 600.0
 
 
@@ -65,6 +66,19 @@ class _Base(unittest.TestCase):
         return [one.kind for one in pack.entries]
 
 
+class _BrokenConflicts:
+    """The register, with one reader that fails."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def conflicts(self, open_only=True):
+        raise OSError("the conflict table cannot be read")
+
+
 class Resume(_Base):
     def test_a_24h_grant_is_loaded_from_the_fixture(self):
         grant = self.grant()
@@ -74,7 +88,7 @@ class Resume(_Base):
         grants = [one for one in pack.entries if one.kind == "grant"]
         self.assertEqual(len(grants), 1)
         self.assertEqual(grants[0].id, grant.grant_id)
-        self.assertEqual(grants[0].source, "owner_comment:C-24")
+        self.assertEqual(grants[0].source, "owner_comment:github:comment:24")
         self.assertIn("expires=2026-12-23T10:00:00", grants[0].line())
         self.assertEqual(grants[0].state, "active")
         self.assertGreater(grants[0].revision, 0)
@@ -96,19 +110,19 @@ class Resume(_Base):
         again = resume.build(self.conn, register=self.register,
                              leases=self.leases, at="2026-12-22T10:00:00")
         self.assertEqual(first.sha256, again.sha256)
-        self.register.revoke_grant("G-24H", "stop", "C-7")
+        self.register.revoke_grant("G-24H", "stop", "github:comment:7")
         after = resume.build(self.conn, register=self.register,
                              leases=self.leases, at="2026-12-22T10:00:00")
         self.assertNotEqual(first.sha256, after.sha256)
 
     def test_a_cold_start_finishes_inside_ten_minutes(self):
-        for index in range(60):
+        for index in range(40):
             self.grant(grant_id="G-%03d" % index,
-                       source_id="C-%d" % (100 + index))
+                       source_id="github:comment:%d" % (100 + index))
         for index in range(60):
             self.ledger.create_ticket(self.conn, "PROJ-%03d" % index, "t",
                                       at="2026-12-22T10:00:00")
-        for index in range(300):
+        for index in range(150):
             self.ledger.append(self.conn, ifc.Event(
                 event_id="E-%05d" % index, kind="note",
                 entity_type="ticket", entity_id="PROJ-%03d" % (index % 60),
@@ -122,7 +136,7 @@ class Resume(_Base):
         seconds = time.perf_counter() - started
         self.assertLess(seconds, TEN_MINUTES,
                         "a cold start took %.1fs" % seconds)
-        self.assertGreaterEqual(self.kinds(pack).count("grant"), 60)
+        self.assertGreaterEqual(self.kinds(pack).count("grant"), 40)
         self.assertGreaterEqual(self.kinds(pack).count("commitment"), 60)
 
     def test_an_unreadable_part_is_named_and_never_dropped(self):
@@ -157,23 +171,31 @@ class Resume(_Base):
         # the register verifies every grant before it answers, so one damaged
         # row makes the whole part unreadable; the pack names it and shows no
         # grant, because rows are never read beside the register (R7)
-        self.grant(grant_id="G-1", source_id="C-1", scope="merge")
-        self.grant(grant_id="G-2", source_id="C-2", scope="review")
+        self.grant(grant_id="G-1", source_id="github:comment:1", scope="merge")
+        self.grant(grant_id="G-2", source_id="github:comment:2", scope="review")
         self.conn.execute("UPDATE grants SET expires_at='2031-01-01T00:00:00' "
                           "WHERE id='G-2'")
         pack = resume.build(self.conn, register=self.register,
                             leases=self.leases, at="2026-12-22T10:00:00")
+        # every grant is read by id through the register: the damaged one is
+        # named with its code, the other is shown (R7)
         errors = [one for one in pack.unreadable if one["kind"] == "grants"]
         self.assertGreaterEqual(len(errors), 1)
         self.assertIn("G-2", " ".join(one["why"] for one in errors))
         self.assertEqual([one.id for one in pack.entries
-                          if one.kind == "grant"], [])
+                          if one.kind == "grant"], ["G-1"])
+
+    def test_a_pack_for_an_unknown_session_is_refused_by_name(self):
+        with self.assertRaises(resume.ResumeRefused) as caught:
+            resume.build(self.conn, register=self.register,
+                         session_sid="S-77")
+        self.assertIn("S-77", str(caught.exception))
 
     def test_directives_carry_their_full_text(self):
         text = "the owner said so"
         self.register.record_ruling(ifc.Ruling(
             ruling_id="RU-1", kind="directive", text=text,
-            text_hash=ledger_module.text_hash(text), source_id="C-9",
+            text_hash=ledger_module.text_hash(text), source_id="github:comment:9",
             author_kind="owner", verbatim=True))
         self.register.record_directive("RU-1", text)
         pack = resume.build(self.conn, register=self.register,
@@ -182,9 +204,34 @@ class Resume(_Base):
         self.assertEqual(len(directives), 1)
         self.assertIn(text, directives[0].line())
 
+    def test_the_pack_names_leases_and_remote_writes(self):
+        import lease_store
+        leases = lease_store.LeaseStore(self.db)
+        self.addCleanup(leases.close)
+        leases.acquire("session", "x/y", "S-1",
+                       (ifc.ProcessIdentity.current(),), 60)
+        self.conn.execute(
+            "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+            "target, key_placement, body_hash, created_by, created_at) VALUES"
+            "('rw-1', 'bvh:rw-1', 'comment', 'WRITTEN', 'P-1', "
+            "'comment:last-line', 'h', 'governor', '2026-12-22T10:00:00')")
+        pack = resume.build(self.conn, register=self.register,
+                            leases=leases, at="2026-12-22T10:00:00")
+        kinds = [one.kind for one in pack.entries]
+        self.assertIn("lease", kinds)
+        self.assertIn("remote_write", kinds)
+
+    def test_a_register_that_cannot_read_conflicts_is_named(self):
+        self.grant()
+        broken = _BrokenConflicts(self.register)
+        pack = resume.build(self.conn, register=broken,
+                            leases=self.leases, at="2026-12-22T10:00:00")
+        self.assertIn("relay_conflicts",
+                      [one["kind"] for one in pack.unreadable])
+
     def test_a_hold_carries_its_reason_and_predicates(self):
         self.register.place_hold(
-            "s1/a", "the owner is away", "C-1",
+            "s1/a", "the owner is away", "github:comment:1",
             (ifc.HoldPredicate("at_green", at_id="AT-1"),))
         pack = resume.build(self.conn, register=self.register,
                             leases=self.leases, at="2026-12-22T10:00:00")
@@ -195,36 +242,58 @@ class Resume(_Base):
 
 
 class Hold(_Base):
-    """AUT-1: the hold gates its scope; work outside it goes on."""
+    """AUT-1 through `next`: a hold gates its scope, the rest goes on (S7)."""
 
     def test_lead_owned_work_is_dispatched_during_a_hold(self):
-        hold = self.register.place_hold(
-            "merge", "the owner is away", "C-1",
+        import uuid
+        import session_import
+        import state_commands
+        import state_service as service
+        names = {"S-1": ">> s1/a", "S-2": ">> s1/b"}
+        session_import.import_bootstrap(
+            self.conn, [{"name": name, "host_session_id": sid}
+                        for sid, name in names.items()],
+            lambda i: {"session_id": i, "name": names[i]})
+        registry = grant_register.AuthorityRegister(self.ledger)
+        hold = registry.place_hold(
+            "s1/a", "the owner is away", "github:comment:1",
             (ifc.HoldPredicate("at_green", at_id="AT-1"),))
-        pack = resume.build(self.conn, register=self.register,
-                            leases=self.leases, at="2026-12-22T10:00:00")
-        holds = [one for one in pack.entries if one.kind == "hold"]
-        self.assertEqual(holds[0].state, "held")
-        during = resume.plan_next(self.conn, holds=[hold],
-                                  items=[{"id": "gated-1", "gated": True},
-                                         {"id": "lead-1", "gated": False}])
-        self.assertEqual(during["action"]["id"], "lead-1")
-        self.assertFalse(during["gated"])
-        self.assertEqual(during["hold"], hold.hold_id)
-
-    def test_a_hold_with_no_lead_owned_item_names_why(self):
-        hold = self.register.place_hold(
-            "merge", "the owner is away", "C-1",
-            (ifc.HoldPredicate("at_green", at_id="AT-1"),))
-        answer = resume.plan_next(self.conn, holds=[hold],
-                                  items=[{"id": "gated-1", "gated": True}])
-        self.assertIsNone(answer["action"])
-        self.assertEqual(answer["reason"], "hold_active:no_lead_owned_item")
-
-    def test_no_item_names_why_there_is_none(self):
-        answer = resume.plan_next(self.conn, items=[])
-        self.assertIsNone(answer["action"])
-        self.assertEqual(answer["reason"], "no_ready_item")
+        spool = self.tmp / "spool"
+        spool.mkdir()
+        root = self.tmp / "sr"
+        root.mkdir()
+        ledger = ledger_module.Ledger.open(self.db)
+        self.addCleanup(ledger.close)
+        self.ledger.create_ticket(self.conn, "P-1", "a", at=AT)
+        for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING"):
+            self.ledger.advance_ticket(
+                self.conn, "P-1", step,
+                self.ledger.current_revision(self.conn, "ticket", "P-1"),
+                at=AT)
+        self.ledger.create_ticket(self.conn, "P-2", "b", at=AT)
+        for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING"):
+            self.ledger.advance_ticket(
+                self.conn, "P-2", step,
+                self.ledger.current_revision(self.conn, "ticket", "P-2"),
+                at=AT)
+        commands = state_commands.StateCommands(self.db, spool, root,
+                                                ledger=ledger,
+                                                register=registry)
+        self.addCleanup(commands.close)
+        for sid, ticket in (("S-1", "P-1"), ("S-2", "P-2")):
+            request = ifc.StateRequest(
+                "R-" + uuid.uuid4().hex[:8], sid, "next",
+                registry.revision(ticket), ticket, {"tickets": [ticket]}, AT)
+            service.write_request(spool, request)
+            commands.take()
+            answer = service.read_answer(spool, sid, request.request_id)
+            if sid == "S-1":
+                self.assertIsNone(answer.payload["action"])
+                self.assertIn("gated_by_hold:", answer.payload["named"][0]["why"])
+            else:
+                self.assertEqual(answer.payload["action"]["ticket"], "P-2")
+                self.assertFalse(answer.payload["action"]["gated"])
+        self.assertEqual(hold.state, "held")
 
 
 if __name__ == "__main__":

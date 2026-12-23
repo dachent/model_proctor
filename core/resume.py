@@ -11,6 +11,7 @@ has to carry. A row that cannot be read is named; the readable ones stay.
 Time is injected (`at=`), and a grant past its expiry reads `expired` (R9).
 """
 import hashlib
+import json
 
 import interfaces as ifc
 
@@ -98,37 +99,57 @@ def _expired(expires_at, at):
 
 
 def _grant_entries(register, conn, at):
-    """Grants through the register, scope by scope; a damaged scope is named."""
-    scopes = [row[0] for row in conn.execute(
-        "SELECT DISTINCT scope FROM grants ORDER BY scope")]
+    """Grants by id, each read through the register (R7); expired stays shown.
+
+    `register.grant(id)` verifies the row against its events and does not filter
+    by expiry, so an expired grant is shown with its state (N6c), and a row whose
+    event is gone is named instead of vanishing (N6a).
+    """
+    ids = [row[0] for row in conn.execute("SELECT id FROM grants ORDER BY id")]
+    for row in conn.execute("SELECT entity_id FROM events WHERE "
+                            "entity_type='grant' ORDER BY entity_id"):
+        if row[0] not in ids:
+            ids.append(row[0])
     entries, unreadable = [], []
-    for scope in scopes:
+    if not ids:
+        return entries, unreadable
+    for grant_id in ids:
         try:
-            found = register.grants(scope)
+            one = register.grant(grant_id)
         except Exception as exc:
-            unreadable.append({"kind": "grants", "scope": scope,
-                               "why": f"{getattr(exc, 'code', None) or type(exc).__name__}: "
-                                      f"{exc}"})
+            unreadable.append({"kind": "grants", "grant": grant_id,
+                               "why": "%s: %s" % (
+                                   getattr(exc, "code", None)
+                                   or type(exc).__name__, exc)})
             continue
-        for one in found:
-            entries.append(Entry(
-                "grant", one.grant_id, f"{one.source_kind}:{one.source_id}",
-                _revision(conn, "grant", one.grant_id),
-                "expired" if _expired(one.expires_at, at) else one.state,
-                f"scope={one.scope} expires={one.expires_at}"))
+        entries.append(Entry(
+            "grant", one.grant_id, f"{one.source_kind}:{one.source_id}",
+            _revision(conn, "grant", one.grant_id),
+            "expired" if _expired(one.expires_at, at) else one.state,
+            f"scope={one.scope} expires={one.expires_at}"))
     return entries, unreadable
 
 
 def _hold_entries(register, at):
     entries = []
     for one in register.holds():
-        predicates = ",".join(getattr(p, "predicate", "")
-                              or getattr(p, "kind", "") or "?"
-                              for p in one.predicates)
+        rendered = []
+        for predicate in one.predicates:
+            fields = []
+            for name in getattr(predicate, "__dataclass_fields__", ()):
+                if name in ("predicate", "kind"):
+                    continue
+                value = getattr(predicate, name, None)
+                if value is not None:
+                    fields.append("%s=%s" % (name, value))
+            kind = (getattr(predicate, "predicate_type", None)
+                    or getattr(predicate, "predicate", None)
+                    or getattr(predicate, "kind", None) or "?")
+            rendered.append("%s(%s)" % (kind, " ".join(fields)))
         entries.append(Entry("hold", one.hold_id, f"owner:{one.source_id}",
                              register.revision(None), one.state,
                              f"scope={one.scope} reason={one.reason!r} "
-                             f"predicates={predicates or 'none'}"))
+                             f"predicates={','.join(rendered) or 'none'}"))
     return entries
 
 
@@ -139,8 +160,9 @@ def _conflict_entries(register, conn):
         entries.append(Entry("relay_conflict", key, "register",
                              _revision(conn, "relay_conflict", key),
                              one.get("state"),
-                             "scope=%s reason=%r" % (one.get("scope"),
-                                                     one.get("reason"))))
+                             " ".join("%s=%r" % (name, one.get(name))
+                                      for name in sorted(one)
+                                      if one.get(name) is not None)))
     return entries
 
 
@@ -166,6 +188,10 @@ def _commitment_entries(conn):
         out.append(Entry("commitment", row["entity_id"], "ledger",
                          _revision(conn, "ticket", row["entity_id"]), state))
     return out
+
+
+def _ticket_revision(conn, ticket_key):
+    return _revision(conn, "ticket", ticket_key)
 
 
 def _last_state(conn, entity_type, entity_id):
@@ -244,39 +270,21 @@ def build(conn, *, register=None, leases=None, at=None, session_sid=None):
     collect("remote_writes", _remote_write_entries, conn)
     collect("incidents", _incident_entries, conn)
     revision = register.revision(None) if register is not None else 0
+    if session_sid:
+        known = conn.execute("SELECT 1 FROM sessions WHERE sid=?",
+                             (session_sid,)).fetchone()
+        if known is None:
+            raise ResumeRefused("build", ifc.ARGUMENT_MISSING,
+                                f"no session {session_sid!r} to issue a resume "
+                                f"to")
+    # the number a request naming one of these tickets must carry (S3)
+    ticket_keys = [one.id for one in entries if one.kind == "commitment"]
+    if register is not None and ticket_keys:
+        revision = max(register.revision(ticket_key)
+                       for ticket_key in ticket_keys)
     pack = Pack(entries, unreadable, register_revision=revision, at=at)
     if session_sid:
-        issued = pack.sha256
         conn.execute("UPDATE sessions SET resume_issued_hash=?, "
                      "resume_issued_at=? WHERE sid=?",
-                     (issued, at, session_sid))
+                     (pack.sha256, at, session_sid))
     return pack
-
-
-def lead_owned(item):
-    """An item a hold does not cover: work outside its scope."""
-    return isinstance(item, dict) and item.get("gated") is False
-
-
-def plan_next(conn, *, holds=(), leases=(), items=(), at=None):
-    """One legal action for the given items, or a named reason (AUT-1)."""
-    active = [one for one in holds
-              if getattr(one, "state", None) in ("held", "active", "pending")]
-    if active:
-        lead = [one for one in items if lead_owned(one)]
-        if lead:
-            return {"action": dict(lead[0]), "reason": None, "gated": False,
-                    "hold": active[0].hold_id}
-        return {"action": None, "gated": True,
-                "reason": "hold_active:no_lead_owned_item",
-                "hold": active[0].hold_id}
-    gated = [one for one in items if not lead_owned(one)]
-    if gated:
-        return {"action": dict(gated[0]), "reason": None, "gated": True,
-                "hold": None}
-    lead = [one for one in items if lead_owned(one)]
-    if lead:
-        return {"action": dict(lead[0]), "reason": None, "gated": False,
-                "hold": None}
-    return {"action": None, "reason": "no_ready_item", "gated": False,
-            "hold": None}
