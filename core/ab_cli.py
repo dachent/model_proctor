@@ -182,6 +182,10 @@ def main(argv=None) -> int:
     write.add_argument("--head", required=True)
     write.add_argument("--pr", required=True)
     write.add_argument("--write", action="store_true")
+    give = sub.add_parser("waivers", help="the owner's waiver list a verdict needs")
+    give.add_argument("--from", dest="source", required=True)
+    give.add_argument("--source", default="")
+    give.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "collect":
@@ -225,6 +229,21 @@ def main(argv=None) -> int:
             finally:
                 store.close()
             print(json.dumps(done))
+            return 0
+        if args.command == "waivers":
+            verdict = _load(args.source, "record_invalid", "the verdict")
+            if not isinstance(verdict, dict):
+                raise AbRefused("record_invalid", "the verdict is not an object")
+            items = set(verdict.get("undeclared") or [])
+            items |= {one for one, state in (verdict.get("items") or {}).items()
+                      if state in ("not_measured", "missing")}
+            rows = [{"item": one, "source_id": args.source or ""}
+                    for one in sorted(items)]
+            Path(args.out).write_text(json.dumps(rows, indent=2) + "\n",
+                                      encoding="utf-8")
+            print(json.dumps({"waivers": len(rows), "out": args.out,
+                              "note": "the owner fills each source_id with one of "
+                                      "the comment forms before the compare runs"}))
             return 0
         declared = ab_git.declare(args.repo, args.base, args.head, args.pr)
         path = Path(args.repo) / declared["path"]

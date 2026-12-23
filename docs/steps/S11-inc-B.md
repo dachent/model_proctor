@@ -34,16 +34,22 @@ Each rule sits in one place in the code: say it there, not twice.
 2. **A tree entry is (mode, id), everywhere (G2).** A `chmod` is a change of that
    file, in the item and in the pinned check's own list.
 3. **One table, one function for declarations (G3).** `R5_TABLE` is what
-   `judge_item` reads. Every declaration row is matched with what really happened
-   to exactly that id or file; a row that matches nothing, or something other
-   than its kind says, is `declared_change_missing`; every happening needs a row
-   of its kind; a row is used once. `renamed` has one `from` per `to`, both sides
-   unique, and covers only the move: a pass turned into a skip across it still
-   needs `newly_skipped`, a changed content still needs `changed`. `declare`
-   writes no row this rule would refuse, and it reads test ids the way unittest
-   collects them (a test defined in a mixin is a test of every case below it). A
-   declaration file is late if anything touched it after its PR's merge, whether
-   or not it existed at the base.
+   `judge_item` reads, and it judges the net result A to B. Every step is checked
+   against what it really changed: the facts hold, per PR merge, the test files
+   and ids it changed (merge against its first parent), and a row must be true
+   for its own step — an `added` id absent before the step, a `dropped` one gone
+   after it, a `changed` one the step changed, and `renamed a b` only when `a` is
+   gone and `b` is new (one `from` per `to`, both sides unique). A row that is not
+   true for its step, and not true of the net either, is `declared_change_missing`.
+   Then the net decides what else is needed: an undeclared step change counts only
+   when its item differs between base and head, and what two steps cancel out
+   needs nothing — no row is ever added up with another. Skips are seen only in
+   the results: `newly_skipped` needs that its step changed that file, and
+   `added` and `newly_skipped` on one id stand side by side. `declare` writes no
+   row this rule would refuse, and it reads test ids with `ast` the way unittest
+   collects them (a base imported from another module of the suite is followed; a
+   class inside a string is not one). A declaration file is late if anything
+   touched it after its PR's merge, whether or not it existed at the base.
 4. **Who ran what (G4).** A, its repeat and B are three different
    `(run_id, attempt)`. B is a counted workflow's run in the host list, on the
    frozen head, and its report's `sha` is that head. A's tree must be the base's
@@ -134,6 +140,11 @@ one is `missing` in both arms and the verdict is NOT_MEASURED.
 
 ## Collecting one sprint's input files, step by step (sprint 1)
 
+The run reports are written by a lane of their own, `scripts/run_report.py`
+(step S-REP): it runs the suites, writes the ids unittest reports, the tree and
+the manifest hash, and the outputs folder. Until S-REP exists, a person writes
+them by hand as below.
+
 Sprint 1 has no predecessor tree, so its compare is the candidate's own code
 (AB-1 R17 iii, "Detect"). Do this once, by hand, in a folder outside the
 repository:
@@ -190,6 +201,38 @@ is one of the owner's comment forms (`github:comment:<n>`,
 stored B run of the previous sprint (`"<run id>#<attempt>"`), and `store` writes
 the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
 
+### The details a reader asks about
+
+- **The id form.** A result is keyed `path::Class.test`, the class being the one
+  unittest collects it on: an inherited test is listed under every case that runs
+  it (`core/tests/test_hull.py::Hull.test_dry`), never under the mixin it is
+  written in. The reader is `core/ab_ids.py`, and it is the same collection
+  `scripts/count_tests.py` does.
+- **What `manifest_sha256` hashes.** The bytes of `docs/ab/manifest.json` as the
+  blob has them (the sha256 of that file at the revision the manifest is read
+  at), not its parsed form.
+- **The pull request list.** `GET /pulls?state=all` is paged: follow `Link: rel
+  ="next"` until it stops and save the concatenation, newest first, as sent.
+  A PR is merged here only if its `merge_commit_sha` lies in `base..head`.
+-  **The host's run list.** `ghx` prints a table, not JSON: fetch with
+  `ghx <path>` (or `-Paged`) and keep the JSON body; a table is not an input.
+- **The store.** It is one SQLite file made by the repository's own code:
+  `python -c "import sys; sys.path.insert(0, 'core'); import ledger;
+  ledger.Ledger.create('<path>').close()"`. `store` refuses a path that is not
+  there (`store_missing`) and never creates one.
+- **When a step's author runs `declare`.** Inside the step branch, before the
+  merge is opened: `declare --repo . --base <the integration head the branch was
+  cut from> --head <the branch head> --pr <n> --write`. The base is the PR's
+  base, not the sprint's starting point; a row written after the merge is late.
+- **After a FAIL or a NOT_MEASURED.** Read the brief's `## The line that would
+  declare each of these`; fix the code or add the row in the same PR (a late row
+  cannot repair it). For a NOT_MEASURED the owner may waive the named items:
+  `sprint_ab.py waivers --from <the compare JSON> --out waivers.json`, fill each
+  `source_id`, put the list into the spec and collect again (waive first, then
+  store).
+- **Sprint 1.** It has no declarations at all: its undeclared items are the
+  owner's to waive as one generated list, which is what `waivers --from` writes.
+
 ## The order of the checks
 
 Unusable input first: the record's own collect (`record_disagrees`), the range
@@ -225,7 +268,7 @@ Refusal codes, each answered with exit 2 and `{"refused": code}`:
 - `core/ab_store.py`: `alias_run_missing`, `lock_held`, `run_differs`,
   `schema_refused`, `sprint_missing`, `verdict_differs`. The ledger's own
   refusals pass through with their own codes.
-- `core/ab_cli.py`: `store_missing`, `waiver_invalid`.
+- `core/ab_cli.py`: `record_invalid`, `store_missing`, `waiver_invalid`.
 
 Verdict reasons, in the result and the brief: `alias_mismatch`,
 `attempts_exhausted`, `b_failed`, `base_not_contained`, `candidate_is_pinned`,
@@ -268,7 +311,7 @@ here and a stale one cannot linger.
   is `incomplete` may reach `complete` through the ledger's `advance_ab_run`
   (incomplete → running → complete); it never goes back or sideways.
 - This verdict gates admission, and its refusal codes are rows of
-  `docs/controls/pending.json`, with one test per code in
-  `core/tests/test_ab_refusals.py`. No seed can carry a repository, the host's
-  saved files and three runs, so the rows stay pending by design; the trusted
-  part is the pinned check on main and the owner's own look.
+  `docs/controls/pending.json`: no seed, because it reads a repository and the
+  host's runs; its codes are shown by tests (`core/tests/test_ab_refusals.py`,
+  one per code). The trusted part is the pinned check on main and the owner's
+  own look.

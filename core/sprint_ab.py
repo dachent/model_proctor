@@ -338,6 +338,7 @@ def collect(spec_source) -> Dict[str, Any]:
                        "conclusion": pinned_data["conclusion"],
                        "changed": lists["changed"], "own": lists["own"]},
             "declarations": facts["declarations"],
+            "steps": facts["steps"],
         },
     }
 
@@ -448,43 +449,6 @@ def _declared_added(path: str, declared) -> bool:
     for row in declared.names():
         if row.get("kind") == "added" and row.get("test") == path:
             return True
-    return False
-
-
-def _moved_name(name: str, moved: Dict[str, str]) -> bool:
-    """Does this id or file, or anything under it, appear among the moved items?"""
-    if name in moved:
-        return True
-    if "::" in name:
-        return name.split("::", 1)[0] in moved
-    return any(one.startswith(name + "::") for one in moved)
-
-
-def _row_fits(kind: str, test: str, moved: Dict[str, str],
-              edited: Sequence[str] = ()) -> bool:
-    """A declaration row names what really happened to exactly that id or file."""
-    is_id = "::" in test
-    path = test.split("::", 1)[0] if is_id else test
-    state = moved.get(test)
-    file_state = moved.get(path) if is_id else None
-    if kind == "changed":
-        if state == CHANGED or file_state == CHANGED:
-            return True
-        if test in edited:
-            return True          # the new path of a move whose bytes changed
-        if not is_id and any(moved.get(one) == CHANGED
-                             for one in moved if one.startswith(test + "::")):
-            return True
-        return False
-    if kind == "added":
-        return state == ADDED or file_state == ADDED
-    if kind == "dropped":
-        return state == GONE or file_state == GONE
-    if kind == "newly_skipped":
-        if is_id:
-            return state == CHANGED or state == ADDED
-        return any(moved.get(one) == CHANGED for one in moved
-                   if one.startswith(test + "::"))
     return False
 
 
@@ -691,7 +655,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     outputs = list(manifest.get("outputs") or [])
     repeats = compare_arms(a, r, outputs, absent_missing=False)
     moved = compare_arms(a, b, outputs)
-    declared = Declared(facts)
+    declared = Declared(facts, moved, outputs)
     for item, state in repeats.items():
         result.items[item] = NOT_MEASURED_ITEM
     if failing_b:
@@ -713,32 +677,21 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                 return True
         return False
 
-    # G3: the rows for one item are joined per step (see ab_table.Declared), then
-    # the joined kind must be true for exactly that id or file; a rename must have
-    # both sides moved and be one-from-per-to.
-    missing_declared, renames_to = [], {}
-    a_files, b_files = a.get("files") or {}, b.get("files") or {}
-    edited_paths = sorted(new for old, new in declared.renames()
-                          if new in moved and a_files.get(old) != b_files.get(new))
+    # G3 (ruling 1): a row must be true for its own step (false_rows); the net
+    # result A to B decides afterwards what else is needed. A rename also needs
+    # one `from` per `to`.
+    missing_declared, renames_to = declared.false_rows(), {}
     for old, new in declared.renames():
         if old in renames_to or new in renames_to.values():
             missing_declared.append(old)
             continue
-        if not _moved_name(old, moved) or not _moved_name(new, moved):
-            missing_declared.append(old if not _moved_name(old, moved) else new)
-            continue
         renames_to[old] = new
-    for test in declared.declared_names():
-        kind = declared.joined.get(test)
-        if not kind:
-            continue
-        if not _row_fits(kind, test, moved, edited_paths):
-            missing_declared.append(test)
     missing_declared = sorted(set(missing_declared))
 
     late_hit = set()
     undeclared: List[str] = []
     before, after = results_of(a), results_of(b)
+    a_files, b_files = a.get("files") or {}, b.get("files") or {}
     edits: List[str] = []
     for name, state in sorted(moved.items()):
         if name in repeats:
@@ -758,7 +711,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         if rename:
             edited = False
             if state == ADDED and other and "::" not in name:
-                edited = a_files.get(other) != b_files.get(name)
+                edited = not declared.identical(other, name)
                 if edited:
                     edits.append(name)
             if state == GONE:

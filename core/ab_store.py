@@ -109,9 +109,13 @@ def _items(record, result) -> List[List[Any]]:
 def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
           waivers: Optional[Dict[str, str]] = None, at: str = "") -> Dict[str, Any]:
     """Run the compare and write every attempt, then the verdict, or nothing."""
-    sprint = sprint or (record or {}).get("sprint") or ""
+    named = (record or {}).get("sprint") or ""
+    sprint = sprint or named
     if not isinstance(sprint, str) or not sprint.strip():
         raise ab.AbRefused("sprint_missing", "the record names no sprint")
+    if sprint != named:
+        raise ab.AbRefused("verdict_differs",
+                           "the store names sprint %r, the record %r" % (sprint, named))
     result = ab.compare(record, waivers=waivers)
     if not _storable(result):
         raise ab.AbRefused(result.reason,
@@ -144,10 +148,11 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
         for row in rows:
             seen = _exists(conn, row["id"])
             if seen is not None:
-                if (seen["arm"], seen["tree_sha"], seen["manifest_hash"],
-                        seen["status"]) == (row["arm"], row["tree_sha"],
-                                            row["manifest_hash"], row["status"]):
-                    continue
+                same = (seen["arm"], seen["tree_sha"], seen["manifest_hash"])
+                if same == (row["arm"], row["tree_sha"], row["manifest_hash"]) and (
+                        seen["status"] == row["status"]
+                        or {seen["status"], row["status"]} <= {"complete", "failed"}):
+                    continue      # one end of a run is one end, whichever word
                 if seen["status"] == "incomplete" and row["status"] in ("complete",
                                                                        "failed") \
                         and (seen["arm"], seen["tree_sha"], seen["manifest_hash"]) == \

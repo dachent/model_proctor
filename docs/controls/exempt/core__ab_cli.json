@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "core/ab_cli.py",
-  "reason": "the command line of AB-1's compare, which gates admission: it dispatches and turns a refusal into exit 2. Its two refusal codes are named by the ctl-ab-cli row of docs/controls/pending.json, because the control is registered through the compare, not through the command line"
+  "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests"
 }

@@ -1,5 +1,5 @@
 {
   "schema": "bvh.controls.exempt/1",
   "module": "core/sprint_ab.py",
-  "reason": "this verdict gates admission, and no seed can carry what it reads: a git repository, the host's saved runs and three matched runs. Its refusal codes are therefore shown by one test each in core/tests/test_ab_refusals.py and named by the ctl-ab-* rows of docs/controls/pending.json; the trusted part of the gate is the pinned check on main and the owner's own look (AB-1 R17 iii), which no module of this tree can seed"
+  "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests"
 }

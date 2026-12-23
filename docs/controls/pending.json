@@ -2674,7 +2674,7 @@
         "waiver_invalid"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
-      "reason": "plan 4.3 S11-inc (AB-1): the compare refuses its own inputs by code and gates admission; S10 wires it into the launch path, so no seed can reach these refusals from a shipped entry point yet. Whoever can write the report, host or summary files can write the verdict; the pinned check on main and the owner's own look are the trusted part (AB-1 R17 iii)",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
       "code_tests": {
         "spec_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
         "run_incomplete": "core/tests/test_ab_refusals.py::SprintAb::test_run_incomplete_a_report_without_a_field",
@@ -2708,7 +2708,7 @@
         "spec_invalid"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
-      "reason": "plan 4.3 S11-inc (AB-1): the git half is the compare's only reader of the repository and is a library; its refusals are named here and reached through the compare's own entry point once S10 wires it",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
       "code_tests": {
         "spec_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_spec_invalid_a_ref_with_a_line_break",
         "git_failed": "core/tests/test_ab_refusals.py::GitHalf::test_git_failed_a_folder_that_is_not_a_repository",
@@ -2736,7 +2736,7 @@
         "verdict_differs"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
-      "reason": "plan 4.3 S11-inc (AB-1): storage refuses a reused verdict id, a differing run row and an alias whose run is not complete, and answers a busy or unusable store with the ledger's own code; the ledger's other refusals pass through untouched",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
       "code_tests": {
         "sprint_missing": "core/tests/test_ab_refusals.py::Store::test_sprint_missing_a_record_without_a_sprint",
         "verdict_differs": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
@@ -2752,14 +2752,16 @@
       "module": "core/ab_cli.py",
       "owner_step": "S11-inc",
       "codes": [
+        "record_invalid",
         "store_missing",
         "waiver_invalid"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
-      "reason": "plan 4.3 S11-inc (AB-1): the command refuses a path that is not a store and a malformed waiver before it compares anything; both are its own codes and its own row",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
       "code_tests": {
         "store_missing": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
-        "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
+        "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
+        "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
       }
     }
   ]

@@ -34,6 +34,8 @@ import re
 import subprocess
 import threading
 from pathlib import Path
+
+import ab_ids
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
@@ -242,6 +244,24 @@ def change_map(left: Dict[str, str], right: Dict[str, str]) -> Dict[str, str]:
     return out
 
 
+_IDS: Dict[Tuple[str, str], List[str]] = {}
+
+
+def ids_at(objs: Objects, blobs: Dict[str, str], path: str) -> List[str]:
+    """The ids unittest would collect from one test file at one tree.
+
+    One content has one answer, so the parse is cached by the file's tree entry:
+    the same file in two revisions, or two steps, is read once.
+    """
+    key = (path, blobs.get(path) or "")
+    if key in _IDS:
+        return list(_IDS[key])
+    text = text_of(objs.content(path, blobs) or b"")
+    rows = ab_ids.test_ids(text, path, objs.path, {})
+    _IDS[key] = list(rows)
+    return rows
+
+
 def in_test_scope(path: str) -> bool:
     return path.startswith("tests/") or "/tests/" in path
 
@@ -365,24 +385,33 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                      for number, reached in branches if sha in reached]
             return min(found)[2] if found else None
 
+        # B2: a merge owns the commits reachable from its second parent and not
+        # from its first. Anything else on the first-parent line has no PR.
         attributed: Dict[str, Dict[str, Any]] = {}
+        owned: Dict[str, str] = {}
         for merge in merges:
             pr = merge["pr"] if merge["pr"] is not None else best_pr(merge["merge_sha"])
             attributed[merge["merge_sha"]] = {
                 "kind": "unattributed" if pr is None else "merge", "pr": pr,
                 "files": []}
+            heads = graph[merge["merge_sha"]]["parents"]
+            if len(heads) >= 2:
+                for sha in _reachable(heads[1], graph) - _reachable(heads[0], graph):
+                    if sha != merge["merge_sha"]:
+                        owned[sha] = merge["merge_sha"]
         for sha in order:
             if sha in attributed:
                 continue
-            pr = best_pr(sha)
-            if pr is not None:
-                attributed[sha] = {"kind": "pr", "pr": pr}
+            if sha in owned:
+                other = attributed.get(owned[sha]) or {}
+                attributed[sha] = {"kind": "pr", "pr": other.get("pr")}
                 continue
             files = sorted(changed_of[sha])
             if files and set(files) <= set(derived):
                 attributed[sha] = {"kind": "out_of_merge", "files": files}
             else:
                 attributed[sha] = {"kind": "unattributed", "files": files}
+        steps = _steps(objs, order, graph, merges)
 
         pinned_diff = [[status, path]
                        for path, status in sorted(change_map(base_files, head_files).items())
@@ -416,9 +445,53 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                 "head": _with_tests(objs, head_files),
             },
             "declarations": declaration_rows,
+            "steps": steps,
         }
     finally:
         objs.close()
+
+
+def _steps(objs: Objects, order: Sequence[str],
+           graph: Dict[str, Dict[str, Any]],
+           merges: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What each PR really changed, read from its merge and its first parent (G3)."""
+    out: List[Dict[str, Any]] = []
+    for merge in merges:
+        heads = graph[merge["merge_sha"]]["parents"]
+        if len(heads) < 2:
+            continue
+        before = objs.flat(graph[heads[0]]["tree"])
+        after = objs.flat(graph[merge["merge_sha"]]["tree"])
+        changed = {path: status for path, status in change_map(before, after).items()
+                   if in_test_scope(path)}
+        added, dropped, kept = [], [], []
+        for path, status in sorted(changed.items()):
+            if status == "A":
+                added.extend(ids_at(objs, after, path))
+            elif status == "D":
+                dropped.extend(ids_at(objs, before, path))
+            else:
+                old = set(ids_at(objs, before, path))
+                new = set(ids_at(objs, after, path))
+                kept.extend(sorted(old & new))
+                added.extend(sorted(new - old))
+                dropped.extend(sorted(old - new))
+        pairs, gone = [], {}
+        for path, status in changed.items():
+            if status == "D":
+                gone.setdefault(before[path], []).append(path)
+        for path, status in sorted(changed.items()):
+            if status != "A":
+                continue
+            partners = gone.get(after[path]) or []
+            if partners:
+                pairs.append([partners.pop(0), path])
+        out.append({"pr": merge["pr"], "merge": merge["merge_sha"],
+                    "renamed": pairs,
+                    "files": [[path, status] for path, status in sorted(changed.items())],
+                    "added": sorted(added), "dropped": sorted(dropped),
+                    "kept": sorted(kept)})
+    return out
 
 
 def _derived_paths(blob: Optional[bytes]) -> List[str]:
@@ -657,72 +730,6 @@ def parse_summary(text: str) -> Dict[str, Any]:
 # test ids, read from a test file's source
 
 
-def classes_of(text: str) -> Dict[str, Dict[str, Any]]:
-    """{class: (bases, methods it defines)} of one module, top-level classes only."""
-    classes: Dict[str, Dict[str, Any]] = {}
-    current = None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if line[:1] not in (" ", "\t") and stripped.startswith("class "):
-            name, _, rest = stripped[len("class "):].partition("(")
-            name = name.split(":", 1)[0].strip()
-            bases = [one.strip().split(".")[-1]
-                     for one in (rest.rstrip(":").rstrip(")").split(",") if rest else [])
-                     if one.strip()]
-            current = name
-            classes[name] = {"bases": bases, "defs": []}
-            continue
-        if current and line[:1] in (" ", "\t") and stripped.startswith("def test_"):
-            classes[current]["defs"].append(
-                stripped[len("def "):].split("(", 1)[0].strip())
-    return classes
-
-
-_CASE_BASES = ("TestCase", "IsolatedAsyncioTestCase", "FunctionTestCase")
-
-
-def _is_case(name: str, classes: Dict[str, Dict[str, Any]], seen=()) -> bool:
-    info = classes.get(name)
-    if info is None or name in seen:
-        return False
-    for base in info["bases"]:
-        if base in _CASE_BASES or _is_case(base, classes, seen + (name,)):
-            return True
-    return False
-
-
-def _methods(name: str, classes: Dict[str, Dict[str, Any]], seen=()) -> List[str]:
-    info = classes.get(name)
-    if info is None or name in seen:
-        return []
-    out: List[str] = []
-    for base in info["bases"]:
-        for one in _methods(base, classes, seen + (name,)):
-            if one not in out:
-                out.append(one)
-    for one in info["defs"]:
-        if one not in out:
-            out.append(one)
-    return out
-
-
-def test_ids(text: str, path: str) -> List[str]:
-    """Every `file::Class.test` unittest would collect here, inheritance included.
-
-    A test defined once in a mixin class is a test of every TestCase below it —
-    the same rule `scripts/count_tests.py` follows — so `declare` and the counts
-    speak of the ids that really run.
-    """
-    classes = classes_of(text)
-    rows: List[str] = []
-    for name in classes:
-        if not _is_case(name, classes):
-            continue
-        for method in _methods(name, classes):
-            rows.append("%s::%s.%s" % (path, name, method))
-    return rows
-
-
 _WITH_TESTS: Dict[str, List[str]] = {}
 
 
@@ -737,7 +744,7 @@ def _with_tests(objs: Objects, blobs: Dict[str, str]) -> List[str]:
             continue
         if not path.rsplit("/", 1)[-1].startswith("test_"):
             continue
-        if test_ids(text_of(objs.content(path, blobs) or b""), path):
+        if ids_at(objs, blobs, path):
             out.append(path)
     _WITH_TESTS[tree] = list(out)
     return out
@@ -784,10 +791,8 @@ def declaration_rows(objs: Objects, base: str, head: str) -> List[Dict[str, str]
 def _moved_ids(objs: Objects, base_files: Dict[str, str], head_files: Dict[str, str],
                old: str, new: str) -> List[Dict[str, str]]:
     """The ids that went away or appeared inside a changed (or moved) test file."""
-    before = test_ids(text_of(objs.content(old, base_files) or b""), old) \
-        if old in base_files else []
-    after = test_ids(text_of(objs.content(new, head_files) or b""), new) \
-        if new in head_files else []
+    before = ids_at(objs, base_files, old) if old in base_files else []
+    after = ids_at(objs, head_files, new) if new in head_files else []
     gone = {one.split("::", 1)[1] for one in before} - \
         {one.split("::", 1)[1] for one in after}
     came = {one.split("::", 1)[1] for one in after} - \
