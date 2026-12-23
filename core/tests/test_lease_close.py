@@ -1088,7 +1088,7 @@ class Round4(CloseCase):
         error = self.refuses(tree)
         self.assertIn("cannot be read", error.detail)
 
-    def deepen(self, tree, name, target=250):
+    def deepen(self, tree, name, target=246):
         """Move a prepared tree to a path about `target` characters long."""
         part = self.wt / ("deep-" + name)
         while len(str(part / "repo" / ".git")) < target - 32:
@@ -1108,11 +1108,10 @@ class Round4(CloseCase):
         git("add", ".", cwd=tree)
         git("commit", "-qm", "t", cwd=tree)
         git("pack-refs", "--all", cwd=tree)
-        deep = self.deepen(tree, "longref", target=250)
-        self.assertGreaterEqual(len(str(deep / ".git")), 250)
+        deep = self.deepen(tree, "longref", target=246)
+        self.assertGreaterEqual(len(str(deep / ".git")), 246)
         error = self.refuses(deep, "longref")
-        self.assertTrue("no remote-tracking branch" in error.detail
-                        or "HEAD cannot be read" in error.detail, error.detail)
+        self.assertIn("no remote-tracking branch", error.detail)
         self.assertTrue(os.path.lexists(sweeper.extended_path(deep)))
 
     def test_a_long_path_hides_no_older_stash(self):
@@ -1123,33 +1122,26 @@ class Round4(CloseCase):
             if push:
                 git("push", "-q", "origin", "refs/stash:refs/heads/ls", cwd=tree)
         git("fetch", "-q", cwd=tree)
-        deep = self.deepen(tree, "longstash", target=250)
+        deep = self.deepen(tree, "longstash", target=246)
         error = self.refuses(deep, "longstash")
-        self.assertTrue("stash" in error.detail
-                        or "HEAD cannot be read" in error.detail, error.detail)
+        self.assertIn("stash entry below the top", error.detail)
         self.assertTrue(os.path.lexists(sweeper.extended_path(deep)))
 
-    def test_a_long_path_with_everything_pushed_closes_or_refuses(self):
-        deep = self.deepen(self.clone("longclean"), "longclean", target=250)
-        try:
-            self.closes(deep, "longclean")
-        except ifc.InterfaceRefused:
-            self.assertTrue(os.path.lexists(sweeper.extended_path(deep)),
-                            "a refusal moved the folder")
-            return
+    def test_a_long_path_with_everything_pushed_closes(self):
+        deep = self.deepen(self.clone("longclean"), "longclean", target=246)
+        self.closes(deep, "longclean")
         self.assertFalse(os.path.lexists(sweeper.extended_path(deep)))
 
-    def test_a_path_too_long_for_git_refuses_and_loses_nothing(self):
+    def test_a_path_too_long_for_git_refuses_by_name_and_loses_nothing(self):
         deep = self.deepen(self.clone("longfar"), "longfar", target=300)
         lease = self.lease(deep, "longfar")
-        try:
-            got = self.store.close_worktree(lease.lease_id, "A")
-        except ifc.InterfaceRefused:
-            self.assertTrue(os.path.lexists(sweeper.extended_path(deep)),
-                            "a refusal moved the folder")
-            return
-        self.assertEqual(got.state, "released")
-        self.assertTrue(self.store._trash_entries(self.wt, lease.lease_id))
+        error = self.refuse(ifc.LEASE_UNSAVED, self.store.close_worktree,
+                            lease.lease_id, "A")
+        self.assertIn("HEAD cannot be read", error.detail)
+        self.assertIn("git exited 128", error.detail)
+        self.assertTrue(os.path.lexists(sweeper.extended_path(deep)),
+                        "a refusal moved the folder")
+        self.assertEqual(self.store._trash_entries(self.wt, lease.lease_id), [])
 
     def test_a_deeply_nested_sidecar_is_kept_and_the_sweep_goes_on(self):
         tree = self.empty("nested")
