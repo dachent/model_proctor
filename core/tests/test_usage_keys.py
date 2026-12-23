@@ -125,11 +125,23 @@ class UsageKeysTest(unittest.TestCase):
             self.insert("U-2", scope="s", key="run:1", conn=bare)
         self.assertIn("UNIQUE", str(caught.exception))
 
-    def test_objects_naming_usage_knows_the_new_columns(self):
+    def test_objects_naming_usage_returns_the_table_with_its_new_columns(self):
+        """The output runs in order: the create, the two ALTERs, then the guards."""
         statements = schema.objects_naming("usage")
         text = "\n".join(statements)
         for column in ("report_key", "corrects_usage_id"):
             self.assertIn(column, text, f"objects_naming('usage') lost {column}")
+        self.assertTrue(statements[0].lstrip().upper().startswith("CREATE TABLE"))
+        self.assertTrue(statements[1].lstrip().upper().startswith("ALTER TABLE"))
+        self.assertTrue(statements[2].lstrip().upper().startswith("ALTER TABLE"))
+        replayed = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(replayed.close)
+        replayed.execute("PRAGMA foreign_keys=ON")
+        for statement in statements:
+            replayed.execute(statement)
+        columns = [row[1] for row in replayed.execute("PRAGMA table_info(usage)")]
+        for column in ("report_key", "corrects_usage_id"):
+            self.assertIn(column, columns)
 
     def assertRewriteRefused(self, conn):
         statements = (

@@ -2366,10 +2366,15 @@ def objects_naming(table, migrations=None):
                        % re.escape(table), re.I)
     table_ddl = re.compile(r"CREATE\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s*\("
                            % re.escape(table), re.I)
+    # a later migration may *add* to the table instead of recreating it; the
+    # ALTER is part of what the table is, in the order the migrations run it
+    altered = re.compile(r"ALTER\s+TABLE\s+[\"`\[]?%s[\"`\]]?\s"
+                         % re.escape(table), re.I)
     out = []
     for migration in migrations:
         for statement in migration.statements:
-            if table_ddl.search(statement) or named.search(statement):
+            if (table_ddl.search(statement) or named.search(statement)
+                    or altered.search(statement)):
                 out.append(statement)
     return tuple(out)
 

@@ -16,6 +16,22 @@ Three checks, because none of them sees everything on its own:
    minus the implicit ones. That direction is what turns a deleted list entry
    red: the real store still raises, the list no longer names it.
 
+**What it cannot see.** A refusal whose `call` and code both arrive as
+parameters of a helper (`_store_refusal(call, error)`, `_verified_grant(...,
+call)`, `_check_owner_channel(conn, source, call)`) is not a literal, so its
+code is checked only against the interface's whole vocabulary: it must be named
+by *some* call of that interface (or be implicit). A store that raises an
+unlisted code from such a helper therefore passes this test; the table below is
+what covers those paths for the calls it names.
+
+**Calls not in the table:** `Ledger.append`/`events`/`connection`, every other
+`LeaseStore` call (`acquire`, `reclaim`, `release_overdue`, `held`,
+`held_slots`, `acquire_remote_write`, `acquire_slot`, `release_slot`,
+`add_process`, `release`), `AuthorityRegister.revision`, `record_relay`,
+`grants`, `require_grant`, `evaluate_hold`, `holds`, and `ReceiptStore.read`
+and `validate`. They are covered by `ast` and by the suite's own cases; a code
+only a helper raises for them is the limit stated above.
+
 `core/state_service.py` has no `submit` or `snapshot` (the file layer is P01's
 and its interface methods land with it), so nothing there is checked: this file
 does not make StateService look covered.
@@ -86,6 +102,29 @@ def _constants(scope):
             value = _literal(node.value) or _code(node.value)
             if value:
                 out[node.targets[0].id] = value
+    return out
+
+
+def parameterised():
+    """[(module, code)] refusals whose call name is a parameter of a helper."""
+    out = []
+    for name in MODULES:
+        path = os.path.join(_CORE, name)
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        for func in [n for n in ast.walk(tree)
+                     if isinstance(n, ast.FunctionDef)]:
+            params = {a.arg for a in func.args.args}
+            if "call" not in params:
+                continue
+            for node in _own(func):
+                if isinstance(node, ast.Call) and getattr(
+                        node.func, "id", None) == "_refuse"                         and len(node.args) >= 2                         and isinstance(node.args[0], ast.Name)                         and node.args[0].id in params:
+                    code = _code(node.args[1])
+                    if code:
+                        out.append((name, code))
     return out
 
 
@@ -165,6 +204,38 @@ def _clash_event(register):
                      "'t', 'state', 'ruling', 'R-CLASH', 'OPEN', 0, 1)",
                      (contract_suite.CLASH_EVENT,))
     return contract_suite.CLASH_EVENT
+
+
+def _clash_event(register, event_id):
+    """An event id another entity already holds, for the duplicate path."""
+    conn = register.connection()
+    if not conn.execute("SELECT 1 FROM events WHERE id=?",
+                        (event_id,)).fetchone():
+        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                     "entity_id, state_to, revision_before, revision_after) "
+                     "VALUES(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events), "
+                     "'t', 'state', 'taken', ?, 'OPEN', 0, 1)",
+                     (event_id, event_id))
+    return event_id
+
+
+def _taken_hold(register, call):
+    """A hold whose derived release event id is already taken."""
+    hold = register.place_hold("clash", "why", "github:comment:81",
+                               _hold_predicate())
+    _clash_event(register, contract_suite.derived_event_id(
+        register, "hold", hold.hold_id, "released"))
+    if call == "evaluate_hold":
+        return _refused(ifc.DUPLICATE_EVENT, register.evaluate_hold,
+                        hold.hold_id, {"at_green": {"AT-1": True}})
+    return _refused(ifc.DUPLICATE_EVENT, register.release_hold, hold.hold_id,
+                    "why", "github:comment:81")
+
+
+def _lease():
+    import lease_store
+    import tempfile
+    return lease_store.LeaseStore(tempfile.mkdtemp() + "/l.db", create=True)
 
 
 def _closed_ruling(r):
@@ -266,7 +337,7 @@ TABLE = [
          _refused(ifc.GRANT_EXPIRED, r.consume_grant, "G-E", "a", "EV-TX"))),
     ("AuthorityRegister", "consume_grant", ifc.DUPLICATE_EVENT,
      lambda r, rs: (_grant(r, "dup-ev", "G-D", "github:comment:15"),
-                    _clash_event(r),
+                    _clash_event(r, contract_suite.CLASH_EVENT),
                     _refused(ifc.DUPLICATE_EVENT, r.consume_grant, "G-D", "a",
                              contract_suite.CLASH_EVENT))),
     ("AuthorityRegister", "record_definitional", ifc.MEASUREMENT_UNREGISTERED,
@@ -315,6 +386,32 @@ TABLE = [
          r.record_condition_met("D-NM", NOW, "it landed"),
          _refused(ifc.MEASUREMENT_NOT_DISCRIMINATING, r.decide_definitional,
                   "D-NM", "a", "github:comment:17"))),
+    ("AuthorityRegister", "record_definitional", ifc.ADJUDICATION_OPEN,
+     lambda r, rs: (_closed_ruling(r),
+                    _refused(ifc.ADJUDICATION_OPEN, r.record_definitional,
+                             ifc.DefinitionalRuling(
+                                 "D-TX", "q", "other words",
+                                 candidates=("a", "b"),
+                                 measurement_script="scripts/measure.py",
+                                 measurement_script_sha256="abc",
+                                 measurement_script_commit="0" * 40)))),
+    ("AuthorityRegister", "record_measurement", ifc.ADJUDICATION_OPEN,
+     lambda r, rs: (_closed_ruling(r),
+                    _refused(ifc.ADJUDICATION_OPEN, r.record_measurement,
+                             contract_suite._measurement(
+                                 measurement_id="M-AGAIN",
+                                 definitional_id="D-TX", attempt_no=2)))),
+    ("AuthorityRegister", "evaluate_hold", ifc.DUPLICATE_EVENT,
+     lambda r, rs: _taken_hold(r, "evaluate_hold")),
+    ("AuthorityRegister", "release_hold", ifc.DUPLICATE_EVENT,
+     lambda r, rs: _taken_hold(r, "release_hold")),
+    ("AuthorityRegister", "record_condition_met", ifc.DUPLICATE_EVENT,
+     lambda r, rs: (_clash_event(r, contract_suite.derived_event_id(
+         r, "definitional", "D-2", "condition")),
+                    _refused(ifc.DUPLICATE_EVENT, r.record_condition_met,
+                             "D-2", NOW, "it landed"))),
+    ("LeaseStore", "overdue", ifc.ARGUMENT_MISSING,
+     lambda r, rs: _refused(ifc.ARGUMENT_MISSING, _lease().overdue, None, -1)),
     ("ReceiptStore", "issue", ifc.RECEIPT_INCOMPLETE,
      lambda r, rs: _refused(ifc.RECEIPT_INCOMPLETE, rs.issue,
                             contract_suite._receipt(artifact_hash=""))),
@@ -333,7 +430,7 @@ TABLE = [
                     _refused(ifc.RECEIPT_EXISTS, rs.issue,
                              contract_suite._receipt(receipt_id="R-TX")))),
     ("ReceiptStore", "issue", ifc.DUPLICATE_EVENT,
-     lambda r, rs: (_clash_event(r),
+     lambda r, rs: (_clash_event(r, contract_suite.CLASH_EVENT),
                     _refused(ifc.DUPLICATE_EVENT, rs.issue,
                              contract_suite._receipt(receipt_id="R-CLASH")))),
 ]
@@ -376,6 +473,22 @@ class RefusalListsTest(unittest.TestCase):
                     self.assertIn(code, documented[call] + tuple(implicit)
                                   + (ifc.NOT_IMPLEMENTED,))
         self.assertGreater(seen, 50, "the parse found almost no literal refusals")
+
+    def test_a_helper_refusal_stays_in_the_interface_vocabulary(self):
+        """A code raised with a `call` parameter must be named by some call."""
+        for module, code in parameterised():
+            interface = MODULES[module]
+            named = {c for codes in ifc.DOCUMENTED_REFUSALS[interface].values()
+                     for c in codes}
+            # a store writes events through the ledger, so its `append` codes
+            # reach the store's calls too (ILLEGAL_TRANSITION is the one today)
+            named |= {c for codes in ifc.DOCUMENTED_REFUSALS["Ledger"].values()
+                      for c in codes}
+            with self.subTest(module=module, code=code):
+                self.assertIn(code, named | set(ifc.IMPLICIT_REFUSALS.get(
+                    interface, ())) | {ifc.NOT_IMPLEMENTED},
+                    f"{module} raises {code} through a helper and no call of "
+                    f"{interface} names it")
 
     def test_the_table_runs_on_the_real_stores(self):
         for interface, call, code, run in TABLE:
