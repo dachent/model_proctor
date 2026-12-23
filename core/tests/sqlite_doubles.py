@@ -413,6 +413,12 @@ class SqliteReceiptStore:
             issued_at=row["issued_at"], evidence_hash=row["evidence_hash"])
 
     def issue(self, receipt):
+        if receipt.receipt_id and self._conn.execute(
+                "SELECT 1 FROM events WHERE id=?",
+                ("receipt:%s:create:1" % receipt.receipt_id,)).fetchone():
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                        ifc.DUPLICATE_EVENT,
+                                        "the event id belongs to another entity")
         for field in ifc.Receipt.EVIDENCE_FIELDS:
             if not getattr(receipt, field, None):
                 raise ifc.InterfaceRefused(
@@ -643,7 +649,21 @@ class SqliteAuthorityRegister:
                          row["source_id"], row["state"], predicates,
                          row["released_at"], row["release_reason"])
 
+    def _hold_source(self, call, source_id):
+        row = self._conn.execute("SELECT author_kind FROM rulings WHERE "
+                                 "source_id=?", (source_id,)).fetchone()
+        if row is not None and row["author_kind"] != "owner":
+            raise ifc.InterfaceRefused(
+                "AuthorityRegister", call,
+                ifc.GRANT_RELAY_ACTIVE if row["author_kind"] == "relay"
+                else ifc.TRANSCRIPT_NOT_APPROVAL)
+        if str(source_id).startswith(("prompt:", "transcript:", "steer:",
+                                      "user_message:", "message:")):
+            raise ifc.InterfaceRefused("AuthorityRegister", call,
+                                        ifc.TRANSCRIPT_NOT_APPROVAL)
+
     def place_hold(self, scope, reason, source_id, predicates):
+        self._hold_source("place_hold", source_id)
         if not scope or not reason or not source_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
                                         ifc.ARGUMENT_MISSING)
@@ -702,6 +722,7 @@ class SqliteAuthorityRegister:
         return hold
 
     def release_hold(self, hold_id, reason, source_id):
+        self._hold_source("release_hold", source_id)
         if not hold_id or not reason or not source_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "release_hold",
                                         ifc.ARGUMENT_MISSING)

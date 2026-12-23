@@ -213,6 +213,9 @@ CASES: Tuple[Case, ...] = (
          (ifc.RECEIPT_ORIGIN_UNKNOWN,), "the origin is a closed list"),
     Case("ReceiptStore", "issue", (_receipt(verified_tree="other"),),
          (ifc.RECEIPT_TREE_MISMATCH,), "a passed receipt verifies its own tree"),
+    Case("ReceiptStore", "issue", (_receipt(receipt_id="R-CLASH"),),
+         (ifc.DUPLICATE_EVENT,), "the receipt's event id belongs to another "
+                                 "entity"),
     Case("ReceiptStore", "read", ("",), (ifc.ARGUMENT_MISSING,),
          "read names the receipt"),
     Case("ReceiptStore", "read", ("no-such-receipt",), (ifc.RECEIPT_INCOMPLETE,),
@@ -725,8 +728,31 @@ def _scenario_hold_release(impl):
 
 
 def _scenario_hold_release_reason(impl):
+    impl.record_ruling(_ruling(ruling_id="RU-RELAY", author_kind="relay",
+                               source_id="github:comment:21"))
+    for source in ("github:comment:21", "prompt:1"):
+        try:
+            impl.place_hold("s2-relayed", "a reason", source,
+                            (ifc.HoldPredicate("at_green", at_id="AT-2"),))
+        except ifc.InterfaceRefused as exc:
+            if exc.code not in (ifc.GRANT_RELAY_ACTIVE,
+                                ifc.TRANSCRIPT_NOT_APPROVAL):
+                raise ContractError(f"a hold from {source!r} refused as "
+                                    f"{exc.code}")
+        else:
+            raise ContractError(f"a hold from {source!r} was placed")
     hold = impl.place_hold("s2", "a reason", "github:comment:1",
                            (ifc.HoldPredicate("at_green", at_id="AT-2"),))
+    for source in ("github:comment:21", "prompt:1"):
+        try:
+            impl.release_hold(hold.hold_id, "a reason", source)
+        except ifc.InterfaceRefused as exc:
+            if exc.code not in (ifc.GRANT_RELAY_ACTIVE,
+                                ifc.TRANSCRIPT_NOT_APPROVAL):
+                raise ContractError(f"a release by {source!r} refused as "
+                                    f"{exc.code}")
+        else:
+            raise ContractError(f"a release by {source!r} was accepted")
     released = impl.release_hold(hold.hold_id, "the gate is green", "github:comment:9")
     if not isinstance(released, ifc.Hold):
         raise ContractError(f"release_hold returned {released!r}")
@@ -988,7 +1014,8 @@ SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("AuthorityRegister", "a hold releases only on its predicates",
              _scenario_hold_release, ()),
     Scenario("AuthorityRegister", "a hold released by hand records why",
-             _scenario_hold_release_reason, ()),
+             _scenario_hold_release_reason,
+             (ifc.GRANT_RELAY_ACTIVE, ifc.TRANSCRIPT_NOT_APPROVAL)),
     Scenario("AuthorityRegister", "a conditional adjudication stays open",
              _scenario_adjudication_open, (ifc.ADJUDICATION_OPEN,)),
     Scenario("AuthorityRegister", "a measurement must discriminate",
@@ -1361,6 +1388,7 @@ def memory_connection():
 # can call it as often as it likes.
 SEED_TICKET = "PROJ-1"
 SEED_RULING = "D-1"
+SEED_CLASH_EVENT = "receipt:R-CLASH"
 
 
 def seed(target):
@@ -1394,6 +1422,17 @@ def seed(target):
                      "run_by, started_at, ended_at, discriminating) VALUES(?, "
                      "?, 0, 'scripts/measure.py', 'abc', ?, 'governor', 't', "
                      "'t', 1)", ("M-" + ruling_id, ruling_id, "0" * 40))
+    # A receipt's event id is minted from its id; this one is already another
+    # entity's, so issuing R-CLASH must be refused (DUPLICATE_EVENT), not stored.
+    if not conn.execute("SELECT 1 FROM events WHERE id=?",
+                        (SEED_CLASH_EVENT,)).fetchone():
+        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                     "entity_id, state_to, revision_before, revision_after) "
+                     "VALUES(?, ?, 't', 'state', 'ruling', 'R-CLASH', 'OPEN', "
+                     "0, 1)",
+                     (SEED_CLASH_EVENT, conn.execute(
+                         "SELECT COALESCE(MAX(seq), 0) + 1 FROM events"
+                     ).fetchone()[0]))
     return conn
 
 

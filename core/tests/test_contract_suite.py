@@ -252,6 +252,8 @@ class BenchLeaseStore:
 class BenchReceiptStore:
     def __init__(self):
         self.rows = {}
+        # the seed's one event id that belongs to another entity (contract_suite.seed)
+        self.used_event_ids = {suite.SEED_CLASH_EVENT}
 
     def issue(self, receipt):
         for name in ifc.Receipt.EVIDENCE_FIELDS:
@@ -274,6 +276,11 @@ class BenchReceiptStore:
         if receipt.receipt_id in self.rows:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                        ifc.RECEIPT_EXISTS, "the id is used")
+        event_id = "receipt:%s:create:1" % receipt.receipt_id
+        if event_id in self.used_event_ids:
+            raise ifc.InterfaceRefused("ReceiptStore", "issue",
+                                       ifc.DUPLICATE_EVENT,
+                                       "the event id belongs to another entity")
         key = (receipt.ticket_key, receipt.acceptance_item, receipt.tree_hash)
         for row in self.rows.values():
             if (row.terminal_status == "passed"
@@ -414,7 +421,22 @@ class BenchAuthorityRegister:
         self.live_grants[grant_id] = consumed
         return consumed
 
+    def _hold_source(self, call, source_id):
+        """The register's source rule: a relay is no authority, a transcript
+        is no approval (the bench stores rulings, so it knows a relayed one)."""
+        for ruled in self.rulings.values():
+            if ruled.source_id == source_id and ruled.author_kind != "owner":
+                raise ifc.InterfaceRefused(
+                    "AuthorityRegister", call,
+                    ifc.GRANT_RELAY_ACTIVE if ruled.author_kind == "relay"
+                    else ifc.TRANSCRIPT_NOT_APPROVAL)
+        if source_id.startswith(("prompt:", "transcript:", "steer:",
+                                 "user_message:", "message:")):
+            raise ifc.InterfaceRefused("AuthorityRegister", call,
+                                       ifc.TRANSCRIPT_NOT_APPROVAL)
+
     def place_hold(self, scope, reason, source_id, predicates):
+        self._hold_source("place_hold", source_id)
         if not scope:
             raise ifc.InterfaceRefused("AuthorityRegister", "place_hold",
                                        ifc.ARGUMENT_MISSING)
@@ -463,6 +485,7 @@ class BenchAuthorityRegister:
                         "released", hold.predicates, NOW, "met")
 
     def release_hold(self, hold_id, reason, source_id):
+        self._hold_source("release_hold", source_id)
         hold = self.holds_by_id.get(hold_id)
         if hold is None or not reason or not source_id:
             raise ifc.InterfaceRefused("AuthorityRegister", "release_hold",

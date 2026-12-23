@@ -94,6 +94,43 @@ class UsageKeysTest(unittest.TestCase):
         self.addCleanup(bare.close)
         self.assertRewriteRefused(bare)
 
+    def test_the_trigger_refuses_a_correction_that_names_no_row(self):
+        """With the foreign key off, the trigger is what refuses it."""
+        bare = sqlite3.connect(str(self.db))
+        self.addCleanup(bare.close)
+        bare.execute("PRAGMA foreign_keys=OFF")
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            self.insert("U-2", scope="s", key="run:2", corrects="no-such-row",
+                        conn=bare)
+        self.assertIn("usage_correction_missing", str(caught.exception))
+
+    def test_the_foreign_key_refuses_a_correction_too(self):
+        """With the trigger gone, the key refuses it."""
+        bare = sqlite3.connect(str(self.db))
+        self.addCleanup(bare.close)
+        bare.execute("PRAGMA foreign_keys=ON")
+        bare.execute("DROP TRIGGER usage_correction_exists")
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            self.insert("U-2", scope="s", key="run:2", corrects="no-such-row",
+                        conn=bare)
+        self.assertIn("FOREIGN KEY", str(caught.exception))
+
+    def test_the_unique_index_refuses_a_reused_key(self):
+        """With the key trigger gone, the index refuses it."""
+        bare = sqlite3.connect(str(self.db))
+        self.addCleanup(bare.close)
+        bare.execute("DROP TRIGGER usage_no_reused_report_key")
+        self.insert("U-1", scope="s", key="run:1", conn=bare)
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            self.insert("U-2", scope="s", key="run:1", conn=bare)
+        self.assertIn("UNIQUE", str(caught.exception))
+
+    def test_objects_naming_usage_knows_the_new_columns(self):
+        statements = schema.objects_naming("usage")
+        text = "\n".join(statements)
+        for column in ("report_key", "corrects_usage_id"):
+            self.assertIn(column, text, f"objects_naming('usage') lost {column}")
+
     def assertRewriteRefused(self, conn):
         statements = (
             ("UPDATE", "UPDATE usage SET scope='t' WHERE id='U-1'"),

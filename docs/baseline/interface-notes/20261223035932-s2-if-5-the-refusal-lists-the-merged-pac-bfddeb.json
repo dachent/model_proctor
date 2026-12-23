@@ -1,17 +1,17 @@
 {
-  "at": "2026-12-22T19:43:30",
+  "at": "2026-12-23T03:59:32",
   "consumer_tests": [],
   "definitions": {
     "interface:LeaseStore": "fed26cb0c2badd50dd3fc36b658b857328e14d66ed310360b2145842670c13dc",
-    "refusals:AuthorityRegister": "f977aa2f6b68358995645e5ed58682e956dd1561fed15fd3d7e372e4a14ceb39",
-    "refusals:LeaseStore": "393f50df6c92f2a98f358bd33b60808d7b6901fbd0dfc65cab79288ba9cefb09",
+    "refusals:AuthorityRegister": "33340be78b2e49232bcb9d8a0e56360a0cbc3a542d0ba95c75841c80246cc47e",
+    "refusals:LeaseStore": "dde098fa2de7848012dedd199d4b080c7974306fa204790c848200dcae2abbcb",
     "refusals:Ledger": "25969fe0e1150a31ed11a57b891f0bee138c6e5b59df19d8eb806262954f93f6",
-    "refusals:ReceiptStore": "c94cea79dbdd9d754159c09dbb6afaeac710e2ff3aa0ebe92ec383b8f5ad4d63",
+    "refusals:ReceiptStore": "ac2de2af329a01ad31ad8e94b4482a16fe87812c584f07b834abab2d925b591a",
     "refusals:StateService": "30098302949aed750e411a97777d4f240c1b05126f2ec8d0bcab877fc7061965",
-    "suite:contract": "c9724548f71cb44dc64d0cf3cf0265d4df7177058dfc5c584143a5cf6208856e",
+    "suite:contract": "416e566fa9a5df7a192e14c30aa9e2ed0260438e3c254b831b004fc6ed6a716b",
     "table:usage": "2638e79cb6c7082c596183ab3d0e769b405198eef60c4763dbc65c0e8f4b2d5b"
   },
-  "hash": "df48b6e4f7050ce28527b80b731db5e3b9391daf46ec281157375b1924e9c61b",
+  "hash": "0e542b31d432e45ff46fe9fd2b406ead8b7014a34ad79d3b996658a9c98e836a",
   "lead": "lead session, 2026-12-22",
   "reason": "S2-IF-5: the refusal lists the merged packages raise, CAP_EXCEEDED, the usage keys and the host approval sources",
   "removed": []

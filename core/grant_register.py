@@ -1146,9 +1146,9 @@ class AuthorityRegister:
     def _check_one_act(self, conn, scope, source, call):
         """A live grant of the pair, then a spent one: one approval, one act.
 
-        The comparison is case-insensitive on purpose: `C-1` and `c-1` are one
-        comment, so a second spelling of a spent or live approval is refused, not
-        recorded as a new one.
+        The comparison is case-insensitive on purpose: `github:comment:1` and
+        `GitHub:comment:1` are one comment, so a second spelling of a spent or
+        live approval is refused, not recorded as a new one.
         """
         rows = conn.execute("SELECT id, source_id, state, consumed_at FROM grants"
                             " WHERE scope=? AND lower(source_id)=lower(?)",

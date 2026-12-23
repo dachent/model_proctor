@@ -282,7 +282,8 @@ REFUSED_SPELLINGS = (
     # rounds 1 and 2
     "comment:123", "Comment:123", "review:123", "comment:comment:123",
     "comment:review:123", "0123", "github:123", "issuecomment-123", "IC_123",
-    "123.", "123-", "123", "c-1", "C-1 ", " C-1", "https://x/c#C-1",
+    "123.", "123-", "123", "c-1", "C-1", "C-6", "C-1 ", " C-1",
+    "https://x/c#C-1",
     "C\u20111", "\u200b", "PROJ-9", "proj-9", "comment:PROJ-9",
     "Transcript:9", "comment:transcript:9", "comment:prompt:1",
     # round 3's p2.py
@@ -344,17 +345,16 @@ class Source(Base):
         conn.execute("INSERT INTO rulings(id, kind, text, text_hash, source_id, "
                      "author_kind, created_at) VALUES('github:comment:107', 'grant', 't', 'h', "
                      "'C-901', 'owner', 't')")
-        forms = register_module.SOURCE_FORMS["owner_comment"]
         for why, source in {"a session": "github:comment:105",
                             "a relay's session id": "github:comment:106",
                             "a ruling written by hand": "github:comment:107"}.items():
             with self.subTest(why=why):
-                code = (ifc.TRANSCRIPT_NOT_APPROVAL
-                        if any(form.fullmatch(source) for form in forms)
-                        else ifc.ARGUMENT_MISSING)
-                self.assertRefused(code, register.record_grant,
-                                   _grant(grant_id="X-" + source, scope="x",
-                                          source_id=source))
+                refused = self.assertRefused(ifc.TRANSCRIPT_NOT_APPROVAL,
+                                             register.record_grant,
+                                             _grant(grant_id="X-" + source,
+                                                    scope="x", source_id=source))
+                # the refusal names the store row it found, not a bad spelling
+                self.assertIn("the id of", str(refused))
 
     def test_a_hold_whose_scope_moved_is_refused_before_the_filter(self):
         """Round 4: rows are compared with their events before any filter."""
@@ -427,7 +427,7 @@ class Source(Base):
         """Round 4: a harness word's own origin is data, not a source."""
         register = self.register()
         register.record_ruling(_ruling(ruling_id="RU-H", author_kind="harness",
-                                       text="k", source_id="c-400"))
+                                       text="k", source_id="GitHub:comment:400"))
         granted = register.record_grant(_grant(grant_id="G-400", scope="h3",
                                                source_id="github:comment:400"))
         self.assertEqual(granted.state, "active")
@@ -467,7 +467,7 @@ class Source(Base):
             with self.subTest(scope=bad):
                 self.assertRefused(ifc.ARGUMENT_MISSING, register.record_grant,
                                    _grant(grant_id="S%d" % number, scope=bad,
-                                          source_id="C-%d" % (number + 3)))
+                                          source_id="github:comment:%d" % (number + 3)))
         # the same rule on a hold's scope
         self.assertRefused(ifc.DUPLICATE_EVENT, register.place_hold,
                            "MERGE:PR-9", "why", "github:comment:9",
