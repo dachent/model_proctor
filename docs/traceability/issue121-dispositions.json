@@ -1,0 +1,871 @@
+{
+  "schema_version": 1,
+  "contract": "evidence/00-issue121-contract.md",
+  "about": "One disposition per id of the #121 contract (R001-R116, AC01-AC28). Kind: `at` names the harness requirement id that carries the id and the step that proves it; `deferral` names the 3.8 row and its trigger; `drop` names the D-11 drop or the owner ruling that ends the id; `superseded` is the 2026-12-04 ruling on cost (plan 3.8) and names what survives. Every id is covered exactly once; `core/traceability_report.py` proves it against the contract file itself.",
+  "dispositions": [
+    {
+      "ids": "R001",
+      "kind": "at",
+      "at": "CFG-1 (S-PLN)",
+      "about": "one tracker.kind per project; mixed providers refused"
+    },
+    {
+      "ids": "R002",
+      "kind": "at",
+      "at": "PLN-1 (S-PLN)",
+      "about": "the ticket is the only plan home; the ledger holds locator and digest"
+    },
+    {
+      "ids": "R003",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "only execution state, evidence references and digests are stored"
+    },
+    {
+      "ids": "R004",
+      "kind": "at",
+      "at": "OPS-1, GOV-1 (S2, S7a)",
+      "about": "coordination, dependency order, state machine, one next action"
+    },
+    {
+      "ids": "R005",
+      "kind": "at",
+      "at": "LED-3, GOV-6 (S2, S7a)",
+      "about": "assignment registration, bounded launch, exact-tree receipt"
+    },
+    {
+      "ids": "R006",
+      "kind": "at",
+      "at": "COU-2, RUN-4 (S8, S1b)",
+      "about": "the challenge is the S8 council; Superpowers pins are S1b's"
+    },
+    {
+      "ids": "R007",
+      "kind": "at",
+      "at": "GOV-1, SES-1 (S7a)",
+      "about": "the out-of-session governor pauses with its sessions and claims no background progress; the live live-controller leg is 3.8"
+    },
+    {
+      "ids": "R008",
+      "kind": "drop",
+      "drop": "#121 non-goal row (type N)",
+      "about": "a non-goal of the contract itself, not a D-11 item"
+    },
+    {
+      "ids": "R009",
+      "kind": "at",
+      "at": "LED-1, OPS-1 (S2, S9)",
+      "about": "tracker owns what to build, the governor the next action, the receipt the evidence"
+    },
+    {
+      "ids": "R010",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "the state service refuses a transition outside the vocabulary, for every actor"
+    },
+    {
+      "ids": "R011",
+      "kind": "at",
+      "at": "COU-4, LED-3 (S5, S2)",
+      "about": "no council row passes code; a green claim needs a receipt"
+    },
+    {
+      "ids": "R012",
+      "kind": "at",
+      "at": "COU-1, LED-3 (S8, S2)",
+      "about": "a receipt is mechanical evidence, not a judgement of the plan"
+    },
+    {
+      "ids": "R013",
+      "kind": "at",
+      "at": "PLN-2 (S-PLN)",
+      "about": "the planner drafts, never approves, and touches no implementation code"
+    },
+    {
+      "ids": "R014",
+      "kind": "at",
+      "at": "COU-2 (S8)",
+      "about": "blind parallel fresh reviewers; a material finding is not waived"
+    },
+    {
+      "ids": "R015",
+      "kind": "at",
+      "at": "STO-2, CLO-2 (S2, S7a)",
+      "about": "one writer per worktree; the engineer cannot accept its own work"
+    },
+    {
+      "ids": "R016",
+      "kind": "at",
+      "at": "COU-4 (S5)",
+      "about": "semantic review is not a receipt; the bar reads no council row"
+    },
+    {
+      "ids": "R017",
+      "kind": "at",
+      "at": "LED-3, RUN-4 (S2, S1b)",
+      "about": "the external worker's evidence and home are in scope; the native half is 3.8"
+    },
+    {
+      "ids": "R018",
+      "kind": "drop",
+      "drop": "D-11",
+      "about": "the EGM pin and adapter; the S8 council delivers the critique"
+    },
+    {
+      "ids": "R019",
+      "kind": "at",
+      "at": "PLN-2 (S-PLN)",
+      "about": "an existing plan is consumed as issued, with no redraft"
+    },
+    {
+      "ids": "R020",
+      "kind": "at",
+      "at": "PLN-2 (S-PLN)",
+      "about": "a missing plan is drafted by a planner lane with writing-plans"
+    },
+    {
+      "ids": "R021",
+      "kind": "at",
+      "at": "COU-2 (S8)",
+      "about": "round record bound to the artifact hash; reviewers from two families"
+    },
+    {
+      "ids": "R022",
+      "kind": "at",
+      "at": "COU-2, AUT-4 (S8, S6)",
+      "about": "bounded rounds; an architectural choice escalates as a scope change"
+    },
+    {
+      "ids": "R023",
+      "kind": "at",
+      "at": "PLN-3 (S-PLN)",
+      "about": "publish to the same ticket and read back before coding"
+    },
+    {
+      "ids": "R024",
+      "kind": "drop",
+      "drop": "D-11",
+      "about": "EGM is not built, so its boundary holds; the council is not the tracker or scheduler"
+    },
+    {
+      "ids": "R025",
+      "kind": "at",
+      "at": "TRK-2 (S2-IF, S-PLN)",
+      "about": "one TrackerAdapter and one CodeHost behind the conformance suite"
+    },
+    {
+      "ids": "R026",
+      "kind": "at",
+      "at": "LED-3, RUN-4 (S2, S1b)",
+      "about": "the evidence fields per backend; identity and digests"
+    },
+    {
+      "ids": "R027",
+      "kind": "deferral",
+      "deferral": "3.8: native Kimi agents and the `*-native` commands",
+      "trigger": "D25 proven on a live session"
+    },
+    {
+      "ids": "R028",
+      "kind": "at",
+      "at": "LED-4, PLN-4 (S2, S-PLN)",
+      "about": "the assignment id is persisted before the dispatch; no blind retry"
+    },
+    {
+      "ids": "R029",
+      "kind": "at",
+      "at": "PLN-4 (S-PLN)",
+      "about": "the dispatch envelope carries ticket, plan digest, base SHA and attempt"
+    },
+    {
+      "ids": "R030",
+      "kind": "at",
+      "at": "CLO-1, LED-3 (S6, S2)",
+      "about": "acceptance needs a tree-bound receipt"
+    },
+    {
+      "ids": "R031",
+      "kind": "at",
+      "at": "RUN-4 (S1b; the live child-home observation is 3.8)",
+      "about": "pinned skills seeded into the child home per role"
+    },
+    {
+      "ids": "R032",
+      "kind": "at",
+      "at": "RUN-4 (S1b)",
+      "about": "the role's skill set; the Elephant controller itself is not built"
+    },
+    {
+      "ids": "R033",
+      "kind": "at",
+      "at": "RUN-4, PLN-2 (S1b, S-PLN)",
+      "about": "the planner's skill set, read-only tools"
+    },
+    {
+      "ids": "R034",
+      "kind": "at",
+      "at": "COU-2, RUN-4 (S8, S1b)",
+      "about": "the critic's persona is primary; no forced TDD"
+    },
+    {
+      "ids": "R035",
+      "kind": "at",
+      "at": "RUN-4, GOV-6 (S1b, S7a)",
+      "about": "the implementer's skills; no nested coding controller"
+    },
+    {
+      "ids": "R036",
+      "kind": "at",
+      "at": "COU-4, RUN-4 (S5, S1b)",
+      "about": "the reviewer's read-only skill set"
+    },
+    {
+      "ids": "R037",
+      "kind": "at",
+      "at": "CTL-7 (S4)",
+      "about": "one ranked rule register; conflicting rules refuse start"
+    },
+    {
+      "ids": "R038",
+      "kind": "at",
+      "at": "CFG-1 (S-PLN)",
+      "about": "one selected provider; a mixed selection is refused"
+    },
+    {
+      "ids": "R039",
+      "kind": "deferral",
+      "deferral": "3.8: the GitHub Issues plan home",
+      "trigger": "a target on GitHub Issues"
+    },
+    {
+      "ids": "R040",
+      "kind": "at",
+      "at": "PLN-1, PLN-3 (S-PLN, TRK-2)",
+      "about": "the Jira plan home, edited in place and read back"
+    },
+    {
+      "ids": "R041",
+      "kind": "at",
+      "at": "PLN-1, PLN-5 (S-PLN)",
+      "about": "locator and digest only; a material change pauses the lane"
+    },
+    {
+      "ids": "R042",
+      "kind": "at",
+      "at": "CFG-1 (S-PLN)",
+      "about": "the project configuration schema"
+    },
+    {
+      "ids": "R043",
+      "kind": "at",
+      "at": "TRK-1 (S-PLN)",
+      "about": "link direction, cycle refused, 403/404 blocked, all pages read"
+    },
+    {
+      "ids": "R044",
+      "kind": "at",
+      "at": "TRK-1 (S-PLN)",
+      "about": "deterministic eligibility; no ready work is BLOCKED, not a loop"
+    },
+    {
+      "ids": "R045",
+      "kind": "at",
+      "at": "PLN-3 (S-PLN)",
+      "about": "publish with precondition, conflict detection and read-back"
+    },
+    {
+      "ids": "R046",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "mission states in the closed vocabulary"
+    },
+    {
+      "ids": "R047",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "ticket states, PLAN_* included"
+    },
+    {
+      "ids": "R048",
+      "kind": "at",
+      "at": "LED-1, PLN-4 (S2, S-PLN)",
+      "about": "assignment states and identities"
+    },
+    {
+      "ids": "R049",
+      "kind": "at",
+      "at": "GOV-3, GOV-6 (S7a)",
+      "about": "repair and interruption states; any retry consumes budget"
+    },
+    {
+      "ids": "R050",
+      "kind": "at",
+      "at": "TRK-1 (S-PLN)",
+      "about": "WAITING to PLAN_CHECK needs provider identity and dependency closure"
+    },
+    {
+      "ids": "R051",
+      "kind": "at",
+      "at": "PLN-2 (S-PLN)",
+      "about": "PLAN_CHECK to READY reads the plan from this ticket"
+    },
+    {
+      "ids": "R052",
+      "kind": "at",
+      "at": "PLN-3 (S-PLN)",
+      "about": "PLAN_PUBLISH to READY needs the read-back; an unpublished plan is never coded"
+    },
+    {
+      "ids": "R053",
+      "kind": "at",
+      "at": "PLN-4 (S-PLN)",
+      "about": "READY to CODING needs the dispatch bound to the current digest"
+    },
+    {
+      "ids": "R054",
+      "kind": "at",
+      "at": "CLO-1 (S6)",
+      "about": "CODING to REVIEW needs a green receipt bound to the verified tree"
+    },
+    {
+      "ids": "R055",
+      "kind": "at",
+      "at": "COU-4 (S5)",
+      "about": "REVIEW to INTEGRATE needs a fresh reviewer bound to the same diff"
+    },
+    {
+      "ids": "R056",
+      "kind": "at",
+      "at": "CLO-1, MRG-5 (S6, S5)",
+      "about": "INTEGRATE to DONE needs the PR, CI and merge evidence"
+    },
+    {
+      "ids": "R057",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "PAUSED and BLOCKED record the cause, the leases and the revision"
+    },
+    {
+      "ids": "R058",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "one writer, unique event and dispatch ids"
+    },
+    {
+      "ids": "R059",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "expected-revision CAS on every change, same-state edits included"
+    },
+    {
+      "ids": "R060",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "append-only journal, rebuildable snapshots, no accepted `passed:true` without provenance"
+    },
+    {
+      "ids": "R061",
+      "kind": "at",
+      "at": "OPS-1 (S9)",
+      "about": "every continuation begins with status/next and names one action"
+    },
+    {
+      "ids": "R062",
+      "kind": "at",
+      "at": "LED-1, PLN-1 (S2, S-PLN)",
+      "about": "ids and digests are stored, the plan and receipts stay at their owners"
+    },
+    {
+      "ids": "R063",
+      "kind": "at",
+      "at": "LED-2 (S2)",
+      "about": "rehydrate, reconcile, return one action; on conflict, stop"
+    },
+    {
+      "ids": "R064",
+      "kind": "at",
+      "at": "CTL-8 (S0)",
+      "about": "the paths stay as aliases in the repo's own agent rules; only the repository rename is dropped"
+    },
+    {
+      "ids": "R065",
+      "kind": "deferral",
+      "deferral": "3.8: the native commands",
+      "trigger": "D25 proven on a live session"
+    },
+    {
+      "ids": "R066",
+      "kind": "at",
+      "at": "PLN-4 (S-PLN)",
+      "about": "the existing coding path stays functional: the plan's PLN-4 text names the unmanaged runner verbs"
+    },
+    {
+      "ids": "R067",
+      "kind": "at",
+      "at": "PLN-4 (S-PLN)",
+      "about": "the worker gets transient plan content and no tracker credential"
+    },
+    {
+      "ids": "R068",
+      "kind": "at",
+      "at": "STO-1 (S1a; identity record 3.1)",
+      "about": "neither job objects nor hooks are an OS sandbox; the write channel is probed and reported"
+    },
+    {
+      "ids": "R069",
+      "kind": "at",
+      "at": "STO-2 (S2, S7a)",
+      "about": "one code-writing worker per repository, through a lease"
+    },
+    {
+      "ids": "R070",
+      "kind": "at",
+      "at": "AUT-2 (S2)",
+      "about": "ticket text is data; it never becomes a directive or a grant"
+    },
+    {
+      "ids": "R071",
+      "kind": "at",
+      "at": "PLN-3 (S-PLN)",
+      "about": "publish only with the scope, and preserve unrelated content"
+    },
+    {
+      "ids": "R072",
+      "kind": "at",
+      "at": "LED-3, RUN-1 (S2, S10)",
+      "about": "trusted commands come from config; the receipt binds tree, attempt and inputs"
+    },
+    {
+      "ids": "R073",
+      "kind": "deferral",
+      "deferral": "3.8: native Kimi agents and their role tools",
+      "trigger": "D25 proven on a live session"
+    },
+    {
+      "ids": "R074",
+      "kind": "at",
+      "at": "PLN-4 (S-PLN)",
+      "about": "least-privilege credentials are not shown by STO-4, which shows only that a secret in an artifact opens an incident; the worker's no-tracker-credential half is PLN-4"
+    },
+    {
+      "ids": "R075",
+      "kind": "at",
+      "at": "MRG-5, CLO-1 (S5, S6)",
+      "about": "PR, merge and closure policy per project; a green local receipt is not merged code"
+    },
+    {
+      "ids": "R076",
+      "kind": "superseded",
+      "superseded": "2026-12-04 (cost)",
+      "at": "GOV-3, GOV-5, GOV-6 (S7a, S2)",
+      "about": "the per-role cost cap is outside the harness; time, retry and replan limits and usage-as-reported stay"
+    },
+    {
+      "ids": "R077",
+      "kind": "drop",
+      "drop": "owner ruling 2026-12-03 (plan 3.8)",
+      "about": "the end state is one repository `model_proctor`; no rename"
+    },
+    {
+      "ids": "R078",
+      "kind": "deferral",
+      "deferral": "3.8: the packages move",
+      "trigger": "GD passed"
+    },
+    {
+      "ids": "R079",
+      "kind": "deferral",
+      "deferral": "3.8: facades and migration",
+      "trigger": "GD passed"
+    },
+    {
+      "ids": "R080",
+      "kind": "deferral",
+      "deferral": "3.8: the Argus fork and submodule",
+      "trigger": "code imports Argus (0 today)"
+    },
+    {
+      "ids": "R081",
+      "kind": "deferral",
+      "deferral": "3.8: the fork procedure",
+      "trigger": "code imports Argus"
+    },
+    {
+      "ids": "R082",
+      "kind": "deferral",
+      "deferral": "3.8: the Argus component map",
+      "trigger": "code imports Argus"
+    },
+    {
+      "ids": "R083",
+      "kind": "deferral",
+      "deferral": "3.8: the upstream-watch workflow",
+      "trigger": "code imports Argus"
+    },
+    {
+      "ids": "R084",
+      "kind": "drop",
+      "drop": "D-11",
+      "about": "the EGM pin goes with EGM"
+    },
+    {
+      "ids": "R085",
+      "kind": "at",
+      "at": "PLN-1, PLN-3 (S-PLN)",
+      "about": "the ticket is authoritative; the packet holds a locator, not an editable copy"
+    },
+    {
+      "ids": "R086",
+      "kind": "at",
+      "at": "PLN-4 (S-PLN)",
+      "about": "the assignment schema and its fields"
+    },
+    {
+      "ids": "R087",
+      "kind": "at",
+      "at": "LED-3 (S2)",
+      "about": "the evidence fields; a missing field is refused"
+    },
+    {
+      "ids": "R088",
+      "kind": "at",
+      "at": "PLN-4, LED-3 (S-PLN, S2)",
+      "about": "the validation list, same-state mutation included"
+    },
+    {
+      "ids": "R089",
+      "kind": "gap",
+      "about": "no plan AT: the S0 baseline re-run is a host receipt (S11f's second class), which the per-id table does not accept"
+    },
+    {
+      "ids": "R090",
+      "kind": "deferral",
+      "deferral": "3.8: the packages move and the golden old/new output",
+      "trigger": "GD passed"
+    },
+    {
+      "ids": "R091",
+      "kind": "deferral",
+      "deferral": "3.8: the Argus fork",
+      "trigger": "code imports Argus"
+    },
+    {
+      "ids": "R092",
+      "kind": "at",
+      "at": "TRK-2, PLN-1, PLN-3 (S-PLN, S5)",
+      "about": "one conformance suite over the adapters; the GitHub half is 3.8"
+    },
+    {
+      "ids": "R093",
+      "kind": "at",
+      "at": "LED-1, STO-2 (S2)",
+      "about": "durable CAS, unique ids, recovery and the single-writer guard"
+    },
+    {
+      "ids": "R094",
+      "kind": "deferral",
+      "deferral": "3.8: native Planner and Critic profiles; EGM dropped (D-11)",
+      "trigger": "D25 proven on a live session"
+    },
+    {
+      "ids": "R095",
+      "kind": "at",
+      "at": "E2E-1 (S-E2Ea, S-E2Eb)",
+      "about": "the three-ticket fixture mission; the live legs are 3.8"
+    },
+    {
+      "ids": "R096",
+      "kind": "superseded",
+      "superseded": "2026-12-04 (cost)",
+      "at": "LED-1, LED-2, PLN-3, GOV-1, GOV-3 (S2, S-PLN, S7a, S7b)",
+      "about": "the cost-limit case is outside the harness; the covered fault boundaries stay, the rest are deferred 3.8"
+    },
+    {
+      "ids": "R097",
+      "kind": "deferral",
+      "deferral": "3.8: release, install-upgrade-rollback and the plugin",
+      "trigger": "install on a second machine"
+    },
+    {
+      "ids": "R098",
+      "kind": "drop",
+      "drop": "#121 non-goal row (type N)",
+      "about": "a non-goal of the contract itself, not a D-11 item"
+    },
+    {
+      "ids": "R099",
+      "kind": "at",
+      "at": "E2E-1, AB-1 (S-E2Ea, S-E2Eb, S11-inc)",
+      "about": "the acceptance matrix rows run as the fixture mission and the per-id table"
+    },
+    {
+      "ids": "R100",
+      "kind": "at",
+      "at": "E2E-1, CTL-8 (S-E2Ea, S0)",
+      "about": "fresh clone, offline fixtures and the temp-dir install; the live provider run is 3.8"
+    },
+    {
+      "ids": "R101",
+      "kind": "at",
+      "at": "AUT-2, RUN-5 (S0, S1b)",
+      "about": "the G0 manifest pins the scopes and rulings; `versions.lock.json` pins the tools"
+    },
+    {
+      "ids": "R102",
+      "kind": "gap",
+      "about": "no plan AT: the pinned-commit baseline record is a host receipt"
+    },
+    {
+      "ids": "R103",
+      "kind": "at",
+      "at": "RUN-5, RUN-4 (S1b)",
+      "about": "the lock check and the child-home pins"
+    },
+    {
+      "ids": "R104",
+      "kind": "at",
+      "at": "CFG-1, CFG-2 (S-PLN)",
+      "about": "the deployment inputs and the settings preflight"
+    },
+    {
+      "ids": "R105",
+      "kind": "at",
+      "at": "MRG-5 (every step)",
+      "about": "each step is a separate reviewable PR with tests and a proof"
+    },
+    {
+      "ids": "R106",
+      "kind": "at",
+      "at": "PLN-3 (S-PLN)",
+      "about": "the plan is written to the same issue and read back"
+    },
+    {
+      "ids": "R107",
+      "kind": "at",
+      "at": "PLN-4, CLO-1 (S-PLN, S6)",
+      "about": "dispatch only through the governor; refuse completion until evidence confirms"
+    },
+    {
+      "ids": "R108",
+      "kind": "deferral",
+      "deferral": "3.8: publish and the release deliverables",
+      "trigger": "install on a second machine"
+    },
+    {
+      "ids": "R109",
+      "kind": "at",
+      "at": "OPS-1 (S9)",
+      "about": "the command surface, `init` and `reconcile` included"
+    },
+    {
+      "ids": "R110",
+      "kind": "at",
+      "at": "CFG-2 (S-PLN)",
+      "about": "an outcome that cannot be shown is UNKNOWN and refuses dispatch"
+    },
+    {
+      "ids": "R111",
+      "kind": "at",
+      "at": "E2E-1 (S-E2Ea)",
+      "about": "the Jira-shaped fixture mission; the live run is 3.8"
+    },
+    {
+      "ids": "R112",
+      "kind": "deferral",
+      "deferral": "3.8: the GitHub-Issues-only example",
+      "trigger": "a target on GitHub Issues"
+    },
+    {
+      "ids": "R113",
+      "kind": "superseded",
+      "superseded": "2026-12-04 (cost)",
+      "at": "AUT-6, OPS-1 (S9)",
+      "about": "cost is outside the live report; every other field is AUT-6/OPS-1's"
+    },
+    {
+      "ids": "R114",
+      "kind": "at",
+      "at": "E2E-1, GOV-1 (S-E2Ea, S7a)",
+      "about": "the mission ends on the configured policy; a closed session pauses and resumes after replay"
+    },
+    {
+      "ids": "R115",
+      "kind": "at",
+      "at": "RUN-5 (S1b)",
+      "about": "the pinned tool tree and the installed-build test"
+    },
+    {
+      "ids": "R116",
+      "kind": "at",
+      "at": "AUT-2 (S0, S2)",
+      "about": "the markdown is the specification; the G0 manifest pins it"
+    },
+    {
+      "ids": "AC01",
+      "kind": "at",
+      "at": "PLN-2 (S-PLN)",
+      "about": "R019: an existing plan unchanged, no mandatory redraft"
+    },
+    {
+      "ids": "AC02",
+      "kind": "at",
+      "at": "PLN-3 (S-PLN)",
+      "about": "R021/R023: only a published, read-back plan is coded"
+    },
+    {
+      "ids": "AC03",
+      "kind": "at",
+      "at": "PLN-3, PLN-5 (S-PLN)",
+      "about": "R041: a race loses no content; a material change pauses"
+    },
+    {
+      "ids": "AC04",
+      "kind": "deferral",
+      "deferral": "3.8: native Kimi agents and the bridge",
+      "trigger": "D25 proven on a live session"
+    },
+    {
+      "ids": "AC05",
+      "kind": "at",
+      "at": "COU-2 (S8)",
+      "about": "R021/R022: no same-context critique; a material finding blocks or escalates"
+    },
+    {
+      "ids": "AC06",
+      "kind": "at",
+      "at": "RUN-4 (S1b)",
+      "about": "R031-R036: skill invocation observed; no second coding controller"
+    },
+    {
+      "ids": "AC07",
+      "kind": "at",
+      "at": "LED-3, GOV-5 (S2)",
+      "about": "R005/R066: invalid proof refused; unknown cost not counted as zero"
+    },
+    {
+      "ids": "AC08",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "R057-R060: no illegal transition, one next action, no false done"
+    },
+    {
+      "ids": "AC09",
+      "kind": "at",
+      "at": "TRK-1, CFG-1 (S-PLN)",
+      "about": "R038/R043/R044: deterministic eligibility; mixed provider refused"
+    },
+    {
+      "ids": "AC10",
+      "kind": "at",
+      "at": "CLO-1, MRG-5 (S6, S5)",
+      "about": "R056/R075: no DONE without the configured PR/CI/issue evidence"
+    },
+    {
+      "ids": "AC11",
+      "kind": "at",
+      "at": "LED-2 (S2)",
+      "about": "R063: rehydrate from state and external authorities; no second plan store"
+    },
+    {
+      "ids": "AC12",
+      "kind": "deferral",
+      "deferral": "3.8: the upstream-watch workflow",
+      "trigger": "code imports Argus"
+    },
+    {
+      "ids": "AC13",
+      "kind": "at",
+      "at": "E2E-1 (S-E2Ea, S-E2Eb)",
+      "about": "R099: every status, id, receipt and readback independently inspectable"
+    },
+    {
+      "ids": "AC14",
+      "kind": "at",
+      "at": "E2E-1, CTL-8 (S-E2Ea, S0)",
+      "about": "the fixture run and the temp-dir install; the live provider run is 3.8"
+    },
+    {
+      "ids": "AC15",
+      "kind": "gap",
+      "about": "no plan AT: the Phase 0 proof is the S0 baseline record, a host receipt"
+    },
+    {
+      "ids": "AC16",
+      "kind": "gap",
+      "about": "no plan AT: 'the per-step rows' is not an AT id; each phase proof is its step's acceptance cell"
+    },
+    {
+      "ids": "AC17",
+      "kind": "at",
+      "at": "PLN-4, CLO-1, COU-4, TRK-1, LED-1 (S-PLN, S6, S5, S1b)",
+      "about": "the eight transition rows are these ids' ATs, each for its own leg"
+    },
+    {
+      "ids": "AC18",
+      "kind": "at",
+      "at": "PLN-3 (S-PLN)",
+      "about": "R045: READY only after the read-back; a failed publish is not authoritative"
+    },
+    {
+      "ids": "AC19",
+      "kind": "at",
+      "at": "PLN-4 (S-PLN)",
+      "about": "R088: the required validation list"
+    },
+    {
+      "ids": "AC20",
+      "kind": "at",
+      "at": "LED-3, CLO-1 (S2, S6)",
+      "about": "R030: a receipt, not a plan or critique, is proof"
+    },
+    {
+      "ids": "AC21",
+      "kind": "at",
+      "at": "LED-1 (S2)",
+      "about": "R059/R060: CAS on every change; no accepted done without provenance"
+    },
+    {
+      "ids": "AC22",
+      "kind": "at",
+      "at": "PLN-5 (S-PLN)",
+      "about": "R041: a material change pauses; an unrelated one does not invalidate"
+    },
+    {
+      "ids": "AC23",
+      "kind": "at",
+      "at": "TRK-1 (S-PLN)",
+      "about": "R044: no ready work is BLOCKED, not a model-call loop"
+    },
+    {
+      "ids": "AC24",
+      "kind": "at",
+      "at": "LED-2 (S2)",
+      "about": "R063: exactly one authorised next action; on conflict, stop"
+    },
+    {
+      "ids": "AC25",
+      "kind": "deferral",
+      "deferral": "3.8: the upstream-watch workflow",
+      "trigger": "code imports Argus"
+    },
+    {
+      "ids": "AC26",
+      "kind": "at",
+      "at": "E2E-1 (S-E2Ea)",
+      "about": "R114: every selected issue satisfies the configured completion policy"
+    },
+    {
+      "ids": "AC27",
+      "kind": "superseded",
+      "superseded": "2026-12-04 (cost)",
+      "at": "AUT-6, OPS-1 (S9)",
+      "about": "the cost field of the live report is outside the harness; the rest is AUT-6's"
+    },
+    {
+      "ids": "AC28",
+      "kind": "drop",
+      "drop": "duplicate of AC14",
+      "about": "the contract's own note: AC28 restates AC14 (line 403)"
+    }
+  ]
+}
