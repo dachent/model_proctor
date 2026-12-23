@@ -56,6 +56,8 @@ WORK_STATES = tuple(ACTION_OF)
 ACTIONS = tuple(sorted(set(ACTION_OF.values())))
 LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SETTLE_BATCH = 200
+#: Of a tick's places, at least these belong to the new files (r9, e1).
+NEW_PLACES = 50
 TICK_SECONDS = 20.0
 #: The write kinds a comment listing cannot show. They are named once, on the
 #: board and in the restore refusal, so nobody reads "complete" as "checked".
@@ -218,12 +220,14 @@ class StateCommands:
         # spent on the ones not yet named, and the order is the claim's
         # (r8, point 4)
         waiting = set(self._held_named) if unaccepted else set()
-        todo = [one for one in self._held_todo()
-                if one not in waiting][:SETTLE_BATCH]
+        held = [one for one in self._held_todo() if one not in waiting]
+        # at least NEW_PLACES of the tick belong to the new files, so rows that
+        # wait tick after tick cannot shut a new request out (r9, e1)
+        todo = held[:SETTLE_BATCH - NEW_PLACES]
         have = set(todo)
-        todo += [one for one in self._new
-                 if one not in have and one not in waiting][
-            :SETTLE_BATCH - len(todo)]
+        fresh = [one for one in self._new
+                 if one not in have and one not in waiting]
+        todo += fresh[:max(NEW_PLACES, SETTLE_BATCH - len(todo))]
         have = set(todo)
         todo += [one for one in self.unsettled
                  if one not in have and one not in waiting][

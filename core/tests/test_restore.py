@@ -1313,18 +1313,22 @@ class Restore(_Helpers):
         # each request is named once, however many ticks it waits
         self.assertEqual(len(commands.held), 450, len(commands.held))
         self.assertEqual(len(set(commands.held)), 450)
-        # a request that arrives after them and sorts before them waits its turn
+        # a request that arrives after them and sorts before them waits behind
+        # them; the tick's reserve is what lets it in at all (r9, e1)
         self.put(rid="0NEW", verb="loop_step")
         commands = self.commands(handlers={"loop_step": loop_step})
         self.accept()
-        first = commands.take()[0]
-        self.assertEqual([one.request_id for one in first][:2],
-                         ["A000", "A001"])
-        self.assertNotIn("0NEW", [one.request_id for one in first])
+        first = [one.request_id for one in commands.take()[0]]
+        self.assertEqual(first[:2], ["A000", "A001"])
+        self.assertIn("0NEW", first)
+        self.assertGreaterEqual(first.index("0NEW"), 150)
+        self.assertEqual(first[:150], ["A%03d" % index for index in range(150)])
         for _tick in range(4):
             commands.take()
-        self.assertEqual(did, ["A%03d" % index for index in range(450)]
-                         + ["0NEW"])
+        self.assertEqual(did[:3], ["A000", "A001", "A002"])
+        self.assertEqual(sorted(did),
+                         sorted(["A%03d" % index for index in range(450)]
+                                + ["0NEW"]))
         self.assertNotIn("Z1", did)
 
     # -- round 8, point 2 (b): held requests run in the order they were claimed -
@@ -1429,7 +1433,52 @@ class Restore(_Helpers):
         self.assertTrue(snapshot.payload, "the board was published")
 
     # -- round 9, point 3: a tick keeps places for the new files --------------
+    def test_a_tick_keeps_places_for_a_new_request(self):
+        # e1: rows that fail every tick (claimed, never answered) cannot shut a
+        # new request out: at least NEW_PLACES of the tick are the new files'
+        import state_commands
+        self.post(AT)
+        self.drill()
+        self.restore()
+        commands = self.commands()
+        for index in range(201):
+            self.put(rid="B%03d" % index, verb="init")
+        real = state_commands.StateCommands._record
 
+        def die(*args, **kwargs):
+            raise OSError("killed before the record")
+        state_commands.StateCommands._record = die
+        try:
+            commands.take()
+        finally:
+            state_commands.StateCommands._record = real
+        waiting = self.conn.execute(
+            "SELECT COUNT(*) FROM spool_requests WHERE state='received'"
+        ).fetchone()[0]
+        self.assertEqual(waiting, 200, waiting)
+        read_bytes = type(self.spool).read_bytes
+        owner = type(self.spool)
+        had_own = "read_bytes" in owner.__dict__
+
+        def locked(path):
+            if "req-B" in path.name:
+                raise PermissionError("held open")
+            return read_bytes(path)
+        type(self.spool).read_bytes = locked
+        try:
+            self.put(rid="I1", verb="init")
+            commands.take()
+        finally:
+            # never leave the subclass with an attribute of its own: another
+            # test patches Path.read_bytes and a shadow here would hide it
+            if had_own:
+                owner.read_bytes = owner.__dict__["read_bytes"]
+            else:
+                del owner.read_bytes
+        self.assertTrue((self.spool / "S-1" / "ans-I1.json").is_file(),
+                        "the new request waited behind the failing ones")
+
+    # -- round 8, point 5: a handler records a fact, not a request for work ---
     def test_a_handler_request_is_not_judged_by_revision_or_resume(self):
         import state_service
         pack = resume.build(self.conn, register=self.register, leases=self.leases,
