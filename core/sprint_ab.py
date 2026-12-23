@@ -723,13 +723,13 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                                % (len(lost), MAX_LOST_ATTEMPTS))
         result.reason = "attempts_exhausted"
         return result
-    if failed and not lost:
-        result.verdict = FAIL
-        result.reason = "b_failed"
-        return result
     if failed and any(state == "success" for state in states):
         result.verdict = FAIL
         result.reason = "same_tree_flip"
+        return result
+    if failed:
+        result.verdict = FAIL
+        result.reason = "b_failed"
         return result
     first = next((one for one, state in zip(attempts, states) if state == "success"),
                  None)

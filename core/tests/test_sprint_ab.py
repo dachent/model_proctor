@@ -579,6 +579,31 @@ class Store(Base):
         self.assertEqual(self.counted("ab_verdicts"), before)
 
 
+class Point17(Base):
+    def test_every_attempt_is_stored_after_a_flip(self):
+        import ab_store
+        import ledger
+        work = Path(tempfile.mkdtemp(prefix="s11-flip-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        store = ledger.Ledger.create(work / "control.db", at="2026-12-23T00:00:00Z")
+        self.addCleanup(store.close)
+        conn = store.connection()
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        record = sprint_ab.collect(repo.spec(host=[
+            {"run_id": "R-1", "run_attempt": 1, "conclusion": "success",
+             "completed_test_step": True},
+            {"run_id": "R-2", "run_attempt": 1, "conclusion": "failure",
+             "completed_test_step": True}]))
+        result = sprint_ab.compare(record)
+        self.assertEqual(result.reason, "same_tree_flip", result.brief())
+        ab_store.store(record, store, conn, "V-F", sprint="s1")
+        ids = [row[0] for row in conn.execute(
+            "SELECT id FROM ab_runs ORDER BY id").fetchall()]
+        self.assertEqual(sorted(ids), ["A-1", "A-2", "R-1#1", "R-2#1"])
+
+
 class Rows(Base):
     """One per row of R5: the table is the one that judges."""
 
