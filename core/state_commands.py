@@ -251,12 +251,16 @@ class StateCommands:
         return answers, named
 
     def _held_todo(self):
-        """Rows still 'received' whose file waits: the oldest arrival first."""
+        """Rows still 'received' whose file waits, in the order they were claimed.
+
+        `rowid` is that order; `received_at` counts whole seconds, so several
+        ticks inside one second would fall back to a name order that is nobody's
+        arrival (r8, point 2).
+        """
         try:
             rows = self._conn.execute(
                 "SELECT sid, request_id FROM spool_requests "
-                "WHERE state='received' ORDER BY received_at, sid, "
-                "request_id").fetchall()
+                "WHERE state='received' ORDER BY rowid").fetchall()
         except sqlite3.Error as exc:
             raise CommandsRefused("take", ifc.SCHEMA_REFUSED,
                                   f"the claimed rows cannot be read: {exc}") \

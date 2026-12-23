@@ -1327,6 +1327,28 @@ class Restore(_Helpers):
                          + ["0NEW"])
         self.assertNotIn("Z1", did)
 
+    # -- round 8, point 2 (b): held requests run in the order they were claimed -
+    def test_held_requests_run_in_the_order_they_were_claimed(self):
+        # a fixed clock makes every received_at one second: the claim's order
+        # is the only arrival there is
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step},
+                                 clock=lambda: AT)
+        for rid in ("H3", "H2", "H1"):
+            self.put(rid=rid, verb="loop_step", revision=0)
+            commands.take()
+        self.assertEqual(len(commands.held), 3, commands.held)
+        self.accept()
+        commands.take()
+        self.assertEqual(did, ["H3", "H2", "H1"])
+
     # -- round 8, point 5: a handler records a fact, not a request for work ---
     def test_a_handler_request_is_not_judged_by_revision_or_resume(self):
         import state_service
