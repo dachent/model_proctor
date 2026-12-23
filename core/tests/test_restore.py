@@ -621,8 +621,9 @@ class Restore(_Helpers):
         self.assertEqual(outcome.intent.state, "CONFIRMED")
 
     def test_set_aside_settles_a_ticket_that_is_gone(self):
-        # b2 / b4: a 404 or a deleted object would hold `next` for ever
-        import remote_writes
+        # b2 / b4: a 404 or a deleted object would hold `next` for ever; the act
+        # names a witness the tracker answers for, so a failure (timeout, 403)
+        # is never read as an absence
         self.post(AT)
         self.drill()
         self.write_comment()
@@ -633,17 +634,13 @@ class Restore(_Helpers):
                                     tickets=[ISSUE, "P-1"]))
         refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
         self.assertIn("set_aside", refused.payload["detail"])
+        # the comment was deleted on the tracker: the lookup misses it and the
+        # witness's listing does not carry the key
         self.tracker.comments = [one for one in self.tracker.comments
                                  if one[0] != ISSUE]
-
-        def gone(key):
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
-                                       ifc.ARGUMENT_MISSING, "404")
-        self.tracker.read_comments = gone
         writer = self.writer()
         writer.set_aside(self.adapter(), "bvh:rw-drill", "the-owner",
-                         "the comment was deleted")
-        self.tracker.read_comments = _Double.read_comments.__get__(self.tracker)
+                         "the comment was deleted", witness=ISSUE)
         again = self.ask(commands, self.put(rid="R2", verb="reconcile",
                                             tickets=["P-1"]))
         self.assertEqual(again.payload["unaccounted"], [])
@@ -910,6 +907,159 @@ class Restore(_Helpers):
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
         self.assertEqual(resume.restore_state(self.conn)["state"], "unaccepted")
 
+    def test_set_aside_needs_a_witness_and_a_failure_is_not_an_absence(self):
+        # v1: a ticket that cannot be read because the tracker is down is not a
+        # ticket that is gone; the act names a ticket the tracker answers for
+        import remote_writes
+        self.post(AT)
+        self.drill()
+        self.write_comment()
+        self.restore()
+        self.accept()
+        writer = self.writer()
+        adapter = self.adapter()
+
+        def down(key):
+            raise OSError("the tracker is down")
+        real = self.tracker.read_comments
+        self.tracker.read_comments = down
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(adapter, "P-1", "the-owner", "moved",
+                             witness=ISSUE)
+        self.assertIn("does not answer", str(caught.exception))
+        self.tracker.read_comments = real
+        # ... and the same when only the thing under the act fails that way
+        real_ticket = self.tracker.read_ticket
+
+        def down_comments(key):
+            if key == "P-1":
+                raise OSError("the tracker timed out")
+            return real(key)
+
+        def down_ticket(key):
+            if key == "P-1":
+                raise OSError("the tracker timed out")
+            return real_ticket(key)
+        self.tracker.read_comments = down_comments
+        self.tracker.read_ticket = down_ticket
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(adapter, "P-1", "the-owner", "moved",
+                             witness=ISSUE)
+        self.assertIn("does not answer", str(caught.exception))
+        self.tracker.read_comments = real
+        self.tracker.read_ticket = real_ticket
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(adapter, "P-1", "the-owner", "moved")
+        self.assertIn("witness", str(caught.exception))
+        real_ticket = self.tracker.read_ticket
+
+        def only_issue(key):
+            if key != ISSUE:
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                           ifc.POLICY_REFUSED, "404")
+            return real_ticket(key)
+        self.tracker.read_ticket = only_issue
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(adapter, "P-1", "the-owner", "moved",
+                             witness="P-9")
+        self.assertIn("witness", str(caught.exception))
+        # one readable read of `what` is not an absence
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(adapter, "P-1", "the-owner", "moved",
+                             witness=ISSUE)
+        self.assertIn("can still be read", str(caught.exception))
+
+        def gone(key):
+            if key == "P-1":
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
+                                           ifc.POLICY_REFUSED, "404")
+            return real(key)
+        self.tracker.read_comments = gone
+        self.assertEqual(writer.set_aside(adapter, "P-1", "the-owner", "moved",
+                                          witness=ISSUE), "P-1")
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='set_aside'"
+        ).fetchone()
+        self.assertEqual(json.loads(row["payload"])["witness"], ISSUE)
+
+    def test_a_set_aside_act_counts_only_after_the_latest_restore(self):
+        # v3: the second restore is a later history; the act spent on the first
+        # one does not cover it, so P-1 is owed a read again
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        real_comments = self.tracker.read_comments
+        real_ticket = self.tracker.read_ticket
+
+        def gone_comments(key):
+            if key == "P-1":
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
+                                           ifc.POLICY_REFUSED, "404")
+            return real_comments(key)
+
+        def gone_ticket(key):
+            if key == "P-1":
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                           ifc.POLICY_REFUSED, "404")
+            return real_ticket(key)
+        self.tracker.read_comments = gone_comments
+        self.tracker.read_ticket = gone_ticket
+        self.writer().set_aside(self.adapter(), "P-1", "the-owner", "moved",
+                                witness=ISSUE)
+        self.backup_path = self.tmp / "backups" / "second.db"
+        self.drill()
+        self.restore()
+        self.accept()
+        self.tracker.read_comments = real_comments
+        self.tracker.read_ticket = real_ticket
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.ask(commands, self.put(rid="Q1", verb="reconcile"))
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("not read since the restore: P-1",
+                      refused.payload["detail"])
+
+    def test_a_ticket_set_aside_that_can_be_read_again_is_required_again(self):
+        # v2 / next checks again: the act said the tracker no longer answers for
+        # P-1; when it does, the act is spent and work waits for a read
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        real_comments = self.tracker.read_comments
+        real_ticket = self.tracker.read_ticket
+
+        def gone_comments(key):
+            if key == "P-1":
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
+                                           ifc.POLICY_REFUSED, "404")
+            return real_comments(key)
+
+        def gone_ticket(key):
+            if key == "P-1":
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                           ifc.POLICY_REFUSED, "404")
+            return real_ticket(key)
+        self.tracker.read_comments = gone_comments
+        self.tracker.read_ticket = gone_ticket
+        self.writer().set_aside(self.adapter(), "P-1", "the-owner", "moved",
+                                witness=ISSUE)
+        handed = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+        # the tracker answers for P-1 again: the act is spent, so work waits for
+        # a reconcile that reads it
+        self.tracker.read_comments = real_comments
+        self.tracker.read_ticket = real_ticket
+        refused = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("set aside", refused.payload["detail"])
+        self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                    tickets=["P-1"]))
+        handed = self.ask(commands, self.put(rid="R3", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
 
 _TEMPLATE = []
 _TEMPLATE_COMMENTS = []
@@ -1068,7 +1218,8 @@ class Shared(_Helpers):
         self.write_comment()
         writer = self.writer()
         with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            writer.set_aside(self.adapter(), "bvh:rw-drill", "o", "r")
+            writer.set_aside(self.adapter(), "bvh:rw-drill", "o", "r",
+                             witness=ISSUE)
         self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
         self.assertIn("adopt it", str(caught.exception))
 

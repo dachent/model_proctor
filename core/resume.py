@@ -165,12 +165,16 @@ def set_aside(conn):
 
     The acts are ledger events (`RemoteWriter.set_aside` writes one), so a
     settle outlives the process and a later reconcile need not read it again.
+    Only an act **later than the latest restore** counts: a later restore is a
+    later history, and an act spent on an older one vouches for nothing (r6).
     """
+    marker = restore_state(conn)
+    cut = int(marker.get("restored_seq") or 0)
     out = []
     try:
         rows = conn.execute(
-            "SELECT payload FROM events WHERE entity_type=? ORDER BY seq",
-            (SET_ASIDE_ENTITY,)).fetchall()
+            "SELECT payload FROM events WHERE entity_type=? AND seq > ? "
+            "ORDER BY seq", (SET_ASIDE_ENTITY, cut)).fetchall()
     except sqlite3.Error as exc:
         raise ResumeRefused(
             "aside", ifc.SCHEMA_REFUSED,

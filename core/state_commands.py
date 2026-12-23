@@ -52,6 +52,11 @@ ACTIONS = tuple(sorted(set(ACTION_OF.values())))
 LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SETTLE_BATCH = 200
 TICK_SECONDS = 20.0
+#: The write kinds a comment listing cannot show. They are named once, on the
+#: board and in the restore refusal, so nobody reads "complete" as "checked".
+NOT_CHECKED = ("push", "pr_open", "pr_merge", "status_write", "label")
+NOT_CHECKED_TEXT = ("push, PR, status and label objects are not checked: a "
+                    "comment listing cannot show them")
 
 
 def _utc(at=None):
@@ -332,6 +337,8 @@ class StateCommands:
             digest = _digest_of(_fields_without_time(request))
         try:
             self._validate(request)
+            if request.verb == "next":
+                self._check_set_asides()
             revision = self._claim(request, digest)
             if revision is None:
                 row = self._row(request.sid, request.request_id)
@@ -510,19 +517,67 @@ class StateCommands:
             parts.append(
                 "the remote holds %s this store has no intent for (%s): "
                 "adopt(<key>, <ticket>, actor, reason) settles one, and "
-                "set_aside(<key>, actor, reason) settles one the tracker no "
-                "longer holds"
+                "set_aside(<key>, actor, reason, witness=<ticket>) settles one "
+                "the tracker no longer holds. Two objects with one key have no "
+                "act: delete all but one on the tracker, then reconcile. An "
+                "object whose content hash the adapter does not report has no "
+                "act either: the adapter must deliver body_hash, then reconcile"
                 % ("an object" if len(keys) == 1 else "objects",
                    ", ".join(keys[:3])))
         if state["missing"]:
             parts.append("not read since the restore: %s; ask reconcile for "
-                         "them, or set_aside(<ticket>, actor, reason) when the "
-                         "ticket is gone" % ", ".join(state["missing"][:3]))
+                         "them, or set_aside(<ticket>, actor, reason, "
+                         "witness=<ticket>) when the tracker answers for no "
+                         "read of it" % ", ".join(state["missing"][:3]))
         if not state["reconciles"]:
             parts.append("no reconcile has run since the restore; ask for one "
                          "(it needs a tracker adapter: without one nothing is "
                          "read)")
+        parts.append(NOT_CHECKED_TEXT)
         return "; ".join(parts) + "; no action is handed out until then"
+
+    def _check_set_asides(self):
+        """`next` checks again: an act for a ticket that answers now is spent.
+
+        A set-aside says the tracker no longer answers for a ticket. If it does
+        answer now, the act vouches for nothing until a reconcile has read that
+        ticket since the restore (r6, point 3). One listing per act, and only for
+        tickets (a key is settled by what a reconcile found, not by a read).
+        """
+        if self._writer is None or self._adapter is None:
+            return
+        try:
+            marker = self._restore(self._conn)
+            acts = resume.set_aside(self._conn)
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused(
+                "apply", exc.code,
+                f"the set-aside acts cannot be read: {exc.detail or ''}") \
+                from None
+        if not acts:
+            return
+        try:
+            read = resume.since_restore(self._conn,
+                                        marker.get("restored_seq") or 0)["read"]
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused(
+                "apply", exc.code,
+                f"the reconciles since the restore cannot be read: "
+                f"{exc.detail or ''}") from None
+        for what in acts:
+            if what.startswith(remote_writes.KEY_PREFIX) or what in read:
+                continue
+            try:
+                findings = self._writer.drift(self._adapter, what)
+            except Exception:
+                continue          # cannot tell: the restore gate still holds
+            if not any(getattr(one, "kind", "") in remote_writes.LISTING_UNREAD
+                       for one in findings):
+                raise CommandsRefused(
+                    "apply", ifc.POLICY_REFUSED,
+                    f"{what} was set aside as gone and the tracker answers for "
+                    f"it now: the act is spent, so ask reconcile for it before "
+                    f"work is handed out")
 
     def _finish(self, request, answer, digest, event=None):
         """The one writer of final rows (B5): a final row is changed by nobody."""

@@ -1197,53 +1197,155 @@ class RemoteWriter:
         return findings
 
     # -- adopt: the way out of a restore that removed a row ------------------
-    def _refuse_readable(self, adapter, what):
-        """An act settles what is gone; what can still be read is not gone."""
-        if what.startswith(KEY_PREFIX):
-            try:
-                found = adapter.lookup_by_key(what)
-            except ifc.InterfaceRefused as exc:
-                if exc.code == ifc.KEY_LOOKUP_MISSING:
-                    return
+    @staticmethod
+    def _witness_reads(adapter, ticket):
+        """The witness must be readable in this very call: both of its reads."""
+        for name in ("read_ticket", "read_comments"):
+            reader = getattr(adapter, name, None)
+            if not callable(reader):
                 raise RemoteWriteRefused(
                     "aside", ifc.ADAPTER_UNKNOWN,
-                    f"the lookup before setting {what} aside answered "
-                    f"{exc.code}: an act needs to see that the object is gone, "
-                    f"and an adapter that can look it up") from None
+                    f"the adapter has no {name}; an act needs a witness ticket "
+                    f"the tracker answers for")
+            try:
+                reader(ticket)
+            except ifc.InterfaceRefused as exc:
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"the witness {ticket} cannot be read ({name} answered "
+                    f"{exc.code}): an act needs a witness the tracker still "
+                    f"answers for, or it cannot tell a failure from an "
+                    f"absence") from None
             except Exception as exc:
                 raise RemoteWriteRefused(
                     "aside", ifc.ADAPTER_UNKNOWN,
-                    f"the lookup before setting {what} aside failed "
-                    f"({type(exc).__name__}): an act needs an adapter that can "
-                    f"look it up") from None
+                    f"the tracker does not answer ({name} raised "
+                    f"{type(exc).__name__}): the witness cannot be read, so "
+                    f"nothing is set aside") from None
+
+    def _witness_listing(self, adapter, witness):
+        """The witness ticket's own listing, as a list, or a refusal."""
+        reader = getattr(adapter, "read_comments", None)
+        if not callable(reader):
+            raise RemoteWriteRefused(
+                "aside", ifc.ADAPTER_UNKNOWN,
+                f"the adapter cannot list {witness}; an act needs a witness "
+                f"ticket the tracker answers for")
+        try:
+            listing = reader(witness)
+        except Exception as exc:
+            raise RemoteWriteRefused(
+                "aside", ifc.ADAPTER_UNKNOWN,
+                f"the tracker does not answer (the listing of {witness} raised "
+                f"{type(exc).__name__}): a failure is not an absence, so "
+                f"nothing is set aside") from None
+        if not isinstance(listing, list):
+            raise RemoteWriteRefused(
+                "aside", ifc.ADAPTER_UNKNOWN,
+                f"the listing of {witness} is not a list; nothing is set aside")
+        return listing
+
+    def _ticket_gone(self, adapter, what):
+        """Both of the ticket's own reads refuse, and nothing else failed."""
+        for name in ("read_ticket", "read_comments"):
+            reader = getattr(adapter, name, None)
+            if not callable(reader):
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"the adapter has no {name}, so it cannot show that {what} "
+                    f"is gone")
+            try:
+                reader(what)
+            except ifc.InterfaceRefused:
+                continue
+            except Exception as exc:
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"the tracker does not answer ({name} raised "
+                    f"{type(exc).__name__}): a failure is not an absence, so "
+                    f"nothing is set aside") from None
+            raise RemoteWriteRefused(
+                "aside", ifc.POLICY_REFUSED,
+                f"{what} can still be read ({name} answered): reconcile reads "
+                f"it, and an act settles only what is gone")
+
+    def _key_gone(self, adapter, what, witness):
+        """The lookup says missing and the witness's listing does not show it."""
+        try:
+            found = adapter.lookup_by_key(what)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING:
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"the lookup before setting {what} aside answered "
+                    f"{exc.code}: an act needs an adapter that can show the "
+                    f"object is gone") from None
+        except Exception as exc:
+            raise RemoteWriteRefused(
+                "aside", ifc.ADAPTER_UNKNOWN,
+                f"the tracker does not answer (the lookup raised "
+                f"{type(exc).__name__}): a failure is not an absence, so "
+                f"nothing is set aside") from None
+        else:
+            listing = self._witness_listing(adapter, witness)
+            twins = [one for one in listing if getattr(one, "key", None) == what]
+            if len(twins) > 1:
+                raise RemoteWriteRefused(
+                    "aside", ifc.POLICY_REFUSED,
+                    f"{len(twins)} objects carry {what}: delete all but one on "
+                    f"the tracker, then reconcile")
+            if not getattr(found, "body_hash", None):
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"{what} is still there ({getattr(found, 'remote_id', '')}) "
+                    f"and its content hash was not read: adopt cannot record it, "
+                    f"and set_aside is for what is gone. The adapter must "
+                    f"deliver body_hash, then reconcile")
             raise RemoteWriteRefused(
                 "aside", ifc.POLICY_REFUSED,
                 f"{what} is still there ({getattr(found, 'remote_id', '')}): "
                 f"adopt it, and set_aside is for what is gone")
-        reader = getattr(adapter, "read_comments", None)
-        try:
-            listing = reader(what) if callable(reader) else None
-        except Exception:
-            return
-        if isinstance(listing, list):
+        listing = self._witness_listing(adapter, witness)
+        if any(getattr(one, "key", None) == what for one in listing):
             raise RemoteWriteRefused(
                 "aside", ifc.POLICY_REFUSED,
-                f"{what} still lists ({len(listing)} object(s)): it can be "
-                f"read, so reconcile reads it and nothing needs setting aside")
+                f"{what} is in the listing of {witness}: the tracker answers "
+                f"for it, so reconcile reads it instead")
 
-    def set_aside(self, adapter, what, actor, reason):
+    def set_aside(self, adapter, what, actor, reason, witness=None):
         """One act: this ticket is gone, or this object was deleted on purpose.
 
-        A reconcile that cannot read a ticket (404) or a key whose object is
-        gone would otherwise hold `next` for ever. The act needs an adapter that
-        can see the thing is gone, and it writes one ledger event with its actor
-        and reason, so a later reconcile does not ask again.
+        A failure is not an absence. A tracker that times out or answers 403
+        proves nothing, and the frozen interface has no code for "no such
+        ticket", so the act needs a **witness**: another ticket whose own reads
+        (`read_ticket`, `read_comments`) answer in this same call while `what`
+        refuses with `InterfaceRefused` in both. Any other exception is "the
+        tracker does not answer", and nothing is set aside. For a key the lookup
+        answers `KEY_LOOKUP_MISSING` and the witness's listing does not carry it.
+        A 403 looks the same as a 404 from here: this is Detect, never proof. The
+        event names the witness, and only an act later than the latest restore
+        counts (a later restore is a later history).
         """
         self._require_gated(adapter, "set_aside")
         what = _text(what, "aside", "what")
         actor = _text(actor, "aside", "actor")
         reason = _text(reason, "aside", "reason")
-        self._refuse_readable(adapter, what)
+        if witness is None:
+            raise RemoteWriteRefused(
+                "aside", ifc.ARGUMENT_MISSING,
+                "an act needs a witness: another ticket the tracker still "
+                "answers for, so a failure can be told from an absence")
+        witness = _text(witness, "aside", "witness")
+        if witness == what:
+            raise RemoteWriteRefused(
+                "aside", ifc.ARGUMENT_MISSING,
+                "the witness is another ticket: one that is not the thing set "
+                "aside")
+        self._witness_reads(adapter, witness)
+        if what.startswith(KEY_PREFIX):
+            self._key_gone(adapter, what, witness)
+        else:
+            self._ticket_gone(adapter, what)
         import ledger as ledger_module
         store = ledger_module.Ledger.open(self.path)
         try:
@@ -1255,7 +1357,7 @@ class RemoteWriter:
                     kind="decision", entity_type="set_aside",
                     entity_id=what, at=self._now(),
                     payload={"what": what, "actor": actor,
-                             "reason": reason}), revision)
+                             "witness": witness, "reason": reason}), revision)
         finally:
             store.close()
         return what
