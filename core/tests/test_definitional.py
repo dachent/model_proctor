@@ -13,6 +13,7 @@ because creating and seeding it costs more than the runs.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import atexit
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -29,6 +31,7 @@ sys.path.insert(0, str(ROOT / "core"))
 import contract_suite as suite  # noqa: E402
 import definitional  # noqa: E402
 import grant_register  # noqa: E402
+import hooks_check  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger  # noqa: E402
 import lease_store  # noqa: E402
@@ -68,6 +71,26 @@ SCRIPTS = {
     "maker": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
              + 'open("out.txt", "w").write("made")' + NL
              + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
+    # 100 KB of warnings on stderr: a pipe would fill, a file cannot
+    "noisy": 'import json, sys' + NL + 'sys.stderr.write("w" * 100000)' + NL
+             + 'p = json.load(sys.stdin)' + NL
+             + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
+    # a child that survives its parent: the job has to take it
+    "lonely": 'import json, subprocess, sys' + NL
+              + 'p = json.load(sys.stdin)' + NL
+              + 'q = subprocess.Popen([sys.executable, "-c", '
+              + '"import time;time.sleep(60)"], stdout=subprocess.DEVNULL, '
+              + 'stderr=subprocess.DEVNULL)' + NL
+              + 'open(p["parameters"]["pid_file"], "w").write(str(q.pid))' + NL
+              + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
+    # prints, closes its own stdout, and works on inside its timeout
+    "closer": 'import json, os, sys, time' + NL
+              + 'p = json.load(sys.stdin)' + NL
+              + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL
+              + 'sys.stdout.flush()' + NL + 'os.close(1)' + NL
+              + 'time.sleep(1.5)' + NL,
+    # a valid JSON value nested past the decoder's recursion limit
+    "deep": 'print("[" * 900 + "]" * 900)' + NL,
     # a grandchild that outlives a kill of the script alone; the path it writes
     # its pid to arrives as a parameter, because the run's own folder is deleted
     "grandchild": 'import json, subprocess, sys, time' + NL
@@ -85,131 +108,174 @@ BYTES = {
             + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
 }
 PATHS = {key: "measure_%s.py" % key for key in SCRIPTS}
+ONE_SCRIPTS = ("honest", "constant", "keyed", "echo", "exit", "two",
+               "sleep", "maker", "nan", "inf", "utf8", "noisy", "closer",
+               "deep")
 PATHS["small"] = "measure_small.py"
 
 
+_ONE = {}
+
+
+def _git(repo, *arguments, check=True):
+    """git in the fixture's repository; the runner has its own helper."""
+    result = subprocess.run(["git", "-C", str(repo)] + list(arguments),
+                            capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise AssertionError("git %s: %s" % (arguments, result.stderr))
+    return result.stdout.strip()
+
+
+def _read_blobs(repo, commit):
+    """Every script and inputs file of the commit in ONE git call.
+
+    Also the byte claim: the blob is the file exactly as written, so a read that
+    went through a code page, or a write that did, would differ.
+    """
+    paths = sorted(path.name for path in repo.iterdir()
+                   if path.is_file() and path.name != ".gitattributes")
+    wanted = "".join("%s:%s\n" % (commit, name) for name in paths)
+    answer = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"],
+                            input=wanted.encode("utf-8"), capture_output=True)
+    if answer.returncode != 0:
+        raise AssertionError("git cat-file --batch: %r" % answer.stderr[:200])
+    out, at, blobs, shas = answer.stdout, 0, {}, {}
+    for name in paths:
+        end = out.find(b"\n", at)
+        header = out[at:end].split()
+        at = end + 1
+        size = int(header[2])
+        blob, at = out[at:at + size], at + size + 1
+        blobs[name] = blob
+        shas[name] = hashlib.sha256(blob).hexdigest()
+        if blob != (repo / name).read_bytes():
+            raise AssertionError("%s: the committed bytes are not the file's"
+                                 % name)
+    return blobs, shas
+
+
+def _alive(pid) -> bool:
+    out = subprocess.run(["tasklist", "/FI", "PID eq %s" % pid, "/NH"],
+                         capture_output=True, text=True).stdout
+    return str(pid) in out
+
+
+def _leftover(root):
+    root = Path(root)
+    if not root.exists():
+        return []
+    return sorted(one.name for one in root.glob("bvh-measure-*"))
+
+
+def _fixture():
+    """One store and one repository for the whole file.
+
+    Nothing here is state a test changes: the runner makes its own folders, and a
+    ruling id carries the test's own prefix.
+    """
+    if _ONE:
+        return _ONE
+    tmp = Path(tempfile.mkdtemp(prefix="bvh-definitional-"))
+    repo = tmp / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "checkout", "-q", "-b", "integration/s1")
+    for key, source in SCRIPTS.items():
+        path = repo / PATHS[key]
+        path.write_text(source, encoding="utf-8")
+        (repo / (path.name + definitional.CANDIDATES_SUFFIX)).write_text(
+            json.dumps(CANDIDATES), encoding="utf-8")
+    (repo / "bytes_dash.py").write_bytes(
+        ("# grain " + chr(0x2014) + " basis" + NL + BYTES["dash"]).encode("utf-8"))
+    (repo / ("bytes_dash.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+        json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
+    (repo / "bytes_quote.py").write_bytes(
+        ("# " + chr(0x201c) + "grain" + chr(0x201d) + " " + chr(0xc1) + NL
+         + BYTES["utf8"]).encode("utf-8"))
+    (repo / ("bytes_quote.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+        json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
+    (repo / "bytes_crlf.py").write_bytes(
+        ("# crlf" + NL + BYTES["crlf"]).replace(NL, chr(13) + NL).encode("utf-8"))
+    (repo / ("bytes_crlf.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+        json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
+    (repo / "bytes_deep.py").write_bytes(BYTES["utf8"].encode("utf-8"))
+    (repo / ("bytes_deep.py" + definitional.CANDIDATES_SUFFIX)).write_text(
+        '{"long": {"word": %s}, "short": {"word": "a"}}'
+        % ("[" * 60000 + "]" * 60000), encoding="utf-8")
+    (repo / "bytes_inputs.py").write_bytes(BYTES["utf8"].encode("utf-8"))
+    (repo / ("bytes_inputs.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
+        json.dumps({"long": {"word": "gr" + chr(0xf6) + chr(0xdf) + "e"}},
+                   ensure_ascii=False).encode("utf-8"))
+    for key in ONE_SCRIPTS:
+        path = repo / ("one_%s.py" % key)
+        path.write_text(SCRIPTS[key], encoding="utf-8")
+        (repo / (path.name + definitional.CANDIDATES_SUFFIX)).write_text(
+            json.dumps({"long": {"word": "abcdef"}}), encoding="utf-8")
+    small = repo / PATHS["small"]
+    small.write_text(SCRIPTS["honest"], encoding="utf-8")
+    (repo / (small.name + definitional.CANDIDATES_SUFFIX)).write_text(
+        json.dumps({"short": {"word": "ab"}}), encoding="utf-8")
+    pid_file = tmp / "grandchild.pid"
+    (repo / (PATHS["grandchild"] + definitional.CANDIDATES_SUFFIX)).write_text(
+        json.dumps({"long": {"pid_file": str(pid_file)}}), encoding="utf-8")
+    lonely_pid = tmp / "lonely.pid"
+    (repo / ("one_lonely.py" + definitional.CANDIDATES_SUFFIX)).write_text(
+        json.dumps({"long": {"word": "abcdef", "pid_file": str(lonely_pid)}}),
+        encoding="utf-8")
+    (repo / "one_lonely.py").write_text(SCRIPTS["lonely"], encoding="utf-8")
+    (repo / ".gitattributes").write_text("* -text" + NL, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=dev@example.invalid", "-c",
+         "user.name=definitional", "commit", "-q", "-m", "scripts")
+    commit = _git(repo, "rev-parse", "HEAD")
+    blobs, shas = _read_blobs(repo, commit)
+    db = tmp / "control.db"
+    store = ledger.Ledger.create(db, at=NOW)
+    suite.seed(store)
+    _ONE.update({"tmp": tmp, "repo": repo, "commit": commit, "blobs": blobs,
+                 "shas": shas, "db": db, "store": store, "pid_file": pid_file,
+                 "lonely_pid": lonely_pid,
+                 "register": grant_register.AuthorityRegister(store)})
+    atexit.register(_close)
+    return _ONE
+
+
+def _close():
+    try:
+        _ONE["store"].close()
+    except Exception:      # noqa: BLE001
+        pass
+    shutil.rmtree(_ONE["tmp"], ignore_errors=True)
+
+
 class Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = Path(tempfile.mkdtemp(prefix="bvh-definitional-"))
-        cls.repo = cls.tmp / "repo"
-        cls.repo.mkdir()
-        cls.git("init", "-q")
-        cls.git("checkout", "-q", "-b", "integration/s1")
-        for key, source in SCRIPTS.items():
-            path = cls.repo / PATHS[key]
-            path.write_text(source, encoding="utf-8")
-            (cls.repo / (path.name + definitional.CANDIDATES_SUFFIX)).write_text(
-                json.dumps(CANDIDATES), encoding="utf-8")
-        (cls.repo / "bytes_dash.py").write_bytes(
-            ("# grain " + chr(0x2014) + " basis" + NL + BYTES["dash"]).encode("utf-8"))
-        (cls.repo / ("bytes_dash.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
-            json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
-        (cls.repo / "bytes_quote.py").write_bytes(
-            ("# " + chr(0x201c) + "grain" + chr(0x201d) + " " + chr(0xc1) + NL
-             + BYTES["utf8"]).encode("utf-8"))
-        (cls.repo / ("bytes_quote.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
-            json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
-        (cls.repo / "bytes_crlf.py").write_bytes(
-            ("# crlf" + NL + BYTES["crlf"]).replace(NL, chr(13) + NL).encode("utf-8"))
-        (cls.repo / ("bytes_crlf.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
-            json.dumps({"long": {"word": "abcdef"}}).encode("utf-8"))
-        (cls.repo / "bytes_inputs.py").write_bytes(BYTES["utf8"].encode("utf-8"))
-        (cls.repo / ("bytes_inputs.py" + definitional.CANDIDATES_SUFFIX)).write_bytes(
-            json.dumps({"long": {"word": "gr" + chr(0xf6) + chr(0xdf) + "e"}},
-                       ensure_ascii=False).encode("utf-8"))
-        for key in ("honest", "constant", "keyed", "echo", "exit", "two",
-                    "sleep", "maker", "nan", "inf", "utf8"):
-            path = cls.repo / ("one_%s.py" % key)
-            path.write_text(SCRIPTS[key], encoding="utf-8")
-            (cls.repo / (path.name + definitional.CANDIDATES_SUFFIX)).write_text(
-                json.dumps({"long": {"word": "abcdef"}}), encoding="utf-8")
-        small = cls.repo / PATHS["small"]
-        small.write_text(SCRIPTS["honest"], encoding="utf-8")
-        (cls.repo / (small.name + definitional.CANDIDATES_SUFFIX)).write_text(
-            json.dumps({"short": {"word": "ab"}}), encoding="utf-8")
-        cls.pid_file = cls.tmp / "grandchild.pid"
-        (cls.repo / (PATHS["grandchild"] + definitional.CANDIDATES_SUFFIX)).write_text(
-            json.dumps({"long": {"pid_file": str(cls.pid_file)}}), encoding="utf-8")
-        # no end-of-line or encoding conversion, so a blob is the file's bytes:
-        # the CRLF fixture keeps its CRLF, and every sha below is the file's
-        (cls.repo / ".gitattributes").write_text("* -text" + NL, encoding="utf-8")
-        cls.git("add", "-A")
-        cls.git("-c", "user.email=dev@example.invalid", "-c",
-                "user.name=definitional", "commit", "-q", "-m", "scripts")
-        cls.commit = cls.git("rev-parse", "HEAD")
-        cls.read_blobs()
-        cls.db = cls.tmp / "control.db"
-        cls.store = ledger.Ledger.create(cls.db, at=NOW)
-        suite.seed(cls.store)
-        cls.register = grant_register.AuthorityRegister(cls.store)
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            cls.store.close()
-        except Exception:      # noqa: BLE001
-            pass
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    @classmethod
-    def git(cls, *arguments, check=True):
-        result = subprocess.run(["git", "-C", str(cls.repo)] + list(arguments),
-                                capture_output=True, text=True)
-        if check and result.returncode != 0:
-            raise AssertionError("git %s: %s" % (arguments, result.stderr))
-        return result.stdout.strip()
-
-    @classmethod
-    def read_blobs(cls):
-        """Every script and inputs file of the commit in ONE git call.
-
-        Also the byte claim of B1: the blob is the file exactly as written, so a
-        read that went through a code page, or a write that did, would differ.
-        """
-        paths = sorted(path.name for path in cls.repo.iterdir()
-                       if path.is_file() and path.name != ".gitattributes")
-        wanted = "".join("%s:%s\n" % (cls.commit, name) for name in paths)
-        answer = subprocess.run(
-            ["git", "-C", str(cls.repo), "cat-file", "--batch"],
-            input=wanted.encode("utf-8"), capture_output=True)
-        if answer.returncode != 0:
-            raise AssertionError("git cat-file --batch: %r" % answer.stderr[:200])
-        out, at = answer.stdout, 0
-        cls.blobs, cls.shas = {}, {}
-        for name in paths:
-            end = out.find(b"\n", at)
-            header = out[at:end].split()
-            at = end + 1
-            size = int(header[2])
-            blob, at = out[at:at + size], at + size + 1
-            cls.blobs[name] = blob
-            cls.shas[name] = hashlib.sha256(blob).hexdigest()
-            if blob != (cls.repo / name).read_bytes():
-                raise AssertionError("%s: the committed bytes are not the file's"
-                                     % name)
-
-    @classmethod
-    def blob_sha(cls, name=PATHS["honest"]):
-        return cls.shas[name]
-
     def setUp(self):
-        self.register = self.__class__.register
-        self.store = self.__class__.store
-        self.db = self.__class__.db
-        self.commit_id = self.__class__.commit
+        fixture = _fixture()
+        self.tmp, self.repo = fixture["tmp"], fixture["repo"]
+        self.commit_id, self.db = fixture["commit"], fixture["db"]
+        self.store, self.register = fixture["store"], fixture["register"]
+        self.blobs, self.shas = fixture["blobs"], fixture["shas"]
+        self.pid_file = fixture["pid_file"]
+        self.lonely_pid = fixture["lonely_pid"]
         self._prefix = hashlib.sha1(self.id().encode("utf-8")).hexdigest()[:10]
+
+    def git(self, *arguments, check=True):
+        return _git(self.repo, *arguments, check=check)
+
+    def blob_sha(self, name=PATHS["honest"]):
+        return self.shas[name]
 
     def dd(self, number=0):
         return "DD-%s-%d" % (self._prefix, number)
 
-    def runner(self, timeout_seconds=20):
+    def runner(self, timeout_seconds=20, **options):
         leases = lease_store.LeaseStore(self.db)
         self.addCleanup(leases.close)
-        return definitional.Definitional(
-            self.register, leases=leases, repo=self.repo,
-            integration_ref="integration/s1", root=self.tmp,
-            timeout_seconds=timeout_seconds)
+        settings = dict(repo=self.repo, integration_ref="integration/s1",
+                        root=self.tmp, timeout_seconds=timeout_seconds)
+        settings.update(options)
+        return definitional.Definitional(self.register, leases=leases,
+                                         **settings)
 
     def register_ruling(self, condition=None, ruling_id=None, name=None,
                         candidates=("long", "short"), sha=None, commit=None):
@@ -222,7 +288,7 @@ class Base(unittest.TestCase):
         return ruling
 
     def runner_row(self, ruling_id, attempt, results, name=None, sha=None,
-                   commit=None):
+                   commit=None, event=None):
         """What the runner writes, without a child: the row and its runner event."""
         name = name or PATHS["honest"]
         sha = sha or self.blob_sha(name)
@@ -240,12 +306,13 @@ class Base(unittest.TestCase):
             event_id="measurement:%s:create:1" % measurement_id,
             kind="measurement", entity_type="measurement",
             entity_id=measurement_id, at="2026-12-21T00:01:00",
-            payload={"origin": "runner", "definitional_id": ruling_id,
-                     "attempt_no": attempt, "script_path": name,
-                     "script_sha256": sha, "script_commit": commit,
-                     "inputs_sha256": "i",
-                     "results": {key: definitional.canonical(value)
-                                 for key, value in results.items()}}), 0)
+            payload=dict({"origin": "runner", "definitional_id": ruling_id,
+                          "attempt_no": attempt, "script_path": name,
+                          "script_sha256": sha, "script_commit": commit,
+                          "inputs_sha256": "i",
+                          "results": {key: definitional.canonical(value)
+                                      for key, value in results.items()}},
+                         **(event or {}))), 0)
         return measurement_id
 
     def assertRefused(self, code, call, *arguments, **options):
@@ -384,8 +451,14 @@ class Measurement(Base):
         self.git("-c", "user.email=dev@example.invalid", "-c",
                  "user.name=definitional", "commit", "-q", "--allow-empty",
                  "-m", "second")
+        (self.repo / "one_honest.py").write_text(
+            "print('a different tree')" + NL, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("-c", "user.email=dev@example.invalid", "-c",
+                 "user.name=definitional", "commit", "-q", "-m", "another tree")
         other = self.git("rev-parse", "HEAD")
         self.git("replace", "-f", self.commit_id, other, check=False)
+        self.git("reset", "-q", "--hard", "HEAD~1")
         # a tag whose short name is the branch's, pointing at an orphan commit
         # that does not contain the registered one: only the full refs/heads
         # name passes. No checkout, so the working tree is untouched.
@@ -591,6 +664,291 @@ class Measurement(Base):
         refused = self.assertRefused(ifc.MEASUREMENT_REFUSED,
                                      self.runner().measure, self.dd())
         self.assertIn("not the", str(refused))
+
+
+class Runner(Base):
+    """R2, R3, R4, F3 and the mutants of round 3 that no test reached."""
+
+    def test_a_hundred_kilobytes_of_stderr_passes(self):
+        """R2: stderr is a file, so a warning storm cannot fill a pipe."""
+        self.register_ruling(condition=None, name="one_noisy.py",
+                             candidates=("long",))
+        self.assertEqual(self.runner().measure(self.dd()).results,
+                         {"long": {"size": 6}})
+
+    def test_a_refused_lease_record_ends_the_run(self):
+        """F1: a refused add_process still ends the tree, the folder and the lease."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        seen = []
+        original = lease_store.LeaseStore.add_process
+
+        def refuse(this, lease_id, identity, role=None):
+            seen.append(identity.pid)
+            raise ifc.InterfaceRefused("LeaseStore", "add_process",
+                                       ifc.LEASE_HELD, "the store is busy")
+
+        lease_store.LeaseStore.add_process = refuse
+        try:
+            self.assertRefused(ifc.LEASE_HELD, self.runner().measure, self.dd())
+        finally:
+            lease_store.LeaseStore.add_process = original
+        self.assertEqual(len(seen), 1)
+        for _ in range(50):
+            if not _alive(seen[0]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(_alive(seen[0]),
+                         "the child survived a refused lease record")
+        self.assertEqual(_leftover(self.tmp), [], "a run folder was left behind")
+        self.assertEqual(lease_store.LeaseStore(self.db).held(), [],
+                         "the lease was not released")
+
+    def test_a_run_without_a_job_is_refused(self):
+        """F7: on Windows a child outside a job object is not started."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        original = hooks_check._join_job
+        hooks_check._join_job = lambda process: None
+        try:
+            self.assertRefused(ifc.MEASUREMENT_REFUSED, self.runner().measure,
+                               self.dd())
+        finally:
+            hooks_check._join_job = original
+        self.assertEqual(_leftover(self.tmp), [], "a run folder was left behind")
+
+    def test_a_successful_run_leaves_no_child_and_no_folder(self):
+        """R2/B3: kill-on-close takes the child even when the run passed."""
+        self.register_ruling(condition=None, name="one_lonely.py",
+                             candidates=("long",))
+        self.assertEqual(self.runner().measure(self.dd()).results,
+                         {"long": {"size": 6}})
+        pid = self.lonely_pid.read_text(encoding="utf-8").strip()
+        self.assertFalse(_alive(pid), "a child of a successful run survived it")
+        self.assertEqual(_leftover(self.tmp), [], "a run folder was left behind")
+
+    def test_a_script_that_closes_stdout_and_works_on_passes(self):
+        """R2: closing its own stdout does not disturb the run."""
+        self.register_ruling(condition=None, name="one_closer.py",
+                             candidates=("long",))
+        self.assertEqual(self.runner().measure(self.dd()).results,
+                         {"long": {"size": 6}})
+
+    def test_a_killed_governor_leaves_no_process(self):
+        """R2: the job closes with the process that holds it; the child goes too."""
+        worker = (
+            "import subprocess, sys, time" + NL +
+            "sys.path.insert(0, %r)" % str(ROOT / "core") + NL +
+            "import hooks_check" + NL +
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time;time.sleep(60)'])" + NL +
+            "hooks_check._join_job(child)" + NL +
+            "print(child.pid, flush=True)" + NL +
+            "time.sleep(60)" + NL)
+        governor = subprocess.Popen([sys.executable, "-c", worker],
+                                    stdout=subprocess.PIPE, text=True)
+        pid = int(governor.stdout.readline().strip())
+        self.assertTrue(_alive(pid), "the child never started")
+        governor.kill()
+        governor.wait(timeout=60)
+        for _ in range(100):
+            if not _alive(pid):
+                break
+            time.sleep(0.1)
+        self.assertFalse(_alive(pid),
+                         "the child outlived the governor that held its job")
+
+    def test_a_callers_attempt_number_is_bounded(self):
+        """R3: attempt_no is 1..highest+1, refused before SQLite sees it."""
+        self.register_ruling(condition=None)
+        for number in (0, -1, 2, 2 ** 70, True, "1"):
+            with self.subTest(attempt=number):
+                measurement = ifc.Measurement(
+                    "M-x-%s" % str(number)[:6], self.dd(), number,
+                    PATHS["honest"], self.blob_sha(), self.commit_id, "agent",
+                    NOW, "2026-12-21T00:01:00", {"long": 1, "short": 2}, True,
+                    None)
+                self.assertRefused(ifc.MEASUREMENT_REFUSED,
+                                   self.register.record_measurement, measurement)
+        good = ifc.Measurement("M-x-1", self.dd(), 1, PATHS["honest"],
+                               self.blob_sha(), self.commit_id, "agent", NOW,
+                               "2026-12-21T00:01:00", {"long": 1, "short": 2},
+                               True, None)
+        self.assertEqual(self.register.record_measurement(good).attempt_no, 1)
+        later = ifc.Measurement("M-x-3", self.dd(), 3, PATHS["honest"],
+                                self.blob_sha(), self.commit_id, "agent", NOW,
+                                "2026-12-21T00:01:00", {"long": 1, "short": 2},
+                                True, None)
+        self.assertRefused(ifc.MEASUREMENT_REFUSED,
+                           self.register.record_measurement, later)
+
+    def test_the_attempt_limit_counts_rows(self):
+        """R3: a huge attempt number is not the limit; stored rows are."""
+        ruling_id = self.dd(70)
+        self.register_ruling(condition=None, ruling_id=ruling_id,
+                             name="one_honest.py", candidates=("long",))
+        self.runner_row(ruling_id, definitional.ATTEMPT_LIMIT, {"long": 1})
+        self.assertEqual(self.runner().measure(ruling_id).results,
+                         {"long": {"size": 6}},
+                         "one row with a huge attempt number is not the limit")
+        conn = self.register.connection()
+        current = conn.execute("SELECT COUNT(*) FROM measurements WHERE "
+                               "definitional_id=?", (ruling_id,)).fetchone()[0]
+        conn.executemany(
+            "INSERT INTO measurements(id, definitional_id, attempt_no, "
+            "script_path, script_sha256, script_commit, run_by, started_at, "
+            "ended_at, results, discriminating) VALUES(?, ?, ?, 'p', 'h', 'c', "
+            "'agent', 't', 't', '{}', 0)",
+            [("M-fill-%s-%d" % (ruling_id, index), ruling_id, index)
+             for index in range(definitional.ATTEMPT_LIMIT - current)])
+        self.assertRefused(ifc.MEASUREMENT_REFUSED, self.runner().measure,
+                           ruling_id)
+
+    def test_a_held_measure_lease_is_reclaimed_once_or_refused(self):
+        """F3: a stale `measure` lease is reclaimed; a live one is named."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        leases = lease_store.LeaseStore(self.db)
+        self.addCleanup(leases.close)
+        held = leases.acquire("suite", definitional.LEASE_SCOPE, "another-runner",
+                              (), 120, None)
+        refused = self.assertRefused(ifc.LEASE_HELD, self.runner().measure,
+                                     self.dd())
+        self.assertIn("another-runner", str(refused))
+        self.assertIn(held.ends_at, str(refused))
+        leases.release(held.lease_id, held.owner_id, "the test finishes")
+        self.assertEqual(self.runner().measure(self.dd()).results,
+                         {"long": {"size": 6}})
+
+    def test_an_expired_measure_lease_is_reclaimed(self):
+        """F3: the one reclaim works when the holder is expired and gone."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        leases = lease_store.LeaseStore(self.db)
+        self.addCleanup(leases.close)
+        leases.acquire("suite", definitional.LEASE_SCOPE, "dead-runner", (), 1,
+                       None)
+        time.sleep(1.5)
+        self.assertEqual(self.runner().measure(self.dd()).results,
+                         {"long": {"size": 6}})
+        self.assertEqual([one for one in leases.held(definitional.LEASE_SCOPE)
+                          if one.owner_id == "dead-runner"], [],
+                         "the expired lease was reclaimed, not left behind")
+
+    def test_the_measure_lease_is_one_scope_with_a_ttl_from_the_runs(self):
+        """R5: scope `measure`; the TTL follows the runs and the timeout."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        seen = []
+        original = lease_store.LeaseStore.acquire
+
+        def spy(this, kind, scope, owner_id, processes=(), ttl_seconds=0,
+                tmp_dir=None):
+            seen.append((kind, scope, ttl_seconds))
+            return original(this, kind, scope, owner_id, processes, ttl_seconds,
+                            tmp_dir)
+
+        lease_store.LeaseStore.acquire = spy
+        try:
+            self.runner(timeout_seconds=20).measure(self.dd())
+        finally:
+            lease_store.LeaseStore.acquire = original
+        self.assertEqual([(kind, scope) for kind, scope, _ in seen],
+                         [("suite", definitional.LEASE_SCOPE)])
+        self.assertGreaterEqual(seen[0][2], 2 * (20 + 5) + 60,
+                                "the TTL was not derived from the runs")
+
+    def test_the_event_identity_decides(self):
+        """R5: an event whose attempt differs from its row refuses."""
+        self.register_ruling(condition=None)
+        self.runner_row(self.dd(), 1, {"long": 1, "short": 2},
+                        event={"attempt_no": 7})
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED,
+                                     self.register.decide_definitional, self.dd(),
+                                     "long", "github:comment:1")
+        self.assertIn("attempt_no", str(refused))
+
+    def test_the_event_results_carry_exactly_the_candidates(self):
+        """R5: results keys in the event are exactly the candidates."""
+        self.register_ruling(condition=None)
+        self.runner_row(self.dd(), 1, {"long": 1, "short": 2, "extra": 3})
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED,
+                                     self.register.decide_definitional, self.dd(),
+                                     "long", "github:comment:1")
+        self.assertIn("results", str(refused))
+
+    def test_the_create_event_covers_the_question_and_condition(self):
+        """R5: the row's question and condition are compared with the event."""
+        self.register_ruling(condition=None)
+        self.register.connection().execute(
+            "UPDATE definitional_rulings SET question='another question' "
+            "WHERE id=?", (self.dd(),))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED,
+                                     self.register.decide_definitional, self.dd(),
+                                     "long", "github:comment:1")
+        self.assertIn("question", str(refused))
+
+    def test_a_met_condition_needs_its_own_event(self):
+        """R5: a row that says the condition is met without its event refuses."""
+        self.register_ruling(condition="when X lands")
+        self.runner_row(self.dd(), 1, {"long": 1, "short": 2})
+        self.register.connection().execute(
+            "UPDATE definitional_rulings SET condition_met_at='2026-12-21T01:00:00', "
+            "condition_evidence='by hand' WHERE id=?", (self.dd(),))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED,
+                                     self.register.decide_definitional, self.dd(),
+                                     "long", "github:comment:1")
+        self.assertIn("condition event", str(refused))
+
+    def test_a_registered_commit_is_forty_hex(self):
+        """R5: a short ref is not a commit the runner will read."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             commit="HEAD")
+        self.assertRefused(ifc.MEASUREMENT_UNREGISTERED, self.runner().measure,
+                           self.dd())
+
+    def test_a_condition_needs_a_real_time_on_a_recorded_ruling(self):
+        """R5: 't' is not a time for a ruling the register wrote."""
+        self.register_ruling(condition="when X lands")
+        self.assertRefused(ifc.ARGUMENT_MISSING,
+                           self.register.record_condition_met, self.dd(), "t",
+                           "the PR landed")
+
+    def test_eight_plain_inputs_are_refused_by_name(self):
+        """R4: a plainly wrong input is a refusal, never a raw exception."""
+        self.register_ruling(condition=None, name="bytes_deep.py",
+                             candidates=("long",))
+        self.assertRefused(ifc.MEASUREMENT_REFUSED, self.runner().measure,
+                           self.dd())
+        self.register_ruling(condition=None, ruling_id=self.dd(1),
+                             name="one_honest.py", candidates=("long",))
+        self.assertRefused(ifc.MEASUREMENT_REFUSED,
+                           self.runner(root=self.tmp / "no-such-root").measure,
+                           self.dd(1))
+        self.assertRefused(ifc.MEASUREMENT_UNREGISTERED,
+                           self.runner(repo=self.tmp / "not-a-repository").measure,
+                           self.dd(1))
+        self.register_ruling(condition=None, ruling_id=self.dd(2),
+                             name="one_deep.py", candidates=("long",))
+        self.assertRefused(ifc.MEASUREMENT_REFUSED, self.runner().measure,
+                           self.dd(2))
+        self.assertRefused(
+            ifc.ARGUMENT_MISSING, self.register.record_definitional,
+            ifc.DefinitionalRuling(self.dd(3), "q", "v", ("a", "b"), 5, "OPEN",
+                                   None, PATHS["honest"], self.blob_sha(),
+                                   self.commit_id))
+        self.assertRefused(ifc.ARGUMENT_MISSING,
+                           self.register.record_condition_met, 5, NOW, "why")
+        self.assertRefused(
+            ifc.ARGUMENT_MISSING, self.register.record_definitional,
+            ifc.DefinitionalRuling(self.dd(4), "q", "v", (1, "b"), None, "OPEN",
+                                   None, PATHS["honest"], self.blob_sha(),
+                                   self.commit_id))
+        self.assertRefused(
+            ifc.ARGUMENT_MISSING, self.register.record_definitional,
+            ifc.DefinitionalRuling("DD-" + chr(0xd800), "q", "v", ("a", "b"),
+                                   None, "OPEN", None, PATHS["honest"],
+                                   self.blob_sha(), self.commit_id))
 
 
 class Condition(Base):
