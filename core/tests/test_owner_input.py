@@ -652,7 +652,7 @@ class Attribution(_Base):
                     "INSERT INTO governor_prompts(prompt_id, session_id, at, "
                     "text_hash, kind) VALUES(?, ?, ?, ?, 'prompt')",
                     (prompt_id, SESSION, at, sha("go")))
-                self.capture([prompt(prompt_id, "go", at=1000)])
+                self.capture([prompt(prompt_id, "go", at=1700000000000)])
                 self.assertEqual(self.rows()[prompt_id]["attribution"],
                                  "unattributed")
 

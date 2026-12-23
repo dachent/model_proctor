@@ -176,18 +176,21 @@ class Count(_Temp):
                       " ".join(item["reason"] for item in report.unattributed))
 
     def test_a_stored_time_that_cannot_be_read_attributes_nothing(self):
-        """S4 in the coverage: an unreadable recorded time is never the governor's."""
+        """S4/m6 in the coverage: an unreadable or zone-less time is not his."""
         import hashlib
         digest = hashlib.sha256(b"go").hexdigest()
-        report = self.check([prompt("msg_1", "go", at=1000)],
-                            captured_ids=["msg_1"], covered_ids=["msg_1"],
-                            governor_prompts=[{"id": "msg_1",
-                                               "text_sha256": digest,
-                                               "session": SESSION,
-                                               "at": "yesterday"}])
-        self.assertEqual(report.governor, [])
-        self.assertIn("no time",
-                      " ".join(item["reason"] for item in report.unattributed))
+        for at in ("yesterday", "1970-01-01T00:00:00"):
+            with self.subTest(at):
+                report = self.check([prompt("msg_1", "go", at=1700000000000)],
+                                    captured_ids=["msg_1"],
+                                    covered_ids=["msg_1"],
+                                    governor_prompts=[{
+                                        "id": "msg_1",
+                                        "text_sha256": digest,
+                                        "session": SESSION, "at": at}])
+                self.assertEqual(report.governor, [])
+                self.assertIn("no time", " ".join(
+                    item["reason"] for item in report.unattributed))
 
     def test_a_prompt_of_another_session_attributes_nothing_here(self):
         """B5: coverage reads this session's prompts only."""

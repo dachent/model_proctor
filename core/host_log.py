@@ -47,6 +47,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import sweeper
 
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
+#: The one spelling of a stored time: UTC, written with its zone.
+UTC_ZONE_FORMAT = "%Y-%m-%dT%H:%M:%S+00:00"
 #: The record types that carry a message.
 MESSAGE_TYPES = ("turn.prompt", "prompt.steered", "context.append_message",
                  "turn.steer")
@@ -214,6 +216,29 @@ def identity(text, extra):
 
 def text_hash(text):
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def parse_time(value):
+    """A zoned time as an aware UTC `datetime`, or None.
+
+    This is the one place a stored or given time is read: a trailing `Z` is a
+    zone (Python 3.10 alone does not read it), and a time without a zone is None
+    — it attributes nothing and `record_prompt` refuses it.
+    """
+    parsed = None
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if parsed is None or parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
 
 
 def first_use(kinds):

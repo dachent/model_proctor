@@ -73,15 +73,8 @@ class Message:
 
 def _whole_seconds(value):
     """A stored UTC stamp as whole seconds, or None when it has no zone."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = datetime.datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return None
-    return int(parsed.timestamp())
+    parsed = host_log.parse_time(value)
+    return None if parsed is None else int(parsed.timestamp())
 
 
 @dataclass
@@ -442,14 +435,15 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
                 report.notes.append(
                     "the record names %s as a message whose notice arrived late, "
                     "and the log holds no notice with its hash" % key)
-    settled_lost = entry.get("settled_lost") or {}
-    lost_ids = set()
-    if isinstance(settled_lost, dict):
-        for key in settled_lost:
-            lost_ids.add(str(key))
+    found_in = entry.get("found_in") or {}
+    found = set()
+    if isinstance(found_in, dict):
+        for key, where in found_in.items():
+            found.add(str(key))
             report.notes.append(
-                "the message %s was lost by a settled rewrite and the store "
-                "holds it; it is left out of this comparison by name" % key)
+                "the message %s is not in the closed copy and %s holds it with "
+                "that hash; it needs its coverage or an unread reason"
+                % (key, where))
     unread = {}
     for item in entry.get("unread") or []:
         if not isinstance(item, dict) or not item.get("id"):
@@ -480,7 +474,7 @@ def check(spec: Dict[str, Any], record, final: bool = True) -> Report:
     report.unknown_coverage = sorted(covered - set(report.owner_ids)
                                      - set(report.governor)
                                      - certified_notices
-                                     - lost_ids
+                                     - found
                                      - {item.get("id") for item in
                                         report.unattributed if item.get("id")})
     uncovered_ids = {item["id"] for item in report.uncovered}

@@ -105,38 +105,23 @@ def _text(value, call, name):
 
 def _now(at=None, call="capture"):
     if at is None:
-        return datetime.now(timezone.utc).strftime(UTC_ZONE_FORMAT)
+        return datetime.now(timezone.utc).strftime(host_log.UTC_ZONE_FORMAT)
     return _at_stamp(at, call)
 
 
 def _at_stamp(value, call):
-    """One spelling for one readable time; a time that cannot be read refuses.
+    """One spelling for one readable zoned time; anything else refuses.
 
     A time without a zone is refused: its callers give UTC, written so. A stored
     time without a zone attributes nothing.
     """
-    if isinstance(value, datetime):
-        parsed = value
-    elif isinstance(value, str) and value.strip():
-        text = value.strip()
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        try:
-            parsed = datetime.fromisoformat(text)
-        except ValueError:
-            raise CaptureRefused(
-                ifc.REQUEST_INVALID, call,
-                f"the time cannot be read; write {UTC_FORMAT} with a zone") \
-                from None
-    else:
+    parsed = host_log.parse_time(value)
+    if parsed is None:
         raise CaptureRefused(
             ifc.REQUEST_INVALID, call,
-            f"the time is not a string; write {UTC_FORMAT} with a zone")
-    if parsed.tzinfo is None:
-        raise CaptureRefused(
-            ifc.REQUEST_INVALID, call,
-            f"the time carries no zone; write {UTC_FORMAT} with a zone")
-    return parsed.astimezone(timezone.utc).strftime(UTC_ZONE_FORMAT)
+            f"the time cannot be read or carries no zone; write "
+            f"{host_log.UTC_ZONE_FORMAT}")
+    return parsed.strftime(host_log.UTC_ZONE_FORMAT)
 
 
 def _seconds(milliseconds):
@@ -147,7 +132,8 @@ def _iso(milliseconds, fallback):
     if milliseconds is None:
         return fallback
     return datetime.fromtimestamp(_seconds(milliseconds),
-                                  timezone.utc).strftime(UTC_FORMAT)
+                                  timezone.utc).strftime(
+                                      host_log.UTC_ZONE_FORMAT)
 
 
 def text_hash(text):
@@ -156,14 +142,9 @@ def text_hash(text):
 
 
 def _parse_at(value):
-    """The whole seconds of a stored time, or None when it has no zone or is not one."""
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        return None
-    return int(parsed.timestamp())
+    """The whole seconds of a stored zoned time, or None."""
+    parsed = host_log.parse_time(value)
+    return None if parsed is None else int(parsed.timestamp())
 
 
 def _first_use(kinds):
