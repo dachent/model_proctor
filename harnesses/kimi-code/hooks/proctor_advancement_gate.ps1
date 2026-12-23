@@ -21,6 +21,10 @@
       3. Enumerate "<loop root>/*/installed.json"; keep the state dirs whose
          session_id matches the payload's session_id. No match means this
          session is not proctored by a bound loop: allow.
+      3b. A store.json at the loop root (written by the import) replaces step 3:
+         the store holds the binding, so ask `loopctl advancement --state-root
+         <root> --session <id>` once. A missing, unreadable or stale snapshot
+         there is not allowed (I13); a session the store does not name is inert.
       4. For each matching state dir, ask
              python loopctl.py advancement --state-dir <dir>
          and read {"allowed": bool, "reason": str}. `loopctl advancement` is the
@@ -87,6 +91,21 @@ function Get-PythonExe {
     $python = $env:MODEL_PROCTOR_PYTHON
     if ([string]::IsNullOrWhiteSpace($python)) { $python = 'python' }
     return $python
+}
+
+function Get-LoopctlPath {
+    # The installed layout keeps loopctl beside this hook; the repo keeps it
+    # under loop/; <tool-dir>/loop/ is the last candidate.
+    $loopctl = $env:MODEL_PROCTOR_LOOPCTL
+    if (-not [string]::IsNullOrWhiteSpace($loopctl)) { return $loopctl }
+    $beside = Join-Path $PSScriptRoot 'loopctl.py'
+    if (Test-Path -LiteralPath $beside) { return $beside }
+    $tools = Get-PathsValue 'tools'
+    if (-not [string]::IsNullOrWhiteSpace($tools)) {
+        $installed = Join-Path (Join-Path $tools 'loop') 'loopctl.py'
+        if (Test-Path -LiteralPath $installed) { return $installed }
+    }
+    return (Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py')
 }
 
 function Get-PathsScript {
@@ -172,6 +191,39 @@ try {
     $sessionId = [string]$payload.session_id
     if ([string]::IsNullOrWhiteSpace($sessionId)) { $sessionId = [string]$payload.sessionId }
 
+    # ---- store mode: store.json is the binding, the snapshot the board -----
+    # A root the import moved keeps no installed.json; the mode is written down
+    # in store.json, and the one question is whether this session is bound.
+    # `loopctl advancement --state-root` answers it from the one snapshot, and
+    # a missing, unreadable or stale snapshot is not allowed (I13).
+    $marker = Join-Path $root 'store.json'
+    if (Test-Path -LiteralPath $marker) {
+        $bound = $true
+        if ([string]::IsNullOrWhiteSpace($sessionId)) {
+            Block-Spawn ("the loop root '" + $root + "' was moved to a store (store.json), so a session must name itself before a spawn can be judged bound or not. Fail closed at the gate.")
+        }
+        $loopctl = Get-LoopctlPath
+        $python = Get-PythonExe
+        $stdout = $null
+        $ok = $true
+        try {
+            $stdout = & $python $loopctl advancement --state-root $root --session $sessionId 2>$null
+            if ($LASTEXITCODE -ne 0) { $ok = $false }
+        } catch { $ok = $false }
+        if (-not $ok) {
+            Block-Spawn ("the store named by '" + $marker + "' could not produce an advancement decision (" + $python + " " + $loopctl + "). A bound loop whose gate is unreadable does not get a spawn: fail closed at the gate.")
+        }
+        $decision = $null
+        try { $decision = ($stdout | Out-String) | ConvertFrom-Json } catch { $decision = $null }
+        if ($null -eq $decision -or $null -eq $decision.allowed) {
+            Block-Spawn ("the advancement decision from '" + $marker + "' was unreadable (expected JSON with an 'allowed' field). Fail closed at the gate.")
+        }
+        if ($decision.allowed -ne $true) {
+            Block-Spawn ("advancement is suppressed in '" + $root + "' (store mode): " + [string]$decision.reason)
+        }
+        exit 0
+    }
+
     $candidates = @()
     foreach ($dir in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
         $installed = Read-JsonFile (Join-Path $dir.FullName 'installed.json')
@@ -185,22 +237,7 @@ try {
     $bound = $true
 
     # ---- resolve loopctl.py and the interpreter ---------------------------
-    $loopctl = $env:MODEL_PROCTOR_LOOPCTL
-    if ([string]::IsNullOrWhiteSpace($loopctl)) {
-        $beside = Join-Path $PSScriptRoot 'loopctl.py'
-        if (Test-Path -LiteralPath $beside) {
-            $loopctl = $beside
-        } else {
-            $tools = Get-PathsValue 'tools'
-            if (-not [string]::IsNullOrWhiteSpace($tools)) {
-                $installed = Join-Path (Join-Path $tools 'loop') 'loopctl.py'
-                if (Test-Path -LiteralPath $installed) { $loopctl = $installed }
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($loopctl)) {
-            $loopctl = Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py'
-        }
-    }
+    $loopctl = Get-LoopctlPath
     $python = Get-PythonExe
 
     foreach ($candidate in $candidates) {

@@ -99,10 +99,28 @@ class _Queue(dict):
 
 
 class StateCommands:
+    """The governor's side of the spool.
+
+    `handlers` is how another package applies a verb of its own through this one
+    entrance (S2-P12): a mapping `verb -> callable`, given at construction, and
+    the closed set of handler verbs is exactly its keys — a verb in neither the
+    built-in three nor the mapping refuses as an unknown verb did before.
+    `handler(conn, ledger, request)` writes its rows and its ledger event **on the
+    connection it is given**, inside the unit that also writes the spool row and
+    the answer; it opens nothing, commits nothing and publishes nothing, and an
+    `InterfaceRefused` it raises is that request's refused answer (its rows are
+    rolled back). `snapshot_parts` names the parts a handler adds to the board:
+    `name -> callable(conn)`.
+
+    Everything else is P01's: the same request id twice is the same answer, other
+    content under a used id refuses, a kill at any point is repaired by the next
+    tick, one bad file stops nobody, and a tick stops at `TICK_SECONDS`.
+    """
+
     def __init__(self, db_path, spool_root, state_root, *, role=GOVERNOR_ROLE,
                  actor=GOVERNOR_ACTOR, ledger=None, register=None, leases=None,
                  writer=None, adapter=None, tracker=None, clock=None,
-                 incidents_dir=None):
+                 incidents_dir=None, handlers=None, snapshot_parts=None):
         self.db_path = Path(db_path)
         self.spool_root = Path(spool_root)
         self.state_root = Path(state_root)
@@ -121,6 +139,8 @@ class StateCommands:
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
         self.incidents_dir = incidents_dir
+        self._handlers = dict(handlers or {})
+        self._snapshot_parts = dict(snapshot_parts or {})
         self._seen = set()
         self._new = []
         self.unsettled = _Queue()
@@ -330,6 +350,8 @@ class StateCommands:
                 raise
             return self._record_refusal(request.sid, request.request_id,
                                         exc.code, digest, exc.detail, request)
+        if request.verb in self._handlers:
+            return self._record_handler(request, revision, digest)
         try:
             payload = self._dispatch(request)
             ok, code = True, None
@@ -351,9 +373,11 @@ class StateCommands:
         if not isinstance(request, ifc.StateRequest):
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "not a StateRequest")
-        if request.verb not in VERBS:
-            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  f"{request.verb!r} is not one of {VERBS}")
+        if request.verb not in VERBS and request.verb not in self._handlers:
+            raise CommandsRefused(
+                "apply", ifc.REQUEST_INVALID,
+                f"{request.verb!r} is not one of {VERBS} or of this governor's "
+                f"handlers {sorted(self._handlers)}")
         for name in ("request_id", "sid"):
             value = getattr(request, name)
             if not isinstance(value, str) or not value.strip():
@@ -485,6 +509,60 @@ class StateCommands:
         answer = self._answer(request, ok=ok, code=code, payload=payload,
                               revision=revision)
         return self._finish(request, answer, digest, event=(payload, ok))
+
+    def _record_handler(self, request, revision, digest):
+        """One handler request: its rows, its event and its answer, one unit.
+
+        The handler runs under a savepoint inside this unit, so a refusal it
+        raises undoes its rows and still leaves the refused answer row and its
+        refusal event — the request is settled either way, never retried forever.
+        """
+        handler = self._handlers[request.verb]
+        sid, request_id = request.sid, request.request_id
+        with self._unit("apply") as conn:
+            row = conn.execute(
+                "SELECT state, answer FROM spool_requests WHERE sid=? AND "
+                "request_id=?", (sid, request_id)).fetchone()
+            if row is not None and row["state"] != "received":
+                return self._answer_from(json.loads(row["answer"] or "{}"))
+            if row is None:
+                conn.execute(
+                    "INSERT INTO spool_requests(request_id, sid, verb, "
+                    "register_revision, ticket_key, resume_hash, received_at, "
+                    "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, 'received', ?)",
+                    (request_id, sid, request.verb, revision,
+                     request.ticket_key, request.resume_hash,
+                     _utc(self._clock()),
+                     json.dumps({"request_sha256": digest})))
+            ok, code, payload = True, None, {}
+            try:
+                with self._ledger.unit(conn):     # the handler's savepoint
+                    payload = handler(conn, self._ledger, request) or {}
+            except ifc.InterfaceRefused as exc:
+                payload, ok, code = {"detail": exc.detail or str(exc)}, False, \
+                    exc.code
+            except Exception as exc:
+                payload = {"detail": "%s: %s" % (type(exc).__name__, exc)}
+                ok, code = False, ifc.REQUEST_INVALID
+            try:
+                self._event(conn, request, payload, ok)
+            except ifc.InterfaceRefused as exc:
+                if exc.code != ifc.DUPLICATE_EVENT:
+                    raise CommandsRefused("apply", exc.code, str(exc)) from None
+            answer = self._answer(request, ok=ok, code=code, payload=payload,
+                                  revision=revision)
+            changed = conn.execute(
+                "UPDATE spool_requests SET state=?, answer=? WHERE sid=? AND "
+                "request_id=? AND state='received'",
+                ("answered" if ok else "refused",
+                 json.dumps(dict(state_service.answer_body(answer),
+                                 request_sha256=digest), sort_keys=True),
+                 sid, request_id))
+            if changed.rowcount != 1:
+                raise CommandsRefused("apply", ifc.SCHEMA_REFUSED,
+                                      "the row moved under the record")
+        self.unsettled.add((sid, request_id))
+        return answer
 
     def _record_refusal(self, sid, request_id, code, digest, detail,
                         request=None):
@@ -1015,7 +1093,20 @@ class StateCommands:
             "open_remote_writes": int(pending),
             "deviations": deviations,
             "ledger_head": self._ledger.chain_head(self._conn),
-            "store": str(self.db_path)}
+            "store": str(self.db_path),
+            "parts": self._parts()}
+
+    def _parts(self):
+        """The named parts the handlers add; one that cannot be read is named."""
+        out = {}
+        for name, reader in sorted(self._snapshot_parts.items()):
+            try:
+                out[name] = reader(self._conn)
+            except Exception as exc:
+                out[name] = {"unreadable": getattr(exc, "code", None)
+                             or type(exc).__name__,
+                             "detail": str(exc)[:200]}
+        return out
 
     def _read_grants(self):
         """Grants by id, each through the register; a missing row is named."""

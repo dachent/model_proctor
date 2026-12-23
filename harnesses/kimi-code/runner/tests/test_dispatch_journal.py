@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -384,6 +385,147 @@ class DispatchJournalTest(unittest.TestCase):
         self.assertEqual(out["payload_progress"]["live-1"]["status"], "stale")
         # Silence is a reported signal, NOT broken measurement and NOT death.
         self.assertFalse(out["measurement_degraded"])
+
+
+class ControlDbJournalTest(unittest.TestCase):
+    """S2-P12: the same journal on the governor's store, through the real runner.
+
+    The store is named (`MODEL_PROCTOR_CONTROL_DB`), so the rest of this suite
+    stays on the files. What this pins:
+      * `dispatch_open` must be applied before the spawn: with no governor
+        ticking, the dispatch refuses by name and nothing is spawned;
+      * with a ticker (the governor, in miniature: `StateCommands.take()` with
+        the loop's handlers) every line lands in `journal_entries` with its
+        ledger event, and `journal.jsonl` is never written;
+      * `status` reads the store and says which source it read.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="runner-store-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ws = make_workspace(self.tmp)
+        self.task = make_task(self.tmp)
+        self.sdir = state_dir_for(self.ws)
+        self.state = Path(self.tmp) / "state"
+        self.state.mkdir()
+        self.db = self.state / "control.db"
+        self.spool = Path(self.tmp) / "spool"
+        sys.path.insert(0, str(ROOT.parents[1] / "core"))
+        import ledger
+        import loop_state
+        import state_commands
+        self.loop_state = loop_state
+        self.state_commands = state_commands
+        ledger.Ledger.create(self.db).close()
+        self._handlers = loop_state.LoopHandlers()
+        self._kind = ("single",)
+        commands = self.commands()
+        commands.publish()
+        commands.close()
+        rc, out = run_runner("init", "--workspace", self.ws, "--task",
+                             self.task, env_extra=self._env())
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(Path(out["state_dir"]).resolve(),
+                         self.sdir.resolve(), out)
+
+    def commands(self):
+        return self.state_commands.StateCommands(
+            self.db, self.spool, self.state,
+            handlers=self._handlers.mapping(),
+            snapshot_parts={"loop": self._handlers.snapshot_part})
+
+    def _env(self):
+        return {"MODEL_PROCTOR_CONTROL_DB": str(self.db),
+                "BVH_PATH_STATE": str(self.state),
+                "BVH_PATH_SPOOL": str(self.spool)}
+
+    def _ticker(self):
+        """A governor in miniature: one `take()` per 50 ms, in a thread."""
+        stop = threading.Event()
+        errors = []
+
+        def run():
+            while not stop.is_set():
+                commands = self.commands()
+                try:
+                    answers, named = commands.take()
+                    if named:
+                        errors.append(named)
+                except Exception as exc:            # named, never silent
+                    errors.append(repr(exc))
+                finally:
+                    commands.close()
+                time.sleep(0.05)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return stop, thread, errors
+
+    def _rows(self, sql, args=()):
+        handle = self.loop_state_ledger()
+        try:
+            return handle.connection().execute(sql, args).fetchall()
+        finally:
+            handle.close()
+
+    def loop_state_ledger(self):
+        import ledger
+        return ledger.Ledger.open(self.db)
+
+    def test_a_dispatch_without_a_governor_refuses_by_name(self):
+        env = {"FAKE_WORKER_WRITE": "math_utils.py",
+               "FAKE_WORKER_CONTENT": FIXED, **self._env()}
+        rc, out = run_runner("dispatch", "--workspace", self.ws,
+                             "--task", self.task, "--delegate", str(FAKE_WORKER),
+                             env_extra=env)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["error"], "journal_not_applied")
+        self.assertIn("governor", out["requires"])
+        self.assertFalse((self.sdir / "journal.jsonl").exists(),
+                         "store mode wrote a journal.jsonl")
+        state = json.loads((self.sdir / "state.json").read_text("utf-8"))
+        self.assertEqual(state["dispatches"], [], "a spawn happened unjournaled")
+        self.assertEqual((Path(self.ws) / "math_utils.py")
+                         .read_text("utf-8"), BUGGY)
+
+    def test_the_journal_lands_in_the_store_and_status_reads_it(self):
+        stop, thread, errors = self._ticker()
+        try:
+            env = {"FAKE_WORKER_WRITE": "math_utils.py",
+                   "FAKE_WORKER_CONTENT": FIXED, **self._env()}
+            rc, out = run_runner("dispatch", "--workspace", self.ws,
+                                 "--task", self.task,
+                                 "--delegate", str(FAKE_WORKER), env_extra=env)
+        finally:
+            stop.set()
+            thread.join(timeout=10)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(errors, [])
+        self.assertFalse((self.sdir / "journal.jsonl").exists())
+        commands = self.commands()
+        try:
+            commands.take()          # one last tick: finished line + snapshot
+        finally:
+            commands.close()
+        rows = self._rows("SELECT event, dispatch_id, envelope_status FROM "
+                          "journal_entries WHERE event LIKE 'dispatch%%' "
+                          "ORDER BY seq")
+        events = [row["event"] for row in rows]
+        self.assertEqual(events, ["dispatch_open", "dispatch_finished"], rows)
+        self.assertEqual(len({row["dispatch_id"] for row in rows}), 1)
+        self.assertEqual(rows[-1]["envelope_status"], "completed")
+        self.assertEqual(self._rows("SELECT journal_id FROM journal_entries"
+                                    )[0]["journal_id"], str(self.sdir.resolve()))
+        self.assertTrue(self._rows(
+            "SELECT id FROM events WHERE entity_type='journal'"))
+        rc, status = run_runner("status", "--workspace", self.ws,
+                                env_extra=self._env())
+        self.assertEqual(rc, 0, status)
+        self.assertEqual(status["journal_source"], "control.db")
+        self.assertEqual(status["journal_state"], "ok")
+        self.assertEqual(status["journal_events"], 3)
+        self.assertEqual(status["open_journal_ids"], [])
+        self.assertEqual(status["journal_tail_corrupt"], False)
 
 
 if __name__ == "__main__":

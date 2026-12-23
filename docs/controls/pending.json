@@ -381,7 +381,7 @@
       "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
       "codes": [],
       "raises": "exit status",
-      "reason": "the plan's S7a row does not name this hook: the link is mine — the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
+      "reason": "the plan's S7a row does not name this hook: the link is mine \u2014 the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
     },
     {
       "id": "ctl-definitional-adjudication-open",
@@ -733,7 +733,7 @@
       "module": "core/incidents_store.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_row_with_another_lane_than_its_source_refuses",
-      "reason": "plan 4.3 S7a: an imported incident row must agree with its source — its lane, its target, its status — or import_row_invalid refuses it",
+      "reason": "plan 4.3 S7a: an imported incident row must agree with its source \u2014 its lane, its target, its status \u2014 or import_row_invalid refuses it",
       "codes": [
         "import_row_mismatch"
       ]
@@ -1207,7 +1207,7 @@
       "module": "core/state_service.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
-      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative — one the register never had — as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
+      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative \u2014 one the register never had \u2014 as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
       "codes": [
         "stale_revision"
       ]
@@ -2528,7 +2528,7 @@
       "codes": [
         "test_unreadable"
       ],
-      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable — the report never claims a test it cannot hash"
+      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable \u2014 the report never claims a test it cannot hash"
     },
     {
       "id": "ctl-usage-argument-missing",
@@ -2569,7 +2569,7 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_busy_store_is_lock_held",
-      "reason": "plan 4.3 S7a: a busy store is lock_held — a refusal to retry, never a write taken as landed",
+      "reason": "plan 4.3 S7a: a busy store is lock_held \u2014 a refusal to retry, never a write taken as landed",
       "codes": [
         "lock_held"
       ]
@@ -2649,10 +2649,47 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_an_absent_row_is_usage_unknown",
-      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero — a missing reading is not a free call",
+      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero \u2014 a missing reading is not a free call",
       "codes": [
         "usage_unknown"
       ]
+    },
+    {
+      "id": "ctl-loop-state-store-refusals",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "argument_missing",
+        "lock_held",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::ModeTest::test_a_root_without_a_marker_is_files_mode",
+      "reason": "plan 4.3 S7a: the governor's tick is the production caller of StateCommands with the loop's handlers; until it lands the handlers are a library whose store, argument, request and import-busy refusals have tests and no shipped entry point"
+    },
+    {
+      "id": "ctl-loop-state-cas",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "duplicate_event",
+        "stale_revision"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::BindTest::test_a_bind_at_the_old_revision_is_stale_and_writes_nothing",
+      "reason": "plan 4.3 S7a: every loop change is a compare-and-swap on the ledger's revision and every journal line is unique per seq; the retry belongs to the governor that answers the requests"
+    },
+    {
+      "id": "ctl-loop-clear-is-the-owners",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "policy_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::Job0AndGateTest::test_a_worker_or_the_governor_may_not_clear",
+      "reason": "plan 3.1/R20: one Windows login, so the role in the request and the path rule are the control, and a direct write is possible; the refusal runs only where a governor answers"
     }
   ]
 }

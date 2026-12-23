@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""The loop's verbs through StateCommands: one store, one queue, one writer.
+
+What this suite pins (S2-P12, plan LED-1):
+
+  * the loop's five verbs are handlers on `StateCommands`: their rows, their
+    ledger event, the spool row and the answer are one unit, and P01's rules hold
+    for them because it is P01's code (two of those rules are proved here on the
+    loop: one bad file stops nobody, and one id is one answer);
+  * the CAS is the ledger's revision for `loop/<loop_id>`, a journal line is
+    unique per `(source, journal_id, seq)`, and a stale revision or a repeated
+    seq is a documented refusal;
+  * a `clear` is the owner's: a worker's or the governor's request is refused,
+    and nothing it writes clears its own finding;
+  * the mode is written down in `<loop root>/store.json`; a root with renamed
+    files and no marker refuses by name, and the crossing is one command;
+  * every field of every file the loop keeps survives the import as a column or
+    a named key, and the old names are renamed so no old tool reads them.
+
+Every database here is created under a temporary directory.
+
+Run: python -m unittest discover -s core/tests -v
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "core"))
+
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import loop_state  # noqa: E402
+import state_commands  # noqa: E402
+import state_service  # noqa: E402
+
+NOW_AT = 1_000_000
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def installed(state_dir, session="session-loop"):
+    jobs = [{"index": 0, "key": "escalate", "title": "ESCALATE",
+             "budget_s": 30,
+             "outcomes": ["ESCALATED", "NOMINAL", "UNKNOWN", "LOCKED"]},
+            {"index": 1, "key": "delta", "title": "DELTA", "budget_s": 30,
+             "outcomes": ["NOMINAL", "UNKNOWN"]}]
+    return {"version": 1, "header": "LOOP:v1", "session_id": session,
+            "workspace": str(Path(state_dir).parent / "ws"),
+            "state_dir": str(state_dir), "cron_expr": "*/30 * * * *",
+            "cadence_minutes": 30, "fire_budget_s": 180,
+            "job0_max_age_ms": 600_000, "prompt_sha256": "a" * 64,
+            "template_sha256": "b" * 64, "spec_sha256": "c" * 64,
+            "prompt_bytes": 100, "prompt_lines": 10, "jobs": jobs,
+            "outcomes": ["ESCALATED", "NOMINAL", "UNKNOWN", "LOCKED", "DRIFT"],
+            "drift_guard_scope": "accident detection only",
+            "toast_delivery": "best effort; the record is on disk",
+            "bound_at": NOW_AT,
+            "spec": {"session_id": session, "state_dir": str(state_dir)}}
+
+
+class _Base(unittest.TestCase):
+    ENV = ("BVH_PATH_STATE", "BVH_PATH_SPOOL", "MODEL_PROCTOR_LOOP_ROOT",
+           "MODEL_PROCTOR_CONTROL_DB")
+
+    def setUp(self):
+        self._saved = {key: os.environ.get(key) for key in self.ENV}
+        self.tmp = Path(tempfile.mkdtemp(prefix="loop-state-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.loop_root = self.tmp / "loop"
+        self.loop_root.mkdir()
+        self.state = self.tmp / "state"
+        self.state.mkdir()
+        self.spool = self.tmp / "spool"
+        self.state_dir = self.loop_root / "state-1"
+        self.state_dir.mkdir()
+        os.environ["BVH_PATH_STATE"] = str(self.state)
+        os.environ["BVH_PATH_SPOOL"] = str(self.spool)
+        os.environ["MODEL_PROCTOR_LOOP_ROOT"] = str(self.loop_root)
+        os.environ.pop("MODEL_PROCTOR_CONTROL_DB", None)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for key, value in self._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    # -- the fixtures ------------------------------------------------------
+    def store(self):
+        return loop_state.Store(loop_state.MODE_CONTROL, self.loop_root,
+                                self.state / "control.db")
+
+    def create(self):
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        return self.store()
+
+    def commands(self, store=None):
+        store = store or self.create()
+        handlers = loop_state.LoopHandlers()
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root,
+            handlers=handlers.mapping(),
+            snapshot_parts={"loop": handlers.snapshot_part})
+        self.addCleanup(commands.close)
+        return commands
+
+    def request(self, verb, payload, *, rid="r1", sid="sid-loop"):
+        return ifc.StateRequest(request_id=rid, sid=sid, verb=verb,
+                                register_revision=0, payload=payload,
+                                requested_at="2026-12-23T00:00:00")
+
+    def bind(self, commands, *, expected=0, rid="r1", session="session-loop",
+             role="owner", installed_=None):
+        return commands.apply(self.request("loop_bind", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "installed": installed_ or installed(self.state_dir, session),
+            "expected_revision": expected, "actor_role": role}, rid=rid))
+
+    def job0(self, commands, *, expected=1, rid="r2", verdict="ESCALATED",
+             stop_keys=("k1",), finished_at=None):
+        return commands.apply(self.request("loop_job0", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "expected_revision": expected, "actor_role": "owner",
+            "run": {"finished_at": (now_ms() if finished_at is None
+                                    else finished_at),
+                    "verdict": verdict, "reason": None,
+                    "stops": len(stop_keys), "stop_keys": list(stop_keys),
+                    "findings": 1, "wires": ["a.jsonl"], "wire_bytes": 10,
+                    "journal": None, "summary_sha256": "d" * 64,
+                    "job0_max_age_ms": 600_000,
+                    "session_id": "session-loop"}}, rid=rid))
+
+    def conn(self):
+        handle = ledger_module.Ledger.open(self.state / "control.db")
+        self.addCleanup(handle.close)
+        return handle.connection()
+
+    def rows(self, commands, sql, args=()):
+        return self.conn().execute(sql, args).fetchall()
+
+
+class ModeTest(_Base):
+    def test_a_root_without_a_marker_is_files_mode(self):
+        store = loop_state.store_for(self.loop_root)
+        self.assertEqual(store.mode, "files")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            store.spool
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+
+    def test_the_marker_names_the_store_and_a_missing_one_refuses(self):
+        marker = loop_state.write_marker(self.loop_root, self.state / "gone.db",
+                                         "imp-1")
+        self.assertEqual(marker["schema"], loop_state.MARKER_SCHEMA)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.store_for(self.loop_root)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("names the store", str(caught.exception))
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        loop_state.write_marker(self.loop_root, self.state / "control.db",
+                                "imp-2")
+        self.assertEqual(loop_state.mode_of(self.loop_root), "control.db")
+
+    def test_a_marker_that_is_gone_but_files_were_renamed_refuses(self):
+        (self.state_dir / "installed.json").write_text(
+            json.dumps(installed(self.state_dir)), encoding="utf-8")
+        loop_state.import_files(self.loop_root,
+                                state_dirs=[self.state_dir], db=self.state /
+                                "control.db")
+        (self.loop_root / "store.json").unlink()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.store_for(self.loop_root)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("never reads as files", str(caught.exception))
+
+    def test_an_unreadable_marker_refuses(self):
+        (self.loop_root / "store.json").write_text("{not json", encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.store_for(self.loop_root)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        (self.loop_root / "store.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.store_for(self.loop_root)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+
+    def test_a_named_store_that_is_not_there_refuses(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.store_for(self.loop_root,
+                                 control_db=str(self.tmp / "absent.db"))
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("never read as 'no store'", str(caught.exception))
+
+
+class BindTest(_Base):
+    def test_a_bind_is_a_row_a_job_table_and_a_ledger_event(self):
+        commands = self.commands()
+        answer = self.bind(commands)
+        self.assertTrue(answer.ok, answer.payload)
+        self.assertEqual(answer.payload["revision"], 1)
+        rows = self.rows(commands, "SELECT * FROM loop_state")
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["session_id"], "session-loop")
+        self.assertEqual(row["spec_hash"], "c" * 64)
+        self.assertEqual((row["revision"], row["state"]), (1, "bound"))
+        jobs = self.rows(commands, "SELECT job_no, name, state FROM loop_jobs "
+                                   "ORDER BY job_no")
+        self.assertEqual([(j["job_no"], j["name"], j["state"]) for j in jobs],
+                         [(0, "escalate", "pending"), (1, "delta", "pending")])
+        events = self.rows(commands, "SELECT * FROM events WHERE "
+                                     "entity_type='loop'")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["kind"], "state")
+        self.assertEqual(events[0]["revision_after"], 1)
+        gate = self.rows(commands, "SELECT * FROM advancement_gate")
+        self.assertEqual((gate[0]["allowed"], gate[0]["reason"]),
+                         (0, "job0_never_ran"))
+
+    def test_a_bind_at_the_old_revision_is_stale_and_writes_nothing(self):
+        commands = self.commands()
+        self.bind(commands)
+        answer = self.bind(commands, expected=0, rid="r2")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.code, ifc.STALE_REVISION)
+        row = self.rows(commands, "SELECT revision FROM loop_state")[0]
+        self.assertEqual(row["revision"], 1)
+
+    def test_an_unknown_verb_and_a_missing_payload_are_refused(self):
+        commands = self.commands()
+        answer = commands.apply(self.request("loop.invent", {"loop_id": "x"}))
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.code, ifc.REQUEST_INVALID)
+        answer = self.bind(commands, installed_={"session_id": ""})
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.code, ifc.REQUEST_INVALID)
+
+
+class Job0AndGateTest(_Base):
+    def test_the_job0_record_lands_and_the_gate_denies_an_unresolved_stop(self):
+        commands = self.commands()
+        self.bind(commands)
+        answer = self.job0(commands)
+        self.assertTrue(answer.ok, answer.payload)
+        row = self.rows(commands, "SELECT * FROM loop_state")[0]
+        self.assertEqual(row["job0_verdict"], "ESCALATED")
+        self.assertEqual(row["job0_stops"], 1)
+        self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
+        self.assertEqual(row["revision"], 2)
+        gate = self.rows(commands, "SELECT * FROM advancement_gate")[0]
+        self.assertEqual(gate["allowed"], 0)
+        self.assertEqual(gate["stop_unresolved"], 1)
+        self.assertTrue(gate["reason"].startswith("stops_unresolved:1:k1"),
+                        gate["reason"])
+
+    def test_the_owners_counted_clear_flips_the_gate(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.job0(commands)
+        first = commands.apply(self.request("loop_clear", {
+            "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
+            "reason": "owner reviewed", "at": NOW_AT, "expected_revision": 2,
+            "actor_role": "owner"}, rid="c1"))
+        self.assertTrue(first.payload["cleared"], first.payload)
+        self.assertEqual(first.payload["clear_count"], 1)
+        gate = self.rows(commands, "SELECT * FROM advancement_gate")[0]
+        self.assertEqual((gate["allowed"], gate["reason"]),
+                         (1, "ok:stops_cleared=1"))
+        second = commands.apply(self.request("loop_clear", {
+            "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
+            "reason": "again", "at": NOW_AT + 1, "expected_revision": 3,
+            "actor_role": "owner"}, rid="c2"))
+        self.assertEqual(second.payload["clear_count"], 2)
+        self.assertEqual(len(self.rows(
+            commands, "SELECT id FROM loop_findings WHERE kind='cleared'")), 2)
+
+    def test_a_worker_or_the_governor_may_not_clear(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.job0(commands)
+        for role in ("worker", "governor"):
+            answer = commands.apply(self.request("loop_clear", {
+                "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
+                "reason": "mine", "expected_revision": 2,
+                "actor_role": role}, rid="c-" + role))
+            self.assertFalse(answer.ok, role)
+            self.assertEqual(answer.code, ifc.POLICY_REFUSED)
+        self.assertEqual(self.rows(commands, "SELECT id FROM loop_findings"), [])
+        gate = self.rows(commands, "SELECT allowed FROM advancement_gate")[0]
+        self.assertEqual(gate["allowed"], 0)
+
+    def test_a_key_that_was_never_delivered_clears_nothing(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.job0(commands)
+        answer = commands.apply(self.request("loop_clear", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "key": "deadbeefcafe", "reason": "made up",
+            "expected_revision": 2, "actor_role": "owner"}, rid="c1"))
+        self.assertTrue(answer.ok)
+        self.assertFalse(answer.payload["cleared"])
+        self.assertEqual(self.rows(commands, "SELECT id FROM loop_findings"), [])
+
+    def test_a_stale_or_unknown_job0_denies_and_says_which(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.job0(commands, verdict="UNKNOWN", stop_keys=())
+        gate = self.rows(commands, "SELECT * FROM advancement_gate")[0]
+        self.assertEqual(gate["allowed"], 0)
+        self.assertIn("job0_unknown", gate["reason"])
+
+    def test_a_clear_at_a_stale_revision_is_refused(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.job0(commands)
+        answer = commands.apply(self.request("loop_clear", {
+            "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
+            "reason": "x", "expected_revision": 1, "actor_role": "owner"},
+            rid="c1"))
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.code, ifc.STALE_REVISION)
+
+
+class JournalTest(_Base):
+    def line(self, commands, record, *, rid="j1", journal="root-a",
+             source="runner"):
+        return commands.apply(self.request("journal_append", {
+            "source": source, "journal_id": journal, "record": record,
+            "actor_role": "governor"}, rid=rid))
+
+    def test_a_line_is_a_row_with_its_seq_and_its_unknown_fields_named(self):
+        commands = self.commands()
+        answer = self.line(commands, {
+            "journal_seq": 0, "at": "2026-12-23T00:00:01",
+            "event": "dispatch_open", "dispatch_id": "d-1", "agent": "worker",
+            "timeout_s": 60, "runner_pid": 4242, "weird_field": {"a": 1}})
+        self.assertTrue(answer.ok, answer.payload)
+        self.assertEqual(answer.payload["unnamed"], ["weird_field"])
+        row = self.rows(commands, "SELECT * FROM journal_entries")[0]
+        self.assertEqual((row["source"], row["journal_id"], row["seq"]),
+                         ("runner", "root-a", 0))
+        self.assertEqual(row["event"], "dispatch_open")
+        self.assertEqual(row["timeout_s"], 60)
+        self.assertEqual(json.loads(row["payload"]), {"weird_field": {"a": 1}})
+        event = self.rows(commands, "SELECT * FROM events WHERE "
+                                    "entity_type='journal'")
+        self.assertEqual(event[0]["kind"], "state")
+
+    def test_the_same_seq_twice_is_a_duplicate_event(self):
+        commands = self.commands()
+        self.line(commands, {"journal_seq": 0, "event": "dispatch_open",
+                             "dispatch_id": "d-1"})
+        answer = self.line(commands, {"journal_seq": 0,
+                                      "event": "dispatch_finished",
+                                      "dispatch_id": "d-1"}, rid="j2")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.code, ifc.DUPLICATE_EVENT)
+        self.assertEqual(len(self.rows(commands, "SELECT id FROM "
+                                                 "journal_entries")), 1)
+
+    def test_the_next_line_is_assigned_inside_the_unit(self):
+        commands = self.commands()
+        for _ in range(2):
+            answer = self.line(commands, {"event": "dispatch_heartbeat",
+                                          "beat": 1}, rid="j" + str(_))
+            self.assertTrue(answer.ok, answer.payload)
+        seqs = [row["seq"] for row in self.rows(
+            commands, "SELECT seq FROM journal_entries ORDER BY seq")]
+        self.assertEqual(seqs, [0, 1])
+
+    def test_two_roots_that_number_from_zero_fit(self):
+        commands = self.commands()
+        self.line(commands, {"journal_seq": 0, "event": "dispatch_open",
+                             "dispatch_id": "a"}, journal="root-a")
+        self.line(commands, {"journal_seq": 0, "event": "dispatch_open",
+                             "dispatch_id": "b"}, rid="j2", journal="root-b")
+        self.assertEqual(len(self.rows(commands, "SELECT id FROM "
+                                                 "journal_entries")), 2)
+
+    def test_a_line_without_a_record_or_a_source_is_refused(self):
+        commands = self.commands()
+        answer = commands.apply(self.request("journal_append", {
+            "source": "runner", "journal_id": "r"}, rid="j1"))
+        self.assertEqual(answer.code, ifc.REQUEST_INVALID)
+        answer = commands.apply(self.request("journal_append", {
+            "source": "someone", "journal_id": "r",
+            "record": {"journal_seq": 0}}, rid="j2"))
+        self.assertEqual(answer.code, ifc.REQUEST_INVALID)
+
+
+class ThroughStateCommands(_Base):
+    """P01's rules, proved on the loop's verbs rather than assumed."""
+
+    def test_one_bad_file_stops_nobody(self):
+        commands = self.commands()
+        store = commands.store if hasattr(commands, "store") else self.store()
+        self.assertEqual(store.mode, "control.db")
+        bad = state_service.request_path(self.spool, "sid-loop", "bad-one")
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("{not a request", encoding="utf-8")
+        client = loop_state.LoopClient(store)
+        good = client.submit("loop_bind", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "installed": installed(self.state_dir), "expected_revision": 0,
+            "actor_role": "owner"}, timeout=0.0)
+        self.assertEqual(good["state"], "pending")
+        commands.publish()
+        answers, named = commands.take()
+        self.assertEqual(len(answers), 2, answers)
+        refused = [one for one in answers if not one.ok]
+        self.assertEqual(len(refused), 1, answers)
+        self.assertEqual(refused[0].request_id, "bad-one")
+        self.assertEqual(len(self.rows(commands, "SELECT loop_id FROM "
+                                                 "loop_state")), 1)
+        self.assertEqual(named, [])
+
+    def test_one_id_is_one_answer(self):
+        commands = self.commands()
+        request = self.request("loop_bind", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "installed": installed(self.state_dir), "expected_revision": 0,
+            "actor_role": "owner"}, rid="same-id")
+        first = commands.apply(request)
+        again = commands.apply(request)
+        self.assertTrue(first.ok and again.ok, (first, again))
+        self.assertEqual(first.payload.get("revision"),
+                         again.payload.get("revision"))
+        self.assertEqual(len(self.rows(commands, "SELECT loop_id FROM "
+                                                 "loop_state")), 1)
+        # a different body under a used id is answered as P01 answers it: the
+        # file is refused and the row does not move
+        path = state_service.request_path(commands.spool_root, "sid-loop",
+                                         "same-id")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "schema": state_service.REQUEST_SCHEMA, "request_id": "same-id",
+            "sid": "sid-loop", "verb": "loop_bind",
+            "register_revision": 0,
+            "payload": {"loop_id": "elsewhere", "installed": {}, "actor_role":
+                        "owner"}, "requested_at": "2026-12-23T00:00:00",
+            "resume_hash": None}), encoding="utf-8")
+        state_service.answer_path(commands.spool_root, "sid-loop",
+                                  "same-id").unlink(missing_ok=True)
+        answers, named = commands.take()
+        answer = state_service.read_answer(commands.spool_root, "sid-loop",
+                                          "same-id")
+        # P01's ruling: the finished row wins over a replaced file, so the id
+        # still answers what it answered and the loop row does not move
+        self.assertTrue(answer.ok, answer)
+        self.assertEqual(answer.payload.get("loop_id"),
+                         loop_state.loop_id_of(self.state_dir))
+        self.assertEqual(len(self.rows(commands, "SELECT loop_id FROM "
+                                                 "loop_state")), 1)
+        self.assertEqual(self.rows(commands, "SELECT session_id FROM "
+                                             "loop_state")[0]["session_id"],
+                         "session-loop")
+
+    def test_the_snapshot_carries_the_loop_the_gate_and_the_journal(self):
+        commands = self.commands()
+        self.bind(commands)
+        self.job0(commands)
+        commands.publish()
+        snapshot = state_service.read_snapshot(self.state)
+        self.assertFalse(snapshot.stale, snapshot.reason)
+        loop = snapshot.payload["parts"]["loop"]["loops"][
+            loop_state.loop_id_of(self.state_dir)]
+        self.assertEqual(loop["session_id"], "session-loop")
+        self.assertEqual(loop["advancement"]["allowed"], False)
+        self.assertIn("stops_unresolved", loop["advancement"]["reason"])
+        self.assertEqual(loop["unresolved_stops"], ["k1"])
+        self.assertEqual(loop["job0"]["verdict"], "ESCALATED")
+        self.assertEqual([j["name"] for j in loop["jobs"]],
+                         ["escalate", "delta"])
+        self.assertEqual(snapshot.payload["parts"]["loop"]["journals"], {})
+
+
+class ImportTest(_Base):
+    def write_sources(self, journal_dir=None):
+        (self.state_dir / "installed.json").write_text(
+            json.dumps(installed(self.state_dir)), encoding="utf-8")
+        (self.state_dir / "delivered.jsonl").write_text(
+            json.dumps({"kind": "pending", "key": "k1", "first_seen": NOW_AT,
+                        "trigger": "T2", "severity": "stop",
+                        "wire": "a.jsonl"}) + "\n" +
+            json.dumps({"kind": "clear", "key": "k1", "cleared_at": NOW_AT + 5,
+                        "by": "owner", "reason": "reviewed",
+                        "clear_count": 1}) + "\n" +
+            json.dumps({"kind": "toast", "key": "k1", "at": NOW_AT + 6,
+                        "channel": "toast"}) + "\n", encoding="utf-8")
+        (self.state_dir / "owner-inbox.jsonl").write_text(
+            json.dumps({"kind": "stop", "key": "k1", "at": NOW_AT + 7,
+                        "channel": "toast", "session_id": "session-loop",
+                        "cwd": "C:/work", "title": "t", "body": "b"}) + "\n",
+            encoding="utf-8")
+        (self.state_dir / "job0").mkdir(exist_ok=True)
+        (self.state_dir / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms(), "session_id": "session-loop",
+            "verdict": "ESCALATED", "reason": None, "stops": 1,
+            "stop_keys": ["k1"], "findings": 1, "wires": ["a.jsonl"],
+            "wire_bytes": 10, "journal": None, "summary_sha256": "d" * 64,
+            "job0_max_age_ms": 600_000}), encoding="utf-8")
+        if journal_dir is not None:
+            (journal_dir / "journal.jsonl").write_text(
+                json.dumps({"journal_seq": 0, "at": "2026-12-23T00:00:01",
+                            "event": "task_init", "task_id": "t1",
+                            "reinit": False, "lane": "flash",
+                            "reinit_count": 0}) + "\n" +
+                json.dumps({"journal_seq": 1, "at": "2026-12-23T00:00:02",
+                            "event": "dispatch_open", "task_id": "t1",
+                            "dispatch_id": "d-1", "dispatch_seq": 0,
+                            "agent": "worker", "timeout_s": 60,
+                            "runner_pid": 4242}) + "\n" +
+                json.dumps({"journal_seq": 2, "at": "2026-12-23T00:00:03",
+                            "event": "dispatch_finished", "task_id": "t1",
+                            "dispatch_id": "d-1", "dispatch_seq": 0,
+                            "agent": "worker", "envelope_status": "completed",
+                            "detached": False, "duration_seconds": 1.5,
+                            "heartbeats": 1}) + "\n",
+                encoding="utf-8")
+
+    def test_every_field_of_the_files_is_a_row_or_a_named_key(self):
+        runner = self.tmp / "runner-state"
+        runner.mkdir()
+        self.write_sources(runner)
+        report = loop_state.import_files(
+            self.loop_root, state_dirs=[self.state_dir],
+            journals=[runner / "journal.jsonl"], db=self.state / "control.db")
+        unnamed = {name: missing for name, missing
+                   in report["imported"][0]["unnamed"].items() if missing}
+        self.assertEqual(unnamed, {})
+        commands = self.commands()
+        document = json.loads((self.state_dir / "installed.json.imported")
+                              .read_text(encoding="utf-8"))
+        names = {row[1] for row in self.conn().execute(
+            "PRAGMA table_info(loop_state)")}
+        self.assertEqual(sorted(set(document) - names), [])
+        run = json.loads((self.state_dir / "job0/last_run.json.imported")
+                         .read_text(encoding="utf-8"))
+        for name in run:
+            self.assertIn(loop_state.JOB0_COLUMNS[name], names)
+        journal_names = {row[1] for row in self.conn().execute(
+            "PRAGMA table_info(journal_entries)")}
+        rows = self.conn().execute(
+            "SELECT * FROM journal_entries ORDER BY seq").fetchall()
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            self.assertEqual(row["journal_id"], str(runner))
+            for field in ("task_id", "dispatch_id", "agent", "timeout_s",
+                          "runner_pid", "lane", "reinit", "reinit_count"):
+                self.assertIn(field, journal_names)
+        self.assertEqual(rows[0]["event"], "task_init")
+        self.assertEqual(rows[0]["imported_sha256"],
+                         report["imported"][1]["sha256"])
+        findings = self.conn().execute(
+            "SELECT kind, key, clear_count, body FROM loop_findings "
+            "ORDER BY kind").fetchall()
+        self.assertEqual([(f["kind"], f["key"]) for f in findings],
+                         [("cleared", "k1"), ("delivered", "k1"),
+                          ("toast", "k1"), ("toast", "k1")])
+        self.assertEqual(findings[0]["clear_count"], 1)
+        self.assertEqual(findings[-1]["body"], "b")
+
+    def test_the_old_files_are_renamed_and_the_store_holds_the_loop(self):
+        self.write_sources()
+        commands = None
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        commands = self.commands(self.store())
+        report = loop_state.import_files(
+            self.loop_root, state_dirs=[self.state_dir],
+            db=self.state / "control.db", commands=commands)
+        self.assertTrue((self.loop_root / "store.json").is_file(), report)
+        for name in ("installed.json", "delivered.jsonl", "owner-inbox.jsonl",
+                     "job0/last_run.json"):
+            self.assertFalse((self.state_dir / name).is_file(), name)
+            self.assertTrue((self.state_dir / (name + ".imported")).is_file())
+        row = self.conn().execute(
+            "SELECT session_id, job0_verdict, stop_keys FROM loop_state"
+        ).fetchone()
+        self.assertEqual(row["session_id"], "session-loop")
+        self.assertEqual(row["job0_verdict"], "ESCALATED")
+        self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
+        snapshot = state_service.read_snapshot(self.state)
+        self.assertFalse(snapshot.stale, snapshot.reason)
+        self.assertIn(loop_state.loop_id_of(self.state_dir),
+                      snapshot.payload["parts"]["loop"]["loops"])
+        imports = self.conn().execute(
+            "SELECT COUNT(*) FROM events WHERE kind='import'").fetchone()[0]
+        self.assertEqual(imports, 4)
+
+    def test_a_rerun_finishes_what_a_kill_left(self):
+        self.write_sources()
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db", rename=False)
+        self.assertTrue((self.loop_root / "store.json").is_file())
+        self.assertTrue((self.state_dir / "installed.json").is_file())
+        commands = self.commands(self.store())
+        rows = self.conn().execute(
+            "SELECT COUNT(*) FROM loop_state").fetchone()[0]
+        events = self.conn().execute(
+            "SELECT COUNT(*) FROM events").fetchone()[0]
+        again = loop_state.import_files(self.loop_root,
+                                       state_dirs=[self.state_dir],
+                                       db=self.state / "control.db")
+        self.assertEqual(again["imported"][0].get("files"), [])
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM loop_state").fetchone()[0], rows)
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM events").fetchone()[0], events)
+        self.assertTrue((self.state_dir / "installed.json.imported").is_file())
+
+    def test_a_root_at_work_is_refused_by_name(self):
+        self.write_sources()
+        (self.state_dir / "lock.json").write_text(
+            json.dumps({"pid": 4242, "acquired_at": now_ms(), "ttl_ms": 60000}),
+            encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("held", str(caught.exception))
+        self.assertFalse((self.loop_root / "store.json").is_file())
+
+    def test_a_detached_job0_or_an_open_dispatch_is_refused(self):
+        self.write_sources()
+        run = json.loads((self.state_dir / "job0/last_run.json")
+                         .read_text("utf-8"))
+        run.update({"verdict": "UNKNOWN", "reason": "job0_detached_required"})
+        (self.state_dir / "job0/last_run.json").write_text(
+            json.dumps(run), encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("detached Job 0", str(caught.exception))
+        run.update({"verdict": "NOMINAL", "reason": None})
+        (self.state_dir / "job0/last_run.json").write_text(
+            json.dumps(run), encoding="utf-8")
+        runner = self.tmp / "runner-state"
+        runner.mkdir()
+        (runner / "journal.jsonl").write_text(
+            json.dumps({"journal_seq": 0, "event": "dispatch_open",
+                        "dispatch_id": "live-1"}) + "\n", encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    journals=[runner / "journal.jsonl"],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("live-1", str(caught.exception))
+
+    def test_a_state_dir_without_a_binding_refuses(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+
+if __name__ == "__main__":
+    unittest.main()

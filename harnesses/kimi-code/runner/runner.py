@@ -676,39 +676,169 @@ def _receipt_path(root, task_id):
     return Path(root) / f"receipt-{task_id}.json"
 
 
+JOURNAL_WAIT_S = 2.0
+_LOOP_STATE = "unset"
+_JOURNAL_CLIENTS = {}
+
+
 def _journal_path(root):
     return Path(root) / "journal.jsonl"
 
 
-def _journal_append(root, rec):
+def _loop_state():
+    """core/loop_state.py, or None when it cannot be loaded (files mode only).
+
+    Same two-layout resolution as _task_schema (repo: <repo>/core/; flat
+    install: a sibling file, or `<tool>/loop/`). It is only ever needed when
+    `MODEL_PROCTOR_CONTROL_DB` names a store: a runner in files mode never
+    imports it, so the flat install keeps working with the loop folder alone.
+    """
+    global _LOOP_STATE
+    if _LOOP_STATE == "unset":
+        import importlib.util
+        here = Path(__file__).resolve().parent
+        _LOOP_STATE = None
+        candidates = [here / "loop_state.py", here / "loop" / "loop_state.py"]
+        if len(here.parents) > 2:
+            candidates.append(here.parents[2] / "core" / "loop_state.py")
+        for cand in candidates:
+            if cand.is_file():
+                spec = importlib.util.spec_from_file_location("loop_state",
+                                                              str(cand))
+                mod = importlib.util.module_from_spec(spec)
+                try:
+                    spec.loader.exec_module(mod)
+                except Exception:
+                    continue
+                _LOOP_STATE = mod
+                break
+    return _LOOP_STATE
+
+
+def _journal_store(root):
+    """The one store the journal lives in, or None: the files, as always.
+
+    The mode is named, never discovered: `MODEL_PROCTOR_CONTROL_DB` is the
+    operator's explicit crossing (plan 3.4: the runner's state dir is not a loop
+    root, so a `control.db` beside it would be some other tool's store). A named
+    store that is missing or cannot be read refuses — it never reads as "no
+    store", and it never falls back to the file.
+    """
+    named = os.environ.get("MODEL_PROCTOR_CONTROL_DB")
+    if not named:
+        return None
+    module = _loop_state()
+    if module is None:
+        raise SystemExit(_emit({
+            "error": "loop_state_module_missing",
+            "detail": "MODEL_PROCTOR_CONTROL_DB names a store but "
+                      "core/loop_state.py cannot be loaded"}, 4))
+    try:
+        store = module.store_for(Path(named).expanduser().parent,
+                                 control_db=named)
+    except Exception as exc:
+        raise SystemExit(_emit({
+            "error": "journal_store_unreadable",
+            "detail": f"{type(exc).__name__}: {exc}"}, 1))
+    return store
+
+
+def _journal_client(store):
+    key = str(store.db)
+    client = _JOURNAL_CLIENTS.get(key)
+    if client is None:
+        client = _loop_state().LoopClient(store)
+        _JOURNAL_CLIENTS[key] = client
+    return client
+
+
+def _journal_view(root):
+    """(state, view) for this state dir's journal: read, stale, absent, unknown.
+
+    The store is the record in control.db mode; a stale or unreadable snapshot
+    is `unreadable`, never "no open dispatch" — an open set nobody can read is
+    not an empty one.
+    """
+    store = _journal_store(root)
+    if store is None:
+        return "files", None
+    client = _journal_client(store)
+    snapshot = client.snapshot()
+    if snapshot.reason in ("snapshot_missing", "snapshot_unreadable",
+                           "snapshot_no_payload", "snapshot_future"):
+        return "unreadable", {"reason": snapshot.reason}
+    if snapshot.stale:
+        return "stale", {"reason": "snapshot_stale", "tick": snapshot.tick}
+    journal_id = str(Path(root).resolve())
+    journal = client.journals()
+    view = journal.get(journal_id)
+    if view is None:
+        return "absent", {"journal_id": journal_id}
+    return "ok", view
+
+
+def _journal_append(root, rec, *, strict=False):
     """Append one JSON line to the append-only dispatch journal (#73/A1).
 
-    Lines are never rewritten: a runner that dies mid-dispatch leaves its
-    `dispatch_open` entry behind as the evidence the dispatch happened, and
-    re-init (which rewrites state.json) journals a `reinit` record instead of
-    resetting the trail. Each record is flushed + fsync'd so a hard-killed
-    runner cannot lose the open record itself. Trust class: the journal sits
-    beside state.json — outside the workspace, but on a worker-computable path
-    with no OS confinement (residual #40), so it is a forgeable ADVISORY
-    oracle under the project's non-adversarial threat model; a hash chain is
-    the follow-up if that model ever strengthens."""
-    p = Path(root) / "journal.jsonl"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    seq = 0
-    if p.is_file():
-        with open(p, "r", encoding="utf-8", errors="replace") as f:
-            for ln in f:
-                if ln.strip():
-                    seq += 1
-    rec = {"journal_seq": seq, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), **rec}
-    with open(p, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, sort_keys=True) + "\n")
-        # A1: the open record must survive a hard kill of the runner itself —
-        # buffered writes die with the process; fsync is what makes the
-        # open-before-spawn ordering actually durable.
-        f.flush()
-        os.fsync(f.fileno())
-    return rec
+    Files mode is unchanged: the line is written, flushed and fsync'd, so a
+    hard-killed runner leaves its `dispatch_open` behind as the evidence the
+    dispatch happened.
+
+    Control.db mode submits the line as a `journal.append` request and the
+    governor's tick applies it in one unit with its ledger event. `strict` is
+    for the line that must precede an action (`dispatch_open`): it waits for the
+    answer and refuses the dispatch if the store did not take it, so
+    "journalled before spawning" holds. Every other line is fire-and-forget: a
+    journal write never masks or blocks what it annotates, exactly as before.
+    """
+    store = _journal_store(root)
+    if store is None:
+        p = Path(root) / "journal.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        seq = 0
+        if p.is_file():
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    if ln.strip():
+                        seq += 1
+        rec = {"journal_seq": seq,
+               "at": time.strftime("%Y-%m-%dT%H:%M:%S"), **rec}
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+            # A1: the open record must survive a hard kill of the runner
+            # itself — buffered writes die with the process; fsync is what
+            # makes the open-before-spawn ordering actually durable.
+            f.flush()
+            os.fsync(f.fileno())
+        return rec
+    journal_id = str(Path(root).resolve())
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), **rec}
+    try:
+        result = _journal_client(store).submit(
+            "journal_append",
+            {"source": "runner", "journal_id": journal_id, "record": record,
+             "actor_role": "governor"},
+            timeout=JOURNAL_WAIT_S if strict else 0.0)
+    except Exception as exc:
+        if strict:
+            _refuse(root, "dispatch", {
+                "error": "journal_not_applied",
+                "detail": f"{type(exc).__name__}: {exc}",
+                "requires": "the store takes the open line before a spawn"})
+        return {"journal_seq": None, "journal_state": "refused",
+                "detail": f"{type(exc).__name__}: {exc}", **record}
+    state = result.get("state")
+    if strict and state != "applied":
+        _refuse(root, "dispatch", {
+            "error": "journal_not_applied",
+            "detail": result.get("detail") or result.get("code"),
+            "request": result.get("request"),
+            "requires": "a governor tick applies the open line before a spawn"})
+    out = {"journal_seq": (result.get("payload") or {}).get("seq"),
+           "journal_state": state, "at": record.get("at"), **rec}
+    if result.get("request"):
+        out["journal_request"] = result["request"]
+    return out
 
 
 def _refuse(sroot, action, obj, code=1):
@@ -726,6 +856,12 @@ def _refuse(sroot, action, obj, code=1):
 
 
 def _journal_entries(root):
+    state, view = _journal_view(root)
+    if state in ("stale", "unreadable"):
+        raise SystemExit(_emit({"error": "journal_unreadable",
+                                "detail": view, "journal_state": state}, 1))
+    if state in ("ok", "absent"):
+        return list((view or {}).get("tail") or [])
     out = []
     p = Path(root) / "journal.jsonl"
     if not p.is_file():
@@ -753,6 +889,11 @@ def _journal_entries(root):
 def _journal_tail_corrupt(root):
     """True when the journal's LAST line does not parse — the expected
     post-crash shape, reported instead of failing the reader."""
+    state, view = _journal_view(root)
+    if state in ("ok", "absent"):
+        return bool((view or {}).get("tail_corrupt"))
+    if state in ("stale", "unreadable"):
+        return False
     p = Path(root) / "journal.jsonl"
     if not p.is_file():
         return False
@@ -771,6 +912,13 @@ def _journal_tail_corrupt(root):
 
 def _journal_open(root):
     """dispatch_id -> open entries still lacking a matching finish (or ack)."""
+    state, view = _journal_view(root)
+    if state in ("ok", "absent"):
+        opened = (view or {}).get("open") or []
+        return {row.get("dispatch_id"): row for row in opened}
+    if state in ("stale", "unreadable"):
+        raise SystemExit(_emit({"error": "journal_unreadable",
+                                "detail": view, "journal_state": state}, 1))
     last = {}
     for e in _journal_entries(root):
         if e.get("event") == "dispatch_ack":
@@ -1421,8 +1569,16 @@ def cmd_dispatch(args):
     # (append-only, never rewritten) and stops re-reporting once acked.
     journal_ceiling = _timeout_stack().runner_breaker_s(
         state["budget"]["timeout_s"])
+    journal_state = "files" if _journal_store(sroot) is None else "ok"
     orphans = []
-    for did, e in sorted(_journal_open(sroot).items()):
+    try:
+        journal_open = _journal_open(sroot)
+    except SystemExit as exc:
+        if _journal_store(sroot) is None:
+            raise
+        journal_open = {}          # advisory only; the state is named below
+        journal_state = json.loads(str(exc.code)).get("journal_state")
+    for did, e in sorted(journal_open.items()):
         started = _ts_to_epoch(e.get("at"))
         if started is not None and time.time() - started > journal_ceiling:
             orphans.append(_journal_append(sroot, {
@@ -1502,7 +1658,7 @@ def cmd_dispatch(args):
         "dispatch_id": dispatch_id, "dispatch_seq": dispatch_seq,
         "agent": agent,
         "timeout_s": state["budget"]["timeout_s"], "runner_pid": os.getpid(),
-    })
+    }, strict=True)
     heartbeat_count = [0]
     # #105: payload progress drain state. The heartbeat file is runner-owned
     # and local; reads are bounded and every failure downgrades to a status
@@ -1657,6 +1813,9 @@ def cmd_dispatch(args):
         "failure_class": cls, "recommendation": rec,
         # A6 (#73): advisory only — see the sweep comment above.
         "journal_orphans": [o["orphaned_dispatch_id"] for o in orphans],
+        "journal_source": ("files" if _journal_store(sroot) is None
+                           else "control.db"),
+        "journal_state": journal_state,
         # #115: what the dispatch-start housekeeping did (advisory).
         "scratch_sweep": scratch_sweep,
         "dispatch_id": dispatch_id,
@@ -2249,7 +2408,11 @@ def cmd_status(args):
     stall_after = max(2 * timeout_s, 3600)
     now = time.time()
 
-    entries = _journal_entries(sroot)
+    journal_state, journal_view = _journal_view(sroot)
+    if journal_state in ("stale", "unreadable"):
+        entries = []
+    else:
+        entries = list((journal_view or {}).get("tail") or [])
     lifecycle = [e for e in entries
                  if e.get("event") in ("dispatch_open", "dispatch_finished",
                                        "dispatch_heartbeat")]
@@ -2266,7 +2429,13 @@ def cmd_status(args):
             last_epoch = st_path.stat().st_mtime
     seconds_since = (round(now - last_epoch) if last_epoch is not None else None)
 
-    open_dispatches = _journal_open(sroot)
+    if journal_state in ("stale", "unreadable"):
+        open_dispatches = {}
+    elif journal_state in ("ok", "absent"):
+        open_dispatches = {row.get("dispatch_id"): row
+                           for row in (journal_view or {}).get("open") or []}
+    else:
+        open_dispatches = _journal_open(sroot)
     # #108: the orphan ceiling is the derived runner breaker — the same
     # derivation the dispatch path enforces, never a re-derived literal.
     ceiling = _timeout_stack().runner_breaker_s(timeout_s)
@@ -2311,8 +2480,15 @@ def cmd_status(args):
         "detached_dispatch_ids": sorted(
             str(d.get("dispatch_id")) for d in state.get("dispatches", [])
             if d.get("detached")),
-        "journal_tail_corrupt": _journal_tail_corrupt(sroot),
-        "journal_events": len(entries),
+        "journal_tail_corrupt": bool((journal_view or {}).get("tail_corrupt"))
+        if journal_state in ("ok", "absent")
+        else _journal_tail_corrupt(sroot),
+        "journal_events": (int((journal_view or {}).get("count") or 0)
+                           if journal_state in ("ok", "absent")
+                           else len(entries)),
+        "journal_source": ("control.db" if _journal_store(sroot) is not None
+                           else "files"),
+        "journal_state": journal_state,
         # C3 (#73): a zero-dispatch or nondiscriminating green must be visible
         # without opening the receipt file by hand.
         "last_receipt": {
