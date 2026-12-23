@@ -89,6 +89,10 @@ from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Tuple
 
 DERIVED_RULE_PATH = "derived.json"
+KNOWN_LIMITS = {
+    "rename_edit": ("a rename plus an edit of the same file can be named as a lost "
+                    "change for the wrong PR (docs/steps/S2-MT.md, S8)"),
+}
 ATTRIBUTE_FILE = ".gitattributes"
 GREEN = "success"
 RED = "failure"
@@ -430,30 +434,6 @@ def _refs_of(repository):
     except OSError:
         refs["HEAD"] = ""
     return refs
-
-
-def _is_reparse(path):
-    """A junction or symlink: `is_symlink()` misses junctions on Windows."""
-    try:
-        attrs = os.lstat(str(path)).st_file_attributes
-    except (AttributeError, OSError):
-        return False
-    return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
-
-
-def _link_in_path(root, rel):
-    """The first component of `rel` under `root` that is a link, or None.
-
-    A junction on the way is as bad as a link at the end: writing through it
-    writes outside the sandbox.
-    """
-    root = Path(root)
-    current = root
-    for part in str(rel).split("/"):
-        current = current / part
-        if _is_reparse(current):
-            return current.relative_to(root).as_posix()
-    return None
 
 
 def _pid_created(pid):
@@ -927,7 +907,9 @@ class ScratchRepo:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-            if any(line.startswith("<<<<<<< ") for line in lines) and                     any(line.startswith(">>>>>>> ") for line in lines) and                     any(line.rstrip() == "=======" for line in lines):
+            if (any(line.startswith("<<<<<<< ") for line in lines)
+                    and any(line.startswith(">>>>>>> ") for line in lines)
+                    and any(line.rstrip() == "=======" for line in lines)):
                 marked.append(rel)
         return marked
 
@@ -941,7 +923,13 @@ class ScratchRepo:
             flags.append("-a")
         out = self._git(flags + ["-m", message], cwd=self.path)
         if out.returncode != 0:
-            raise TrainRefused(f"commit failed: {out.stderr.strip()[:400]}")
+            if "nothing to commit" in (out.stdout + out.stderr):
+                # the repository stores what is already there: its own filters
+                # turned the bytes back into the committed blob, so no commit
+                self._dirty = False
+                return self.head()
+            raise TrainRefused(
+                f"commit failed: {(out.stderr or out.stdout).strip()[:400]}")
         self._dirty = False
         return self.head()
 
@@ -1534,7 +1522,8 @@ class MergeTrain:
                   "dry_run": not self.land, "would_merge": [], "intent": None,
                   "attempts": [], "state": None, "derived_scripts": [],
                   "derived_tool_changed": [], "base_red": False, "flake": None,
-                  "derived_workdir": None}
+                  "derived_workdir": None,
+                  "known_limits": [KNOWN_LIMITS["rename_edit"]]}
         eligible, rows, heads = self._eligible(entries, base_sha)
         record["prs"] = rows
         ordered = self._order(eligible, heads, base_sha, record) if eligible else []
@@ -1810,7 +1799,11 @@ class MergeTrain:
                         break
                     applied, note = True, ""
                     for path, side in (entry.resolution.take or {}).items():
-                        self.repo.take_side(path, side)
+                        try:
+                            self.repo.take_side(path, side)
+                        except TrainRefused as exc:
+                            applied, note = False, str(exc)
+                            break
                     if entry.resolution.patch:
                         applied, note = self.repo.apply_patch(entry.resolution.patch)
                     if not applied:

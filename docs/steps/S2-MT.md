@@ -20,7 +20,7 @@ Rule numbers are MRG-3's R15 (plan 2, row MRG-3).
 | 1 Entry | A PR is composed only when the host's run result for its **own head** is `success` and is for that exact head SHA. That run id is the entry ticket; it is read, never re-run. |
 | 2 Order | Dependency order from each PR's declared `depends_on`, then ready time, then PR number. A dependency counts as met when it is placed earlier in the batch or its head is an ancestor of the integration head (merged in this process or an earlier one). A dependency that is neither holds the PR; a PR removed for any other reason holds everything that depends on it, transitively; a cycle holds only the PRs in it. |
 | 3 Compose | The train merges the queued heads onto the current integration head in its own scratch clone, one merge commit per PR. A PR that conflicts is left out at once and spends no CI run; its dependents are left out with it. No lane rebases or re-pushes. Merge behaviour comes from the base: a PR whose own diff edits `.gitattributes` is left out and named. |
-| 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration, a declared file or any declared output is left out. Each declared command runs in a sandbox of the **whole base tree**, checked out by git, with only its declared inputs written over it from the composed tree, so the code that runs is the base's and never a PR's; only its declared outputs are read back, as git stores them; then the command runs again on the committed tree: a difference is red. A PR that changes a file the base's command runs is named in the record (`derived_tool_changed`) and left out of a batch with a derived run: it lands alone. |
+| 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration, a declared file or any declared output is left out. Each declared command runs as `python -I T/<script>` with the base tree as its code and the composed tree's declared inputs as its data, and only its declared outputs are read back; then the command runs again on the committed tree: a difference is red. A PR that changes a file the base's command runs is named in the record (`derived_tool_changed`) and left out of a batch with a derived run: it lands alone. |
 | 5 Test | The composed head is pushed to one batch branch, one run is started for **exactly that SHA** with the base ref pointing at that SHA, the run result is re-read from the host, and only `success` for that SHA lands. A dry run starts no run at all. |
 | 6 Red | A red composition merges nothing as composed. The base is probed once when the first prefix is red (a red base ejects nobody); the train bisects over the order, ejects the first PR at which the composition turns red with its log, ejects every PR that declared a dependency on it, and re-composes and re-tests the rest. A red-then-green tree is a flake: recorded, nobody ejected, the batch stops. A clean merge that takes out another PR's change is named. |
 | 7 No stale head | The merge is a compare-and-swap (`update-ref <ref> <new> <old>`), the PR heads and the run are re-read immediately before it, and after it the integration head tree must equal the tested tree or the train pages. |
@@ -56,35 +56,41 @@ train's own git calls ignore repository hooks. **What this does not stop:** the
 process still runs as the same Windows user and can read what that user can
 read; the real isolation is the runner's or S7a's.
 
-**The derived sandbox (round 4 design).** The sandbox is the whole base tree,
-written by git through a temporary index (`read-tree` then
-`checkout-index -a --prefix`), so text and eol attributes apply as they do in
-an ordinary checkout and `export-ignore` is not consulted; only the rule's
-declared inputs are written over it from the composed tree (an input the
-composed tree deleted is deleted; an input that is a link is refused). Every
-other file is the base's, so a PR's script or module is never run and a sibling
-import works. The folder is no repository and holds no path to the clone; the
-environment is an allowlist with `TEMP` beside the sandbox,
-`PYTHONDONTWRITEBYTECODE=1` and no `GIT_*`. Only declared outputs are read back,
-through a second temporary index with `GIT_WORK_TREE` set to the sandbox, so
-content is compared as git stores it with the base's attributes; any other file
-the command leaves (caches included) is ignored, a base-tracked file that
-changed outside the outputs is refused by name, and an output that is a link is
-refused. The base's own inputs must give the base's own outputs: that is the
-base probe, and it is checked first. Around every command run the clone's refs,
-HEAD and index, the hooks folder (`core.hooksPath`) and the remote's refs are
-compared, and a difference stops the train.
+**The derived run, two folders (round 6 design).** `T` is the base tree
+exported whole and is the only place code comes from; `D` holds the declared
+inputs of the composed tree and nothing else, and the command runs with its cwd
+in `D`. There is one command form, `["python", "<repo path>.py", args...]`, and
+the train runs `[sys.executable, "-I", T/<path>, args...]`: with `-I` neither
+the cwd nor the script's folder is on `sys.path`, so a script that needs a
+helper inserts its own folder (in `T`) itself. Every other form — `-m`, `-c`,
+`./x`, a wrapper, another case, a file the base does not hold — makes
+`read_derived` refuse the rule. The rule may declare `tools` (files or folders);
+always included is the script's folder with everything below it, an input or
+output that overlaps them is refused, and a PR that adds, changes, renames or
+deletes anything under them is left out and named (`derived_tool_changed`): a
+person lands it. Only the declared outputs are taken from `D`; `D` is hashed on
+disk before and after the run, plain bytes and no git, so a change outside the
+outputs is red and names the file and line-ending attributes play no part. The
+second run (same inputs, same outputs) stays. Only base code runs, so the
+repository's state around a run is not compared: there is nothing untrusted to
+compare it against.
 
 **A rule must not declare executable code as an input.** The sandbox takes its
 code from the base; an input is data written over that code. A rule that lists
 a script, a module or any other executable file as an input would hand a PR's
 code to the run, which is the one thing this design keeps out.
 
-**Run budget.** A deterministic ejection costs at most `2 + ceil(log2 n)` runs
-(initial, the probes, the re-composed run). Two cases cost one more and are
-stated rather than hidden: the base probe runs only when the first prefix is
-red, and the flake re-run happens only when every prefix was green and the full
-set was red.
+**A stated limit (S8).** A rename plus an edit of the same file can be named
+as a lost change for the wrong PR: the lost-change comparison is per path, and a
+renamed path has two. The batch record carries the same sentence in
+`known_limits`, so the limit is visible where the finding is read. Every other
+lost change is named by the PR that made it.
+
+**Run budget.** A deterministic ejection costs at most `2 + 2*ceil(log2 n)`
+runs. Three cases cost one more and are stated rather than hidden: a red prefix
+is run a second time before a PR is blamed (S9), the base probe runs only when
+the first prefix is red, and the flake re-run happens only when every prefix was
+green and the full set was red.
 
 ## Injected interfaces, mapped to the frozen `CodeHost` (S2-IF, `58b5506`)
 
@@ -142,6 +148,13 @@ the round-2 review items (B1-B7, S1-S11, N1-N2).
 | Derived rule unreadable: corrupt, wrong shape or an invalid command refuses; an absent declaration is the only empty case | `DerivedTest.test_a_corrupt_derived_rule_refuses`, `test_the_absent_declaration_is_no_rule` |
 | B2: the derived command reaches neither the clone, nor the remote, nor a hook | `UntrustedDerivedTest.test_a_derived_command_cannot_touch_the_clone_remote_or_hooks` |
 | B2: a PR editing a script the derived command runs is legitimate and named | `UntrustedDerivedTest.test_a_pr_editing_a_script_the_derived_command_runs_is_named` (it is named in `derived_tool_changed` and left out) |
+| A.2: one command form, every other form refused by `read_derived` | `DerivedDesignTest.test_only_the_python_script_command_form_is_accepted` |
+| A.1/A.2: a PR's module is never imported, and the PR that changes the helper is named | `DerivedDesignTest.test_a_pr_module_is_never_imported` |
+| A.4: a file the command leaves beside the outputs is red and named | `DerivedTest.test_a_file_the_command_leaves_beside_the_outputs_is_red` |
+| A.4: a CRLF blob under `text=auto` is no change | `DerivedDesignTest.test_a_crlf_blob_output_is_no_change` |
+| A.4: a gitlink in the base is skipped | `DerivedDesignTest.test_a_submodule_entry_in_the_base_is_skipped` |
+| A.1: a T taken from the composed tree is red (the mutant) | `DerivedDesignTest.test_a_sandbox_from_the_composed_tree_is_red` |
+| S8 (stated limit): a rename plus an edit may be named for the wrong PR | the limit is in the record's `known_limits` and in this file |
 | Sandbox: the whole base tree is there and only declared inputs come from the composed tree; a PR's module is never run; a sibling import works | `UntrustedDerivedTest.test_only_the_declared_inputs_come_from_the_composed_tree` |
 | The result is compared as git stores it: a CRLF output under `text=auto` is no change, a file left beside the outputs is ignored | `DerivedTest.test_an_output_is_compared_as_git_stores_it`, `test_a_file_the_command_leaves_beside_the_outputs_is_ignored` |
 | The base's own inputs give the base's own outputs: eol, export-ignore, text=auto and sibling-import fixtures | `DerivedTest.test_the_base_run_is_green_on_the_bases_own_fixtures` |
