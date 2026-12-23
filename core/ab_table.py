@@ -2,10 +2,16 @@
 """The R5 table: one place where (what happened, what was declared) is judged.
 
 `sprint_ab` compares two arms (R4) and this module says what each moved item is
-worth (R5). It holds no state and touches no file: the table is data, the
-judgement is one function, and the declarations are read once into a small
-object that answers "which kinds name this item, and did a rename move it".
-The same rows are written out in `docs/steps/S11-inc-B.md`.
+worth (R5) and whether a declaration row names what really happened (G3). It
+holds no state and touches no file: the table is data, the judgement is one
+function that reads it, and the declarations are read once into a small object
+that answers "which kinds name this item, and did a rename move it".
+
+A row is `(what happened, ledger item, the kinds it needs, effect when they are
+there, effect when they are not)`. "Needs" is a tuple of groups, and every group
+must be satisfied by at least one of its alternatives — so an added test that is
+skipped needs `added` (or a rename) and `newly_skipped`. The same rows are in
+`docs/steps/S11-inc-B.md`.
 
 Python 3.10, standard library only.
 """
@@ -18,24 +24,21 @@ NOT_MEASURED_ITEM = "not_measured"
 ITEM_RESULTS = ("same", "changed", "missing", "not_measured", "added")
 FILE_KINDS = ("added", "changed", "dropped")
 
-#: (what happened, the declaration that covers it) -> ledger item, effect.
-#: The repeat row is read before every declaration row, so it is not here.
+#: happening, ledger item, the kind groups it needs, effect if they are there,
+#: effect if they are not. Read in this order; the first row for a happening wins.
 R5_TABLE = (
-    ("renamed either side", "renamed", "changed", "ok"),
-    ("gone", "dropped", "changed", "ok"),
-    ("changed", "changed", "changed", "ok"),
-    ("changed from pass to skipped", "newly_skipped (by id)", "changed", "ok"),
-    ("changed from skipped to pass", "changed", "changed", "ok"),
-    ("added", "added", "added", "ok"),
-    ("added and skipped", "added + newly_skipped (by id)", "added", "ok"),
-    ("output changed", "changed", "changed", "ok"),
-    ("output added", "added", "added", "ok"),
-    ("output gone", "dropped", "changed", "ok"),
-    ("declared but not there", "-", "-", "FAIL"),
-    ("not declared", "-", "as the file", "FAIL, waivable"),
-    ("a test fails or errors in B", "-", "changed", "FAIL, nothing covers it"),
-    ("differs between A and its repeat", "-", "not_measured", "NOT_MEASURED"),
-    ("a declaration came after its merge", "-", "not_measured", "NOT_MEASURED"),
+    ("renamed", "changed", (("renamed",),), "ok", "fail"),
+    ("gone", "changed", (("dropped", "renamed"),), "ok", "fail"),
+    ("changed", "changed", (("changed", "renamed"),), "ok", "fail"),
+    ("changed_to_skip", "changed", (("newly_skipped",),), "ok", "fail"),
+    ("changed_from_skip", "changed", (("changed", "renamed"),), "ok", "fail"),
+    ("added", "added", (("added", "renamed"),), "ok", "fail"),
+    ("added_skipped", "added", (("added", "renamed"), ("newly_skipped",)), "ok", "fail"),
+    ("output_changed", "changed", (("changed",),), "ok", "fail"),
+    ("output_added", "added", (("added",),), "ok", "fail"),
+    ("output_gone", "changed", (("dropped",),), "ok", "fail"),
+    ("missing", "missing", (), "not_measured", "not_measured"),
+    ("red_in_b", "changed", (), "FAIL", "FAIL"),
 )
 
 
@@ -43,6 +46,38 @@ def results_of(arm: Dict[str, Any]) -> Dict[str, str]:
     """{test id: result} of one arm, whether it was collected as text or objects."""
     return {name: (value.get("result") if isinstance(value, dict) else value)
             for name, value in (arm.get("tests") or {}).items()}
+
+
+def happening(state: str, was, now, is_output: bool) -> str:
+    """What really happened to one item, in the table's words."""
+    if is_output:
+        return {"changed": "output_changed", "added": "output_added",
+                "gone": "output_gone", "missing": "missing"}.get(state, "missing")
+    if state == ADDED:
+        return "added_skipped" if now == "skipped" else "added"
+    if state == GONE:
+        return "gone"
+    if state == CHANGED:
+        if was == "pass" and now == "skipped":
+            return "changed_to_skip"
+        if was == "skipped" and now == "pass":
+            return "changed_from_skip"
+        return "changed"
+    return "missing"
+
+
+def row_for(name: str) -> Tuple[str, Tuple[Tuple[str, ...], ...], str, str]:
+    for row in R5_TABLE:
+        if row[0] == name:
+            return row
+    raise KeyError(name)
+
+
+def judge_item(happening_: str, kinds: set) -> Tuple[str, str]:
+    """(ledger item, effect) for one item, read from the one table."""
+    _name, item, groups, effect, otherwise = row_for(happening_)
+    met = all(any(one in kinds for one in group) for group in groups)
+    return item, (effect if met else otherwise)
 
 
 class Declared:
@@ -60,6 +95,25 @@ class Declared:
         runs = facts.get("runs") or {}
         self.before = set(results_of(runs.get("reference") or {}))
         self.after = set(results_of(runs.get("candidate") or {}))
+
+    def counterpart(self, name: str) -> str:
+        """The id on the other side of a rename that names this one, or ""."""
+        is_id = "::" in name
+        path = name.split("::", 1)[0] if is_id else name
+        method = name.split("::", 1)[1] if is_id else ""
+        for row in self.rows:
+            if row.get("kind") != "renamed":
+                continue
+            old, new = row["from"], row["to"]
+            if not is_id and name == old:
+                return new
+            if not is_id and name == new:
+                return old
+            if is_id and path == old:
+                return "%s::%s" % (new, method)
+            if is_id and path == new:
+                return "%s::%s" % (old, method)
+        return ""
 
     def kinds(self, name: str) -> Tuple[set, bool]:
         """(the kinds that name this item, whether a rename moved it)."""
@@ -93,7 +147,7 @@ class Declared:
             elif not is_id and test.startswith(name + "::") \
                     and row["kind"] in FILE_KINDS:
                 kinds.add(row["kind"])
-        return kinds, rename
+        return (kinds | {"renamed"}) if rename else kinds, rename
 
     def names(self) -> List[Dict[str, Any]]:
         return list(self.rows)
@@ -107,26 +161,3 @@ class Declared:
             else:
                 out.append(row.get("test"))
         return [one for one in out if isinstance(one, str) and one]
-
-
-def judge_item(name: str, state: str, kinds: set, rename: bool,
-               was, now, is_output: bool) -> Tuple[str, str]:
-    """(ledger item, effect) for one item of the A-against-B compare."""
-    if rename:
-        return CHANGED, "ok"
-    if state == MISSING:
-        return MISSING, "not_measured"
-    if state == ADDED:
-        if not is_output and "::" in name and now == "skipped" \
-                and "newly_skipped" not in kinds:
-            return CHANGED, "fail"
-        return ADDED, ("ok" if "added" in kinds else "fail")
-    if state == GONE:
-        return CHANGED, ("ok" if ("dropped" in kinds or "renamed" in kinds) else "fail")
-    if is_output:
-        return CHANGED, ("ok" if ("changed" in kinds or "renamed" in kinds) else "fail")
-    if "::" in name:
-        if was == "pass" and now == "skipped":
-            return CHANGED, ("ok" if "newly_skipped" in kinds else "fail")
-        return CHANGED, ("ok" if ("changed" in kinds or "renamed" in kinds) else "fail")
-    return CHANGED, ("ok" if ("changed" in kinds or "renamed" in kinds) else "fail")

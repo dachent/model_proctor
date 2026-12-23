@@ -264,10 +264,10 @@ class Module:
         return False
 
     def _element(self, value):
-        """One element of a tuple target: a bare plain value or a text expression."""
+        """One element of a tuple target: a constant, or text built from names."""
         if isinstance(value, (ast.BinOp, ast.JoinedStr)):
             return self._texty(value)
-        return self._plain(value)
+        return isinstance(value, ast.Constant)
 
     def _unpack(self, target, value, where, line):
         """`a, b = "x", "y"` binds plain names; anything else at a tuple target is refused.

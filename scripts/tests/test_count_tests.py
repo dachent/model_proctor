@@ -175,6 +175,11 @@ MINE = {
                                     'A, B = os.PAIR\n'
                                     'class T(unittest.TestCase):\n'
                                     '    def test_a(self): pass\n',),
+    "tuple of a bare name": ('import unittest\n'
+                             'A = "x"\n'
+                             'B, C = A, A\n'
+                             'class T(unittest.TestCase):\n'
+                             '    def test_a(self): pass\n',),
     "tuple of text built from a name": ('import unittest\n'
                                         'BASE = "x"\n'
                                         'A, B = BASE + ".a", BASE + ".b"\n'

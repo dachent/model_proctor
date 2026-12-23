@@ -195,7 +195,7 @@ class Objects:
         return out
 
     def flat(self, tree_sha: str) -> Dict[str, str]:
-        """Every file under a tree, by path, with its blob id."""
+        """Every file under a tree, by path, as "mode id" — a chmod is a change too."""
         if tree_sha in self._flat:
             return self._flat[tree_sha]
         out: Dict[str, str] = {}
@@ -205,16 +205,27 @@ class Objects:
                 for path, blob in self.flat(oid).items():
                     out[label + "/" + path] = blob
             else:
-                out[label] = oid
+                out[label] = "%s %s" % (mode, oid)
         self._flat[tree_sha] = out
         return out
 
     def content(self, path: str, blobs: Dict[str, str]) -> Optional[bytes]:
-        oid = blobs.get(path)
-        if oid is None:
+        entry = blobs.get(path)
+        if entry is None:
             return None
-        found = self.get(oid)
+        found = self.get(entry.split()[-1])
         return None if found is None else found[2]
+
+    def oid(self, path: str, blobs: Dict[str, str]) -> Optional[str]:
+        entry = blobs.get(path)
+        return None if entry is None else entry.split()[-1]
+
+    def tree_key(self, blobs: Dict[str, str]) -> str:
+        """One tree's identity, for a caller that caches a parse of its files."""
+        for tree, known in self._flat.items():
+            if known is blobs:
+                return tree
+        return hashlib.sha256(repr(sorted(blobs.items())).encode()).hexdigest()
 
 
 def change_map(left: Dict[str, str], right: Dict[str, str]) -> Dict[str, str]:
@@ -274,7 +285,8 @@ def _reachable(sha: str, graph: Dict[str, Dict[str, Any]]) -> set:
 
 def _range(objs: Objects, base: str, head: str):
     graph = _walk(objs, head)
-    if base not in graph:
+    contained = base in graph
+    if not contained:
         graph.update({sha: info for sha, info in _walk(objs, base).items()
                       if sha not in graph})
     older = _reachable(base, graph)
@@ -282,7 +294,7 @@ def _range(objs: Objects, base: str, head: str):
     if not order:
         raise AbRefused("empty_range", "%s..%s holds no commit" % (base[:7], head[:7]))
     parents = {sha: list(graph[sha]["parents"]) for sha in order}
-    return order, parents, graph
+    return order, parents, graph, contained
 
 
 def _merges(order: Sequence[str], graph: Dict[str, Dict[str, Any]],
@@ -316,14 +328,24 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
         else:
             raise AbRefused("spec_invalid", "admission.main_ref")
         base_files, head_files = objs.flat(base["tree"]), objs.flat(head["tree"])
-        order, parents, graph = _range(objs, base["sha"], head["sha"])
+        order, parents, graph, contained = _range(objs, base["sha"], head["sha"])
+        in_range = set(order)
 
         by_merge: Dict[str, Any] = {}
+        branches: List[Tuple[Any, set]] = []
         for pr in prs or []:
-            if isinstance(pr, dict):
-                key = pr.get("merge_commit_sha") or pr.get("merge_sha")
-                if isinstance(key, str) and key:
-                    by_merge[key] = pr.get("number")
+            if not isinstance(pr, dict) or not pr.get("merged_at"):
+                continue                       # an open PR attributes nothing
+            merge = pr.get("merge_commit_sha") or pr.get("merge_sha")
+            if not (isinstance(merge, str) and merge in in_range):
+                continue                       # merged outside the range
+            by_merge[merge] = pr.get("number")
+            head_sha = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) \
+                else pr.get("head_sha")
+            if isinstance(head_sha, str) and SHA40.match(head_sha):
+                reached = _reachable(head_sha, graph) & in_range
+                if reached:
+                    branches.append((pr.get("number"), reached))
         merges = _merges(order, graph, by_merge)
 
         changed_of: Dict[str, Dict[str, str]] = {}
@@ -337,20 +359,8 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                 changed_of[sha] = change_map({}, objs.flat(here))
 
         derived = _derived_paths(objs.content(DERIVED_PATH, base_files))
-        branches: List[Tuple[Any, set]] = []
-        for pr in prs or []:
-            if not isinstance(pr, dict):
-                continue
-            head_sha = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) \
-                else pr.get("head_sha")
-            if not (isinstance(head_sha, str) and SHA40.match(head_sha)):
-                continue
-            reached = _reachable(head_sha, graph)
-            if reached & set(order):
-                branches.append((pr.get("number"), reached))
-
         def best_pr(sha: str):
-            """The most specific pull request whose branch holds this commit."""
+            """The most specific pull request merged in the range that holds this commit."""
             found = [(len(reached), str(number), number)
                      for number, reached in branches if sha in reached]
             return min(found)[2] if found else None
@@ -382,6 +392,7 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
         return {
             "base_sha": base["sha"], "base_tree_sha": base["tree"],
             "head_sha": head["sha"], "head_tree_sha": head["tree"],
+            "base_contained": contained,
             "main_tree_sha": main_tree,
             "commits": list(order),
             "merges": [{"merge_sha": one["merge_sha"],
@@ -399,6 +410,10 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                          if in_test_scope(path)},
                 "head": {path: oid for path, oid in head_files.items()
                          if in_test_scope(path)},
+            },
+            "test_files": {
+                "base": _with_tests(objs, base_files),
+                "head": _with_tests(objs, head_files),
             },
             "declarations": declaration_rows,
         }
@@ -457,7 +472,7 @@ def _manifest(objs: Objects, base_blobs: Dict[str, str],
         source = "head"
     if found is None:
         raise AbRefused("manifest_missing", MANIFEST_PATH)
-    given = objs.get(found)
+    given = objs.get(str(found).split()[-1])
     if given is None:
         raise AbRefused("manifest_missing", MANIFEST_PATH)
     try:
@@ -490,7 +505,8 @@ def _manifest(objs: Objects, base_blobs: Dict[str, str],
         # attempt into a lost one, so the sprint cannot gain by it.
         short = [one for one in workflows if not steps.get(one)]
         if short:
-            other = objs.get(head_blobs.get(MANIFEST_PATH) or "")
+            head_entry = head_blobs.get(MANIFEST_PATH)
+            other = objs.get(str(head_entry).split()[-1]) if head_entry else None
             if other is not None:
                 try:
                     more = (json.loads(text_of(other[2])) or {}).get("test_steps") or {}
@@ -563,10 +579,13 @@ def _declarations(objs: Objects, base_blobs: Dict[str, str], head_blobs: Dict[st
         touches = touched.get(path) or []
         added = [sha for sha, status in touches if status == "A"]
         after = _reachable(str(merge), graph)
-        later = [sha for sha, status in touches if sha not in after]
+        later = [sha for sha, status in touches if status not in () and sha not in after]
         on_branch = bool(head_sha) and bool(SHA40.match(str(head_sha))) \
             and any(sha in _reachable(str(head_sha), graph) for sha in added)
-        registered = "preregistered" if (on_branch and not later) or not added else "late"
+        if later or (added and not on_branch):
+            registered = "late"      # touched after its merge, or not this PR's file
+        else:
+            registered = "preregistered"
         out.append({"pr": number, "path": path, "registered": registered,
                     "entries": entries})
     return out
@@ -638,17 +657,90 @@ def parse_summary(text: str) -> Dict[str, Any]:
 # test ids, read from a test file's source
 
 
-def test_ids(text: str, path: str) -> List[str]:
-    """Every `file::Class.test` of one test file, in file order."""
-    names, owner = [], ""
+def classes_of(text: str) -> Dict[str, Dict[str, Any]]:
+    """{class: (bases, methods it defines)} of one module, top-level classes only."""
+    classes: Dict[str, Dict[str, Any]] = {}
+    current = None
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.startswith("class ") and "(" in stripped:
-            owner = stripped[len("class "):].split("(", 1)[0].strip()
-        elif stripped.startswith("def test_") and line[:1] in (" ", "\t"):
-            method = stripped[len("def "):].split("(", 1)[0].strip()
-            names.append("%s::%s.%s" % (path, owner, method))
-    return names
+        if line[:1] not in (" ", "\t") and stripped.startswith("class "):
+            name, _, rest = stripped[len("class "):].partition("(")
+            name = name.split(":", 1)[0].strip()
+            bases = [one.strip().split(".")[-1]
+                     for one in (rest.rstrip(":").rstrip(")").split(",") if rest else [])
+                     if one.strip()]
+            current = name
+            classes[name] = {"bases": bases, "defs": []}
+            continue
+        if current and line[:1] in (" ", "\t") and stripped.startswith("def test_"):
+            classes[current]["defs"].append(
+                stripped[len("def "):].split("(", 1)[0].strip())
+    return classes
+
+
+_CASE_BASES = ("TestCase", "IsolatedAsyncioTestCase", "FunctionTestCase")
+
+
+def _is_case(name: str, classes: Dict[str, Dict[str, Any]], seen=()) -> bool:
+    info = classes.get(name)
+    if info is None or name in seen:
+        return False
+    for base in info["bases"]:
+        if base in _CASE_BASES or _is_case(base, classes, seen + (name,)):
+            return True
+    return False
+
+
+def _methods(name: str, classes: Dict[str, Dict[str, Any]], seen=()) -> List[str]:
+    info = classes.get(name)
+    if info is None or name in seen:
+        return []
+    out: List[str] = []
+    for base in info["bases"]:
+        for one in _methods(base, classes, seen + (name,)):
+            if one not in out:
+                out.append(one)
+    for one in info["defs"]:
+        if one not in out:
+            out.append(one)
+    return out
+
+
+def test_ids(text: str, path: str) -> List[str]:
+    """Every `file::Class.test` unittest would collect here, inheritance included.
+
+    A test defined once in a mixin class is a test of every TestCase below it —
+    the same rule `scripts/count_tests.py` follows — so `declare` and the counts
+    speak of the ids that really run.
+    """
+    classes = classes_of(text)
+    rows: List[str] = []
+    for name in classes:
+        if not _is_case(name, classes):
+            continue
+        for method in _methods(name, classes):
+            rows.append("%s::%s.%s" % (path, name, method))
+    return rows
+
+
+_WITH_TESTS: Dict[str, List[str]] = {}
+
+
+def _with_tests(objs: Objects, blobs: Dict[str, str]) -> List[str]:
+    """The test files of one tree that hold at least one test."""
+    tree = objs.tree_key(blobs)
+    if tree in _WITH_TESTS:
+        return list(_WITH_TESTS[tree])
+    out: List[str] = []
+    for path in sorted(blobs):
+        if not in_test_scope(path) or not path.endswith(".py"):
+            continue
+        if not path.rsplit("/", 1)[-1].startswith("test_"):
+            continue
+        if test_ids(text_of(objs.content(path, blobs) or b""), path):
+            out.append(path)
+    _WITH_TESTS[tree] = list(out)
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -145,8 +145,8 @@ def _console() -> None:
 def _waivers(pairs) -> dict:
     waivers = {}
     for item in pairs:
-        key, sep, source = item.partition("=")
-        if not sep or not key.strip() or not source.strip():
+        key, _sep, source = item.rpartition("=")
+        if not key.strip() or not source.strip():
             raise AbRefused("waiver_invalid", "--waiver needs ITEM=SOURCE")
         waivers[key.strip()] = source.strip()
     return waivers

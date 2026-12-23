@@ -37,7 +37,7 @@ import ab_git  # noqa: E402
 import ab_table  # noqa: E402
 from ab_git import AbRefused  # noqa: E402
 from ab_table import (ADDED, CHANGED, GONE, ITEM_RESULTS, MISSING,
-                      NOT_MEASURED_ITEM, SAME, Declared, judge_item,
+                      NOT_MEASURED_ITEM, SAME, Declared, happening, judge_item,
                       results_of)
 
 # The verdict and item vocabulary is core/state_schema.py's (frozen). It is
@@ -175,31 +175,52 @@ def load_report(path, arm: str) -> Dict[str, Any]:
 
 def _host_attempt(run: Dict[str, Any], number: int, folder: Path,
                   steps: Dict[str, str]) -> Dict[str, Any]:
-    """One saved run_attempt and its jobs, as the host sent them."""
+    """One saved run_attempt and all its jobs, checked against the host's list."""
     run_id = str(run.get("id"))
-    name = "%s-%d" % (run_id, number)
-    saved = _load(folder / (name + ".json"), "attempt_data_missing",
+    label = "%s-%d" % (run_id, number)
+    saved = _load(folder / (label + ".json"), "attempt_data_missing",
                   "attempt %d of run %s" % (number, run_id))
-    jobs = _load(folder / (name + "-jobs.json"), "attempt_data_missing",
+    jobs = _load(folder / (label + "-jobs.json"), "attempt_data_missing",
                  "the jobs of attempt %d of run %s" % (number, run_id))
     if not isinstance(saved, dict) or not isinstance(jobs, dict):
         raise AbRefused("attempt_data_missing", "attempt %d of run %s" % (number, run_id))
+    workflow = str(run.get("name") or "")
+    if str(saved.get("id")) != run_id \
+            or int(saved.get("run_attempt") or 0) != number \
+            or str(saved.get("name") or "") != workflow \
+            or str(saved.get("head_sha") or "") != str(run.get("head_sha") or ""):
+        raise AbRefused("attempt_disagrees",
+                        "the saved attempt %s does not agree with the host's list"
+                        % label)
+    newest = number == int(run.get("run_attempt") or 1)
+    if newest and (str(saved.get("status") or "") != str(run.get("status") or "")
+                   or saved.get("conclusion") != run.get("conclusion")):
+        raise AbRefused("attempt_disagrees",
+                        "the newest saved attempt %s disagrees with the list" % label)
     rows = jobs.get("jobs") if isinstance(jobs.get("jobs"), list) else []
-    job = rows[0] if rows and isinstance(rows[0], dict) else {}
-    workflow = str(saved.get("name") or run.get("name") or "")
-    want = steps.get(workflow)
-    step = None
-    for entry in job.get("steps") or []:
-        if isinstance(entry, dict) and entry.get("name") == want:
-            step = entry
-            break
+    found = []
+    for job in rows:
+        if not isinstance(job, dict):
+            continue
+        for entry in job.get("steps") or []:
+            if isinstance(entry, dict) and entry.get("name") == steps.get(workflow):
+                found.append(entry)
+    red = any(one.get("conclusion") == "failure" for one in found)
+    green = any(one.get("status") == "completed" and one.get("conclusion") == "success"
+                for one in found)
+    if red:
+        step_status, step_conclusion = "completed", "failure"
+    elif green:
+        step_status, step_conclusion = "completed", "success"
+    else:
+        first = found[0] if found else {}
+        step_status, step_conclusion = first.get("status"), first.get("conclusion")
     return {"run_id": run_id, "name": workflow, "attempt": number,
-            "head_sha": str(saved.get("head_sha") or run.get("head_sha") or ""),
+            "head_sha": str(saved.get("head_sha") or ""),
             "status": str(saved.get("status") or ""),
             "conclusion": saved.get("conclusion"),
             "started_at": str(saved.get("run_started_at") or saved.get("created_at") or ""),
-            "step_status": (step or {}).get("status"),
-            "step_conclusion": (step or {}).get("conclusion"),
+            "step_status": step_status, "step_conclusion": step_conclusion,
             "has_job": bool(rows)}
 
 
@@ -339,13 +360,14 @@ def collect(spec_source) -> Dict[str, Any]:
         "facts": {
             "git": {key: facts[key] for key in
                     ("base_sha", "base_tree_sha", "head_sha", "head_tree_sha",
-                     "commits", "merges", "attribution", "derived",
+                     "base_contained", "commits", "merges", "attribution", "derived",
                      "pinned_diff")},
             "admission": {"main_tree_sha": facts["main_tree_sha"]},
             "shared_state": {"ok": bool(shared.get("ok")),
                              "detail": shared.get("detail")},
             "manifest": manifest,
             "baseline": facts["baseline"],
+            "test_files": facts["test_files"],
             "runs": runs,
             "host": {"total_count": total if isinstance(total, int) else len(listed),
                      "runs": host_runs, "counted": attempts},
@@ -412,12 +434,13 @@ def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
 # the planted check and the brief
 
 
-def plant(arm: Dict[str, Any], outputs: Sequence[str], work: Path) -> Tuple[bool, List[str]]:
+def plant(arm: Dict[str, Any], outputs: Sequence[str],
+          work: Path) -> Tuple[bool, List[str]]:
     """One real copy of A's outputs; each path changed in turn must be named."""
     folder = Path(arm.get("folder") or "")
     paths = sorted(outputs)
     if not folder.is_dir() or not paths:
-        return False, paths
+        return True, paths
     copy = work / "planted"
     shutil.copytree(folder, copy)
     untried: List[str] = []
@@ -491,45 +514,44 @@ def _first_difference(record: Dict[str, Any], again: Dict[str, Any]) -> str:
 
 
 def _results_short(arm: str, run: Dict[str, Any], files: Dict[str, str],
-                   counts: Dict[str, int], manifest: Dict[str, Any]) -> List[str]:
-    """Every suite's result count is its baseline `ran`; every test file has one."""
+                   counts: Dict[str, int], manifest: Dict[str, Any],
+                   with_tests: Sequence[str]) -> List[str]:
+    """What this arm's own tree says the run must hold (G1).
+
+    The suites are the manifest's plus that arm's baseline's, and a suite the
+    baseline does not have is expected with 0. Every test file that has a test
+    needs a result in it.
+    """
     out: List[str] = []
     tests = results_of(run)
-    suites = set(manifest.get("suites") or [])
+    seen = {name.split("::", 1)[0] for name in tests}
     for name in sorted(tests):
         path = name.split("::", 1)[0]
         if path not in files:
             out.append("%s: `%s` is not at this arm's revision" % (arm, path))
-    seen = {name.split("::", 1)[0] for name in tests}
-    for path in sorted(files):
-        if _suite_of(path) not in suites:
-            continue
-        if not (path.endswith(".py") and path.rsplit("/", 1)[-1].startswith("test_")):
-            continue
+    for path in with_tests:
         if path not in seen:
             out.append("%s: `%s` has no result in this arm" % (arm, path))
-    for suite in sorted(suites):
-        expected = counts.get(suite)
-        if expected is None:
-            out.append("%s: suite `%s` is not in the baseline at this revision"
-                       % (arm, suite))
-            continue
+    for suite in sorted(set(manifest.get("suites") or []) | set(counts)):
+        expected = counts.get(suite, 0)
         got = sum(1 for name in tests
                   if _suite_of(name.split("::", 1)[0]) == suite)
         if got != expected:
-            out.append("%s: suite `%s` has %d results, its baseline ran %d"
+            out.append("%s: suite `%s` has %d results, its tree expects %d"
                        % (arm, suite, got, expected))
     return out
 
 
 def _attempt_state(one: Dict[str, Any]) -> str:
-    """success / failed / lost / unfinished, from the host's own facts (R3)."""
+    """success / failed / lost / unfinished, from the host's own facts (R3, G4)."""
     status = one.get("status")
     conclusion = one.get("conclusion")
     step_ok = one.get("step_status") == "completed" and \
         one.get("step_conclusion") in ("success", "failure")
     if status != "completed":
         return "unfinished"
+    if one.get("step_conclusion") == "failure" and step_ok:
+        return "failed"                 # a red test step in any job is red
     if conclusion is None:
         return "lost"
     if conclusion == "success":
@@ -538,6 +560,48 @@ def _attempt_state(one: Dict[str, Any]) -> str:
     if conclusion == "failure":
         return "failed" if step_ok else "lost"
     return "lost"
+
+
+def _declared_added(path: str, declared) -> bool:
+    """Is this output path the subject of a preregistered `added` row?"""
+    for row in declared.names():
+        if row.get("kind") == "added" and row.get("test") == path:
+            return True
+    return False
+
+
+def _moved_name(name: str, moved: Dict[str, str]) -> bool:
+    """Does this id or file, or anything under it, appear among the moved items?"""
+    if name in moved:
+        return True
+    if "::" in name:
+        return name.split("::", 1)[0] in moved
+    return any(one.startswith(name + "::") for one in moved)
+
+
+def _row_fits(kind: str, test: str, moved: Dict[str, str]) -> bool:
+    """A declaration row names what really happened to exactly that id or file."""
+    is_id = "::" in test
+    path = test.split("::", 1)[0] if is_id else test
+    state = moved.get(test)
+    file_state = moved.get(path) if is_id else None
+    if kind == "changed":
+        if state == CHANGED or file_state == CHANGED:
+            return True
+        if not is_id and any(moved.get(one) == CHANGED
+                             for one in moved if one.startswith(test + "::")):
+            return True
+        return False
+    if kind == "added":
+        return state == ADDED or file_state == ADDED
+    if kind == "dropped":
+        return state == GONE or file_state == GONE
+    if kind == "newly_skipped":
+        if is_id:
+            return state == CHANGED or state == ADDED
+        return any(moved.get(one) == CHANGED for one in moved
+                   if one.startswith(test + "::"))
+    return False
 
 
 def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
@@ -568,6 +632,9 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return _stop(result, NOT_MEASURED, exc.code, exc.detail)
 
     # unusable input
+    if git.get("base_contained") is not True:
+        return _stop(result, NOT_MEASURED, "base_not_contained",
+                     "the base is not an ancestor of the frozen head (AB-1 R17 ii)")
     if (facts.get("admission") or {}).get("main_tree_sha") != git.get("base_tree_sha"):
         return _stop(result, NOT_MEASURED, "stale_a",
                      "A's tree is not main's tree at admission")
@@ -601,7 +668,8 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     for arm, side in (("reference", "base"), ("repeat", "base"),
                       ("candidate", "head")):
         short += _results_short(arm, runs[arm], runs[arm]["files"],
-                                (facts.get("baseline") or {}).get(side) or {}, manifest)
+                                (facts.get("baseline") or {}).get(side) or {},
+                                manifest, (facts.get("test_files") or {}).get(side) or [])
     if short:
         return _stop(result, NOT_MEASURED, "results_short", "; ".join(short), short)
 
@@ -609,9 +677,21 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     if a["status"] != "complete" or r["status"] != "complete":
         return _stop(result, NOT_MEASURED, "reference_not_complete",
                      "A is %r and its repeat is %r" % (a["status"], r["status"]))
-    if a["run_id"] == r["run_id"] and a["attempt"] == r["attempt"]:
+    if (a["run_id"], a["attempt"]) == (r["run_id"], r["attempt"]):
         return _stop(result, NOT_MEASURED, "repeat_is_reference",
                      "A and its repeat are the same run")
+    if (b["run_id"], b["attempt"]) in ((a["run_id"], a["attempt"]),
+                                       (r["run_id"], r["attempt"])):
+        return _stop(result, NOT_MEASURED, "runs_not_distinct",
+                     "B is one of the two A runs; three runs are three")
+    if b["sha"] != git.get("head_sha"):
+        return _stop(result, NOT_MEASURED, "run_elsewhere",
+                     "the candidate report's sha %r is not the frozen head"
+                     % (b["sha"],))
+    if a.get("alias_of") and str(a["alias_of"]) != "%s#%s" % (a["run_id"], a["attempt"]):
+        return _stop(result, NOT_MEASURED, "alias_mismatch",
+                     "the alias %r names another run than A, which is %s#%s"
+                     % (a["alias_of"], a["run_id"], a["attempt"]))
     failing_a = {name for name, value in results_of(a).items()
                  if value in ("fail", "error")} | \
                 {name for name, value in results_of(r).items()
@@ -668,6 +748,14 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     if starved:
         return _stop(result, INCOMPLETE, "runner_lost",
                      "no attempt of these workflows completed", starved)
+    named = [one for one in attempts
+             if one.get("run_id") == b["run_id"]
+             and int(one.get("attempt") or 0) == int(b["attempt"])]
+    if not named:
+        return _stop(result, NOT_MEASURED, "candidate_not_listed",
+                     "the candidate names run %s attempt %s, which is no counted "
+                     "workflow's run on the frozen head"
+                     % (b["run_id"], b["attempt"]))
     cand_run = next((one for one in on_head if one.get("id") == b["run_id"]), None)
     if cand_run is not None:
         done = sorted((one for state, one in states
@@ -687,9 +775,10 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     known = [one for one in on_head
              if one.get("id") == pinned.get("run_id")
              and int(one.get("run_attempt") or 1) == int(pinned.get("run_attempt") or 1)]
-    if pinned.get("head_sha") != git.get("head_sha") or not known:
+    if pinned.get("head_sha") != git.get("head_sha") or not known \
+            or known[0].get("name") != "Pinned check":
         return _stop(result, NOT_MEASURED, "pinned_summary_foreign",
-                     "the saved summary is of another run or commit")
+                     "the saved summary is not the pinned check's run on this head")
     ours = [[status, path] for status, path in git.get("pinned_diff") or []
             if status in ("M", "D")]
     theirs = [[status, path] for status, path in pinned.get("changed") or []]
@@ -714,29 +803,12 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return _stop(result, FAIL, "item_failed",
                      "a test fails or errors in B and nothing covers it",
                      sorted(failing_b))
-    missing_declared: List[str] = []
-    for row in declared.names():
-        if row.get("kind") == "renamed":
-            for side in (row["from"], row["to"]):
-                if side not in moved and not any(
-                        name.startswith(side + "::") for name in moved):
-                    missing_declared.append(side)
-            continue
-        test = row["test"]
-        if test in moved or any(name.startswith(test + "::") for name in moved):
-            continue
-        own = "{0}::{1}".format(test.split("::", 1)[0], "") if "::" in test else ""
-        if "::" in test and test.split("::", 1)[0] in moved:
-            continue
-        if own and own in moved:
-            continue
-        missing_declared.append(test)
-    missing_declared = sorted(set(missing_declared))
     late: List[str] = []
     for row in declared.late:
-        late.append(row.get("from") if row.get("kind") == "renamed" else row.get("test"))
         if row.get("kind") == "renamed":
-            late.append(row.get("to"))
+            late.extend([row.get("from"), row.get("to")])
+        else:
+            late.append(row.get("test"))
     late = [one for one in late if isinstance(one, str) and one]
 
     def is_late(name: str) -> bool:
@@ -745,8 +817,33 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                 return True
         return False
 
+    # G3: every effective row must name what really happened to exactly that id
+    # or file, and a name is claimed by one row only.
+    missing_declared, used, renames_to = [], set(), {}
+    for row in declared.names():
+        if row.get("kind") == "renamed":
+            old, new = row["from"], row["to"]
+            if new in renames_to or old in renames_to.values():
+                missing_declared.append(old)
+                continue
+            if not _moved_name(old, moved) or not _moved_name(new, moved):
+                missing_declared.append(old if not _moved_name(old, moved) else new)
+                continue
+            renames_to[old] = new
+            continue
+        test = row["test"]
+        if test in used:
+            missing_declared.append(test)
+            continue
+        if _row_fits(row["kind"], test, moved):
+            used.add(test)
+        else:
+            missing_declared.append(test)
+    missing_declared = sorted(set(missing_declared))
+
     late_hit = set()
     undeclared: List[str] = []
+    before, after = results_of(a), results_of(b)
     for name, state in sorted(moved.items()):
         if name in repeats:
             continue
@@ -756,9 +853,25 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             continue
         is_output = name in outputs
         kinds, rename = declared.kinds(name)
-        item, effect = judge_item(name, state, kinds, rename,
-                                  results_of(a).get(name), results_of(b).get(name),
-                                  is_output)
+        was, now = before.get(name), after.get(name)
+        if rename:
+            other = declared.counterpart(name)
+            if state == GONE and other:
+                now = after.get(other)
+            elif state == ADDED and other:
+                was = before.get(other)
+        if rename and state in (GONE, ADDED) and (
+                (was == "pass" and now == "skipped")
+                or (was == "skipped" and now == "pass")):
+            happened = ("changed_to_skip" if was == "pass"
+                        else "changed_from_skip")
+        elif rename and state in (GONE, ADDED) and now not in ("fail", "error"):
+            happened = "renamed"
+        else:
+            happened = happening(state, was, now, is_output)
+        if now in ("fail", "error"):
+            happened = "red_in_b"
+        item, effect = judge_item(happened, kinds)
         if item not in ITEM_RESULTS:
             item = CHANGED
         result.items[name] = item
@@ -785,13 +898,28 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     result.undeclared = sorted(undeclared)
     result.missing_declared = missing_declared
 
+    # G6: every output path A has gets a planted difference; a path added by a
+    # declaration or missing under a waiver is handled and named; a path neither
+    # handled nor tried is no verdict, before PASS or NO OUTPUT CHANGE.
+    if not outputs:
+        return _stop(result, NOT_MEASURED, "no_outputs",
+                     "the manifest names no output, so nothing is planted")
+    in_a = [path for path in outputs if path in (a.get("outputs") or {})]
+    handled = [path for path in outputs if path not in (a.get("outputs") or {})
+               and (path in result.waived or _declared_added(path, declared))]
     work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
     try:
-        found, untried = plant(a, outputs, work)
+        planted, untried = plant(a, in_a, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    result.planted_checked = found
-    result.planted = sorted(outputs)
+    tried = [path for path in in_a if path not in untried]
+    result.planted = sorted(tried)
+    result.planted_checked = planted and not any(
+        path not in tried and path not in handled for path in outputs)
+    for path in sorted(handled):
+        result.notes.append("`%s` is not in A and is handled: %s; it is not planted"
+                            % (path, "waived" if path in result.waived
+                               else "declared added"))
 
     if missing_declared:
         return _stop(result, FAIL, "declared_change_missing",
@@ -810,6 +938,10 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                          "covers it", unwaived)
         return _stop(result, NOT_MEASURED, "not_measured",
                      "an item is not measured and no waiver covers it", unwaived)
+    if not result.planted_checked:
+        return _stop(result, NOT_MEASURED, "planted_not_tried",
+                     "an output path of the manifest was neither planted nor "
+                     "handled", sorted(set(outputs) - set(tried) - set(handled)))
     result.compared = sorted(set(results_of(a)) | set(results_of(b))
                              | set(a.get("files") or {}) | set(b.get("files") or {})
                              | set(outputs))

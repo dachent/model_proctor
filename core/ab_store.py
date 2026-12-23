@@ -21,6 +21,7 @@ Python 3.10, standard library only.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any, Dict, List, Optional
 
@@ -60,13 +61,14 @@ def _attempt_rows(record) -> List[Dict[str, Any]]:
                      "attempt_no": int(one["attempt"])})
     reference, repeat = facts["runs"]["reference"], facts["runs"]["repeat"]
     if not reference.get("alias_of"):
-        rows.append({"id": reference["run_id"], "arm": "A",
-                     "tree_sha": reference["tree_sha"],
+        rows.append({"id": "%s#%s" % (reference["run_id"],
+                                      int(reference.get("attempt") or 1)),
+                     "arm": "A", "tree_sha": reference["tree_sha"],
                      "manifest_hash": reference["manifest_sha256"],
                      "status": reference["status"],
                      "attempt_no": int(reference.get("attempt") or 1)})
-    rows.append({"id": repeat["run_id"], "arm": "A",
-                 "tree_sha": repeat["tree_sha"],
+    rows.append({"id": "%s#%s" % (repeat["run_id"], int(repeat.get("attempt") or 1)),
+                 "arm": "A", "tree_sha": repeat["tree_sha"],
                  "manifest_hash": repeat["manifest_sha256"],
                  "status": repeat["status"],
                  "attempt_no": int(repeat.get("attempt") or 1)})
@@ -75,8 +77,9 @@ def _attempt_rows(record) -> List[Dict[str, Any]]:
 
 def compared_paths(record, result) -> List[str]:
     """Every path of both arms, tests and files and outputs, and the reason."""
-    runs = record["facts"]["runs"]
-    paths = set()
+    facts = record["facts"]
+    runs = facts["runs"]
+    paths = set((facts.get("manifest") or {}).get("outputs") or [])
     for arm in ("reference", "repeat", "candidate"):
         run = runs.get(arm) or {}
         for key in ("tests", "files", "outputs"):
@@ -125,10 +128,8 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
         previous = conn.execute("SELECT * FROM ab_verdicts WHERE id=?",
                                 (verdict_id,)).fetchone()
         if previous is not None:
-            same = (previous["verdict"] == result.verdict
-                    and previous["a_tree_sha"] == reference["tree_sha"]
-                    and previous["b_run"] == _b_run_id(record, rows))
-            if not same:
+            if not _same_verdict(conn, previous, result, rows, items, waived,
+                                 reference, sprint, record):
                 raise ab.AbRefused("verdict_differs",
                                    "verdict %r is recorded with another content"
                                    % verdict_id)
@@ -142,6 +143,14 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
                         seen["status"]) == (row["arm"], row["tree_sha"],
                                             row["manifest_hash"], row["status"]):
                     continue
+                if seen["status"] == "incomplete" and row["status"] in ("complete",
+                                                                       "failed") \
+                        and (seen["arm"], seen["tree_sha"], seen["manifest_hash"]) == \
+                        (row["arm"], row["tree_sha"], row["manifest_hash"]):
+                    revision = ledger.current_revision(conn, "ab_run", row["id"])
+                    ledger.advance_ab_run(conn, row["id"], row["status"],
+                                          expected_revision=revision, at=at)
+                    continue
                 raise ab.AbRefused("run_differs",
                                    "run %r is recorded with another content"
                                    % row["id"])
@@ -150,13 +159,20 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
                                  attempt_no=row["attempt_no"],
                                  status=row["status"], at=at)
         alias = None
-        a_run = reference["run_id"]
+        a_run = "%s#%s" % (reference["run_id"], int(reference.get("attempt") or 1))
         a_tree = reference["tree_sha"]
         if reference.get("alias_of"):
             stored = _exists(conn, str(reference["alias_of"]))
             if stored is None or stored["status"] != "complete":
                 raise ab.AbRefused("alias_run_missing",
                                    "the run %r the alias names is not a complete row"
+                                   % reference["alias_of"])
+            if stored["arm"] != "B" or stored["tree_sha"] != reference["tree_sha"] \
+                    or stored["manifest_hash"] != reference["manifest_sha256"] \
+                    or stored["sprint"] == sprint:
+                raise ab.AbRefused("alias_run_missing",
+                                   "the run %r the alias names is not another "
+                                   "sprint's B on this tree and manifest"
                                    % reference["alias_of"])
             a_run = "%s:A=%s" % (sprint, reference["alias_of"])
             a_tree = stored["tree_sha"]
@@ -178,7 +194,8 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
             conn, verdict_id, sprint, a_run, a_tree, result.verdict,
             [path for _ident, path, _state in items],
             b_run=b_run, b_tree_sha=b_tree,
-            a_repeat_run=repeat["run_id"],
+            a_repeat_run="%s#%s" % (repeat["run_id"],
+                                    int(repeat.get("attempt") or 1)),
             planted_checked=1 if result.planted_checked else 0,
             noise_floor=None, declared_changes=result.declared,
             items=items,
@@ -200,6 +217,42 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
     return {"verdict_id": verdict_id, "stored": True, "verdict": result.verdict,
             "reason": result.reason,
             "runs": [row["id"] for row in rows] + ([alias["run_id"]] if alias else [])}
+
+
+def _same_verdict(conn, previous, result, rows, items, waived, reference, sprint,
+                  record):
+    """Is the stored verdict the same one, in every part compare decided?"""
+    if previous["verdict"] != result.verdict:
+        return False
+    if previous["sprint"] != sprint:
+        return False
+    if previous["a_tree_sha"] != reference["tree_sha"]:
+        return False
+    candidate = record["facts"]["runs"]["candidate"]
+    repeat = record["facts"]["runs"]["repeat"]
+    b_run = _b_run_id(record, rows)
+    if previous["b_run"] != b_run:
+        return False
+    if previous["b_tree_sha"] != (candidate["tree_sha"] if b_run else None):
+        return False
+    if previous["a_repeat_run"] != "%s#%s" % (repeat["run_id"],
+                                              int(repeat.get("attempt") or 1)):
+        return False
+    if previous["planted_checked"] != (1 if result.planted_checked else 0):
+        return False
+    stored_items = {row["path"]: row["result"] for row in
+                    conn.execute("SELECT path, result FROM ab_items WHERE verdict_id=?",
+                                 (previous["id"],)).fetchall()}
+    if stored_items != {path: state for _ident, path, state in items}:
+        return False
+    stored_waivers = {row["item"]: row["owner_source_id"] for row in
+                      conn.execute("SELECT item, owner_source_id FROM waivers "
+                                   "WHERE verdict_id=?", (previous["id"],)).fetchall()}
+    if stored_waivers != dict(waived):
+        return False
+    if json.loads(previous["declared_changes"] or "[]") != list(result.declared):
+        return False
+    return True
 
 
 def _b_run_id(record, rows) -> Optional[str]:
