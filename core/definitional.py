@@ -55,10 +55,18 @@ POLL_SECONDS = 0.05
 FOLDER_RETRY_SECONDS = 2.0
 SWEEP_AGE_SECONDS = 3600
 MEASURE_PREFIX = "bvh-measure-"
+#: Written into every run folder: the sweep only ever touches its own folders.
+SWEEP_MARKER = ".bvh-measure-run"
+#: How long a busy store is retried when a lease is released.
+RELEASE_RETRIES = 10
+RELEASE_PAUSE = 0.5
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 
-RAW_ERRORS = (RecursionError, UnicodeError, TypeError, ValueError, KeyError,
-              AttributeError, OSError, sqlite3.Error)
+#: These become a refusal with `_raw`'s code. `TypeError`, `NameError` and
+#: `AttributeError` are programming errors and come out as themselves, after the
+#: clean-up: a guard that hides a bug is worse than the bug.
+RAW_ERRORS = (RecursionError, UnicodeError, ValueError, KeyError, OSError,
+              sqlite3.Error)
 
 
 def _refuse(call, code, detail=None):
@@ -417,25 +425,39 @@ class Definitional:
                         f"ruling {ruling_id} already has {rows} stored measurements "
                         f"(limit {ATTEMPT_LIMIT}); the script or the inputs are "
                         f"suspect")
-        self._sweep()
         script, inputs, blob = self._read_registered(ruling, call)
         runs_needed = 2 * len(ruling.candidates) + 1
         lease = self._take_lease(None, runs_needed)
+        self._sweep()
         started = self.now()
+        note = None
         try:
             runs = self._run_candidates(script, blob, inputs, ruling, lease, call)
         finally:
-            self._release_lease(lease)
+            note = self._release_lease(lease)
         results = {candidate: runs[candidate]["result"] for candidate in runs}
         measurement = ifc.Measurement(
-            "M-%s" % uuid.uuid4().hex, ruling_id, rows + 1,
+            "M-%s" % uuid.uuid4().hex, ruling_id, 0,
             ruling.measurement_script, ruling.measurement_script_sha256,
             ruling.measurement_script_commit, self.owner_id,
             started, self.now(), results, True, None)
         with self._unit(call):
-            self._insert_measurement(conn, measurement, origin=RUNNER_ORIGIN,
-                                     inputs_hash=inputs["sha256"], call=call)
-        return measurement
+            # Y5: the number is chosen in the inserting transaction, so a caller's
+            # row that lands during the run cannot take it
+            attempt = self._insert_measurement(
+                conn, measurement, origin=RUNNER_ORIGIN,
+                inputs_hash=inputs["sha256"], call=call)
+        if note is not None:
+            _refuse("measure", note[0],
+                    f"measurement {measurement.measurement_id} is stored, but the "
+                    f"{LEASE_SCOPE!r} lease could not be released: {note[1]}")
+        return ifc.Measurement(measurement.measurement_id,
+                               measurement.definitional_id, attempt,
+                               measurement.script_path,
+                               measurement.script_sha256,
+                               measurement.script_commit, measurement.run_by,
+                               measurement.started_at, measurement.ended_at,
+                               results, True, None)
 
     def _read_registered(self, ruling, call):
         """The script and its inputs, as bytes, from the registered commit."""
@@ -521,13 +543,24 @@ class Definitional:
                     f"outlives it or is still running, so this measurement waits")
 
     def _release_lease(self, lease):
+        """Release the lease: a busy store is retried for about five seconds.
+
+        Any other refusal is returned as its code and detail, so the caller can
+        name it: a lease left held blocks the next measurement until its TTL.
+        """
         if lease is None:
-            return
-        try:
-            self._leases_or_open().release(lease.lease_id, lease.owner_id,
-                                           "measurement finished")
-        except ifc.InterfaceRefused:
-            pass
+            return None
+        for attempt in range(RELEASE_RETRIES):
+            try:
+                self._leases_or_open().release(lease.lease_id, lease.owner_id,
+                                               "measurement finished")
+                return None
+            except ifc.InterfaceRefused as exc:
+                if exc.code != ifc.LOCK_HELD:
+                    return (exc.code, str(exc.detail or exc))
+                if attempt + 1 < RELEASE_RETRIES:
+                    time.sleep(RELEASE_PAUSE)
+        return (ifc.LOCK_HELD, "the store stayed busy while the lease was released")
 
     def _run_candidates(self, script, blob, inputs, ruling, lease, call):
         """Every candidate under both names, one folder per run, one job per run."""
@@ -574,6 +607,7 @@ class Definitional:
         folder = Path(tempfile.mkdtemp(prefix=MEASURE_PREFIX, dir=str(self.root)))
         process = None
         try:
+            (folder / SWEEP_MARKER).write_bytes(b"")
             work = folder / "work"
             work.mkdir()
             (work / Path(script).name).write_bytes(blob)
@@ -606,6 +640,12 @@ class Definitional:
                             f"candidate {candidate!r} under {name!r} could not be "
                             f"put in a job object; a run outside one cannot be "
                             f"ended, so it is not started")
+                if os.name == "nt" and process.poll() is None \
+                        and _in_job(process) is False:
+                    _refuse(call, ifc.MEASUREMENT_REFUSED,
+                            f"candidate {candidate!r} under {name!r} is not in its "
+                            f"job object although it is alive; a child the job "
+                            f"cannot end is not left running")
                 self._record_process(lease, process, call)
                 while True:
                     code = process.poll()
@@ -614,16 +654,16 @@ class Definitional:
                     if time.monotonic() >= deadline:
                         timed_out = True
                         break
-                    if out_path.stat().st_size > self.output_cap \
-                            or err_path.stat().st_size > STDERR_CAP:
+                    if _size(out_path) > self.output_cap \
+                            or _size(err_path) > STDERR_CAP:
                         over = True
                         break
                     time.sleep(POLL_SECONDS)
             finally:
                 _end_tree(process)
-            out = out_path.read_bytes()[:self.output_cap + 1]
+            out = _head(out_path, self.output_cap + 1, call, candidate, name)
             over = over or len(out) > self.output_cap \
-                or err_path.stat().st_size > STDERR_CAP
+                or _size(err_path) > STDERR_CAP
             if timed_out:
                 _refuse(call, ifc.MEASUREMENT_REFUSED,
                         f"candidate {candidate!r} under {name!r} exceeded "
@@ -637,7 +677,8 @@ class Definitional:
                 _refuse(call, ifc.MEASUREMENT_REFUSED,
                         f"candidate {candidate!r} under {name!r} did not end")
             if code != 0:
-                err = err_path.read_bytes()[:400].decode("utf-8", "replace")
+                err = _head(err_path, 400, call, candidate,
+                            name).decode("utf-8", "replace")
                 _refuse(call, ifc.MEASUREMENT_REFUSED,
                         f"candidate {candidate!r} under {name!r} exited {code}: "
                         f"{err}")
@@ -653,21 +694,30 @@ class Definitional:
             _remove_folder(folder)
 
     def _sweep(self):
-        """Folders an ended run left behind: ours, under our root, an hour old."""
+        """Folders an ended run left behind: marked, ours, and past any run.
+
+        The age is the larger of an hour and twice this runner's timeout, so a
+        sweep can never reach into a run that is still working; and only folders
+        that carry this module's marker are touched, so a foreign
+        `bvh-measure-*` in the same root stays.
+        """
+        age = max(SWEEP_AGE_SECONDS, 2 * self.timeout_seconds)
         try:
             entries = list(self.root.iterdir())
         except OSError:
             return
-        cutoff = time.time() - SWEEP_AGE_SECONDS
+        cutoff = time.time() - age
         for entry in entries:
             if not entry.name.startswith(MEASURE_PREFIX) or _is_link(entry):
                 continue
             try:
                 if not entry.is_dir() or entry.stat().st_mtime > cutoff:
                     continue
+                if not (entry / SWEEP_MARKER).exists():
+                    continue
             except OSError:
                 continue
-            shutil.rmtree(entry, ignore_errors=True)
+            _rmtree(entry)
 
     def _record_process(self, lease, process, call):
         if lease is None:
@@ -760,6 +810,14 @@ class Definitional:
         return True
 
     def _insert_measurement(self, conn, measurement, origin, inputs_hash, call):
+        """Insert the row and its event; returns the attempt number it used.
+
+        A runner measurement arrives with 0 and gets `highest + 1` here, inside
+        the transaction that inserts it; a caller's number is used as given.
+        """
+        attempt = measurement.attempt_no or int(conn.execute(
+            "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM measurements WHERE "
+            "definitional_id=?", (measurement.definitional_id,)).fetchone()[0])
         taken = conn.execute("SELECT 1 FROM measurements WHERE id=?",
                              (measurement.measurement_id,)).fetchone()
         events = _events(conn, "measurement", measurement.measurement_id)
@@ -771,21 +829,23 @@ class Definitional:
                     f"recorded")
         payload = {"origin": origin,
                    "definitional_id": measurement.definitional_id,
-                   "attempt_no": measurement.attempt_no,
+                   "attempt_no": attempt,
                    "script_path": measurement.script_path,
                    "script_sha256": measurement.script_sha256,
                    "script_commit": measurement.script_commit,
                    "inputs_sha256": inputs_hash,
-                   "names": list(RUN_NAMES),
                    "results": {key: canonical(value) for key, value
                                in (measurement.results or {}).items()}}
+        if origin == RUNNER_ORIGIN:
+            # the names are the runner's, never a caller's
+            payload["names"] = list(RUN_NAMES)
         conn.execute(
             "INSERT INTO measurements(id, definitional_id, attempt_no, "
             "script_path, script_sha256, script_commit, run_by, started_at, "
             "ended_at, results, discriminating) VALUES(?, ?, ?, ?, ?, ?, ?, ?, "
             "?, ?, 1)",
             (measurement.measurement_id, measurement.definitional_id,
-             measurement.attempt_no, measurement.script_path,
+             attempt, measurement.script_path,
              measurement.script_sha256, measurement.script_commit,
              measurement.run_by, measurement.started_at, measurement.ended_at,
              json.dumps(measurement.results or {}, sort_keys=True)))
@@ -794,6 +854,7 @@ class Definitional:
             kind="measurement", entity_type="measurement",
             entity_id=measurement.measurement_id,
             at=measurement.ended_at or self.now(), payload=payload), 0)
+        return attempt
 
     def _deciding_measurement(self, conn, ruling, call):
         """The newest measurement the runner made, and its event decides."""
@@ -915,6 +976,43 @@ def _json_value(text, call, what):
     return value
 
 
+def _head(path, limit, call, candidate, name):
+    """The first `limit` bytes of a run's file, never the whole of it."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(limit)
+    except OSError as exc:
+        _refuse(call, ifc.MEASUREMENT_REFUSED,
+                f"candidate {candidate!r} under {name!r}: its "
+                f"{Path(path).name!r} file is gone or unreadable ({exc})")
+
+
+def _size(path):
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _in_job(process):
+    """`IsProcessInJob` for this child: True, False, or None when unaskable."""
+    job = getattr(process, "_bvh_job", None)
+    if os.name != "nt" or not job:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        answer = wintypes.BOOL()
+        if not kernel32.IsProcessInJob(wintypes.HANDLE(int(process._handle)),
+                                       wintypes.HANDLE(job),
+                                       ctypes.byref(answer)):
+            return None
+        return bool(answer.value)
+    except Exception:      # noqa: BLE001
+        return None
+
+
 def _events(conn, entity_type, entity_id):
     return conn.execute("SELECT * FROM events WHERE entity_type=? AND "
                         "entity_id=? ORDER BY seq", (entity_type,
@@ -941,12 +1039,24 @@ def _end_tree(process):
             process.wait(timeout=30)
         except (OSError, subprocess.SubprocessError):
             pass
+        _close_handle(getattr(process, "_bvh_job", None))
     finally:
         if process is not None:
             try:
                 process._bvh_job = None
             except Exception:      # noqa: BLE001
                 pass
+
+
+def _close_handle(job):
+    """Close one job handle; a handle already closed is not an error."""
+    if not job:
+        return
+    try:
+        import ctypes
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
+    except Exception:      # noqa: BLE001
+        pass
 
 
 def _is_link(path):
@@ -961,13 +1071,41 @@ def _is_link(path):
     return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def _rmtree(path):
+    """Remove a tree; a read-only file or a junction is cleared and retried.
+
+    The handler never follows a link: a link or junction is removed as a link,
+    and anything else gets its read-only bit cleared before the same call runs
+    again. `ignore_errors` would leave a folder behind for ever when a script
+    ran `git init` in it, because git makes its objects read-only.
+    """
+    def onerror(function, failed, _info):
+        if _is_link(failed):
+            for remove in (os.rmdir, os.unlink):
+                try:
+                    remove(failed)
+                    return
+                except OSError:
+                    continue
+            return
+        try:
+            os.chmod(failed, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            return
+        try:
+            function(failed)
+        except OSError:
+            pass
+    shutil.rmtree(path, onerror=onerror)
+
+
 def _remove_folder(folder):
     """Remove a run's folder, retrying: a job ends its children asynchronously."""
     if _is_link(folder):
         return
     deadline = time.monotonic() + FOLDER_RETRY_SECONDS
     while folder.exists():
-        shutil.rmtree(folder, ignore_errors=True)
+        _rmtree(folder)
         if not folder.exists() or time.monotonic() >= deadline:
             return
         time.sleep(POLL_SECONDS)

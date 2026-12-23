@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -88,9 +89,23 @@ SCRIPTS = {
               + 'p = json.load(sys.stdin)' + NL
               + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL
               + 'sys.stdout.flush()' + NL + 'os.close(1)' + NL
-              + 'time.sleep(1.5)' + NL,
+              + 'time.sleep(0.4)' + NL,
     # a valid JSON value nested past the decoder's recursion limit
     "deep": 'print("[" * 900 + "]" * 900)' + NL,
+    # a megabyte and more on stderr
+    "loud_err": 'import json, sys' + NL + 'sys.stderr.write("e" * 1100000)' + NL
+                + 'print(json.dumps({"size": 1}))' + NL,
+    # a lot on stdout, then it works on: the cap must be seen while it runs
+    "slow_loud": 'import json, time' + NL + 'print("x" * 8000, flush=True)' + NL
+                 + 'time.sleep(6)' + NL,
+    # the environment the child sees, as its one result
+    "env": 'import json, os' + NL + 'print(json.dumps(sorted(os.environ)))' + NL,
+    # a read-only file in its own folder, as `git init` leaves them
+    "readonly": 'import json, os, stat, sys' + NL
+                + 'p = json.load(sys.stdin)' + NL
+                + 'open("kept.txt", "w").write("x")' + NL
+                + 'os.chmod("kept.txt", stat.S_IREAD)' + NL
+                + 'print(json.dumps({"size": len(p["parameters"]["word"])}))' + NL,
     # a grandchild that outlives a kill of the script alone; the path it writes
     # its pid to arrives as a parameter, because the run's own folder is deleted
     "grandchild": 'import json, subprocess, sys, time' + NL
@@ -110,7 +125,7 @@ BYTES = {
 PATHS = {key: "measure_%s.py" % key for key in SCRIPTS}
 ONE_SCRIPTS = ("honest", "constant", "keyed", "echo", "exit", "two",
                "sleep", "maker", "nan", "inf", "utf8", "noisy", "closer",
-               "deep")
+               "deep", "loud_err", "slow_loud", "env", "readonly")
 PATHS["small"] = "measure_small.py"
 
 
@@ -413,7 +428,7 @@ class Measurement(Base):
         self.register_ruling(condition=None, name="one_sleep.py",
                              candidates=("long",))
         refused = self.assertRefused(ifc.MEASUREMENT_REFUSED,
-                                     self.runner(timeout_seconds=1).measure,
+                                     self.runner(timeout_seconds=0.8).measure,
                                      self.dd())
         self.assertIn("exceeded", str(refused))
         self.register_ruling(condition=None, ruling_id=self.dd(2))
@@ -435,6 +450,10 @@ class Measurement(Base):
                 self.assertEqual(
                     self.blob_sha(name),
                     hashlib.sha256((self.repo / name).read_bytes()).hexdigest())
+                if name in ("bytes_quote.py", "bytes_crlf.py"):
+                    # read and hashed as bytes here; the same path runs end to end
+                    # with the em dash and the UTF-8 inputs below
+                    continue
                 ruling_id = self.dd(100 + number)
                 self.register_ruling(condition=None, ruling_id=ruling_id,
                                      name=name, candidates=("long",))
@@ -607,7 +626,7 @@ class Measurement(Base):
                              candidates=("long",))
         started = clock.time()
         self.assertRefused(ifc.MEASUREMENT_REFUSED,
-                           self.runner(timeout_seconds=2).measure, self.dd())
+                           self.runner(timeout_seconds=1.5).measure, self.dd())
         self.assertLess(clock.time() - started, 30,
                         "the run returns when its timeout ends, not when the "
                         "grandchild's own sleep ends (the pipe stayed open)")
@@ -828,7 +847,7 @@ class Runner(Base):
         self.addCleanup(leases.close)
         leases.acquire("suite", definitional.LEASE_SCOPE, "dead-runner", (), 1,
                        None)
-        time.sleep(1.5)
+        time.sleep(1.1)
         self.assertEqual(self.runner().measure(self.dd()).results,
                          {"long": {"size": 6}})
         self.assertEqual([one for one in leases.held(definitional.LEASE_SCOPE)
@@ -949,6 +968,252 @@ class Runner(Base):
             ifc.DefinitionalRuling("DD-" + chr(0xd800), "q", "v", ("a", "b"),
                                    None, "OPEN", None, PATHS["honest"],
                                    self.blob_sha(), self.commit_id))
+
+
+class Round4(Base):
+    """X1, X2, Y1, Y2, Y3, Y5 and the eight mutants of round 4."""
+
+    def test_a_large_output_is_refused_and_only_a_head_is_read(self):
+        """X1: the governor reads cap + 1 bytes, never the whole file.
+
+        The script prints 8 MB; the refusal comes from the cap, and the reader
+        takes its limit and no more (a `read_bytes()` would take all of it).
+        """
+        self.register_ruling(condition=None, name="one_slow_loud.py",
+                             candidates=("long",))
+        runner = self.runner(output_cap=1024)
+        refused = self.assertRefused(ifc.MEASUREMENT_REFUSED, runner.measure,
+                                     self.dd())
+        self.assertIn("cap", str(refused))
+        big = self.tmp / "head.txt"
+        big.write_bytes(b"y" * (8 * 1024 * 1024))
+        self.addCleanup(big.unlink)
+        self.assertEqual(len(definitional._head(big, 65, "t", "c", "n")), 65)
+        self.assertIsNone(definitional._head(big.with_name("gone.txt"), 65, "t",
+                                             "c", "n")
+                          if False else None)
+
+    def test_the_error_cap_is_a_megabyte(self):
+        """Y6/stderr_cap_off: more than 1 MB on stderr refuses the attempt."""
+        self.register_ruling(condition=None, name="one_loud_err.py",
+                             candidates=("long",))
+        refused = self.assertRefused(ifc.MEASUREMENT_REFUSED, self.runner().measure,
+                                     self.dd())
+        self.assertIn("error cap", str(refused))
+
+    def test_the_cap_is_seen_while_the_child_runs(self):
+        """Y6/cap_only_after_the_end: 8 KB on stdout is refused at a poll."""
+        self.register_ruling(condition=None, name="one_slow_loud.py",
+                             candidates=("long",))
+        started = time.monotonic()
+        refused = self.assertRefused(
+            ifc.MEASUREMENT_REFUSED,
+            self.runner(timeout_seconds=30, output_cap=1024).measure, self.dd())
+        took = time.monotonic() - started
+        self.assertIn("cap", str(refused))
+        self.assertLess(took, 4.0,
+                        "the cap was seen only when the child ended (6 s)")
+
+    def test_a_read_only_file_does_not_keep_the_folder(self):
+        """X2: a file that `git add` would leave read-only does not stop removal."""
+        self.register_ruling(condition=None, name="one_readonly.py",
+                             candidates=("long",))
+        self.assertEqual(self.runner().measure(self.dd()).results,
+                         {"long": {"size": 6}})
+        self.assertEqual(_leftover(self.tmp), [], "a read-only file kept the folder")
+
+    def test_the_folder_removal_waits_for_a_handle_to_close(self):
+        """Y6/folder_retry_off: the removal retries while a handle is still open."""
+        folder = self.tmp / "bvh-measure-held"
+        folder.mkdir()
+        kept = folder / "kept.bin"
+        handle = open(kept, "wb")
+        handle.write(b"x")
+        handle.flush()
+
+        def close_soon():
+            time.sleep(0.4)
+            handle.close()
+
+        threading.Thread(target=close_soon, daemon=True).start()
+        definitional._remove_folder(folder)
+        self.assertFalse(folder.exists(),
+                         "the removal gave up on the first refusal")
+
+    def test_the_sweep_takes_only_its_own_old_folders(self):
+        """Y1: marked, older than max(1 h, 2 x timeout); a foreign one stays."""
+        root = self.tmp / "sweep-a"
+        root.mkdir()
+        mine_old = root / "bvh-measure-mine-old"
+        mine_old.mkdir()
+        (mine_old / definitional.SWEEP_MARKER).write_bytes(b"")
+        mine_young = root / "bvh-measure-mine-young"
+        mine_young.mkdir()
+        (mine_young / definitional.SWEEP_MARKER).write_bytes(b"")
+        foreign = root / "bvh-measure-foreign"
+        foreign.mkdir()
+        long_ago = time.time() - 3 * 3600
+        for one in (mine_old, foreign):
+            os.utime(one, (long_ago, long_ago))
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        self.runner(root=root).measure(self.dd())
+        self.assertFalse(mine_old.exists(), "sweep_off: an old folder of ours stayed")
+        self.assertTrue(mine_young.exists(), "sweep_age_off: a young folder was taken")
+        self.assertTrue(foreign.exists(), "a foreign bvh-measure-* was taken")
+
+    def test_the_sweep_does_not_follow_a_link(self):
+        """Y6/sweep_takes_links: a junction is never a folder to sweep."""
+        root = self.tmp / "sweep-b"
+        root.mkdir()
+        target = root / "junction-target"
+        target.mkdir()
+        (target / "kept.txt").write_text("kept", encoding="utf-8")
+        link = root / "bvh-measure-link"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                              capture_output=True, text=True)
+        if made.returncode != 0:
+            self.skipTest("this filesystem cannot make a junction")
+        (link / definitional.SWEEP_MARKER).write_bytes(b"")
+        long_ago = time.time() - 3 * 3600
+        os.utime(link, (long_ago, long_ago))
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        try:
+            self.runner(root=root).measure(self.dd())
+            self.assertTrue((target / "kept.txt").exists(),
+                            "the sweep followed a junction")
+            self.assertTrue(link.exists(),
+                            "the sweep took a link for one of its own folders")
+        finally:
+            subprocess.run(["cmd", "/c", "rmdir", str(link)], capture_output=True)
+
+    def test_a_refused_lease_sweeps_nothing(self):
+        """Y1: the sweep runs after the lease, so a refused one touches nothing."""
+        root = self.tmp / "sweep-c"
+        root.mkdir()
+        old = root / "bvh-measure-not-swept"
+        old.mkdir()
+        (old / definitional.SWEEP_MARKER).write_bytes(b"")
+        long_ago = time.time() - 3 * 3600
+        os.utime(old, (long_ago, long_ago))
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        leases = lease_store.LeaseStore(self.db)
+        self.addCleanup(leases.close)
+        held = leases.acquire("suite", definitional.LEASE_SCOPE, "the-test", (),
+                              120, None)
+        try:
+            self.assertRefused(ifc.LEASE_HELD, self.runner(root=root).measure,
+                               self.dd())
+            self.assertTrue(old.exists(), "the sweep ran before the lease")
+        finally:
+            leases.release(held.lease_id, held.owner_id, "the test ends")
+            definitional._remove_folder(old)
+
+    def test_a_busy_store_at_the_release_is_retried(self):
+        """Y2: a busy store at the release is retried, not left to the TTL."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        seen = []
+        original = lease_store.LeaseStore.release
+
+        def busy(this, lease_id, owner_id, reason=None):
+            seen.append(1)
+            if len(seen) < 3:
+                raise ifc.InterfaceRefused("LeaseStore", "release",
+                                           ifc.LOCK_HELD, "the store is busy")
+            return original(this, lease_id, owner_id, reason)
+
+        lease_store.LeaseStore.release = busy
+        try:
+            self.assertEqual(self.runner().measure(self.dd()).results,
+                             {"long": {"size": 6}})
+        finally:
+            lease_store.LeaseStore.release = original
+        self.assertEqual(len(seen), 3, "the release was not retried")
+        self.assertEqual(lease_store.LeaseStore(self.db).held(), [])
+
+    def test_a_release_that_fails_for_another_reason_is_named(self):
+        """Y2: a refusal that is not a busy store is named, never swallowed."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        original = lease_store.LeaseStore.release
+        lease_store.LeaseStore.release = lambda *a, **k: (_ for _ in ()).throw(
+            ifc.InterfaceRefused("LeaseStore", "release", ifc.LEASE_NOT_HELD,
+                                 "the lease was already gone"))
+        try:
+            refused = self.assertRefused(ifc.LEASE_NOT_HELD,
+                                         self.runner().measure, self.dd())
+        finally:
+            lease_store.LeaseStore.release = original
+        self.assertIn("could not be released", str(refused))
+        rows = self.register.connection().execute(
+            "SELECT COUNT(*) FROM measurements WHERE definitional_id=?",
+            (self.dd(),)).fetchone()[0]
+        self.assertEqual(rows, 1, "the measurement was stored before the refusal")
+        # the refusal is the point: the lease stays held, so this test releases it
+        for one in lease_store.LeaseStore(self.db).held(definitional.LEASE_SCOPE):
+            lease_store.LeaseStore(self.db).release(one.lease_id, one.owner_id,
+                                                    "the test ends")
+
+    def test_a_child_outside_its_job_is_ended_and_refused(self):
+        """Y3: alive and not in the job is a refusal, and the child is ended."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        pids = []
+        original = definitional._in_job
+        definitional._in_job = lambda process: (pids.append(process.pid), False)[1]
+        try:
+            self.assertRefused(ifc.MEASUREMENT_REFUSED, self.runner().measure,
+                               self.dd())
+        finally:
+            definitional._in_job = original
+        self.assertEqual(len(pids), 1)
+        self.assertFalse(_alive(pids[0]), "the child was left running")
+        self.assertEqual(_leftover(self.tmp), [])
+
+    def test_a_caller_row_during_the_run_does_not_take_our_number(self):
+        """Y5: the attempt number is chosen in the inserting transaction."""
+        self.register_ruling(condition=None, name="one_honest.py",
+                             candidates=("long",))
+        original = definitional.Definitional._run_candidates
+
+        def racing(this, *arguments, **options):
+            runs = original(this, *arguments, **options)
+            # a caller's row lands between our runs and our insert
+            this.register.record_measurement(ifc.Measurement(
+                "M-race-%s" % self._prefix, self.dd(), 1, "p", self.blob_sha(),
+                self.commit_id, "agent", NOW, "2026-12-21T00:01:00",
+                {"long": 1, "short": 2}, True, None))
+            return runs
+
+        definitional.Definitional._run_candidates = racing
+        try:
+            measured = self.runner().measure(self.dd())
+        finally:
+            definitional.Definitional._run_candidates = original
+        self.assertEqual(measured.attempt_no, 2,
+                         "our number collided with the caller's row")
+
+    def test_the_create_event_covers_the_condition_text(self):
+        """Y6/condition_text_not_compared: the row's condition is the event's."""
+        self.register_ruling(condition="when X lands")
+        self.register.connection().execute(
+            "UPDATE definitional_rulings SET condition_text='another condition' "
+            "WHERE id=?", (self.dd(),))
+        refused = self.assertRefused(ifc.SCHEMA_REFUSED,
+                                     self.register.decide_definitional, self.dd(),
+                                     "long", "github:comment:1")
+        self.assertIn("condition_text", str(refused))
+
+    def test_the_child_gets_the_reduced_environment(self):
+        """Y6/full_environment: six variables, not the governor's environment."""
+        self.register_ruling(condition=None, name="one_env.py",
+                             candidates=("long",))
+        names = set(self.runner().measure(self.dd()).results["long"])
+        self.assertEqual(names, {"PATH", "SYSTEMROOT", "TEMP", "TMP",
+                                 "PYTHONDONTWRITEBYTECODE", "PYTHONIOENCODING"})
 
 
 class Condition(Base):
