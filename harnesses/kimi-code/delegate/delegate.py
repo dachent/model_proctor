@@ -1227,8 +1227,11 @@ _WMI_SPAWN_RETRY_BACKOFF_S = 5.0
 # and the custody loop repeats it) could spend ~8 minutes. A call that timed out
 # may still have created its payload: a second payload is worse than none, so a
 # timed-out call is not retried.
-_WMI_TOTAL_BUDGET_S = 150.0
-_WMI_ATTEMPT_TIMEOUT_S = 30.0
+# 100 s: the budget's message must come before the runner wrapper's deadline,
+# `timeout_s + timeout_stack.RUNNER_BREAKER_MARGIN_S` (120 s) — a test compares
+# the two. A call that times out is never retried, so cutting one at 30 s would
+# only turn a slow cold start into a failure: each call gets what is left.
+_WMI_TOTAL_BUDGET_S = 100.0
 _WMI_MIN_ATTEMPT_S = 5.0
 
 
@@ -1249,9 +1252,7 @@ def _budget_spent(attempts, budget_s, last_err):
 _DETACH_CUSTODY_ATTEMPTS = 3
 
 
-def wmi_spawn_detached(command_line, working_dir,
-                       timeout_s=_WMI_ATTEMPT_TIMEOUT_S, deadline=None, *,
-                       runner=None, clock=None, sleep=None):
+def wmi_spawn_detached(command_line, working_dir, deadline=None):
     """Spawn a process via WMI Win32_Process.Create. Returns the new PID.
 
     The new process is parented to the WMI provider service, so it never
@@ -1265,7 +1266,7 @@ def wmi_spawn_detached(command_line, working_dir,
 
     **One wall budget** (`_WMI_TOTAL_BUDGET_S`, or the `deadline` the caller
     already began) covers every attempt and every backoff: each PowerShell call
-    gets `min(timeout_s, what is left)`, no attempt starts with less than
+    gets **what is left of it**, no attempt starts with less than
     `_WMI_MIN_ATTEMPT_S` left, and the refusal names the budget and the attempts.
 
     **A call that timed out is never retried.** WMI may have created the payload
@@ -1277,34 +1278,28 @@ def wmi_spawn_detached(command_line, working_dir,
     """
     if not _IS_WINDOWS:
         raise CustodyError("WMI detached launch is Windows-only")
-    # the call and the clock are seams a test injects; patching
-    # `delegate.subprocess.run` or `delegate.time` still reaches them
-    runner = runner or subprocess.run
-    clock = clock or time.monotonic
-    sleep = sleep or time.sleep
     env = dict(_MINIMAL_TOOL_ENV)
     env["MP_DETACH_CL"] = command_line
     env["MP_DETACH_CWD"] = working_dir
     if deadline is None:
-        deadline = clock() + _WMI_TOTAL_BUDGET_S
+        deadline = time.monotonic() + _WMI_TOTAL_BUDGET_S
     attempts = 0
     last_err = None
     while attempts < _WMI_SPAWN_ATTEMPTS:
-        remaining = deadline - clock()
+        remaining = deadline - time.monotonic()
         if remaining < _WMI_MIN_ATTEMPT_S:
             raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
         attempts += 1
-        call_timeout = min(timeout_s, remaining)
         try:
-            out = runner(
+            out = subprocess.run(
                 [_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command", _WMI_CREATE_PS],
-                capture_output=True, timeout=call_timeout, env=env, text=True,
+                capture_output=True, timeout=remaining, env=env, text=True,
             )
         except subprocess.TimeoutExpired as e:
             raise CustodyError(
-                f"WMI launcher call timed out after {call_timeout:.0f}s; the payload "
-                f"may have been created, so it is not retried (a second payload is "
-                f"worse than none): {e}") from None
+                f"WMI launcher call timed out with {remaining:.0f}s of the launch "
+                f"budget left; the payload may have been created, so it is not "
+                f"retried (a second payload is worse than none): {e}") from None
         except OSError as e:
             last_err = CustodyError(
                 f"WMI launcher invocation failed: {type(e).__name__}: {e}")
@@ -1322,43 +1317,38 @@ def wmi_spawn_detached(command_line, working_dir,
                 if rv != 0 or pid <= 0:
                     raise CustodyError(f"Win32_Process.Create failed: ReturnValue={rv}")
                 return pid
-        pause = min(_WMI_SPAWN_RETRY_BACKOFF_S, max(0.0, deadline - clock()))
+        pause = min(_WMI_SPAWN_RETRY_BACKOFF_S,
+                    max(0.0, deadline - time.monotonic()))
         if pause:
-            sleep(pause)
+            time.sleep(pause)
     raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
 
 
-def _spawn_detached_payload(spec_path, workspace, deadline, *,
-                            spawn=None, open_handle=None,
-                            clock=None, sleep=None):
+def _spawn_detached_payload(spec_path, workspace, deadline):
     """Spawn the bootstrap and open its handle inside the launch's one budget.
 
     The custody retries (a spawn whose process is already gone at OpenProcess,
     winerror 87) share the deadline the WMI attempts use, so the whole launch —
     every attempt and every backoff — stays inside `_WMI_TOTAL_BUDGET_S`.
     """
-    spawn = spawn or wmi_spawn_detached
-    open_handle = open_handle or open_waitable_process
-    clock = clock or time.monotonic
-    sleep = sleep or time.sleep
     command_line = subprocess.list2cmdline(
         [sys.executable, "-c", _DETACH_BOOTSTRAP, spec_path])
     attempts = 0
     last_err = None
     while attempts < _DETACH_CUSTODY_ATTEMPTS:
-        if deadline - clock() < _WMI_MIN_ATTEMPT_S:
+        if deadline - time.monotonic() < _WMI_MIN_ATTEMPT_S:
             raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
         attempts += 1
         try:
-            pid = spawn(command_line, workspace, deadline=deadline)
-            return pid, open_handle(pid)
+            pid = wmi_spawn_detached(command_line, workspace, deadline=deadline)
+            return pid, open_waitable_process(pid)
         except CustodyError as e:
             last_err = e
             if getattr(e, "winerror", None) != 87:
                 raise
-            pause = min(1.0, max(0.0, deadline - clock()))
+            pause = min(1.0, max(0.0, deadline - time.monotonic()))
             if pause:
-                sleep(pause)
+                time.sleep(pause)
     raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
 
 

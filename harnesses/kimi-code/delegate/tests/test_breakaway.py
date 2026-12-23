@@ -25,6 +25,10 @@ _DELEGATE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_DELEGATE_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+_RUNNER_DIR = Path(__file__).resolve().parents[2] / "runner"
+if str(_RUNNER_DIR) not in sys.path:
+    sys.path.insert(0, str(_RUNNER_DIR))
+
 import delegate  # noqa: E402
 from test_delegate import (  # noqa: E402
     DelegateTestBase, make_agent, try_read_pid, _ECHO_ARG, _EXIT_CODE,
@@ -245,7 +249,7 @@ class FakeClock:
         self.now += seconds
 
 
-class FakeRunner:
+class FakeRun:
     """Stands in for subprocess.run: records the timeouts, then behaves."""
 
     def __init__(self, clock, behave, cost=0.0):
@@ -265,60 +269,63 @@ class FakeRunner:
 
 
 class TestLaunchBudget(unittest.TestCase):
-    """One wall budget for the whole detached launch (S-FAST round 2 ruling).
+    """One wall budget for the whole detached launch (S-FAST round 3).
 
-    Injected call and clock: nothing here waits.
+    The call and the clock are patched in (`delegate.subprocess.run`,
+    `delegate.time`), the way the rest of the suite does it: nothing waits.
     """
 
-    def kwargs(self):
-        return dict(capture_output=True, timeout=None, env=None, text=True)
+    def setUp(self):
+        self.clock = FakeClock()
+        for target, attribute, value in (
+                (delegate, "_IS_WINDOWS", True),
+                (delegate.time, "monotonic", self.clock),
+                (delegate.time, "sleep", self.clock.advance)):
+            patcher = unittest.mock.patch.object(target, attribute, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def spawn(self, runner, clock, deadline=None):
-        return delegate.wmi_spawn_detached("cmd.exe /c exit 0", ".",
-                                           runner=runner, clock=clock,
-                                           sleep=clock.advance,
-                                           deadline=deadline)
+    def spawn(self, runner, deadline=None):
+        with unittest.mock.patch.object(delegate.subprocess, "run", runner):
+            return delegate.wmi_spawn_detached("cmd.exe /c exit 0", ".",
+                                               deadline=deadline)
+
+    def failing(self, cost):
+        return FakeRun(self.clock, lambda: (_ for _ in ()).throw(
+            OSError("launcher missing")), cost=cost)
 
     def test_the_budget_covers_every_attempt(self):
-        clock = FakeClock()
-        runner = FakeRunner(clock, lambda: (_ for _ in ()).throw(
-            OSError("launcher missing")), cost=40.0)
+        runner = self.failing(40.0)
         with self.assertRaises(delegate.CustodyError) as caught:
-            self.spawn(runner, clock)
-        # 40 s a call + 5 s of backoff: the fourth call starts at 135 s with
-        # 15 s left and overruns, and no fifth attempt may start
-        self.assertEqual(len(runner.timeouts), 4)
-        self.assertGreater(clock.now, delegate._WMI_TOTAL_BUDGET_S)
+            self.spawn(runner)
+        # 40 s a call: the third call starts at 90 s with 10 s left, and the
+        # budget stops a fourth
+        self.assertEqual(len(runner.timeouts), 3)
         message = str(caught.exception)
-        self.assertIn("budget of 150s", message)
-        self.assertIn("4 attempt(s)", message)
+        self.assertIn("budget of 100s", message)
+        self.assertIn("3 attempt(s)", message)
 
-    def test_the_last_call_is_shortened_to_what_is_left(self):
-        clock = FakeClock()
-        runner = FakeRunner(clock, lambda: (_ for _ in ()).throw(
-            OSError("launcher missing")), cost=60.0)
+    def test_a_call_gets_what_is_left_of_the_budget(self):
+        runner = self.failing(60.0)
         with self.assertRaises(delegate.CustodyError):
-            self.spawn(runner, clock)
-        self.assertEqual(runner.timeouts[0], 30.0)      # the full call
-        # 60 + 5, 125 + 5: 20 s left, so the third call gets 20, not 30
-        self.assertAlmostEqual(runner.timeouts[2], 20.0, places=1)
-        self.assertTrue(all(t <= 30.0 for t in runner.timeouts))
+            self.spawn(runner)
+        self.assertAlmostEqual(runner.timeouts[0], 100.0, places=1)
+        # 60 s + the 5 s backoff: 35 s left, and the call gets all of it
+        self.assertAlmostEqual(runner.timeouts[1], 35.0, places=1)
 
     def test_no_attempt_starts_with_less_than_five_seconds_left(self):
-        clock = FakeClock(delegate._WMI_TOTAL_BUDGET_S - 3.0)
-        runner = FakeRunner(clock, lambda: None)
+        runner = FakeRun(self.clock, lambda: None)
+        self.clock.advance(delegate._WMI_TOTAL_BUDGET_S - 3.0)   # 3 s left
         with self.assertRaises(delegate.CustodyError) as caught:
-            self.spawn(runner, clock,
-                       deadline=delegate._WMI_TOTAL_BUDGET_S)
+            self.spawn(runner, deadline=delegate._WMI_TOTAL_BUDGET_S)
         self.assertEqual(runner.timeouts, [])
-        self.assertIn("budget of 150s", str(caught.exception))
+        self.assertIn("budget of 100s", str(caught.exception))
 
     def test_a_timed_out_call_is_never_retried(self):
-        clock = FakeClock()
-        runner = FakeRunner(clock, lambda: (_ for _ in ()).throw(
-            subprocess.TimeoutExpired("powershell", 30)), cost=30.0)
+        runner = FakeRun(self.clock, lambda: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired("powershell", 100)), cost=100.0)
         with self.assertRaises(delegate.CustodyError) as caught:
-            self.spawn(runner, clock)
+            self.spawn(runner)
         self.assertEqual(len(runner.timeouts), 1,
                          "a second call could create a second payload")
         message = str(caught.exception)
@@ -326,37 +333,39 @@ class TestLaunchBudget(unittest.TestCase):
         self.assertIn("not retried", message)
 
     def test_a_successful_call_returns_the_pid(self):
-        clock = FakeClock()
-
         class Done:
             stdout = json.dumps({"ProcessId": 4242, "ReturnValue": 0})
             stderr = ""
-        runner = FakeRunner(clock, lambda: Done())
-        self.assertEqual(self.spawn(runner, clock), 4242)
+        self.assertEqual(self.spawn(FakeRun(self.clock, lambda: Done())), 4242)
 
     def test_the_custody_retries_share_the_one_budget(self):
-        clock = FakeClock()
         calls = []
         deadlines = []
 
         def spawn(command_line, workspace, deadline=None):
             calls.append(1)
             deadlines.append(deadline)
-            clock.advance(40.0)
+            self.clock.advance(40.0)
             error = delegate.CustodyError("process already gone")
             error.winerror = 87
             raise error
 
-        with self.assertRaises(delegate.CustodyError) as caught:
-            delegate._spawn_detached_payload(
-                "spec.json", ".", delegate._WMI_TOTAL_BUDGET_S,
-                spawn=spawn, open_handle=lambda pid: None, clock=clock,
-                sleep=clock.advance)
+        with unittest.mock.patch.object(delegate, "wmi_spawn_detached", spawn):
+            with self.assertRaises(delegate.CustodyError) as caught:
+                delegate._spawn_detached_payload(
+                    "spec.json", ".", delegate._WMI_TOTAL_BUDGET_S)
         self.assertEqual(len(calls), delegate._DETACH_CUSTODY_ATTEMPTS)
         self.assertEqual(deadlines, [delegate._WMI_TOTAL_BUDGET_S] * len(calls),
-                         "every custody retry is handed the one deadline: a "
-                         "fresh budget per attempt is what the ruling ends")
-        self.assertIn("budget of 150s", str(caught.exception))
+                         "every custody retry is handed the one deadline")
+        self.assertIn("budget of 100s", str(caught.exception))
+
+    def test_the_budget_ends_before_the_runner_wrapper_does(self):
+        """The budget's message must appear before the wrapper's deadline."""
+        import runner as runner_module      # the wrapper's own number
+        margin = runner_module._timeout_stack().RUNNER_BREAKER_MARGIN_S
+        self.assertLessEqual(delegate._WMI_TOTAL_BUDGET_S + 15, margin,
+                             "the launch budget must leave the wrapper's "
+                             "deadline room to report the budget")
 
 
 class TestWmiSpawnRetry(unittest.TestCase):
