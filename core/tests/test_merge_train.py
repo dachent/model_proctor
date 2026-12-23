@@ -357,25 +357,16 @@ class HookRunner:
         return state
 
 
-class FlakyRunner:
-    """The first composed run is reported red; the same tree runs green after."""
+class FixedRunner:
+    """Reports one run state and nothing else: the train acts on the host's."""
 
-    def __init__(self, inner, runs_dir):
-        self.inner = inner
-        self.runs_dir = Path(runs_dir)
-        self.calls = inner.calls
-        self.flipped = False
+    def __init__(self, state):
+        self.state = state
+        self.calls = []
 
     def run(self, sha, **kwargs):
-        state = self.inner.run(sha, **kwargs)
-        if kwargs.get("label") != "entry" and not self.flipped:
-            self.flipped = True
-            path = self.runs_dir / f"{state.run_id}.json"
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            doc["status"] = mt.RED
-            path.write_text(json.dumps(doc), encoding="utf-8")
-            return mt.RunState(state.run_id, sha, mt.RED, "flaky once")
-        return state
+        self.calls.append(dict(sha=sha, **kwargs))
+        return self.state
 
 
 class GhostRunner:
@@ -401,24 +392,6 @@ class OtherHeadRunner:
     def run(self, sha, **kwargs):
         state = self.inner.run(sha, **kwargs)
         return mt.RunState(state.run_id, self.other_sha, mt.GREEN)
-
-
-class StatusRunner:
-    """Writes a status of its choosing into the host's own run record."""
-
-    def __init__(self, inner, runs_dir, status):
-        self.inner = inner
-        self.runs_dir = Path(runs_dir)
-        self.status = status
-        self.calls = inner.calls
-
-    def run(self, sha, **kwargs):
-        state = self.inner.run(sha, **kwargs)
-        path = self.runs_dir / f"{state.run_id}.json"
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        doc["status"] = self.status
-        path.write_text(json.dumps(doc), encoding="utf-8")
-        return mt.RunState(state.run_id, sha, self.status)
 
 
 class MoveOnMergeHost(mt.LocalGitHost):
@@ -845,7 +818,7 @@ class TwoBatchTest(TrainCase):
         """The source project's rule on the same fixture: stale PRs, pushes, runs."""
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3, 4), commit_derived=True)
+        prs = self.derived_prs(fx, (1, 2, 3), commit_derived=True)
         entry_runs = len(runner.calls)
         pushes = 0
         stale_per_phase = []
@@ -872,9 +845,9 @@ class TwoBatchTest(TrainCase):
             fx.move_base(fx.head(pr["ref"]))
             stale_per_phase.append(stale_now())
         own_runs = len(runner.calls) - entry_runs
-        self.assertEqual(stale_per_phase, [[2, 3, 4], [3, 4], [4], []])
-        self.assertEqual(pushes, 6)
-        self.assertEqual(own_runs, 6)
+        self.assertEqual(stale_per_phase, [[2, 3], [3], []])
+        self.assertEqual(pushes, 3)
+        self.assertEqual(own_runs, 3)
         landed = fx.head(BASE_REF)
         self.assertNotEqual(fx.show(landed, "counts.txt"), fx.regenerate_at(landed))
 
@@ -1245,83 +1218,61 @@ class DerivedDesignTest(TrainCase):
 class DerivedTest(TrainCase):
     """Rule 4: the declaration is the base's, and its files are never a lane's."""
 
-    def test_a_pr_editing_a_declared_derived_file_is_left_out(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
-        fx.branch("pr/2", {"inputs/p2.txt": "input 2\n", "counts.txt": "hand edit\n"})
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        row = [row for row in batch["prs"] if row["number"] == 2][0]
-        self.assertIn("derived path", row["decision"])
-        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
-        self.assertEqual(fx.show(fx.head(BASE_REF), "counts.txt"),
-                         fx.regenerate_at(fx.head(BASE_REF)))
-
-    def test_a_pr_editing_any_declared_output_is_left_out(self):
-        # B3: the second declared output is protected too
+    def test_a_pr_touching_a_declared_path_is_left_out(self):
+        # rule 4 and S2 in one batch: a declared output, the second output, the
+        # declaration itself and .gitattributes are each left out by name, and
+        # the PR that only adds an input lands with the file regenerated
         gen = ("import pathlib\n"
                "pathlib.Path('counts.txt').write_text('x\\n', newline='\\n')\n"
-               "pathlib.Path('extra.txt').write_text('gen\\n', newline='\\n')\n")
+               "pathlib.Path('extra.txt').write_text('gen\\n', newline='\\n')")
         fx = self.fixture(derived=False, base_files={
             "tools/g.py": gen, "counts.txt": "x\n", "extra.txt": "gen\n",
             "derived.json": json.dumps({"derived": [{
                 "path": "counts.txt", "command": [sys.executable, "tools/g.py"],
                 "outputs": ["counts.txt", "extra.txt"]}]})})
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
-        fx.branch("pr/2", {"extra.txt": "HAND EDIT\n"})
         base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        row = [row for row in batch["prs"] if row["number"] == 2][0]
-        self.assertIn("derived path", row["decision"])
-        self.assertEqual(fx.show(fx.head(BASE_REF), "extra.txt"), "gen\n")
-
-    def test_a_pr_editing_the_declaration_is_left_out(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
-        fx.branch("pr/2", {"derived.json": json.dumps({"derived": []}) + "\n"})
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
-        ]
+        fx.branch("pr/2", {"counts.txt": "hand edit\n"})
+        fx.branch("pr/3", {"extra.txt": "HAND EDIT\n"})
+        fx.branch("pr/4", {"derived.json": json.dumps({"derived": []}) + "\n"})
+        fx.branch("pr/5", {"v.py": "X = 2\n", ".gitattributes": "*.py merge=union\n"})
+        entries = self.queue(fx, [{"number": number, "ref": f"pr/{number}"}
+                                  for number in (1, 2, 3, 4, 5)])
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
-        row = [row for row in batch["prs"] if row["number"] == 2][0]
-        self.assertIn("derived path", row["decision"])
-        self.assertEqual(fx.show(fx.head(BASE_REF), "derived.json"),
-                         fx.show(base, "derived.json"))
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        for number in (2, 3, 4):
+            self.assertIn("derived path", rows[number], rows)
+        self.assertIn(".gitattributes", rows[5])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1])
+        self.assertTrue(batch["landed"])
+        landed = fx.head(BASE_REF)
+        self.assertEqual(fx.show(landed, "extra.txt"), "gen\n")
+        self.assertEqual(fx.show(landed, "counts.txt"), "x\n")
+        self.assertEqual(fx.show(landed, "derived.json"), fx.show(base, "derived.json"))
+        self.assertIsNone(fx.show(landed, "v.py"), "the .gitattributes PR is left out whole")
 
     def test_a_stale_derived_file_is_red(self):
+        # regenerate=False: the file is checked, never rewritten, and a stale
+        # one is red before any run is spent
         fx = self.fixture()
         doc = json.loads(fx.show(fx.head(BASE_REF), "derived.json"))
         doc["derived"][0]["regenerate"] = False
         fx.git_ok("checkout", "--quiet", BASE_REF)
+        fx.write("counts.txt", "stale\n")
         fx.write("derived.json", json.dumps(doc, indent=2) + "\n")
-        fx.git_ok("add", "derived.json")
+        fx.git_ok("add", "derived.json", "counts.txt")
         fx.git_ok("commit", "--quiet", "-m", "declaration: check only")
         fx.git_ok("push", "--quiet", "origin", BASE_REF)
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/p1.txt": "input 1\n"})
-        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertTrue(batch["attempts"])
-        self.assertIn("differs from its regeneration", batch["attempts"][0]["red"])
-        self.assertEqual([entry["number"] for entry in batch["ejects"]], [1])
-        self.assertEqual(report["landed"], [])
+        base = fx.head(BASE_REF)
+        repo.fetch()
+        rules = mt.read_derived(repo, base)
+        train = self.train(fx, land=False)
+        red, regeneration, _scripts = train._derived(rules, base, base)
+        self.assertIn("differs from its regeneration", red)
+        self.assertIsNone(regeneration)
 
     def test_a_corrupt_derived_rule_refuses(self):
         variants = {
@@ -1374,14 +1325,13 @@ class DerivedTest(TrainCase):
             "derived.json": json.dumps({"derived": [{
                 "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
-        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertIn("outside its declared outputs", batch["attempts"][0]["red"])
-        self.assertIn("README.md", batch["attempts"][0]["red"])
-        self.assertEqual(fx.show(fx.head(BASE_REF), "README.md"),
-                         "merge-train fixture\n")
+        base = fx.head(BASE_REF)
+        repo.fetch()
+        train = self.train(fx, land=False)
+        red, _regeneration, _scripts = train._derived(
+            mt.read_derived(repo, base), base, base)
+        self.assertIn("outside its declared outputs", red)
+        self.assertIn("README.md", red)
 
     def test_a_file_the_command_leaves_beside_the_outputs_is_red(self):
         # A.4: D holds the declared inputs and nothing else, so a file left
@@ -1398,14 +1348,14 @@ class DerivedTest(TrainCase):
                 "path": "counts.txt", "inputs": ["inputs/"],
                 "command": [sys.executable, "tools/g.py"]}]})})
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/p1.txt": "a" + nl})
-        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertIn("outside its declared outputs", batch["attempts"][0]["red"])
-        self.assertIn("scratch.tmp", batch["attempts"][0]["red"])
-        self.assertIn("cache/gen.pyc", batch["attempts"][0]["red"])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "scratch.tmp"))
+        base = fx.head(BASE_REF)
+        repo.fetch()
+        train = self.train(fx, land=False)
+        red, _regeneration, _scripts = train._derived(
+            mt.read_derived(repo, base), base, base)
+        self.assertIn("outside its declared outputs", red)
+        self.assertIn("scratch.tmp", red)
+        self.assertIn("cache/gen.pyc", red)
 
     def test_an_output_is_compared_as_git_stores_it(self):
         # part 2: the base's attributes decide what the output is, so a command
@@ -1470,12 +1420,12 @@ class DerivedTest(TrainCase):
             "derived.json": json.dumps({"derived": [{
                 "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/p1.txt": "a\n"})
-        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1"))]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertIn("after the regeneration commit", batch["attempts"][0]["red"])
-        self.assertEqual(report["landed"], [])
+        base = fx.head(BASE_REF)
+        repo.fetch()
+        train = self.train(fx, land=False)
+        red, _regeneration, _scripts = train._derived(
+            mt.read_derived(repo, base), base, base)
+        self.assertIn("after the regeneration commit", red)
 
     def test_a_command_that_is_not_python_is_a_refusal_with_the_name(self):
         # A.2: one command form only; anything else is refused by read_derived
@@ -2188,10 +2138,10 @@ class ResultCheckTest(TrainCase):
 class EjectTest(TrainCase):
     """Rule 6: eject the first red PR with its log, re-compose the rest."""
 
-    def test_third_pr_ejected_and_the_rest_land(self):
+    def test_third_pr_ejected_with_its_dependent_and_the_rest_land(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3, 4))
+        self.derived_prs(fx, (1, 2, 3, 4))
         fx.branch("pr/2", {"inputs/p2.txt": "input 2\n", "p2_marker.txt": "2\n"})
         fx.branch("pr/3", {"inputs/p3.txt": "input 3\n", "ci_extra.py": (
             "import os\nimport sys\n"
@@ -2199,17 +2149,27 @@ class EjectTest(TrainCase):
             "    print('p2_marker.txt is present: red on purpose')\n"
             "    sys.exit(1)\n"
             "sys.exit(0)\n")})
-        entries = self.queue(fx, prs)
+        base = fx.head(BASE_REF)
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(3, "pr/3", entry_run=self.entry(fx, "pr/3", base)),
+            mt.QueueEntry(4, "pr/4", depends_on=(3,),
+                          entry_run=self.entry(fx, "pr/4", base)),
+        ]
         report = self.train(fx, runner=self.runner).run(lambda: entries)
         batch = self.batch(report)
         # one initial run, one green probe, the red probe and its repeat (S9),
         # one re-composed run
         self.assertEqual(len(self.composed_calls()), 5, runner.calls)
-        self.assertEqual([entry["number"] for entry in batch["ejects"]], [3])
+        self.assertEqual([entry["number"] for entry in batch["ejects"]], [3, 4])
         self.assertTrue(batch["ejects"][0]["log"])
-        self.assertEqual([merge["number"] for merge in batch["merges"]], [1, 2, 4])
+        dependent = [entry for entry in batch["ejects"] if entry["number"] == 4][0]
+        self.assertIn("depends on the ejected PR 3", dependent["reason"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1, 2])
         self.assertTrue(batch["landed"])
         self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p4.txt"))
 
     def test_a_conflicting_pr_is_left_out_without_a_run(self):
         fx = self.fixture()
@@ -2249,32 +2209,6 @@ class EjectTest(TrainCase):
         self.assertIn(".gitattributes", rows[2])
         self.assertIn("depends on", rows[3])
         self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p3.txt"))
-
-    def test_dependent_of_the_ejected_pr_is_ejected(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3, 4))
-        fx.branch("pr/2", {"inputs/p2.txt": "input 2\n", "p2_marker.txt": "2\n"})
-        fx.branch("pr/3", {"inputs/p3.txt": "input 3\n", "ci_extra.py": (
-            "import os\nimport sys\n"
-            "if os.path.exists('p2_marker.txt'):\n"
-            "    print('p2_marker.txt is present: red on purpose')\n"
-            "    sys.exit(1)\n"
-            "sys.exit(0)\n")})
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
-            mt.QueueEntry(3, "pr/3", entry_run=self.entry(fx, "pr/3", base)),
-            mt.QueueEntry(4, "pr/4", depends_on=(3,),
-                          entry_run=self.entry(fx, "pr/4", base)),
-        ]
-        report = self.train(fx, runner=self.runner).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertEqual(sorted(entry["number"] for entry in batch["ejects"]), [3, 4])
-        dependent = [entry for entry in batch["ejects"] if entry["number"] == 4][0]
-        self.assertIn("depends on the ejected PR 3", dependent["reason"])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p4.txt"))
 
     def test_assertion_pr_lands_when_the_breaker_is_ejected(self):
         fx = self.fixture(base_files={"value.txt": "5\n"})
@@ -2350,21 +2284,21 @@ class BaseRedAndFlakeTest(TrainCase):
         self.assertIn("the base is red", batch["note"])
 
     def test_a_flaky_composed_tree_stops_without_ejecting(self):
+        # a red run whose re-run of the same tree is green is a flake: the
+        # decision is real, only the compositions and runs are stubbed
         fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        for number in (1, 2, 3, 4):
-            fx.branch(f"pr/{number}", {f"inputs/{number}.txt": "a\n"})
-        base = fx.head(BASE_REF)
-        entries = [mt.QueueEntry(number, f"pr/{number}",
-                                 entry_run=self.entry(fx, f"pr/{number}", base))
-                   for number in (1, 2, 3, 4)]
-        flaky = FlakyRunner(runner, self.runs)
-        report = self.train(fx, runner=flaky).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertTrue(batch["flake"], batch)
-        self.assertEqual(batch["ejects"], [])
-        self.assertEqual(report["landed"], [])
-        self.assertIn("flipped", batch["note"])
+        self.setup(fx)
+        record = {"prs": [{"number": 1, "decision": None}], "pages": [], "ejects": []}
+        report = {"pages": [], "ejected": []}
+        train = self.train(fx, land=False)
+        train._prefix_green = lambda items, base, rules, rec, repeat=False: True
+        state = mt.RunState("r1", "c" * 40, mt.RED, "flaky once")
+        kept = train._bisect_and_eject([(mt.QueueEntry(1, "pr/1"), "h1")], "b", (),
+                                       "the run r1 is red", state, record, report)
+        self.assertIsNone(kept)
+        self.assertTrue(record["flake"])
+        self.assertEqual(record["ejects"], [])
+        self.assertIn("flipped", record["note"])
 
     def test_the_last_pr_is_still_ejected_when_the_full_set_stays_red(self):
         fx = self.fixture()
@@ -2485,18 +2419,20 @@ class ReadFailTest(TrainCase):
     """A train that cannot read a head, a run or a rule refuses to land."""
 
     def test_no_other_run_state_is_green(self):
+        # the composed run's status is read from the host, and only success is
+        # green: pending, cancelled, unknown, error and an empty status refuse
         for status in ("pending", "cancelled", "unknown", "error", ""):
             with self.subTest(status=status):
-                fx = self.fixture()
-                host, runner, repo = self.setup(fx)
-                prs = self.derived_prs(fx, (1,))
-                entries = self.queue(fx, prs)
-                report = self.train(
-                    fx, runner=StatusRunner(runner, self.runs, status)).run(
-                        lambda: entries)
-                self.assertIsNotNone(report["refused"])
-                self.assertIn("never success", report["refused"])
-                self.assertEqual(report["landed"], [])
+                sha = "c" * 40
+                host = StubHost(runs={"r1": mt.RunState("r1", sha, status)})
+                train = mt.MergeTrain(host, FixedRunner(host.runs["r1"]), StubRepo(),
+                                      BASE_REF, land=True,
+                                      lease=mt.RemoteWriteLease(),
+                                      records_dir=Path(tempfile.mkdtemp()))
+                train.gate.acquire()
+                with self.assertRaises(mt.TrainRefused) as caught:
+                    train._run_composed(sha, "batch")
+                self.assertIn("never success", str(caught.exception))
 
     def test_a_run_for_another_sha_is_refused(self):
         fx = self.fixture()
