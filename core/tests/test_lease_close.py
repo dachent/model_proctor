@@ -1088,7 +1088,7 @@ class Round4(CloseCase):
         error = self.refuses(tree)
         self.assertIn("cannot be read", error.detail)
 
-    def deepen(self, tree, name, target=246):
+    def deepen(self, tree, name, target=252):
         """Move a prepared tree to a path about `target` characters long."""
         part = self.wt / ("deep-" + name)
         while len(str(part / "repo" / ".git")) < target - 32:
@@ -1108,8 +1108,8 @@ class Round4(CloseCase):
         git("add", ".", cwd=tree)
         git("commit", "-qm", "t", cwd=tree)
         git("pack-refs", "--all", cwd=tree)
-        deep = self.deepen(tree, "longref", target=246)
-        self.assertGreaterEqual(len(str(deep / ".git")), 246)
+        deep = self.deepen(tree, "longref", target=252)
+        self.assertGreaterEqual(len(str(deep / ".git")), 250)
         error = self.refuses(deep, "longref")
         self.assertIn("no remote-tracking branch", error.detail)
         self.assertTrue(os.path.lexists(sweeper.extended_path(deep)))
@@ -1122,13 +1122,14 @@ class Round4(CloseCase):
             if push:
                 git("push", "-q", "origin", "refs/stash:refs/heads/ls", cwd=tree)
         git("fetch", "-q", cwd=tree)
-        deep = self.deepen(tree, "longstash", target=246)
+        deep = self.deepen(tree, "longstash", target=252)
         error = self.refuses(deep, "longstash")
         self.assertIn("stash entry below the top", error.detail)
         self.assertTrue(os.path.lexists(sweeper.extended_path(deep)))
 
     def test_a_long_path_with_everything_pushed_closes(self):
-        deep = self.deepen(self.clone("longclean"), "longclean", target=246)
+        deep = self.deepen(self.clone("longclean"), "longclean", target=252)
+        self.assertGreaterEqual(len(str(deep / ".git")), 250)
         self.closes(deep, "longclean")
         self.assertFalse(os.path.lexists(sweeper.extended_path(deep)))
 
