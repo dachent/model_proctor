@@ -94,6 +94,7 @@ import json
 import math
 import os
 import sqlite3
+import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -705,17 +706,25 @@ def _prefix_matches(raw, base):
 
 
 def _remove_temp_prefixes(folder, raw):
-    """A `.tmp-` file whose bytes are a prefix of the copy that is there goes."""
+    """A `.tmp-` file whose bytes are a prefix of the copy that is there goes.
+
+    The folder is listed through its extended-length form, so a deep custody
+    folder is read like any other.
+    """
     try:
-        items = sorted(folder.iterdir())
+        entries = sorted(os.scandir(sweeper.extended_path(folder)),
+                         key=lambda one: one.name)
     except OSError:
         return
-    for item in items:
-        if not item.name.startswith(".tmp-"):
+    for entry in entries:
+        if not entry.name.startswith(".tmp-"):
             continue
         try:
-            if item.is_file() and raw.startswith(item.read_bytes()):
-                os.unlink(sweeper.extended_path(item))
+            if entry.is_file():
+                with open(entry.path, "rb") as stream:
+                    prefix = stream.read()
+                if raw.startswith(prefix):
+                    os.unlink(entry.path)
         except OSError:
             continue
 
@@ -1315,7 +1324,7 @@ class _OtherStores:
             path = None
             for root in self._roots:
                 candidate = root / sid / "trace.db"
-                if candidate.is_file():
+                if os.path.isfile(sweeper.extended_path(candidate)):
                     path = candidate
                     break
             if path is None:
@@ -1349,8 +1358,19 @@ class _OtherStores:
 
 
 def _open_readonly(path):
-    """A trace store opened by URI, read-only: never created, never checkpointed."""
-    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+    """A trace store opened read-only: never created, never checkpointed.
+
+    A plain path is opened through SQLite's own URI; a path past MAX_PATH goes
+    through its extended-length form, percent-encoded, because SQLite's URI
+    reader would otherwise misread the `?` of `\\\\?\\`.
+    """
+    text = str(path)
+    if len(os.path.abspath(text)) < 260:
+        uri = Path(text).resolve().as_uri() + "?mode=ro"
+    else:
+        uri = "file:" + urllib.parse.quote(sweeper.extended_path(text),
+                                           safe="/") + "?mode=ro"
+    return sqlite3.connect(uri, uri=True)
 
 
 def _scan_custody(session, closed, rows, stored, covered, unread, others,
@@ -1373,23 +1393,25 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others,
     infos = {}
     for folder in _custody_folders(closed, rows, recorded):
         try:
-            items = sorted(folder.iterdir())
+            entries = sorted(os.scandir(sweeper.extended_path(folder)),
+                             key=lambda one: one.name)
         except OSError as exc:
             reasons.append(
                 "session %s: the custody folder %s cannot be listed (%s)"
                 % (session, folder, type(exc).__name__))
             continue
-        for item in items:
+        for entry in entries:
+            item = folder / entry.name
             try:
-                if item.is_symlink():
+                if entry.is_symlink():
                     reasons.append("session %s: %s is a link, not a file"
                                    % (session, item.name))
                     continue
-                if item.is_dir():
+                if entry.is_dir():
                     reasons.append("session %s: %s is a subfolder, not a file"
                                    % (session, item.name))
                     continue
-                if not item.is_file():
+                if not entry.is_file():
                     reasons.append("session %s: %s is not a regular file"
                                    % (session, item.name))
                     continue

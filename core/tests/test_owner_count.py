@@ -34,6 +34,7 @@ import owner_count  # noqa: E402
 import owner_input  # noqa: E402
 import session_import  # noqa: E402
 import state_schema as schema  # noqa: E402
+import sweeper  # noqa: E402
 
 SESSION = "00000000-1111-2222-3333-444444444444"
 LANE = ">> s1/ledger"
@@ -1375,17 +1376,17 @@ class Invariant(_Registered):
         """V1a: a folder that cannot be listed is a reason, not an empty list."""
         self.capture(self.p())
         self.close(self.p())
-        real = Path.iterdir
+        real = os.scandir
 
         def bad(path):
-            if path.name == SESSION:
+            if Path(str(path)).name == SESSION:
                 raise PermissionError("no listing")
             return real(path)
-        Path.iterdir = bad
+        owner_count.os.scandir = bad
         try:
             result = self.pass_over(["m-1"])
         finally:
-            Path.iterdir = real
+            owner_count.os.scandir = real
         self.assertFalse(result["complete"])
         self.assertIn("cannot be listed", " ".join(result["reasons"]))
 
@@ -1835,6 +1836,90 @@ class Folder(_Registered):
             self.close()
         self.assertEqual(caught.exception.code, "custody_folder_changed")
         self.assertIn(str(older), str(caught.exception.detail))
+
+
+class Deep(_Registered):
+    """The long form (point 6): a custody folder, or a file in it, past MAX_PATH."""
+
+    A = 1700000000000
+
+    def p(self):
+        return [prompt("m-1", at=self.A)]
+
+    def deep_root(self, want_file=True):
+        """A custody root deep enough that the session folder, or its file, passes 260."""
+        root = self.tmp
+        number = 0
+        while True:
+            folder = root / SESSION
+            if want_file:
+                if len(str(folder)) + 80 > 262 and len(str(folder)) < 260:
+                    return root
+            elif len(str(folder)) > 262:
+                return root
+            number += 1
+            root = root / (("%02d" % number) + "d" * 43)
+
+    def check_lengths(self, root, want_file=True):
+        folder = root / SESSION
+        if want_file:
+            self.assertGreater(len(str(folder)) + 80, 260)
+            self.assertLess(len(str(folder)), 260)
+        else:
+            self.assertGreater(len(str(folder)), 260)
+
+    def close_into(self, root):
+        return owner_count.close_session(self.control, self.tconn, SESSION,
+                                         self.log_path, root)
+
+    def stray(self, root, body):
+        path = (root / SESSION /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        os.makedirs(sweeper.extended_path(path.parent), exist_ok=True)
+        with open(sweeper.extended_path(path), "wb") as stream:
+            stream.write(body)
+        return path
+
+    def test_a_file_name_past_260_is_complete(self):
+        root = self.deep_root()
+        self.check_lengths(root)
+        self.capture(self.p())
+        self.close_into(root)
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_message_in_a_file_past_260_is_named_and_captured(self):
+        root = self.deep_root()
+        self.capture(self.p())
+        self.close_into(root)
+        body = (json.dumps(prompt("m-2", "two", at=self.A + 5000))
+                + "\n").encode()
+        path = self.stray(root, body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-2 is in %s and not in the store: capture that file"
+                      % path, " ".join(result["reasons"]))
+        owner_input.capture(self.tconn, SESSION, path, final=True)
+        self.assertIn("m-2", self.stored())
+        done = self.pass_over(["m-1", "m-2"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_file_past_260_that_cannot_be_read_is_named(self):
+        root = self.deep_root()
+        self.capture(self.p())
+        self.close_into(root)
+        self.stray(root, b"\xff\xfe not utf-8\n")
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("cannot be read", " ".join(result["reasons"]))
+
+    def test_a_folder_past_260_is_complete(self):
+        root = self.deep_root(want_file=False)
+        self.check_lengths(root, want_file=False)
+        self.capture(self.p())
+        self.close_into(root)
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
 
 
 class Closed(_Registered):

@@ -28,6 +28,7 @@ cover, so the suite stays under 15 s; the same test run with 5,000 seeds of 6 to
 """
 import hashlib
 import json
+import os
 import random
 import shutil
 import sys
@@ -390,17 +391,17 @@ class Model(unittest.TestCase):
                 elif op == "killR":
                     self.kill("compare")
                 elif op == "nolist":
-                    real = Path.iterdir
+                    real = os.scandir
 
                     def bad(path):
-                        if path.name == SESSION:
+                        if Path(str(path)).name == SESSION:
                             raise PermissionError("no listing")
                         return real(path)
-                    Path.iterdir = bad
+                    os.scandir = bad
                     try:
                         hidden = self.check(sorted(self.stored()))
                     finally:
-                        Path.iterdir = real
+                        os.scandir = real
                     self.assertFalse(hidden["complete"],
                                      "a folder that cannot be listed is a reason")
             except KeyboardInterrupt:
