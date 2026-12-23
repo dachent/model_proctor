@@ -2721,17 +2721,6 @@
       ]
     },
     {
-      "id": "ctl-owner-input-request-id-reused",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Count::test_a_stored_row_with_other_data_is_refused",
-      "reason": "LED-6 R24: a stored message id is never rewritten with other data (a second source arriving later cannot move a row); it refuses.",
-      "codes": [
-        "request_id_reused"
-      ]
-    },
-    {
       "id": "ctl-owner-input-request-invalid",
       "requirement": "LED-6",
       "module": "core/owner_input.py",
@@ -2864,22 +2853,11 @@
       ]
     },
     {
-      "id": "ctl-owner-count-log-shrank",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_log_shorter_than_the_last_copy_is_named",
-      "reason": "LED-6 R9: a log shorter than this session's last copy is named, so a truncated log cannot replace a longer custody copy.",
-      "codes": [
-        "log_shrank"
-      ]
-    },
-    {
       "id": "ctl-owner-count-custody-copy-exists",
       "requirement": "LED-6",
       "module": "core/owner_count.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_destination_with_other_bytes_is_not_overwritten",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_other_bytes_at_the_digest_name_are_not_overwritten",
       "reason": "STO-1 custody is append-only: other bytes at the destination are refused, never overwritten, and the existing copy stays as it was.",
       "codes": [
         "custody_copy_exists"
@@ -2890,7 +2868,7 @@
       "requirement": "LED-6",
       "module": "core/owner_count.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_destination_that_is_a_folder_is_custody_unwritable",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_destination_that_cannot_take_the_bytes_is_named",
       "reason": "STO-1: a custody destination that cannot take the bytes is named, so a failed copy never reads as a completed one.",
       "codes": [
         "custody_unwritable"
@@ -2960,6 +2938,72 @@
       "reason": "plan 4.3 S7a: a control store of the wrong shape refuses; a missing count table never reads as no mismatch.",
       "codes": [
         "schema_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-record-invalid",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_malformed_fields_refuse_by_name",
+      "reason": "B12: an origin, a content, an id or a time of the wrong shape is record_invalid with its position, never a raw AttributeError or ValueError.",
+      "codes": [
+        "record_invalid"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-request-id-reused",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Repeat::test_another_session_is_refused",
+      "reason": "B9: a message id belongs to one session; a row stored for another session refuses, and a stored row is never rewritten with another session or hash.",
+      "codes": [
+        "request_id_reused"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-rewritten",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_rewritten_log_is_named_and_both_copies_stay",
+      "reason": "B7: the newest custody copy must be a prefix of the new bytes; a log rewritten inside names both copies and keeps them, rather than a shrink.",
+      "codes": [
+        "log_rewritten"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-copy-changed",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_replaced_custody_copy_is_named",
+      "reason": "B6: the pass hashes the custody file again; a file that does not hash to its recorded row is named, so the pass never counts a replaced copy.",
+      "codes": [
+        "copy_changed"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-record-invalid",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_an_unknown_type_with_a_message_field_is_an_unknown_shape",
+      "reason": "B12: the counter refuses the same malformed records the capture does (origin, content, id, time), so the two readers agree on every input.",
+      "codes": [
+        "record_invalid"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-locked",
+      "requirement": "LED-6",
+      "module": "core/owner_coverage.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_locked_log_is_lock_held",
+      "reason": "B8: coverage reads the log with the same reader as the count; a locked log is named, never read as empty.",
+      "codes": [
+        "log_locked"
       ]
     }
   ]
