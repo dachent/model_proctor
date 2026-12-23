@@ -109,13 +109,16 @@ def _repeatable(exc):
         if exc.code == ifc.LOCK_HELD:
             return True
         text = ("%s %s" % (exc.detail or "", exc)).lower()
-        return exc.code == ifc.SCHEMA_REFUSED and "disk" in text
-    if isinstance(exc, OSError):
+        return exc.code == ifc.SCHEMA_REFUSED and any(
+            word in text for word in ("disk", "unable to open database",
+                                      "readonly", "read-only", "not writable"))
+    if isinstance(exc, (OSError, MemoryError)):
         return True
+    text = str(exc).lower()
     if isinstance(exc, sqlite3.OperationalError):
-        text = str(exc).lower()
         return ("locked" in text or "busy" in text or "disk" in text
-                or "i/o" in text)
+                or "i/o" in text or "unable to open database file" in text
+                or "readonly" in text or "read-only" in text)
     return False
 
 
@@ -227,24 +230,29 @@ class StateCommands:
 
     # -- the entrance ------------------------------------------------------
     def take(self):
-        """One tick: new files, at most SETTLE_BATCH old ones, one board."""
+        """One tick: the new files, then the older ones, one board, then answers.
+
+        A request is attempted at most once a tick and a failure does not stop
+        the ones behind it (one-shot reach past 201 failing); the answer files
+        are written only after the board is published (B4), so a failed publish
+        leaves the requests pending for the gate and the next tick answers them
+        from the stored result without a second effect.
+        """
         self._require_governor("take")
         answers, named = [], []
         self._scan(named)
-        # at most SETTLE_BATCH a tick: the newest first, then the older ones
-        todo = list(self._new)[:SETTLE_BATCH]
-        have = set(todo)
-        todo += [one for one in self.unsettled if one not in have][
-            :SETTLE_BATCH - len(todo)]
-        stop = len(todo)        # what this tick applied (point 2)
+        seen = set(self._new)
+        todo = list(self._new) + [one for one in self.unsettled
+                                  if one not in seen]
         started = time.monotonic()
-        for done, (sid, request_id) in enumerate(todo):
-            if done and time.monotonic() - started > TICK_SECONDS:
-                stop = done
-                break       # the rest stays queued, in its order (3)
+        attempted = []
+        for index, (sid, request_id) in enumerate(todo):
+            if index and time.monotonic() - started > TICK_SECONDS:
+                break           # the rest stays queued, in its order (3)
             path = self._paths.get((sid, request_id))
             if path is None:
                 continue
+            attempted.append((sid, request_id))
             try:
                 answer = self._apply_file(sid, request_id, path, named)
                 if answer is not None:
@@ -255,13 +263,16 @@ class StateCommands:
             except Exception as exc:
                 named.append({"path": str(path),
                               "why": "%s: %s" % (type(exc).__name__, exc)})
-        self._settle_all(named, todo[:stop])
+        published = True
         try:
             self.publish()
         except Exception as exc:
+            published = False
             named.append({"path": str(self.state_root),
                           "why": "the snapshot was not written: %s: %s"
                                  % (type(exc).__name__, exc)})
+        if published:
+            self._settle_all(named, attempted)
         return answers, named
 
     def _scan(self, named):
@@ -575,7 +586,7 @@ class StateCommands:
                     raise CommandsRefused("apply", exc.code, str(exc)) from None
                 payload, ok, code = ({"detail": exc.detail or str(exc)},
                                      False, exc.code)
-            except (sqlite3.Error, OSError) as exc:
+            except (sqlite3.Error, OSError, MemoryError) as exc:
                 # a raw store error the ledger did not translate: same rule
                 if _repeatable(exc):
                     raise CommandsRefused(
