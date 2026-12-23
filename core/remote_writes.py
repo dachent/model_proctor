@@ -198,6 +198,20 @@ class WriteOutcome(NamedTuple):
     why: str
 
 
+class Reading(NamedTuple):
+    """What one reading of the tracker says about an intent's key.
+
+    `found` is the object; `absent` is a sure absence (the lookup said so and,
+    where the kind has a listing, the listing did not show the key); anything
+    else is doubt with its reason, and doubt never confirms and never sends.
+    `compared` says whether the object's content hash was read and matched.
+    """
+    verdict: str
+    found: object
+    compared: bool
+    why: str
+
+
 def _iso(stamp):
     return datetime.fromtimestamp(float(stamp), tz=timezone.utc).strftime(
         TIME_FORMAT)
@@ -695,6 +709,65 @@ class RemoteWriter:
         return [comment for comment in comments
                 if getattr(comment, "key", None) == intent.key]
 
+    def look_at(self, adapter, intent, demand_target=False):
+        """What the tracker says about this intent's key: one reading, one rule.
+
+        `settle` (after a write) and `send` (before one, in a restored store) ask
+        the same question and must get the same answer, so the checks live here
+        once: the listing where the kind has one — read on **this** intent's
+        target, exactly one object, carrying this key — then the lookup, the key
+        it answers, the kind it reports, and a content hash that was read and
+        matches. Anything short of that is doubt, with its reason; only a lookup
+        that answers missing (and a listing that does not show the key) is an
+        absence.
+
+        `demand_target` is the one rule a restored store's `send` adds: a listing
+        that does not show the key while the lookup finds it somewhere is an
+        object on another ticket, and a send for this target settles nothing
+        (`settle` keeps the behaviour it always had there).
+        """
+        expected, uses_listing = _expected(intent.kind, adapter)
+        listing = self._listing(adapter, intent)
+        if uses_listing and listing is None:
+            return Reading("doubt", None, False, "the listing failed")
+        if listing is not None and len(listing) > 1:
+            return Reading("doubt", None, False,
+                           f"{len(listing)} objects carry {intent.key}: "
+                           f"duplicate, so delete all but one on the tracker, "
+                           f"then reconcile")
+        try:
+            found = adapter.lookup_by_key(intent.key)
+        except ifc.InterfaceRefused as exc:
+            if exc.code == ifc.KEY_LOOKUP_MISSING:
+                if listing:
+                    return Reading("doubt", None, False,
+                                   "the listing shows it, the lookup does not "
+                                   "yet")
+                return Reading("absent", None, False, "not found")
+            return Reading("doubt", None, False,
+                           f"the lookup answered {exc.code}")
+        except Exception as exc:
+            return Reading("doubt", None, False,
+                           f"the lookup failed ({type(exc).__name__})")
+        if getattr(found, "key", None) != intent.key:
+            return Reading("doubt", None, False,
+                           "the lookup answered another key")
+        if getattr(found, "kind", None) not in expected:
+            return Reading("doubt", None, False,
+                           f"the remote kind is {getattr(found, 'kind', None)!r}, "
+                           f"not one of {list(expected)!r}")
+        if demand_target and uses_listing and not listing:
+            return Reading("doubt", None, False,
+                           f"the object stands on another ticket: the listing of "
+                           f"{intent.target} does not show it")
+        digest = getattr(found, "body_hash", None)
+        if not digest:
+            return Reading("found", found, False,
+                           "the content hash was not read")
+        if digest != intent.body_hash:
+            return Reading("doubt", None, False, "the content differs")
+        return Reading("found", found, True, "")
+
     def settle(self, adapter, intent, lease):
         """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt."""
         self._require_gated(adapter, "settle")
@@ -706,43 +779,16 @@ class RemoteWriter:
             return WriteOutcome(stored, self.result(stored.intent_id), False,
                                 "already confirmed")
         current = self.result(stored.intent_id)
-        expected, uses_listing = _expected(stored.kind, adapter)
-        listing = self._listing(adapter, stored)
-        if uses_listing and listing is None:
-            return self._doubt(stored, "the listing failed: in doubt, never "
-                                       "confirmed", current)
-        if listing is not None and len(listing) > 1:
-            return self._doubt(stored, f"{len(listing)} objects carry "
-                                       f"{stored.key}: duplicate, in doubt",
-                               current)
-        try:
-            found = adapter.lookup_by_key(stored.key)
-        except ifc.InterfaceRefused as exc:
-            if exc.code == ifc.KEY_LOOKUP_MISSING:
-                if listing:
-                    return self._doubt(
-                        stored, "the listing shows it, the lookup does not "
-                                "yet: in doubt", current)
-                return self._not_found(adapter, stored, lease, current,
-                                       uses_listing)
-            return self._doubt(stored, f"the lookup answered {exc.code}: in "
-                                       f"doubt", current)
-        except Exception:
-            return self._doubt(stored, "the lookup failed: in doubt", current)
-        if getattr(found, "key", None) != stored.key:
-            return self._doubt(stored, "the lookup answered another key: in "
-                                       "doubt", current)
-        if getattr(found, "kind", None) not in expected:
-            return self._doubt(
-                stored, f"the remote kind is "
-                        f"{getattr(found, 'kind', None)!r}, not one of "
-                        f"{list(expected)!r}: in doubt", current)
-        remote_hash = getattr(found, "body_hash", None)
-        if remote_hash and remote_hash != stored.body_hash:
-            return self._doubt(stored, "the content differs: in doubt, never "
-                                       "repeated by itself", current)
-        return self._land(stored, found, current,
-                          NOT_COMPARED if not remote_hash else None)
+        reading = self.look_at(adapter, stored)
+        if reading.verdict == "doubt":
+            return self._doubt(stored, f"{reading.why}: in doubt, never "
+                                       f"confirmed", current)
+        if reading.verdict == "absent":
+            _kinds, uses_listing = _expected(stored.kind, adapter)
+            return self._not_found(adapter, stored, lease, current,
+                                   uses_listing)
+        return self._land(stored, reading.found, current,
+                          None if reading.compared else NOT_COMPARED)
 
     def _land(self, stored, found, current, note):
         """LANDED then CONFIRMED, in one transaction; a row is created when
@@ -998,36 +1044,26 @@ class RemoteWriter:
     def _settle_from_lookup(self, adapter, intent, lease, mode):
         """A restored store looks the key up before it writes (R11).
 
-        Found: settled from what was read, nothing sent. Lookup failed: in
-        doubt, nothing sent. Not found: None, so the caller writes. This is the
-        difference between a write the restore forgot and one nobody made.
+        The same reading `settle` makes, so a send can never be weaker than a
+        settle: found and the same = settled from what was read, nothing sent;
+        surely absent = None, so the caller writes; everything else = in doubt,
+        nothing sent, with the reason.
         """
-        try:
-            found = adapter.lookup_by_key(intent.key)
-        except ifc.InterfaceRefused as exc:
-            if exc.code == ifc.KEY_LOOKUP_MISSING:
-                return None
-            return self._doubt(
-                intent, f"the lookup before writing answered {exc.code} "
-                        f"({mode}): in doubt, nothing sent. set_aside(key, "
-                        f"actor, reason) settles a key the tracker no longer "
-                        f"holds", self.result(intent.intent_id))
-        except Exception as exc:
-            return self._doubt(
-                intent, f"the lookup before writing failed "
-                        f"({type(exc).__name__}): in doubt, nothing sent. "
-                        f"set_aside(key, actor, reason) settles a key the "
-                        f"tracker no longer holds", self.result(intent.intent_id))
-        if getattr(found, "key", None) != intent.key:
-            return self._doubt(
-                intent, "the lookup answered another key before writing: in "
-                        "doubt, nothing sent", self.result(intent.intent_id))
-        if not getattr(found, "body_hash", None):
-            return self._doubt(
-                intent, "the object is there but its content was not read: in "
-                        "doubt, nothing sent", self.result(intent.intent_id))
-        return self._land(intent, found, self.result(intent.intent_id),
-                          "found by its key after a restore: not sent again")
+        reading = self.look_at(adapter, intent, demand_target=True)
+        stored = self.result(intent.intent_id)
+        if reading.verdict == "absent":
+            return None
+        if reading.verdict == "found":
+            if not reading.compared:
+                return self._doubt(
+                    intent, "the object is there but its content hash was not "
+                            "read, so it cannot be told from this write: the "
+                            "adapter must deliver body_hash, and nothing is "
+                            "sent", stored)
+            return self._land(intent, reading.found, stored,
+                              "found by its key after a restore: not sent again")
+        return self._doubt(intent, f"{reading.why} ({mode}): in doubt, nothing "
+                                   f"is sent", stored)
 
     def _after(self, intent, lease, adapter, raised=None):
         """The call returned: mark it, then the lookup decides — never raise."""

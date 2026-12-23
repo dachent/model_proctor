@@ -1242,6 +1242,84 @@ class Shared(_Helpers):
         self.tracker.read_comments = lambda key: []
         self.assertEqual(writer.drift(self.adapter(), ISSUE), [])
 
+    # -- round 6: one reading, shared by `settle` and `send` ---------------
+    def test_p_b_s1_a_listing_that_shows_the_key_keeps_the_send_in_doubt(self):
+        # s1: the lookup lags the listing; sending again would make a duplicate
+        self.tracker.comment(ISSUE, "x\nbvh:rw-drill", "bvh:rw-drill")
+
+        def missing(key):
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, key)
+        self.tracker.lookup_by_key = missing
+        outcome = self.write_comment()
+        self.assertFalse(outcome.sent, outcome.why)
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
+        self.assertIn("the listing shows it", outcome.why)
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+
+    def test_p_b_s2_another_body_under_the_key_is_in_doubt(self):
+        # s2: the same key, another text: not this write, so not confirmed
+        self.tracker.comment(ISSUE, "another text\nbvh:rw-drill", "bvh:rw-drill")
+        outcome = self.write_comment()
+        self.assertFalse(outcome.sent, outcome.why)
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
+        self.assertIn("content differs", outcome.why)
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+        # ... and an object whose hash the adapter does not report is no read
+        self.tracker.comment(ISSUE, "x\nbvh:rw-nohash", "bvh:rw-nohash")
+        real = self.tracker.lookup_by_key
+
+        def no_hash(key):
+            found = real(key)
+            return ifc.Found(found.key, found.remote_id, found.kind, None)
+        self.tracker.lookup_by_key = no_hash
+        outcome = self.write_comment("bvh:rw-nohash")
+        self.assertFalse(outcome.sent, outcome.why)
+        self.assertIn("content hash was not read", outcome.why)
+        self.assertIn("body_hash", outcome.why)
+        self.assertEqual(self.tracker.count(ISSUE), 2)
+
+    def test_p_b_s3_an_object_on_another_ticket_and_a_twin_are_in_doubt(self):
+        import remote_writes
+        # s3: the key stands on ISSUE, the write's target is another ticket
+        self.tracker.comment(ISSUE, "x\nbvh:rw-drill", "bvh:rw-drill")
+        writer = self.writer()
+        outcome = writer.send(
+            self.adapter(), lambda gated, key: gated.comment(
+                "P-7", remote_writes.body_with_key("x", key), key),
+            kind="comment", target="P-7", body="x", key="bvh:rw-drill",
+            ticket_key="P-7")
+        self.assertFalse(outcome.sent, outcome.why)
+        self.assertIn("another ticket", outcome.why)
+        self.assertEqual(self.tracker.count("P-7"), 0)
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+        # ... and two objects with one key are not a confirmation either
+        for _round in "ab":
+            self.tracker.comment(ISSUE, "x\nbvh:rw-tw", "bvh:rw-tw")
+        outcome = writer.send(
+            self.adapter(), lambda gated, key: gated.comment(
+                ISSUE, remote_writes.body_with_key("x", key), key),
+            kind="comment", target=ISSUE, body="x", key="bvh:rw-tw",
+            ticket_key=ISSUE)
+        self.assertFalse(outcome.sent, outcome.why)
+        self.assertIn("delete all but one", outcome.why)
+        self.assertEqual(self.tracker.count(ISSUE), 3)
+        # ... and a lookup that answers another key says so
+        class Elsewhere(_Double):
+            def lookup_by_key(self, intent_key):
+                return ifc.Found("bvh:rw-other", "c9", "comment", "0" * 64)
+
+        self.tracker = Elsewhere()
+        self.tracker.comment(ISSUE, "x\nbvh:rw-third", "bvh:rw-third")
+        outcome = self.writer().send(
+            self.adapter(), lambda gated, key: gated.comment(
+                ISSUE, remote_writes.body_with_key("x", key), key),
+            kind="comment", target=ISSUE, body="x", key="bvh:rw-third",
+            ticket_key=ISSUE)
+        self.assertFalse(outcome.sent, outcome.why)
+        self.assertIn("another key", outcome.why)
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+
     def test_1_the_first_acceptance_does_not_cover_the_second_restore(self):
         # 1: a later restore needs its own act; the earlier acceptance is spent
         self.backup_path = self.tmp / "backups" / "second.db"
