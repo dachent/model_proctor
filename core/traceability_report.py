@@ -553,6 +553,9 @@ SKIP_PRINTED = re.compile(r"^(?:(?P<name>[\w.]+)\s+)?\((?P<where>[^)]+)\)$")
 def _skip_target(item: str):
     """(name, location) as unittest prints it, (id, "") for a plain id, None otherwise."""
     item = item.strip()
+    match = re.search(r"\s*\[[^\]]*\]\s*$", item)   # a skipped subTest's message
+    if match:
+        item = item[:match.start()].strip()
     match = SKIP_PRINTED.match(item)
     if match:
         return (match.group("name") or "").strip(), match.group("where").strip()
@@ -561,32 +564,44 @@ def _skip_target(item: str):
     return None
 
 
+def _module_names(path_text: str) -> List[str]:
+    """The test file's own dotted path and its tail: core.tests.test_x, test_x."""
+    dotted = path_text.replace("\\", "/").replace("/", ".")
+    dotted = dotted[:-3] if dotted.endswith(".py") else dotted
+    tail = dotted.rsplit(".", 1)[-1]
+    return [dotted] if tail == dotted else [dotted, tail]
+
+
 def _is_skipped(ref_name: str, path_text: str, skipped: Sequence[str]) -> bool:
     """What unittest prints, and dotted ids; a bare method name matches no class."""
     if not skipped:
         return False
-    module = Path(path_text).stem
+    modules = _module_names(path_text)
     parts = [one for one in ref_name.split(".") if one]
-    klass = parts[-2] if len(parts) > 1 else ""
-    method = parts[-1] if parts else ""
-    full = "%s.%s" % (module, ref_name) if ref_name else module
-    klass_id = "%s.%s" % (module, klass) if klass else ""
+    if len(parts) > 1:
+        klass, method = parts[-2], parts[-1]
+    elif parts:
+        klass, method = parts[-1], ""      # the ref names a class
+    else:
+        klass, method = "", ""
+    locations = list(modules)
+    if klass:
+        locations += ["%s.%s" % (one, klass) for one in modules]
+        if method:
+            locations += ["%s.%s.%s" % (one, klass, method) for one in modules]
     for item in skipped:
         target = _skip_target(str(item))
         if target is None:
             raise ReportRefused("skipped_invalid",
                                 "%r is not a test, class or module" % item)
         name, where = target
-        if where:
-            known = where in (module, klass_id, full) or                 bool(klass_id and where.startswith(klass_id + "."))
-            if not known:
-                continue
-            if name and name not in ("setUpClass", "setUpModule", method) and                     not where.endswith("." + name):
-                continue
-            return True
-        if not name:
+        if not where:            # a plain dotted id is the location itself
+            name, where = "", name
+        if where not in locations:
             continue
-        if name in (module, klass_id, full):
+        if name in ("", "setUpClass", "setUpModule", method):
+            return True
+        if where.endswith("." + name):
             return True
     return False
 
@@ -1088,6 +1103,11 @@ def main(argv=None) -> int:
                         help="the test ids a run skipped; such a part is named only")
     parser.add_argument("--out", help="write the report markdown here")
     args = parser.parse_args(argv)
+    root = Path(args.root)
+    for name in ("registry", "dispositions", "id_index", "trace_index"):
+        value = getattr(args, name)
+        if value and not Path(value).is_absolute():
+            setattr(args, name, str(root / value))
     try:
         report = check(plan=args.plan, contract=args.contract,
                        registry=args.registry, dispositions=args.dispositions,

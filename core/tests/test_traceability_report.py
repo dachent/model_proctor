@@ -1085,6 +1085,45 @@ class WholePath(_Temp):
         self.assertFalse(tr._is_skipped("Skipped.test_one", "sample2/test_skip.py",
                                         ["test_one"]))
 
+    def test_a_skip_with_the_package_path_is_read_in_every_form(self):
+        ref, path = "CliTest.test_x", "core/tests/test_preflight.py"
+        for form in ("core.tests.test_preflight.CliTest.test_x",
+                     "test_x (core.tests.test_preflight.CliTest)",
+                     "test_x (core.tests.test_preflight.CliTest.test_x)",
+                     "setUpClass (core.tests.test_preflight.CliTest)",
+                     "setUpModule (core.tests.test_preflight)",
+                     "test_x (core.tests.test_preflight.CliTest) [a subTest]"):
+            self.assertTrue(tr._is_skipped(ref, path, [form]), form)
+        for other in ("other_test_preflight.CliTest.test_x", "test_x",
+                      "core.tests.test_other.CliTest.test_x"):
+            self.assertFalse(tr._is_skipped(ref, path, [other]), other)
+
+
+class Cwd(_Temp):
+    def test_the_defaults_follow_the_root_not_the_folder(self):
+        import os
+        root = self.tmp
+        data = root / "docs" / "traceability"
+        data.mkdir(parents=True)
+        shutil.copy(self.registry, data / "at-registry.json")
+        shutil.copy(self.dispositions, data / "issue121-dispositions.json")
+        shutil.copy(self.index, data / "plan-trace-index.json")
+        (data / "issue121-ids.json").write_text(json.dumps(
+            {"req": {"R001": 5, "R002": 62, "R003": 68}, "ac": ["AC01", "AC02"]}),
+            encoding="utf-8")
+        elsewhere = root / "elsewhere"
+        elsewhere.mkdir()
+        before = os.getcwd()
+        os.chdir(elsewhere)
+        try:
+            code = tr.main(["--plan", str(self.plan), "--contract",
+                            str(self.contract), "--root", str(root)])
+        finally:
+            os.chdir(before)
+        # the fault was exit 2 (id_index_missing): every default is found here
+        self.assertNotEqual(code, 2)
+        self.assertIn(code, (0, 1))
+
 
 class Inputs(_Temp):
     def test_a_missing_plan_or_contract_refuses(self):
