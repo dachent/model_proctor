@@ -70,9 +70,9 @@ SCRIPTS = {
     # its pid to arrives as a parameter, because the run's own folder is deleted
     "grandchild": 'import json, subprocess, sys, time' + NL
                   + 'p = json.load(sys.stdin)' + NL
-                  + 'q = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"])' + NL
+                  + 'q = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"])' + NL
                   + 'open(p["parameters"]["pid_file"], "w").write(str(q.pid))' + NL
-                  + 'time.sleep(60)' + NL,
+                  + 'time.sleep(120)' + NL,
 }
 BYTES = {
     "dash": 'import json, sys' + NL + 'p = json.load(sys.stdin)' + NL
@@ -500,8 +500,12 @@ class Measurement(Base):
         import time as clock
         self.register_ruling(condition=None, name=PATHS["grandchild"],
                              candidates=("long",))
+        started = clock.time()
         self.assertRefused(ifc.MEASUREMENT_REFUSED,
                            self.runner(timeout_seconds=2).measure, self.dd())
+        self.assertLess(clock.time() - started, 30,
+                        "the run returns when its timeout ends, not when the "
+                        "grandchild's own sleep ends (the pipe stayed open)")
         deadline = clock.time() + 10
         while not self.pid_file.exists() and clock.time() < deadline:
             clock.sleep(0.05)
