@@ -1867,5 +1867,58 @@ class SnapshotTest(_WriteCase):
 
 
 
+class StartFailureTest(_WriteCase):
+    """A scan whose thread cannot start must not leave the process lock held."""
+
+    def test_a_failed_thread_start_releases_the_scan_lock(self):
+        import threading
+        real = threading.Thread.start
+        calls = {"n": 0}
+
+        def failing_start(self_thread):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("cannot start the scan thread")
+            return real(self_thread)
+
+        threading.Thread.start = failing_start
+        try:
+            with self.assertRaises(gate_mod.OutboundGateRefused) as caught:
+                self.write("TrackerAdapter", "comment", kwargs_for("comment"))
+        finally:
+            threading.Thread.start = real
+        self.assertEqual(caught.exception.code, "policy_refused")
+        self.assertIn("scanner_error", str(caught.exception))
+        # the lock is free again: the next write runs its scan and is sent
+        _, inner = self.write("TrackerAdapter", "comment",
+                              kwargs_for("comment"))
+        self.assertEqual(len(inner.calls), 1)
+
+
+class VerifyRaceTest(_WriteCase):
+    """A store that changes while it is verified is verified again."""
+
+    def test_a_signature_that_moved_during_the_verification_is_verified_again(self):
+        calls = self.count_full_opens()
+        real = gate_mod.OutboundGate._cheap_signature
+        moved = {"n": 0}
+
+        def shifting(signature_self, path, conn):
+            signature = real(signature_self, path, conn)
+            if isinstance(signature, tuple) and len(signature) == 4:
+                moved["n"] += 1
+                if moved["n"] == 2:      # the read taken from the verified conn
+                    return signature[:2] + (signature[2] + 1,) + signature[3:]
+            return signature
+
+        gate_mod.OutboundGate._cheap_signature = shifting
+        try:
+            self.write("TrackerAdapter", "comment", kwargs_for("comment"))
+        finally:
+            gate_mod.OutboundGate._cheap_signature = real
+        self.assertEqual(calls["n"], 2)
+
+
+
 if __name__ == "__main__":
     unittest.main()

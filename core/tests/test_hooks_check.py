@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""core/hooks_check.py: git's own answers, and the hook runs outside the target.
+
+CTL-4 (5 #31; 5 #7). Round 2 adds: the effective hooks path is read through git
+(includes, worktree config, a `.git` file, a separate git dir), a probe needs both
+files, a hook of whitespace is not a hook, the hook runs in a throwaway repository
+(its writes do not land in the target), and a hanging hook is killed with its tree.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MODULE = ROOT / "core" / "hooks_check.py"
+
+HOOK_REFUSES = ('#!/bin/sh\nin=$(cat)\ncase "$in" in *SEEDED*) exit 1;; esac\n'
+                'exit 0\n')
+HOOK_ALLOWS = "#!/bin/sh\nexit 0\n"
+HOOK_HANGS = "#!/bin/sh\nsleep 600\n"
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("_hooks_check_under_test", MODULE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def git(args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                          timeout=120)
+
+
+@unittest.skipUnless(shutil.which("git"), "git is required")
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.mod = load()
+        self.tmp = Path(tempfile.mkdtemp(prefix="ctl4-"))
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        git(["init", "-q", str(self.repo)], self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def set_hooks_path(self, value, cwd=None):
+        git(["config", "core.hooksPath", value], str(cwd or self.repo))
+
+    def write_hook(self, name, text, directory=".git/hooks", repo=None):
+        target = Path(repo or self.repo) / directory
+        target.mkdir(parents=True, exist_ok=True)
+        (target / name).write_text(text, encoding="utf-8", newline="")
+        return target / name
+
+    def probe_files(self):
+        bad = self.tmp / "seeded.txt"
+        bad.write_text("SEEDED token here\n", encoding="utf-8", newline="")
+        good = self.tmp / "clean.txt"
+        good.write_text("nothing to see\n", encoding="utf-8", newline="")
+        return bad, good
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(MODULE), *args],
+                              capture_output=True, text=True, timeout=300)
+
+
+class Config(Base):
+    def test_an_unset_hooks_path_is_refused(self):
+        report = self.mod.check(str(self.repo))
+        self.assertEqual(report.code, "hooks_path_unset")
+
+    def test_a_configured_hooks_path_is_read(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", HOOK_REFUSES)
+        report = self.mod.check(str(self.repo))
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual(report.hooks_path, ".git/hooks")
+
+    def test_a_corrupt_config_is_unreadable_not_unset(self):
+        (self.repo / ".git" / "config").write_text("garbage [core\n", encoding="utf-8")
+        report = self.mod.check(str(self.repo))
+        self.assertEqual(report.code, "config_unreadable")
+
+    def test_a_directory_that_is_not_a_repository_is_refused(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.assertEqual(self.mod.check(str(plain)).code, "repo_not_a_repository")
+
+    def test_an_included_hooks_path_is_read(self):
+        config = self.repo / ".git" / "config"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(text + "[include]\n\tpath = inc.cfg\n", encoding="utf-8",
+                          newline="")
+        (self.repo / ".git" / "inc.cfg").write_text(
+            "[core]\n\thooksPath = hooks\n", encoding="utf-8", newline="")
+        self.write_hook("pre-push", HOOK_REFUSES, directory="hooks")
+        report = self.mod.check(str(self.repo))
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual(report.hooks_path, "hooks")
+
+    def test_a_git_file_is_read(self):
+        other = self.tmp / "other"
+        other.mkdir()
+        git(["init", "-q", str(other)], self.tmp)
+        clone = self.tmp / "clone"
+        clone.mkdir()
+        (clone / ".git").write_text(f"gitdir: {other / '.git'}\n", encoding="utf-8")
+        run = git(["config", "--file", str(other / ".git" / "config"),
+                   "core.hooksPath", "hooks"], self.tmp)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.write_hook("pre-push", HOOK_REFUSES, directory="hooks", repo=clone)
+        report = self.mod.check(str(clone))
+        self.assertTrue(report.ok, report.as_dict())
+
+    def test_a_separate_git_dir_is_read(self):
+        work = self.tmp / "work"
+        work.mkdir()
+        gitdir = self.tmp / "sepgit"
+        git(["init", "-q", "--separate-git-dir", str(gitdir), "."], work)
+        git(["config", "core.hooksPath", "hooks"], work)
+        self.write_hook("pre-push", HOOK_REFUSES, directory="hooks", repo=work)
+        report = self.mod.check(str(work))
+        self.assertTrue(report.ok, report.as_dict())
+
+
+class Hook(Base):
+    def test_a_missing_hook_is_refused(self):
+        self.set_hooks_path(".git/hooks")
+        self.assertEqual(self.mod.check(str(self.repo)).code, "hook_missing")
+
+    def test_a_hook_of_whitespace_is_refused(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", "#!/bin/sh\n   \n")
+        self.assertEqual(self.mod.check(str(self.repo)).code, "hook_empty")
+
+    def test_a_missing_hooks_directory_is_refused(self):
+        self.set_hooks_path("hooks/absent")
+        self.assertEqual(self.mod.check(str(self.repo)).code, "hooks_dir_missing")
+
+    def test_a_hooks_path_that_is_a_file_is_refused(self):
+        (self.repo / "hooks-file").write_text("x", encoding="utf-8")
+        self.set_hooks_path("hooks-file")
+        self.assertEqual(self.mod.check(str(self.repo)).code, "hooks_dir_not_a_dir")
+
+
+class Probe(Base):
+    def test_a_hook_that_refuses_the_seeded_file_passes(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_REFUSES)
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        self.assertTrue(report.ok, report.as_dict())
+
+    def test_a_hook_that_accepts_the_seeded_file_is_refused(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_ALLOWS)
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        self.assertEqual(report.code, "hook_did_not_refuse")
+
+    def test_a_hook_that_refuses_everything_is_refused(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", "#!/bin/sh\nexit 1\n")
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        self.assertEqual(report.code, "hook_refused_clean")
+
+    def test_one_probe_flag_alone_is_refused(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_REFUSES)
+        bad, _good = self.probe_files()
+        with self.assertRaises(self.mod.HookRefused) as ctx:
+            self.mod.probe(str(self.repo), "pre-commit", str(bad), None)
+        self.assertEqual(ctx.exception.code, "probe_flag_missing")
+
+    def test_the_hook_does_not_run_inside_the_target(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit",
+                        "#!/bin/sh\ntouch PWNED\n"
+                        "in=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n")
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertFalse((self.repo / "PWNED").exists(),
+                         "the hook ran inside the target repository")
+
+    def test_every_git_variable_is_dropped(self):
+        env = self.mod._without_git({"GIT_DIR": "x", "GIT_CONFIG_COUNT": "1",
+                                     "GIT_CONFIG_KEY_0": "a", "GIT_CONFIG_VALUE_0": "b",
+                                     "GIT_CONFIG_PARAMETERS": "'a=b'",
+                                     "GIT_CONFIG_SYSTEM": "x", "PATH": "y",
+                                     "git_dir": "lower-case too"})
+        self.assertNotIn("GIT_DIR", env)
+        self.assertNotIn("GIT_CONFIG_COUNT", env)
+        self.assertNotIn("GIT_CONFIG_KEY_0", env)
+        self.assertNotIn("GIT_CONFIG_VALUE_0", env)
+        self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
+        self.assertNotIn("GIT_CONFIG_SYSTEM", env)
+        self.assertNotIn("git_dir", env)
+        self.assertEqual(env["PATH"], "y")
+
+    def test_the_probed_process_joins_a_job(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_REFUSES)
+        bad, good = self.probe_files()
+        seen = {}
+        original = self.mod._join_job
+
+        def watch(process):
+            original(process)
+            seen["job"] = getattr(process, "_bvh_job", None)
+
+        self.mod._join_job = watch
+        try:
+            report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                    timeout=30)
+        finally:
+            self.mod._join_job = original
+        self.assertTrue(report.ok, report.as_dict())
+        if os.name == "nt":
+            self.assertTrue(seen.get("job"), "the hook's process was not in a job")
+
+    def test_the_probe_cannot_reach_another_repository_through_git_dir(self):
+        other = self.tmp / "other"
+        other.mkdir()
+        git(["init", "-q", str(other)], self.tmp)
+        (other / "README").write_text("x", encoding="utf-8")
+        git(["add", "-A"], other)
+        git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "one"], other)
+        before = ((other / ".git" / "HEAD").read_bytes(),
+                  (other / ".git" / "config").read_bytes())
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) + "in=$(cat)" + chr(10) +
+                        'case "$in" in *SEEDED*) exit 1;; esac' + chr(10) +
+                        "exit 0" + chr(10))
+        bad, good = self.probe_files()
+        os.environ["GIT_DIR"] = str(other / ".git")
+        os.environ["GIT_WORK_TREE"] = str(other)
+        try:
+            report = self.mod.probe(str(self.repo), "pre-commit", str(bad),
+                                    str(good), timeout=30)
+        finally:
+            os.environ.pop("GIT_DIR", None)
+            os.environ.pop("GIT_WORK_TREE", None)
+        self.assertTrue(report.ok, report.as_dict())
+        after = ((other / ".git" / "HEAD").read_bytes(),
+                 (other / ".git" / "config").read_bytes())
+        self.assertEqual(before, after, "the other repository was touched")
+
+    def test_a_killed_hooks_child_is_gone_by_pid(self):
+        self.set_hooks_path(".git/hooks")
+        pidfile = self.tmp / "child.pid"
+        late = self.tmp / "late.txt"
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        "( sleep 6; echo late > '" + str(late) + "' ) &" + chr(10) +
+                        "echo $! > '" + str(pidfile) + "'" + chr(10) +
+                        "sleep 60" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=3)
+        self.assertEqual(report.code, "probe_timeout")
+        time.sleep(8)
+        self.assertFalse(late.exists(), "a child of the killed hook survived")
+        if pidfile.exists():
+            pid = pidfile.read_text().strip()
+            listing = subprocess.run(["tasklist", "/FI", "PID eq " + pid],
+                                     capture_output=True, text=True).stdout
+            self.assertNotIn(pid, listing, "the child pid is still listed")
+
+    def test_a_hook_that_sources_a_sibling_works(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("_lib.sh", "refuse() { exit 1; }" + chr(10))
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        '. "$(dirname "$0")/_lib.sh"' + chr(10) +
+                        "in=$(cat)" + chr(10) +
+                        'case "$in" in *SEEDED*) refuse;; esac' + chr(10) +
+                        "exit 0" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=30)
+        self.assertTrue(report.ok, report.as_dict())
+
+    def test_the_probe_runs_with_an_isolated_environment(self):
+        self.set_hooks_path(".git/hooks")
+        marker = self.tmp / "seen.txt"
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        'printf "GIT_DIR=%s\nHOME=%s\nCONFIG=%s\n" '
+                        '"${GIT_DIR:-none}" "${HOME:-none}" '
+                        '"${GIT_CONFIG_GLOBAL:-none}" > "' + str(marker) + '"' + chr(10) +
+                        "in=$(cat)" + chr(10) +
+                        'case "$in" in *SEEDED*) exit 1;; esac' + chr(10) +
+                        "exit 0" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=30)
+        self.assertTrue(report.ok, report.as_dict())
+        seen = marker.read_text(encoding="utf-8")
+        self.assertNotIn(str(self.repo), seen)
+        self.assertIn("GIT_DIR=none", seen)
+        config = [line for line in seen.splitlines() if line.startswith("CONFIG=")]
+        self.assertTrue(config, seen)
+        config_path = config[0].split("=", 1)[1]
+        self.assertNotEqual(config_path, "none",
+                            "the global config must be pinned inside the probe area")
+        self.assertFalse(config_path.startswith(str(self.repo)), config_path)
+
+    def test_a_killed_hooks_children_are_gone(self):
+        self.set_hooks_path(".git/hooks")
+        late = self.tmp / "late.txt"
+        self.write_hook("pre-commit",
+                        "#!/bin/sh" + chr(10) +
+                        "( sleep 8; touch '" + str(late) + "' ) &" + chr(10) +
+                        "sleep 60" + chr(10))
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+                                timeout=3)
+        self.assertEqual(report.code, "probe_timeout")
+        time.sleep(9)
+        self.assertFalse(late.exists(), "a child of the killed hook survived it")
+
+    def test_a_hanging_hook_is_killed_with_its_tree(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_HANGS)
+        bad, good = self.probe_files()
+        original = self.mod.PROBE_TIMEOUT
+        self.mod.PROBE_TIMEOUT = 5
+        try:
+            report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        finally:
+            self.mod.PROBE_TIMEOUT = original
+            subprocess.run(["taskkill", "/F", "/IM", "sleep.exe"],
+                           capture_output=True, text=True)
+        self.assertEqual(report.code, "probe_timeout")
+
+
+class Cli(Base):
+    def test_the_cli_exits_one_with_the_code(self):
+        run = self.cli("--repo", str(self.repo))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout)["code"], "hooks_path_unset")
+
+    def test_the_cli_probes_a_hook(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_REFUSES)
+        bad, good = self.probe_files()
+        run = self.cli("--repo", str(self.repo), "--hook", "pre-commit",
+                       "--probe-seeded", str(bad), "--probe-clean", str(good))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_the_cli_refuses_one_probe_flag(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-commit", HOOK_REFUSES)
+        bad, _good = self.probe_files()
+        run = self.cli("--repo", str(self.repo), "--hook", "pre-commit",
+                       "--probe-seeded", str(bad))
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(json.loads(run.stdout)["code"], "probe_flag_missing")
+
+
+if __name__ == "__main__":
+    unittest.main()
