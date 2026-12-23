@@ -457,6 +457,65 @@ class Point2(Base):
         self.assertEqual(result.verdict, sprint_ab.PASS, result.brief())
 
 
+class Point7(Base):
+    def test_a_replaced_object_is_not_the_truth(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        head = git(repo.path, "rev-parse", "HEAD")
+        tree = git(repo.path, "rev-parse", "HEAD^{tree}")
+        # a replacement commit whose tree is the base's: a reader that honours
+        # replace would see the old tests under the new head
+        base = git(repo.path, "rev-parse", repo.base + "^{tree}")
+        fake = subprocess.run(["git", "-C", str(repo.path), "commit-tree",
+                               base, "-p", repo.base, "-m", "fake"],
+                              capture_output=True, env=ENV, text=True)
+        if fake.returncode:
+            self.skipTest("commit-tree unavailable")
+        git(repo.path, "replace", head, fake.stdout.strip())
+        try:
+            spec = repo.spec()          # stamped by a reader that honours replace
+            with self.assertRaises(sprint_ab.AbRefused) as caught:
+                sprint_ab.collect(spec)
+            self.assertEqual(caught.exception.code, "run_elsewhere")
+        finally:
+            git(repo.path, "replace", "-d", head)
+        record = sprint_ab.collect(repo.spec())
+        self.assertEqual(record["git"]["head_tree_sha"], tree)
+
+
+class Point11(Base):
+    def test_a_file_touched_in_two_sprints_counts_both(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        repo.step(2, {"core/tests/test_a.py": cls("A", "test_1", "test_2")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"},
+                                {"test": "core/tests/test_a.py::A.test_2",
+                                 "kind": "added"}])
+        record = sprint_ab.collect(repo.spec())
+        registered = {row["registered"] for row in record["declarations"]}
+        self.assertIn("preregistered", registered)
+        result = sprint_ab.compare(record)
+        self.assertEqual(result.verdict, sprint_ab.PASS, result.brief())
+
+
+class Point13(Base):
+    def test_a_cyrillic_and_an_accented_name_are_read(self):
+        name = "core/tests/test_кириллица.py"
+        other = "core/tests/test_café.py"
+        files = dict(BASE_FILES)
+        files[name] = cls("Cyr", "test_1")
+        files[other] = cls("Cafe", "test_1")
+        repo = Repo(files=files)
+        repo.step(1, {name: cls("Cyr", "test_1", "test_2"),
+                      other: cls("Cafe", "test_1", "test_2")},
+                  declarations=[{"test": name, "kind": "changed"},
+                                {"test": other, "kind": "changed"}])
+        result = sprint_ab.compare(sprint_ab.collect(repo.spec()))
+        self.assertEqual(result.verdict, sprint_ab.PASS, result.brief())
+
+
 class Rows(Base):
     """One per row of R5: the table is the one that judges."""
 
