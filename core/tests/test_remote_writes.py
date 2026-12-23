@@ -671,6 +671,17 @@ class Drift(_Base):
         self.assertIn(raw_key, keys)
         self.assertNotIn(honest.intent.key, keys)
 
+    def test_adopt_refuses_an_object_whose_hash_was_not_read(self):
+        remote = Remote(self.project.remote_path, give_hash=False)
+        adapter = self.project.gate.gated_tracker(remote)
+        remote.comment("PROJ-1", "raw\nbvh:rw-nohash", "bvh:rw-nohash")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            self.project.writer.adopt(adapter, "bvh:rw-nohash", "PROJ-1",
+                                      "the-owner", "a drill")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+        self.assertIn("content hash was not read", str(caught.exception))
+        self.assertIsNone(self.project.writer.intent_by_key("bvh:rw-nohash"))
+
     def test_two_objects_with_one_key_are_reported(self):
         key = "bvh:dd"
         self.project.writer.begin(self.project.adapter, "comment", "PROJ-1",

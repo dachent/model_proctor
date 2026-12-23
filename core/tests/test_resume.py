@@ -825,22 +825,6 @@ class Restore(_Base):
             writer.adopt(adapter, "bvh:rw-row", ISSUE, "o", "r")
         self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
 
-    def test_adopt_refuses_an_object_whose_hash_was_not_read(self):
-        import remote_writes
-
-        class NoHash(_Double):
-            def lookup_by_key(self, intent_key):
-                return ifc.Found(intent_key, "c1", "comment")
-
-        self.tracker = NoHash()
-        self.tracker.comment(ISSUE, "x", "bvh:rw-nohash")
-        writer = self.writer()
-        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            writer.adopt(self.adapter(), "bvh:rw-nohash", ISSUE, "o", "r")
-        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
-        self.assertIn("content hash was not read", str(caught.exception))
-        self.assertIsNone(writer.intent_by_key("bvh:rw-nohash"))
-
     def test_the_whole_way_after_a_restore(self):
         self.grant(expires_at="2099-01-01T00:00:00")
         self.post(AT)
