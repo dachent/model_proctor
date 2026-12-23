@@ -1135,6 +1135,119 @@ class Pass(_Registered):
                          "1970-01-01T00:00:02.000000")
 
 
+class Settle(_Registered):
+    """S3: settle_rewrite is the only thing that clears a log_rewritten."""
+
+    def rewrite(self):
+        a = 1700000000000
+        self.capture([{"type": "metadata", "time": 1}, prompt("m-1", at=a)])
+        self.close([{"type": "metadata", "time": 1}, prompt("m-1", at=a)])
+        self.log([{"type": "metadata", "time": 2}, prompt("m-1", at=a)])
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.close()
+        self.assertEqual(caught.exception.code, "log_rewritten")
+        return a
+
+    def test_settle_rewrite_is_the_only_thing_that_clears_a_rewrite(self):
+        self.rewrite()
+        before = self.pass_over(["m-1"])
+        self.assertFalse(before["complete"])
+        self.assertIn("unsettled", " ".join(before["reasons"]))
+
+        settled = owner_count.settle_rewrite(self.control, SESSION, "sam",
+                                             "the agent restarted the log")
+        self.assertNotEqual(settled["old_sha256"], settled["new_sha256"])
+        event = self.control.execute(
+            "SELECT * FROM events WHERE id=?", (settled["event_id"],)).fetchone()
+        self.assertEqual(event["actor"], "sam")
+        payload = json.loads(event["payload"])
+        self.assertEqual(payload["old_sha256"], settled["old_sha256"])
+        self.assertEqual(payload["new_sha256"], settled["new_sha256"])
+        self.assertIn("restarted", payload["reason"])
+
+        after = self.pass_over(["m-1"])
+        self.assertTrue(after["complete"], after["reasons"])
+        self.assertTrue(any("settled by sam" in note for note in after["notes"]))
+
+        # putting the old log back is a new, unsettled rewrite: it clears nothing
+        self.log([{"type": "metadata", "time": 1},
+                  prompt("m-1", at=1700000000000)])
+        with self.assertRaises(owner_count.CountRefused):
+            self.close()
+        self.assertFalse(self.pass_over(["m-1"])["complete"])
+
+    def test_a_settled_log_is_the_base_of_the_prefix_rule(self):
+        a = self.rewrite()
+        owner_count.settle_rewrite(self.control, SESSION, "sam", "mine")
+        grown = [{"type": "metadata", "time": 2}, prompt("m-1", at=a),
+                 prompt("m-2", "two", at=a + 5000)]
+        self.capture(grown)
+        closed = self.close(grown)
+        self.assertTrue(closed["comparison"]["match"], closed["comparison"])
+        self.assertGreaterEqual(len(self.copies()), 3,
+                                "the old, the settled and the new copy stay")
+        done = self.pass_over(["m-1", "m-2"])
+        self.assertTrue(done["complete"], done["reasons"])
+        self.assertTrue(any("settled by sam" in note for note in done["notes"]))
+
+    def test_a_copy_on_disk_without_a_row_is_adopted_by_the_next_close(self):
+        a = 1700000000000
+        self.capture([prompt("m-1", at=a)])
+        self.close()
+        grown = [prompt("m-1", at=a), prompt("m-2", "two", at=a + 5000)]
+        self.log(grown)
+        raw = self.log_path.read_bytes()
+        destination = (self.custody / SESSION /
+                       ("main.jsonl.%s" % hashlib.sha256(raw).hexdigest()))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)          # a kill between file and row
+        self.capture(grown)
+        before = self.pass_over(["m-1", "m-2"])
+        self.assertFalse(any("on disk" in reason for reason in before["reasons"]),
+                         before["reasons"])
+        self.close(grown)
+        self.assertEqual(len(self.copies()), 2, "the next close adopts it")
+        done = self.pass_over(["m-1", "m-2"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_an_unrowed_copy_that_is_no_prefix_is_named(self):
+        self.capture([prompt("m-1", at=1700000000000)])
+        self.close()
+        stray = b"other bytes that nobody wrote\n"
+        destination = (self.custody / SESSION /
+                       ("main.jsonl.%s" % hashlib.sha256(stray).hexdigest()))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(stray)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("no row", " ".join(result["reasons"]))
+
+    def test_a_half_last_line_is_compared_up_to_its_last_full_line(self):
+        a = 1700000000000
+        self.capture([prompt("m-1", at=a)])
+        self.log_path.write_bytes(self.log_path.read_bytes() + b'{"type": "tur')
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.close()
+        self.assertEqual(caught.exception.code, "log_truncated")
+        records = [prompt("m-1", at=a), {"type": "metadata", "time": a + 1}]
+        closed = self.close(records)
+        self.assertTrue(closed["comparison"]["match"], closed["comparison"])
+        self.assertEqual(len(self.copies()), 2)
+
+    def test_settle_rewrite_refuses_when_nothing_is_unsettled(self):
+        self.capture([prompt("m-1", at=1000)])
+        self.close()
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.settle_rewrite(self.control, SESSION, "sam", "why")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_NOT_BOUND)
+        with self.assertRaises(owner_count.CountRefused) as missing:
+            owner_count.settle_rewrite(self.control, SESSION, " ", "why")
+        self.assertEqual(missing.exception.code, ifc.ARGUMENT_MISSING)
+        with self.assertRaises(owner_count.CountRefused) as absent:
+            owner_count.settle_rewrite(self.control, "not-imported", "sam", "why")
+        self.assertEqual(absent.exception.code, ifc.REQUEST_NOT_BOUND)
+
+
 class Store(_Registered):
     def test_a_control_store_that_is_not_a_control_store_refuses(self):
         self.log([prompt("m-1")])

@@ -54,10 +54,11 @@ import math
 import os
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import interfaces as ifc
+import ledger
 import owner_coverage
 import state_schema
 import sweeper
@@ -589,7 +590,96 @@ def _write_copy(destination, raw, source):
                            f"{destination}: {type(exc).__name__}") from None
 
 
-def _mark_rewrite(control_conn, session, at=None):
+def _prefix_matches(raw, base):
+    """The base's bytes are a prefix of the new bytes, by the bytes themselves.
+
+    The comparison is the row's byte count hashed, so the old file is not
+    needed; a base whose last line was half is compared up to its last full
+    line, because the host cuts that line and writes on.
+    """
+    size = base.get("bytes")
+    if size is None:
+        return True
+    if hashlib.sha256(raw[:size]).hexdigest() == base.get("sha256"):
+        return True
+    old = None
+    path = base.get("path")
+    if path:
+        try:
+            with open(sweeper.extended_path(path), "rb") as stream:
+                old = stream.read()
+        except OSError:
+            old = None
+    if old is None:
+        return False
+    if raw.startswith(old):
+        return True
+    if old.endswith(b"\n"):
+        return False
+    cut = old.rfind(b"\n") + 1
+    if cut <= 0:
+        return False
+    try:
+        json.loads(old[cut:].decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return raw[:cut] == old[:cut]
+    return False
+
+
+def _adopt_copies(control_conn, session, custody_dir, source, raw, at=None):
+    """A copy on disk with no row, whose name is its hash and whose bytes the
+    log grew from, is adopted by this close; anything else is left to be named.
+    """
+    folder = Path(custody_dir) / session
+    try:
+        items = sorted(folder.iterdir())
+    except OSError:
+        return []
+    claimed = set()
+    try:
+        for row in control_conn.execute(
+                "SELECT path FROM host_log_copies WHERE sid=?", (session,)):
+            claimed.add(os.path.normcase(os.path.abspath(row["path"])))
+    except sqlite3.Error as exc:
+        raise _store_refusal("copy_to_custody", exc) from None
+    adopted = []
+    for item in items:
+        if item.is_dir() or item.name.startswith(".tmp-"):
+            continue
+        if os.path.normcase(os.path.abspath(str(item))) in claimed:
+            continue
+        try:
+            data = item.read_bytes()
+        except OSError:
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        if item.name.rsplit(".", 1)[-1] != digest:
+            continue
+        if not raw.startswith(data):
+            continue
+        row_id = "copy:%s:%s" % (session, digest)
+        if control_conn.execute("SELECT 1 FROM host_log_copies WHERE id=?",
+                                (row_id,)).fetchone():
+            continue
+        try:
+            stamp = datetime.fromtimestamp(
+                item.stat().st_mtime, timezone.utc).strftime(STAMP_FORMAT)
+        except OSError:
+            stamp = _stamp(at)
+        newest = _stamp(at)
+        if stamp >= newest:
+            stamp = (datetime.strptime(newest, STAMP_FORMAT)
+                     - timedelta(microseconds=1)).strftime(STAMP_FORMAT)
+        control_conn.execute(
+            "INSERT INTO host_log_copies(id, sid, path, sha256, bytes, "
+            "copied_at, role_counts) VALUES(?, ?, ?, ?, ?, ?, NULL)",
+            (row_id, session, str(item), digest, len(data), stamp))
+        adopted.append(row_id)
+    return adopted
+
+
+def _mark_rewrite(control_conn, session, old_sha256, new_sha256, new_bytes,
+                  at=None):
     """Record an unsettled rewrite: every later pass is incomplete until one."""
     stamp = _stamp(at)
     try:
@@ -599,6 +689,12 @@ def _mark_rewrite(control_conn, session, at=None):
                 "INSERT INTO session_counts(sid, at, owner_messages, "
                 "governor_prompts, unattributed, mismatch, oracle_source) "
                 "VALUES(?, ?, 0, 0, 0, 1, 'log_rewritten')", (session, stamp))
+            _control_event(
+                control_conn, session, "log_rewritten",
+                {"control": "log_rewritten", "old_sha256": old_sha256,
+                 "new_sha256": new_sha256, "bytes": new_bytes},
+                None, stamp,
+                event_id="log_rewritten:%s:%s" % (session, new_sha256))
             control_conn.execute("COMMIT")
         except BaseException:
             try:
@@ -608,6 +704,137 @@ def _mark_rewrite(control_conn, session, at=None):
             raise
     except sqlite3.Error as exc:
         raise _store_refusal("copy_to_custody", exc) from None
+
+
+def _control_event(control_conn, session, control, payload, actor, stamp,
+                   event_id):
+    """One `note` event of the control store, chained by the one Ledger."""
+    if control_conn.execute("SELECT 1 FROM events WHERE id=?",
+                            (event_id,)).fetchone():
+        return event_id
+    store = ledger.Ledger(conn=control_conn)
+    revision = store.current_revision(control_conn, "session", session)
+    try:
+        store.append(control_conn, ifc.Event(
+            event_id=event_id, kind="note", entity_type="session",
+            entity_id=session, at=stamp, actor=actor, payload=payload),
+            revision)
+    except ifc.InterfaceRefused as exc:
+        raise CountRefused(exc.code, "settle_rewrite", exc.detail) from None
+    return event_id
+
+
+def _last_control_event(control_conn, session, control):
+    """The newest `note` event of this control, with its payload decoded."""
+    try:
+        rows = control_conn.execute(
+            "SELECT * FROM events WHERE entity_type='session' AND entity_id=? "
+            "AND kind='note' ORDER BY seq DESC", (session,)).fetchall()
+    except sqlite3.Error as exc:
+        raise _store_refusal("evidence_pass", exc) from None
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and payload.get("control") == control:
+            item = dict(row)
+            item["payload"] = payload
+            return item
+    return None
+
+
+def _unsettled_rewrite(control_conn, session):
+    """The newest rewrite row that no settlement has answered yet, or None."""
+    try:
+        row = control_conn.execute(
+            "SELECT * FROM session_counts WHERE sid=? AND "
+            "oracle_source='log_rewritten' ORDER BY at DESC LIMIT 1",
+            (session,)).fetchone()
+    except sqlite3.Error as exc:
+        raise _store_refusal("evidence_pass", exc) from None
+    if row is None:
+        return None
+    settle = _last_control_event(control_conn, session, "settle_rewrite")
+    if settle is not None and settle["at"] >= row["at"]:
+        return None
+    return dict(row)
+
+
+def _settled_base(control_conn, session):
+    """The settled base: both hashes are on record and the settlement stands."""
+    if _unsettled_rewrite(control_conn, session) is not None:
+        return None
+    settle = _last_control_event(control_conn, session, "settle_rewrite")
+    if settle is None:
+        return None
+    payload = settle["payload"]
+    return {"sha256": payload.get("new_sha256"),
+            "bytes": payload.get("bytes"),
+            "old_sha256": payload.get("old_sha256"),
+            "actor": settle["actor"] or payload.get("actor") or "",
+            "reason": payload.get("reason") or "",
+            "at": settle["at"]}
+
+
+def settle_rewrite(control_conn, sid, actor, reason, *, at=None):
+    """The one way back: a person accepts the rewritten log as the base.
+
+    It is the only thing that clears a `log_rewritten`: the event carries both
+    hashes, the actor and the reason, both copies stay, and from then on the
+    log that stands now is the base of the prefix rule.
+    """
+    session = _text(sid, "settle_rewrite", "session id")
+    who = _text(actor, "settle_rewrite", "actor")
+    why = _text(reason, "settle_rewrite", "reason")
+    stamp = _stamp(at)
+    try:
+        known = control_conn.execute("SELECT 1 FROM sessions WHERE sid=?",
+                                     (session,)).fetchone()
+    except sqlite3.Error as exc:
+        raise _store_refusal("settle_rewrite", exc) from None
+    if known is None:
+        raise CountRefused(
+            ifc.REQUEST_NOT_BOUND, "settle_rewrite",
+            f"session {session} is not in the register; there is no rewrite to "
+            f"settle")
+    try:
+        control_conn.execute("BEGIN IMMEDIATE")
+        try:
+            pending = _unsettled_rewrite(control_conn, session)
+            if pending is None:
+                raise CountRefused(
+                    ifc.REQUEST_NOT_BOUND, "settle_rewrite",
+                    f"session {session} has no unsettled rewrite")
+            rewrite = _last_control_event(control_conn, session, "log_rewritten")
+            if rewrite is None or not rewrite["payload"].get("new_sha256"):
+                raise CountRefused(
+                    ifc.REQUEST_NOT_BOUND, "settle_rewrite",
+                    "the rewrite carries no copy hashes; a close records them")
+            old = rewrite["payload"].get("old_sha256")
+            new = rewrite["payload"].get("new_sha256")
+            size = rewrite["payload"].get("bytes")
+            revision = ledger.Ledger(conn=control_conn).current_revision(
+                control_conn, "session", session)
+            event_id = "settle_rewrite:%s:%d" % (session, revision + 1)
+            _control_event(
+                control_conn, session, "settle_rewrite",
+                {"control": "settle_rewrite", "old_sha256": old,
+                 "new_sha256": new, "bytes": size, "actor": who,
+                 "reason": why},
+                who, stamp, event_id)
+            control_conn.execute("COMMIT")
+        except BaseException:
+            try:
+                control_conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    except sqlite3.Error as exc:
+        raise _store_refusal("settle_rewrite", exc) from None
+    return {"session": session, "at": stamp, "actor": who, "reason": why,
+            "old_sha256": old, "new_sha256": new, "bytes": size,
+            "event_id": event_id}
 
 
 def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
@@ -660,8 +887,9 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
 
     try:
         previous = control_conn.execute(
-            "SELECT id, path, sha256, bytes FROM host_log_copies WHERE sid=? "
-            "ORDER BY copied_at DESC, id DESC LIMIT 1", (session,)).fetchone()
+            "SELECT id, path, sha256, bytes, copied_at FROM host_log_copies "
+            "WHERE sid=? ORDER BY copied_at DESC, id DESC LIMIT 1",
+            (session,)).fetchone()
     except sqlite3.Error as exc:
         raise _store_refusal("copy_to_custody", exc) from None
 
@@ -682,13 +910,25 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     else:
         _write_copy(destination, raw, source)
 
+    base = None
     if previous is not None:
-        prefix = hashlib.sha256(raw[:previous["bytes"]]).hexdigest()
-        if prefix != previous["sha256"]:
-            _mark_rewrite(control_conn, session, at)
+        base = {"id": previous["id"], "path": previous["path"],
+                "sha256": previous["sha256"], "bytes": previous["bytes"]}
+    settled = _settled_base(control_conn, session)
+    if settled is not None and (
+            previous is None or str(previous["copied_at"]) < str(settled["at"])):
+        base = {"id": "settled:%s" % settled["sha256"],
+                "path": str(_destination(custody_dir, session, source,
+                                         settled["sha256"] or "")),
+                "sha256": settled["sha256"], "bytes": settled["bytes"]}
+    if base is not None and base["bytes"] is not None:
+        if not _prefix_matches(raw, base):
+            _mark_rewrite(control_conn, session,
+                          previous["sha256"] if previous is not None else None,
+                          digest, len(raw), at)
             raise CountRefused(
                 "log_rewritten", "copy_to_custody",
-                f"the last copy {previous['id']} is not a prefix of the new "
+                f"the last copy {base['id']} is not a prefix of the new "
                 f"bytes; both copies are kept and the rewrite is recorded")
 
     info = None
@@ -721,6 +961,8 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                     f"{row_id} is recorded with other data")
             else:
                 reused = True
+            adopted = _adopt_copies(control_conn, session, custody_dir, source,
+                                    raw, at)
             control_conn.execute("COMMIT")
         except BaseException:
             try:
@@ -731,7 +973,8 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     except sqlite3.Error as exc:
         raise _store_refusal("copy_to_custody", exc) from None
     return {"id": row_id, "path": str(destination), "sha256": digest,
-            "bytes": len(raw), "reused": reused, "count": info}
+            "bytes": len(raw), "reused": reused, "count": info,
+            "adopted": adopted}
 
 
 def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
@@ -956,8 +1199,9 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
                    comparison["double"],
                    [item["position"] for item in comparison["problems"]],
                    len(comparison["without_id"])))
-        for reason in _custody_history(control_conn, session, copy):
-            reasons.append(reason)
+        history, settled_notes = _custody_history(control_conn, session, copy)
+        reasons.extend(history)
+        notes.extend(settled_notes)
 
     if not specs:
         reasons.append("no session has a custody copy to pass over")
@@ -1001,10 +1245,15 @@ def _custody_history(control_conn, session, newest):
     """What the custody history says: rows without a file, files without a row.
 
     A row whose file is missing or no longer hashes to it is named; so is a copy
-    on disk that no row claims (a rewrite leaves its bytes beside the old copy).
-    An unsettled rewrite keeps every later pass incomplete.
+    on disk that no row claims and that the log did not grow from (a rewrite
+    leaves its bytes beside the old copy). A copy whose name is its hash and
+    whose bytes are a prefix of the newest copy, or that the newest copy
+    extends, is adoptable: the next close records it. Only a settlement answers
+    an unsettled rewrite; every later pass keeps naming it, and says who settled
+    it and why.
     """
     reasons = []
+    notes = []
     try:
         rows = [dict(row) for row in control_conn.execute(
             "SELECT id, path, sha256 FROM host_log_copies WHERE sid=?",
@@ -1012,6 +1261,7 @@ def _custody_history(control_conn, session, newest):
     except sqlite3.Error as exc:
         raise _store_refusal("evidence_pass", exc) from None
     claimed = set()
+    base_bytes = None
     for row in rows:
         claimed.add(os.path.normcase(os.path.abspath(row["path"])))
         if not os.path.exists(sweeper.extended_path(row["path"])):
@@ -1020,14 +1270,33 @@ def _custody_history(control_conn, session, newest):
             continue
         try:
             with open(sweeper.extended_path(row["path"]), "rb") as stream:
-                found = hashlib.sha256(stream.read()).hexdigest()
+                found_bytes = stream.read()
         except OSError:
             reasons.append("session %s: the copy %s cannot be read"
                            % (session, row["id"]))
             continue
-        if found != row["sha256"]:
+        if hashlib.sha256(found_bytes).hexdigest() != row["sha256"]:
             reasons.append("session %s: the copy %s no longer hashes to its row"
                            % (session, row["id"]))
+    settled = _settled_base(control_conn, session)
+    if settled is not None:
+        notes.append("session %s: the rewrite is settled by %s: %s"
+                     % (session, settled["actor"] or "(no actor)",
+                        settled["reason"] or "(no reason)"))
+        folder = Path(newest["path"]).parent
+        source_name = Path(newest["path"]).name.rsplit(".", 1)[0]
+        base = folder / ("%s.%s" % (source_name, settled["sha256"] or ""))
+        try:
+            with open(sweeper.extended_path(base), "rb") as stream:
+                base_bytes = stream.read()
+        except OSError:
+            base_bytes = None
+    if base_bytes is None and newest is not None:
+        try:
+            with open(sweeper.extended_path(newest["path"]), "rb") as stream:
+                base_bytes = stream.read()
+        except OSError:
+            base_bytes = None
     folder = Path(newest["path"]).parent
     try:
         on_disk = sorted(folder.iterdir())
@@ -1036,19 +1305,27 @@ def _custody_history(control_conn, session, newest):
     for item in on_disk:
         if item.is_dir() or item.name.startswith(".tmp-"):
             continue
-        if os.path.normcase(os.path.abspath(str(item))) not in claimed:
-            reasons.append("session %s: %s is on disk with no row"
-                           % (session, item.name))
-    try:
-        unsettled = control_conn.execute(
-            "SELECT at FROM session_counts WHERE sid=? AND "
-            "oracle_source='log_rewritten' AND at > (SELECT COALESCE(MAX(at), '') "
-            "FROM session_counts WHERE sid=? AND oracle_source<>'log_rewritten') "
-            "ORDER BY at DESC LIMIT 1", (session, session)).fetchone()
-    except sqlite3.Error as exc:
-        raise _store_refusal("evidence_pass", exc) from None
+        if os.path.normcase(os.path.abspath(str(item))) in claimed:
+            continue
+        adoptable = False
+        if base_bytes is not None:
+            try:
+                data = item.read_bytes()
+            except OSError:
+                data = None
+            if data is not None:
+                digest = hashlib.sha256(data).hexdigest()
+                named = item.name.rsplit(".", 1)[-1]
+                if named == digest and (data.startswith(base_bytes)
+                                        or base_bytes.startswith(data)):
+                    adoptable = True
+        if adoptable:
+            continue
+        reasons.append("session %s: %s is on disk with no row"
+                       % (session, item.name))
+    unsettled = _unsettled_rewrite(control_conn, session)
     if unsettled is not None:
         reasons.append("session %s: a rewrite is unsettled since %s; a person "
                        "settles it" % (session, unsettled["at"]))
-    return reasons
+    return reasons, notes
 
