@@ -1562,9 +1562,11 @@ class MergeTrain:
             if not red:
                 lost = self._result_check(composition, base_sha, rules, record, report)
                 if lost:
+                    by_number = {entry.number: head for entry, head in remaining}
                     for number, paths in sorted(lost.items()):
                         record.setdefault("change_lost", []).append(
-                            {"number": number, "paths": sorted(paths)})
+                            {"number": number, "paths": sorted(paths),
+                             "head": by_number.get(number)})
                         self._note(record, number,
                                    f"left out: change lost: {sorted(paths)} (it lands "
                                    f"alone)")
@@ -1673,15 +1675,27 @@ class MergeTrain:
 
     def _lost_by_record(self, number, head):
         """True when a record names this PR's change lost for this head and no
-        later record says it landed. A record that cannot be read refuses."""
+        later record says it landed. A record that cannot be read, or a lost
+        row that does not say which head it means, refuses."""
         lost = False
         for record in self.records.all_records():
-            heads = record.get("pr_heads") or {}
-            named = any(item.get("number") == number for item in
-                        record.get("change_lost") or ())
-            if named and str(heads.get(str(number))) == head:
+            named = False
+            for item in record.get("change_lost") or ():
+                if item.get("number") != number:
+                    continue
+                named_head = item.get("head")
+                if named_head is None:
+                    named_head = (record.get("pr_heads") or {}).get(str(number))
+                if named_head is None:
+                    raise TrainRefused(
+                        f"a record names PR {number}'s change lost but does not say "
+                        f"for which head: it cannot be read")
+                if named_head == head:
+                    named = True
+            if named:
                 lost = True
-            elif lost and record.get("state") in ("landed", "merged") and                     number in (record.get("would_merge") or ()):
+            elif (lost and record.get("state") in ("landed", "merged")
+                  and number in (record.get("would_merge") or ())):
                 lost = False
         return lost
 
