@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-23T03:59:32",
+  "at": "2026-12-23T04:37:37",
   "consumer_tests": [],
   "definitions": {
     "interface:LeaseStore": "fed26cb0c2badd50dd3fc36b658b857328e14d66ed310360b2145842670c13dc",
@@ -8,10 +8,10 @@
     "refusals:Ledger": "25969fe0e1150a31ed11a57b891f0bee138c6e5b59df19d8eb806262954f93f6",
     "refusals:ReceiptStore": "ac2de2af329a01ad31ad8e94b4482a16fe87812c584f07b834abab2d925b591a",
     "refusals:StateService": "30098302949aed750e411a97777d4f240c1b05126f2ec8d0bcab877fc7061965",
-    "suite:contract": "416e566fa9a5df7a192e14c30aa9e2ed0260438e3c254b831b004fc6ed6a716b",
+    "suite:contract": "280989fda6bdcd5d3fc5abb69bb4972d0d2c59047c4fd61c9dea0f0785a80015",
     "table:usage": "2638e79cb6c7082c596183ab3d0e769b405198eef60c4763dbc65c0e8f4b2d5b"
   },
-  "hash": "0e542b31d432e45ff46fe9fd2b406ead8b7014a34ad79d3b996658a9c98e836a",
+  "hash": "5193df7f61b1aa719a9088534eb02714b02e223e66cca24c4091c6e44c993120",
   "lead": "lead session, 2026-12-22",
   "reason": "S2-IF-5: the refusal lists the merged packages raise, CAP_EXCEEDED, the usage keys and the host approval sources",
   "removed": []

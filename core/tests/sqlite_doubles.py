@@ -415,7 +415,7 @@ class SqliteReceiptStore:
     def issue(self, receipt):
         if receipt.receipt_id and self._conn.execute(
                 "SELECT 1 FROM events WHERE id=?",
-                ("receipt:%s:create:1" % receipt.receipt_id,)).fetchone():
+                ("receipt:%s" % receipt.receipt_id,)).fetchone():
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                         ifc.DUPLICATE_EVENT,
                                         "the event id belongs to another entity")

@@ -253,7 +253,7 @@ class BenchReceiptStore:
     def __init__(self):
         self.rows = {}
         # the seed's one event id that belongs to another entity (contract_suite.seed)
-        self.used_event_ids = {suite.SEED_CLASH_EVENT}
+        self.used_event_ids = {suite.CLASH_EVENT}
 
     def issue(self, receipt):
         for name in ifc.Receipt.EVIDENCE_FIELDS:
@@ -276,7 +276,7 @@ class BenchReceiptStore:
         if receipt.receipt_id in self.rows:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                        ifc.RECEIPT_EXISTS, "the id is used")
-        event_id = "receipt:%s:create:1" % receipt.receipt_id
+        event_id = "receipt:%s" % receipt.receipt_id
         if event_id in self.used_event_ids:
             raise ifc.InterfaceRefused("ReceiptStore", "issue",
                                        ifc.DUPLICATE_EVENT,

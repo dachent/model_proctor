@@ -154,6 +154,19 @@ def _grant(r, scope, grant_id, source):
                                     "owner_comment"))
 
 
+def _clash_event(register):
+    """An event id another entity already holds, for the duplicate path."""
+    conn = register.connection()
+    if not conn.execute("SELECT 1 FROM events WHERE id=?",
+                        (contract_suite.CLASH_EVENT,)).fetchone():
+        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                     "entity_id, state_to, revision_before, revision_after) "
+                     "VALUES(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events), "
+                     "'t', 'state', 'ruling', 'R-CLASH', 'OPEN', 0, 1)",
+                     (contract_suite.CLASH_EVENT,))
+    return contract_suite.CLASH_EVENT
+
+
 def _closed_ruling(r):
     """A ruling whose condition is met, measured and decided: CLOSED."""
     r.record_definitional(ifc.DefinitionalRuling(
@@ -253,8 +266,9 @@ TABLE = [
          _refused(ifc.GRANT_EXPIRED, r.consume_grant, "G-E", "a", "EV-TX"))),
     ("AuthorityRegister", "consume_grant", ifc.DUPLICATE_EVENT,
      lambda r, rs: (_grant(r, "dup-ev", "G-D", "github:comment:15"),
+                    _clash_event(r),
                     _refused(ifc.DUPLICATE_EVENT, r.consume_grant, "G-D", "a",
-                             contract_suite.SEED_CLASH_EVENT))),
+                             contract_suite.CLASH_EVENT))),
     ("AuthorityRegister", "record_definitional", ifc.MEASUREMENT_UNREGISTERED,
      lambda r, rs: _refused(ifc.MEASUREMENT_UNREGISTERED, r.record_definitional,
                             ifc.DefinitionalRuling("D-N", "q", "r",
@@ -319,8 +333,9 @@ TABLE = [
                     _refused(ifc.RECEIPT_EXISTS, rs.issue,
                              contract_suite._receipt(receipt_id="R-TX")))),
     ("ReceiptStore", "issue", ifc.DUPLICATE_EVENT,
-     lambda r, rs: _refused(ifc.DUPLICATE_EVENT, rs.issue,
-                            contract_suite._receipt(receipt_id="R-CLASH"))),
+     lambda r, rs: (_clash_event(r),
+                    _refused(ifc.DUPLICATE_EVENT, rs.issue,
+                             contract_suite._receipt(receipt_id="R-CLASH")))),
 ]
 
 

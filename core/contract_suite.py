@@ -213,9 +213,6 @@ CASES: Tuple[Case, ...] = (
          (ifc.RECEIPT_ORIGIN_UNKNOWN,), "the origin is a closed list"),
     Case("ReceiptStore", "issue", (_receipt(verified_tree="other"),),
          (ifc.RECEIPT_TREE_MISMATCH,), "a passed receipt verifies its own tree"),
-    Case("ReceiptStore", "issue", (_receipt(receipt_id="R-CLASH"),),
-         (ifc.DUPLICATE_EVENT,), "the receipt's event id belongs to another "
-                                 "entity"),
     Case("ReceiptStore", "read", ("",), (ifc.ARGUMENT_MISSING,),
          "read names the receipt"),
     Case("ReceiptStore", "read", ("no-such-receipt",), (ifc.RECEIPT_INCOMPLETE,),
@@ -583,6 +580,27 @@ def _scenario_receipt_exists(impl):
             raise ContractError(f"a second passed receipt refused as {exc.code}")
     else:
         raise ContractError("one tree was passed twice")
+    # the event id a receipt mints from its id can belong to another entity. A
+    # store is written directly for it; the bench keeps the same id in its own
+    # table, because it has no store to write (both refuse the same issue).
+    connect = getattr(impl, "connection", None)
+    if callable(connect):
+        conn = connect()
+        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                     "entity_id, state_to, revision_before, revision_after) "
+                     "VALUES(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events), "
+                     "'t', 'state', 'ruling', 'R-CLASH', 'OPEN', 0, 1)",
+                     (CLASH_EVENT,))
+    try:
+        impl.issue(_receipt(receipt_id="R-CLASH", acceptance_item="item-clash",
+                            tree_hash="tree-clash",
+                            observed_tree_hash="tree-clash",
+                            verified_tree="tree-clash"))
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a clash on the event id refused as {exc.code}")
+    else:
+        raise ContractError("an event id another entity holds was issued over")
 
 
 def _scenario_state_case_twin(impl):
@@ -1000,7 +1018,8 @@ SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("ReceiptStore", "every evidence field is required",
              _scenario_receipt_evidence, (ifc.RECEIPT_INCOMPLETE,)),
     Scenario("ReceiptStore", "a receipt id and a passed tree are used once",
-             _scenario_receipt_exists, (ifc.RECEIPT_EXISTS,)),
+             _scenario_receipt_exists,
+             (ifc.RECEIPT_EXISTS, ifc.DUPLICATE_EVENT)),
     Scenario("AuthorityRegister", "a grant passes one action", _scenario_grant_once,
              (ifc.GRANT_CONSUMED,)),
     Scenario("AuthorityRegister", "a spent approval is not recorded again",
@@ -1388,7 +1407,7 @@ def memory_connection():
 # can call it as often as it likes.
 SEED_TICKET = "PROJ-1"
 SEED_RULING = "D-1"
-SEED_CLASH_EVENT = "receipt:R-CLASH"
+CLASH_EVENT = "receipt:R-CLASH"
 
 
 def seed(target):
@@ -1422,17 +1441,6 @@ def seed(target):
                      "run_by, started_at, ended_at, discriminating) VALUES(?, "
                      "?, 0, 'scripts/measure.py', 'abc', ?, 'governor', 't', "
                      "'t', 1)", ("M-" + ruling_id, ruling_id, "0" * 40))
-    # A receipt's event id is minted from its id; this one is already another
-    # entity's, so issuing R-CLASH must be refused (DUPLICATE_EVENT), not stored.
-    if not conn.execute("SELECT 1 FROM events WHERE id=?",
-                        (SEED_CLASH_EVENT,)).fetchone():
-        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
-                     "entity_id, state_to, revision_before, revision_after) "
-                     "VALUES(?, ?, 't', 'state', 'ruling', 'R-CLASH', 'OPEN', "
-                     "0, 1)",
-                     (SEED_CLASH_EVENT, conn.execute(
-                         "SELECT COALESCE(MAX(seq), 0) + 1 FROM events"
-                     ).fetchone()[0]))
     return conn
 
 
