@@ -35,10 +35,17 @@ import grant_register
 import incidents_store
 import interfaces as ifc
 import ledger as ledger_module
+import remote_writes
+import resume
 import state_service
 
 INTERFACE = "StateCommands"
 VERBS = ("init", "reconcile", "next")
+#: While a restore is not accepted, only these verbs run; every other verb is
+#: refused, and a handler verb waits in the spool (r7, point 4).
+ALLOWED_UNACCEPTED = ("init", "reconcile")
+#: `apply`'s answer when a request is held for the restore's sake.
+_HELD = object()
 GOVERNOR_ROLE = "governor"
 GOVERNOR_ACTOR = "governor"
 OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
@@ -49,7 +56,14 @@ WORK_STATES = tuple(ACTION_OF)
 ACTIONS = tuple(sorted(set(ACTION_OF.values())))
 LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SETTLE_BATCH = 200
+#: Of a tick's places, at least these belong to the new files (r9, e1).
+NEW_PLACES = 50
 TICK_SECONDS = 20.0
+#: The write kinds a comment listing cannot show. They are named once, on the
+#: board and in the restore refusal, so nobody reads "complete" as "checked".
+NOT_CHECKED = ("push", "pr_open", "pr_merge", "status_write", "label")
+NOT_CHECKED_TEXT = ("push, PR, status and label objects are not checked: a "
+                    "comment listing cannot show them")
 
 
 def _utc(at=None):
@@ -102,7 +116,7 @@ class StateCommands:
     def __init__(self, db_path, spool_root, state_root, *, role=GOVERNOR_ROLE,
                  actor=GOVERNOR_ACTOR, ledger=None, register=None, leases=None,
                  writer=None, adapter=None, tracker=None, clock=None,
-                 incidents_dir=None):
+                 incidents_dir=None, handlers=None):
         self.db_path = Path(db_path)
         self.spool_root = Path(spool_root)
         self.state_root = Path(state_root)
@@ -117,6 +131,15 @@ class StateCommands:
         self._writer = writer
         self._adapter = adapter
         self._tracker = tracker
+        # every verb but the three of this module comes as a handler: it records
+        # facts, so it is never refused for the restore's sake — it waits
+        self._handlers = dict(handlers or {})
+        self._held = set()
+        #: what this process held for the restore's sake, each named once
+        self.held = []
+        self._held_named = set()
+        #: received rows whose request file is away, named once per process
+        self._gone_named = set()
         # `incidents_dir` is accepted for callers of the earlier shape; the
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
@@ -178,14 +201,40 @@ class StateCommands:
 
     # -- the entrance ------------------------------------------------------
     def take(self):
-        """One tick: new files, at most SETTLE_BATCH old ones, one board."""
+        """One tick: what waits first, then the new files, one board.
+
+        A request held for a restore's sake runs before the tick's new ones, in
+        the order of its arrival — the row's `received_at`, so the order holds
+        over ticks and restarts — and never through `_settle_all`'s reordering
+        (r8, point 4). At most SETTLE_BATCH a tick.
+        """
         self._require_governor("take")
         answers, named = [], []
         self._scan(named)
-        # at most SETTLE_BATCH a tick: the newest first, then the older ones
-        todo = list(self._new)[:SETTLE_BATCH]
+        try:
+            unaccepted = self._restore(self._conn).get(
+                "state") == "unaccepted"
+        except CommandsRefused:
+            # an unreadable marker stops nothing: every request is refused by
+            # name in `_claim`, and the board is still published (r9, c1)
+            unaccepted = False
+        # one already named stays where it is until the act: the tick's cap is
+        # spent on the ones not yet named, and the order is the claim's
+        # (r8, point 4). A row whose file is away is never "waiting": it has to
+        # be seen, so that its one naming happens (r10, g1)
+        waiting = {one for one in self._held_named if one in self._paths} \
+            if unaccepted else set()
+        held = [one for one in self._held_todo() if one not in waiting]
+        # at least NEW_PLACES of the tick belong to the new files, so rows that
+        # wait tick after tick cannot shut a new request out (r9, e1)
+        todo = held[:SETTLE_BATCH - NEW_PLACES]
         have = set(todo)
-        todo += [one for one in self.unsettled if one not in have][
+        fresh = [one for one in self._new
+                 if one not in have and one not in waiting]
+        todo += fresh[:max(NEW_PLACES, SETTLE_BATCH - len(todo))]
+        have = set(todo)
+        todo += [one for one in self.unsettled
+                 if one not in have and one not in waiting][
             :SETTLE_BATCH - len(todo)]
         stop = len(todo)        # what this tick applied (point 2)
         started = time.monotonic()
@@ -214,6 +263,31 @@ class StateCommands:
                           "why": "the snapshot was not written: %s: %s"
                                  % (type(exc).__name__, exc)})
         return answers, named
+
+    def _held_todo(self):
+        """Rows still 'received', in the order they were claimed.
+
+        `rowid` is that order; `received_at` counts whole seconds, so several
+        ticks inside one second would fall back to a name order that is nobody's
+        arrival (r8, point 2). A row whose request file is gone comes too: it is
+        named and closed, never left waiting for good (r9, b1).
+        """
+        try:
+            rows = self._conn.execute(
+                "SELECT sid, request_id FROM spool_requests "
+                "WHERE state='received' ORDER BY rowid").fetchall()
+        except sqlite3.Error as exc:
+            raise CommandsRefused("take", ifc.SCHEMA_REFUSED,
+                                  f"the claimed rows cannot be read: {exc}") \
+                from None
+        out = []
+        for row in rows:
+            out.append((row["sid"], row["request_id"]))
+        # a row whose file is away (a folder not mounted, a synced one caught
+        # mid-sync) keeps its place in the claim's order but takes none from a
+        # row that is there: the sort is stable, so rowid still decides (r10)
+        out.sort(key=lambda one: one not in self._paths)
+        return out
 
     def _scan(self, named):
         """One listing pass: new files, odd names, case twins (N2, N5, E)."""
@@ -285,6 +359,15 @@ class StateCommands:
         row = self._row(sid, request_id)
         if row is not None and row["state"] != "received":
             return                      # final; settle handles the file
+        if row is None and self._answered_on_disk(sid, request_id) and \
+                self._restore(self._conn).get("state") not in (None, "none"):
+            # only a restored store reads it this way: the spool is not in the
+            # restore, so an answer file with no row is what the restore undid.
+            # The file is named, never applied, and never overwritten.
+            named.append({"sid": sid, "request_id": request_id,
+                          "why": "an answer file without a row; not applied"})
+            self.unsettled.discard((sid, request_id))
+            return
         try:
             raw = Path(path).read_bytes()
         except FileNotFoundError:
@@ -311,7 +394,16 @@ class StateCommands:
             return self._record_refusal(
                 sid, request_id, ifc.REQUEST_NOT_BOUND, digest,
                 f"the file says {request.sid}/{request.request_id}")
-        return self.apply(request, digest=digest)
+        answer = self.apply(request, digest=digest)
+        if answer is None and (sid, request_id) in self._held:
+            if (sid, request_id) not in self._held_named:
+                # named once per request, however many ticks it waits
+                self._held_named.add((sid, request_id))
+                self.held.append((sid, request_id))
+            named.append({"sid": sid, "request_id": request_id,
+                          "why": "held: the store holds a restore that is not "
+                                 "accepted; it runs after accept_restored"})
+        return answer
 
     # -- one request -------------------------------------------------------
     def apply(self, request, digest=None):
@@ -321,7 +413,15 @@ class StateCommands:
             digest = _digest_of(_fields_without_time(request))
         try:
             self._validate(request)
+            if request.verb == "next":
+                self._check_set_asides()
             revision = self._claim(request, digest)
+            if revision is _HELD:
+                # a handler verb in a store whose restore is not accepted: the
+                # row stays as received, the tick names it, and it runs after
+                # the act (r7, point 4)
+                self._held.add((request.sid, request.request_id))
+                return None
             if revision is None:
                 row = self._row(request.sid, request.request_id)
                 return self._answer_from(json.loads(row["answer"] or "{}"))
@@ -351,9 +451,10 @@ class StateCommands:
         if not isinstance(request, ifc.StateRequest):
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "not a StateRequest")
-        if request.verb not in VERBS:
+        if request.verb not in VERBS and request.verb not in self._handlers:
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  f"{request.verb!r} is not one of {VERBS}")
+                                  f"{request.verb!r} is not a verb this governor "
+                                  f"has a handler for ({VERBS})")
         for name in ("request_id", "sid"):
             value = getattr(request, name)
             if not isinstance(value, str) or not value.strip():
@@ -401,35 +502,202 @@ class StateCommands:
                         f"{request.request_id} was used by another request")
                 if stored["state"] != "received":
                     return None
+            handler = request.verb in self._handlers
+            try:
+                marker = self._restore(conn)
+            except CommandsRefused:
+                if not handler:
+                    raise           # a built-in verb is refused by name, as now
+                # a fact is never refused for an unreadable marker: it is held
+                # and runs once the marker can be read and its restore, if any,
+                # is accepted (r10, h1)
+                if stored is None:
+                    self._claim_row(conn, request, digest)
+                return _HELD
+            if marker["state"] == "unaccepted":
+                if request.verb not in ALLOWED_UNACCEPTED:
+                    if handler:
+                        # a handler records facts: hold it, never lose it — and
+                        # give it its row, so the arrival order survives a tick
+                        # and a restart (r8, point 4)
+                        if stored is None:
+                            self._claim_row(conn, request, digest)
+                        return _HELD
+                    # the restored ledger is not the history the outside world
+                    # holds until `anchor.accept_restored` records the act
+                    raise CommandsRefused(
+                        "apply", ifc.POLICY_REFUSED,
+                        f"the store holds a restore that has not been accepted "
+                        f"({marker.get('drill')}); nothing that depends on the "
+                        f"restored ledger is handed out until accept_restored "
+                        f"records the act")
             current = self._revision(request.ticket_key)
-            if request.register_revision > current:
-                raise CommandsRefused(
-                    "apply", ifc.REQUEST_INVALID,
-                    f"the request carries revision "
-                    f"{request.register_revision}, newer than the register's "
-                    f"{current}")
-            if request.register_revision < current:
-                raise CommandsRefused(
-                    "apply", ifc.STALE_REVISION,
-                    f"the request carries revision "
-                    f"{request.register_revision}; the register is at "
-                    f"{current}")
-            resumed = self._issued_resume(conn, request.sid)
-            if resumed is not None and request.resume_hash != resumed:
-                raise CommandsRefused(
-                    "apply", ifc.STALE_REVISION,
-                    "the request does not carry the resume hash this session "
-                    "was issued")
+            if not handler:
+                # a handler request records a fact, not a request for work: it
+                # is not judged by the register's revision or by a resume hash
+                # (r8, point 5). A revision the handler compares itself stays.
+                if request.register_revision > current:
+                    raise CommandsRefused(
+                        "apply", ifc.REQUEST_INVALID,
+                        f"the request carries revision "
+                        f"{request.register_revision}, newer than the register's "
+                        f"{current}")
+                if request.register_revision < current:
+                    raise CommandsRefused(
+                        "apply", ifc.STALE_REVISION,
+                        f"the request carries revision "
+                        f"{request.register_revision}; the register is at "
+                        f"{current}")
+                resumed, resumed_at = self._issued_resume(conn, request.sid)
+                if resumed is not None and request.resume_hash != resumed:
+                    raise CommandsRefused(
+                        "apply", ifc.STALE_REVISION,
+                        "the request does not carry the resume hash this "
+                        "session was issued")
+                if (resumed is not None and resumed_at
+                        and marker.get("state") not in (None, "none")):
+                    issued = self._issued_seq(conn, request.sid)
+                    if issued is not None and issued <= int(
+                            marker.get("restored_seq") or 0):
+                        # a text issued before the restore describes a state the
+                        # restore moved; the sequence decides, never a clock (h1).
+                        # A store that issues packs without a ledger has no note
+                        # to order, and then the hash rule above is the whole
+                        # rule.
+                        raise CommandsRefused(
+                            "apply", ifc.STALE_REVISION,
+                            "the resume text was issued before the restore: "
+                            "issue a new one (a clock ahead cannot block this)")
+            if request.verb == "next":
+                unaccounted = self._unaccounted(conn, marker)
+                if unaccounted["unaccounted"] or unaccounted["missing"]:
+                    # a store with nothing to read owes no reconcile either: the
+                    # `reconciles` count was a third condition here and could not
+                    # change what a user gets, so it is gone (round 5, mutant 6)
+                    raise CommandsRefused(
+                        "apply", ifc.POLICY_REFUSED,
+                        self._restore_reason(unaccounted))
             if stored is None:
-                conn.execute(
-                    "INSERT INTO spool_requests(request_id, sid, verb, "
-                    "register_revision, ticket_key, resume_hash, received_at, "
-                    "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, 'received', "
-                    "?)", (request.request_id, request.sid, request.verb,
-                           request.register_revision, request.ticket_key,
-                           request.resume_hash, _utc(self._clock()),
-                           json.dumps({"request_sha256": digest})))
+                self._claim_row(conn, request, digest)
             return current
+
+    def _claim_row(self, conn, request, digest):
+        """The row of a claimed request: received, with its arrival time."""
+        conn.execute(
+            "INSERT INTO spool_requests(request_id, sid, verb, "
+            "register_revision, ticket_key, resume_hash, received_at, "
+            "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, 'received', ?)",
+            (request.request_id, request.sid, request.verb,
+             request.register_revision, request.ticket_key,
+             request.resume_hash, _utc(self._clock()),
+             json.dumps({"request_sha256": digest})))
+
+    def _unaccounted(self, conn, marker):
+        """What a restore still holds back, between the reconciles (R11).
+
+        Without a restore nothing is held: a drift finding is reported by
+        `reconcile` and gates nothing. With one, `next` needs a reconcile since
+        it that has read every live ticket and every intent target, beside the
+        acceptance, and every key another one found settled by a row.
+        """
+        if marker.get("state") in (None, "none"):
+            return {"reconciles": 0, "read": [], "found": [],
+                    "unaccounted": [], "missing": []}
+        try:
+            prior = resume.since_restore(conn, marker.get("restored_seq") or 0)
+            settled = resume.set_aside(conn)
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused(
+                "apply", exc.code,
+                f"the reconciles since the restore cannot be read: "
+                f"{exc.detail or ''}") from None
+        unaccounted = [one for one in prior["found"] if one.get("key") and
+                       int(settled.get(one["key"], -1)) <
+                       int(one.get("seq") or 0) and
+                       conn.execute("SELECT 1 FROM remote_write_intents WHERE "
+                                    "key=?", (one["key"],)).fetchone() is None]
+        missing = [one for one in self._required_reads(conn, marker)
+                   if one not in prior["read"]]
+        return dict(prior, unaccounted=unaccounted, missing=missing)
+
+    @staticmethod
+    def _restore_reason(state):
+        """The refusal's words: what is missing, and the act that settles it."""
+        parts = []
+        if state["unaccounted"]:
+            keys = [str(one["key"]) for one in state["unaccounted"]]
+            parts.append(
+                "the remote holds %s this store has no intent for (%s): "
+                "adopt(<key>, <ticket>, actor, reason) settles one, and "
+                "set_aside(<key>, actor, reason, witness=<ticket>) settles one "
+                "the tracker no longer holds. Two objects with one key have no "
+                "act: delete all but one on the tracker, then reconcile. An "
+                "object whose content hash the adapter does not report has no "
+                "act either: the adapter must deliver body_hash, then reconcile"
+                % ("an object" if len(keys) == 1 else "objects",
+                   ", ".join(keys[:3])))
+        if state["missing"]:
+            parts.append("not read since the restore: %s; ask reconcile for "
+                         "them, or set_aside(<ticket>, actor, reason, "
+                         "witness=<ticket>) when the tracker answers for no "
+                         "read of it. A listing that came back empty over a "
+                         "comment this store wrote is a deletion, not a read: "
+                         "set_aside(<key>, actor, reason, witness=<ticket>) "
+                         "settles it, then reconcile" % ", ".join(
+                             state["missing"][:3]))
+        if not state["reconciles"]:
+            parts.append("no reconcile has run since the restore; ask for one "
+                         "(it needs a tracker adapter: without one nothing is "
+                         "read)")
+        parts.append(NOT_CHECKED_TEXT)
+        return "; ".join(parts) + "; no action is handed out until then"
+
+    def _check_set_asides(self):
+        """`next` checks again: an act for a ticket that answers now is spent.
+
+        A set-aside says the tracker no longer answers for a ticket. If it does
+        answer now, the act vouches for nothing until a reconcile has read that
+        ticket since the restore (r6, point 3). One listing per act, and only for
+        tickets (a key is settled by what a reconcile found, not by a read).
+        """
+        if self._writer is None or self._adapter is None:
+            return
+        try:
+            marker = self._restore(self._conn)
+            acts = resume.set_aside(self._conn)
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused(
+                "apply", exc.code,
+                f"the set-aside acts cannot be read: {exc.detail or ''}") \
+                from None
+        if not acts:
+            return
+        try:
+            read = resume.since_restore(self._conn,
+                                        marker.get("restored_seq") or 0)["read"]
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused(
+                "apply", exc.code,
+                f"the reconciles since the restore cannot be read: "
+                f"{exc.detail or ''}") from None
+        for what in acts:
+            if what.startswith(remote_writes.KEY_PREFIX) or any(
+                    remote_writes._same_ticket(what, one) for one in read):
+                continue
+            try:
+                findings = self._writer.drift(self._adapter, what)
+            except Exception:
+                continue          # cannot tell: the restore gate still holds
+            # an empty listing is an answer (the tracker spoke); only a listing
+            # that could not be read leaves the act as it was
+            if findings and all(getattr(one, "kind", "") == "listing:not-checked"
+                                for one in findings):
+                continue
+            raise CommandsRefused(
+                "apply", ifc.POLICY_REFUSED,
+                f"{what} was set aside as gone and the tracker answers for it "
+                f"now: the act is spent, so ask reconcile for it before work is "
+                f"handed out")
 
     def _finish(self, request, answer, digest, event=None):
         """The one writer of final rows (B5): a final row is changed by nobody."""
@@ -547,6 +815,17 @@ class StateCommands:
         except Exception:
             raise           # a failed write is named and the id stays (B7)
 
+    def _answered_on_disk(self, sid, request_id):
+        """An answer file exists for this id, with no row to vouch for it."""
+        if not LANE_SHAPE.match(str(sid)) or not LANE_SHAPE.match(
+                str(request_id)):
+            return False
+        try:
+            return (self.spool_root / str(sid)
+                    / ("ans-%s.json" % request_id)).is_file()
+        except OSError:
+            return False
+
     @staticmethod
     def _same_file(path, answer):
         try:
@@ -556,7 +835,12 @@ class StateCommands:
         return kept == state_service.answer_body(answer)
 
     def _settle_all(self, named, order):
-        """Settle what this tick applied, one item at a time (A3, point 1)."""
+        """Settle what this tick applied, one item at a time (A3, point 1).
+
+        A request that was held and has now run is settled like any other: it is
+        the answer file the sender waits for (r9, a1). Its place in the order is
+        its claim's (`_held_todo`), so nothing here re-orders it.
+        """
         for sid, request_id in order:
             try:
                 row = self._row(sid, request_id)
@@ -564,10 +848,16 @@ class StateCommands:
                                  / ("req-%s.json" % request_id)).is_file()
                 if row is not None and row["state"] == "received" \
                         and file_gone:
-                    named.append({"sid": sid, "request_id": request_id,
-                                  "why": "claimed, but the request file is "
-                                         "gone"})
+                    # the file may be away for a tick (a drive not mounted, a
+                    # synced folder caught mid-sync): the row stays received
+                    # and runs when it is back, and it is named once (r10, g1)
                     self.unsettled.discard((sid, request_id))
+                    if (sid, request_id) not in self._gone_named:
+                        self._gone_named.add((sid, request_id))
+                        named.append({"sid": sid, "request_id": request_id,
+                                      "why": "claimed, but the request file is "
+                                             "gone: it stays received and runs "
+                                             "when the file is back"})
                     continue
                 if (sid, request_id) in self.unsettled:   # to the back
                     self.unsettled.discard((sid, request_id))
@@ -580,6 +870,9 @@ class StateCommands:
 
     def _answer(self, request, *, ok, code, payload, revision=None):
         body = dict(payload or {})
+        # `own` is the event's own view of one reconcile; the answer carries the
+        # aggregate only, and the internal key never leaves (r6, point 5)
+        body.pop("own", None)
         body["sid"] = request.sid
         return ifc.StateAnswer(
             request_id=request.request_id, ok=ok, code=code, payload=body,
@@ -597,6 +890,14 @@ class StateCommands:
 
     def _event(self, conn, request, payload, ok):
         entity = f"{request.sid}/{request.request_id}"
+        body = {k: payload.get(k) for k in
+                ("intents", "deviations", "found", "read", "action", "reason",
+                 "complete") if k in payload}
+        if isinstance(payload.get("own"), dict):
+            # this request's own view only: the aggregate is derived from the
+            # events by `resume.since_restore`, nowhere else (R11)
+            for name in ("read", "found", "deviations"):
+                body[name] = payload["own"].get(name) or []
         event = ifc.Event(
             event_id="spool-" + hashlib.sha256(
                 (entity + ":" + request.verb).encode("utf-8")).hexdigest()[:24],
@@ -604,10 +905,7 @@ class StateCommands:
             entity_id=entity, at=_utc(self._clock()), actor=self.actor,
             actor_role=self.role, ticket_key=request.ticket_key,
             register_revision=request.register_revision,
-            payload={"verb": request.verb, "ok": ok,
-                     "answer": {k: payload.get(k) for k in
-                                ("intents", "deviations", "action", "reason",
-                                 "complete") if k in payload}})
+            payload={"verb": request.verb, "ok": ok, "answer": body})
         self._ledger.append(conn, event,
                             self._ledger.current_revision(
                                 conn, "spool_request", entity))
@@ -617,18 +915,63 @@ class StateCommands:
             return 0
         return int(self._register.revision(ticket_key))
 
+    def _restore(self, conn):
+        """The restore marker, or a refusal: a marker that cannot be read is
+        not "never restored" (fail closed)."""
+        try:
+            return resume.restore_state(conn)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            raise CommandsRefused(
+                "apply", code if code in ifc.CODES else ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}"
+            ) from None
+
     def _issued_resume(self, conn, sid):
-        row = conn.execute("SELECT resume_issued_hash FROM sessions WHERE "
-                           "sid=?", (sid,)).fetchone()
-        return row["resume_issued_hash"] if row is not None else None
+        row = conn.execute("SELECT resume_issued_hash, resume_issued_at FROM "
+                           "sessions WHERE sid=?", (sid,)).fetchone()
+        if row is None:
+            return None, None
+        return row["resume_issued_hash"], row["resume_issued_at"]
+
+    def _issued_seq(self, conn, sid):
+        """The ledger sequence of this session's last pack issuance, or None."""
+        row = conn.execute(
+            "SELECT MAX(seq) FROM events WHERE entity_type='session' AND "
+            "json_extract(payload, '$.action')='resume' AND "
+            "entity_id=?", (str(sid),)).fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else None
 
     # -- the verbs ---------------------------------------------------------
     def _dispatch(self, request):
+        if request.verb in self._handlers:
+            return self._run_handler(request)
         if request.verb == "init":
             return self._init(request)
         if request.verb == "reconcile":
             return self._reconcile(request)
         return self._next(request)
+
+    def _run_handler(self, request):
+        """A handler verb records facts; its answer is a mapping or a refusal."""
+        handler = self._handlers[request.verb]
+        if not callable(handler):
+            raise CommandsRefused(request.verb, ifc.REQUEST_INVALID,
+                                  f"the handler for {request.verb!r} is not "
+                                  f"callable")
+        try:
+            answer = handler(self._conn, self._ledger, request)
+        except CommandsRefused:
+            raise
+        except ifc.InterfaceRefused as exc:
+            raise CommandsRefused(request.verb, exc.code, str(exc)) from None
+        except Exception as exc:
+            raise CommandsRefused(request.verb, ifc.REQUEST_INVALID,
+                                  f"{type(exc).__name__}: {exc}") from None
+        if not isinstance(answer, dict):
+            raise CommandsRefused(request.verb, ifc.REQUEST_INVALID,
+                                  "a handler answers with a mapping")
+        return answer
 
     def _init(self, request):
         holder = f"{self.actor}:{request.sid}:{request.request_id}"
@@ -647,6 +990,7 @@ class StateCommands:
     def _reconcile(self, request):
         """Phase (b) of a reconcile: no transaction is open here (R6)."""
         payload = {"intents": [], "leases": _part(), "deviations": [],
+                   "found": [], "read": [], "missing": [], "unaccounted": [],
                    "settled": True, "complete": False}
         open_intents = self._conn.execute(
             "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
@@ -684,13 +1028,148 @@ class StateCommands:
             payload["leases"] = _part()
         for key in (request.payload or {}).get("tickets") or ():
             payload["deviations"].extend(self._deviations(key))
+            read_ok, findings = self._drift(key)
+            payload["found"].extend(findings)
+            if read_ok:
+                payload["read"].append(str(key))
+        # the event carries what THIS request read, found and missed; the answer
+        # and the board carry the aggregate, and there is one aggregation only:
+        # `resume.since_restore`
+        own = {"read": list(payload["read"]), "found": list(payload["found"]),
+               "deviations": list(payload["deviations"])}
+        reading = self._restore_reading(payload["read"], payload["found"])
+        payload.update(reading)
+        payload["own"] = own
+        asked = [str(one) for one in (request.payload or {}).get("tickets") or ()]
+        unread_asked = [one for one in asked if one not in own["read"]]
         tracker_failed = any("unreadable" in str(one.get("tracker"))
                              for one in payload["deviations"])
         payload["complete"] = (bool(payload["settled"])
                                and self._writer is not None
                                and self._adapter is not None
-                               and not tracker_failed)
+                               and not tracker_failed
+                               and not payload["missing"]
+                               and not unread_asked
+                               and not payload["unaccounted"])
         return payload
+
+    def _restore_reading(self, read, found):
+        """What the reconciles since the restore between them have settled (R11).
+
+        The findings add up and the reads add up: a later reconcile that asks
+        about no ticket cannot make an earlier read, an earlier object or an
+        earlier failed listing disappear. A key leaves only when the store holds
+        an intent row for it — an `adopt`, or a write of its own.
+        """
+        marker = self._restore(self._conn)
+        if marker.get("state") in (None, "none"):
+            return {"read": list(read), "found": list(found),
+                    "unaccounted": [], "missing": [], "reconciles": 0}
+        try:
+            prior = resume.since_restore(self._conn,
+                                         marker.get("restored_seq") or 0)
+        except resume.ResumeRefused as exc:
+            raise CommandsRefused("reconcile", exc.code,
+                                  f"the reconciles cannot be read: "
+                                  f"{exc.detail or ''}") from None
+        merged_read = list(prior["read"])
+        for one in read:
+            if str(one) not in merged_read:
+                merged_read.append(str(one))
+        merged = list(prior["found"])
+        seen = [(one.get("key"), one.get("why"), one.get("ticket"))
+                for one in merged]
+        for one in found:
+            seen_key = (one.get("key"), one.get("why"), one.get("ticket"))
+            if seen_key not in seen:
+                merged.append(one)
+                seen.append(seen_key)
+            else:
+                # this request saw it now, so its own reading is the later one
+                merged[seen.index(seen_key)] = one
+        settled = resume.set_aside(self._conn)
+        unaccounted = [one for one in merged if one.get("key") and
+                       (one.get("seq") is None or
+                        int(settled.get(one["key"], -1)) < int(one["seq"])) and
+                       self._conn.execute("SELECT 1 FROM remote_write_intents "
+                                          "WHERE key=?",
+                                          (one["key"],)).fetchone() is None]
+        missing = [one for one in self._required_reads(self._conn, marker)
+                   if one not in merged_read]
+        return {"read": merged_read, "found": merged,
+                "unaccounted": unaccounted, "missing": missing,
+                "reconciles": prior["reconciles"]}
+
+    def _required_reads(self, conn, marker):
+        """The tickets a reconcile since a restore has to have read (R11).
+
+        Only what a listing can see: a live ticket the store knew **before** the
+        restore (by ledger sequence), the target of a **comment-kind** intent
+        still open, and the target of a comment intent that was **confirmed**
+        before the restore — the object may have been deleted since, and only
+        the listing can say. Push, PR, status and label objects are not listed by
+        `read_comments`, so they are named as not checked and block nothing.
+        """
+        cut = int(marker.get("restored_seq") or 0)
+        out = []
+        for row in conn.execute(
+                "SELECT DISTINCT entity_id FROM events WHERE "
+                "entity_type='ticket' AND seq < ? ORDER BY entity_id",
+                (cut,)):
+            state = self._ledger.current_state(conn, "ticket", row[0])
+            if state not in (None, "DONE") and str(row[0]) not in out:
+                out.append(str(row[0]))
+        for row in conn.execute(
+                "SELECT DISTINCT target FROM remote_write_intents WHERE "
+                "kind='comment' AND state IN ('INTENDED', 'WRITTEN', "
+                "'OUTCOME_UNKNOWN') ORDER BY target"):
+            if row[0] is not None and str(row[0]) not in out \
+                    and self._ledger.current_state(
+                        conn, "ticket", str(row[0])) != "DONE":
+                out.append(str(row[0]))
+        for row in conn.execute(
+                "SELECT DISTINCT i.target FROM remote_write_intents i "
+                "WHERE i.kind='comment' AND i.state='CONFIRMED' AND NOT EXISTS "
+                "(SELECT 1 FROM events e WHERE e.entity_type='remote_write' "
+                "AND e.entity_id=i.intent_id AND e.seq > ?) ORDER BY i.target",
+                (cut,)):
+            if row[0] is not None and str(row[0]) not in out \
+                    and self._ledger.current_state(
+                        conn, "ticket", str(row[0])) != "DONE":
+                out.append(str(row[0]))
+        for one in resume.set_aside(conn):
+            if one in out:
+                out.remove(one)
+        return out
+
+    def _drift(self, ticket_key):
+        """(read, findings): objects here that this store has no intent row for.
+
+        One remote object, one key: a restore can remove the intent row of a
+        write that landed, and then the key is the only thing that finds it
+        again. A listing that failed — or an empty one over a written row — is
+        not a read, and the ticket is then neither read nor complete (D).
+        """
+        if self._writer is None or self._adapter is None:
+            return False, []
+        try:
+            findings = self._writer.drift(self._adapter, ticket_key)
+        except Exception as exc:
+            return False, [{"key": "", "ticket": str(ticket_key),
+                            "remote_id": "", "why": "unreadable",
+                            "detail": f"{type(exc).__name__}: {exc}"}]
+        out = []
+        unread = False
+        for one in findings:
+            kind = getattr(one, "kind", "") or ""
+            if kind in remote_writes.LISTING_UNREAD:
+                unread = True
+            out.append({"key": getattr(one, "key", "") or "",
+                        "ticket": str(ticket_key),
+                        "remote_id": getattr(one, "remote_id", "") or "",
+                        "why": kind,
+                        "detail": getattr(one, "why", "") or ""})
+        return not unread, out
 
     def _deviations(self, ticket_key):
         if not isinstance(ticket_key, str):
@@ -992,18 +1471,36 @@ class StateCommands:
             "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
             "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0]
         deviations = []
+        found = []
         for event in self._conn.execute(
                 "SELECT payload FROM events WHERE entity_type='spool_request' "
                 "AND json_extract(payload, '$.verb')='reconcile' "
                 "ORDER BY seq DESC LIMIT 1"):
             try:
-                deviations = (json.loads(event["payload"] or "{}").get(
-                    "answer") or {}).get("deviations") or []
+                answer = (json.loads(event["payload"] or "{}").get(
+                    "answer") or {})
+                deviations = answer.get("deviations") or []
+                found = answer.get("found") or []
             except ValueError:
                 deviations = [{"unreadable": "the last reconcile event"}]
+                found = [{"key": "", "why": "the last reconcile event"}]
         leases_part = self._held_leases()[0]
         unknown_holds = self._unknown_hold_scopes(
             active_holds, [key for key in tickets], None)
+        try:
+            restored = _part(True, value=resume.restore_state(self._conn))
+        except Exception as exc:
+            restored = _part(unreadable=getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED)
+        if restored["state"] == "read" and \
+                restored["value"].get("state") != "none":
+            # the board shows what every reconcile since the restore found, not
+            # only what the last one happened to ask about (R11)
+            try:
+                found = self._restore_reading([], [])["found"]
+            except CommandsRefused as exc:
+                found = [{"key": "", "why": "unreadable",
+                          "detail": exc.detail or exc.code}]
         return {
             "tickets": tickets,
             "register_revision": self._revision(None),
@@ -1011,14 +1508,22 @@ class StateCommands:
             "incidents": incidents_part,
             "grants": grants_part,
             "leases": leases_part,
+            "restored": restored,
+            "found": found,
             "hold_scope_unknown": unknown_holds,
             "open_remote_writes": int(pending),
             "deviations": deviations,
+            "not_checked": NOT_CHECKED_TEXT,
             "ledger_head": self._ledger.chain_head(self._conn),
             "store": str(self.db_path)}
 
     def _read_grants(self):
-        """Grants by id, each through the register; a missing row is named."""
+        """Grants by id, each through the register; a missing row is named.
+
+        While the store holds an unaccepted restore, a live grant is shown as
+        `OUTCOME_UNKNOWN` (R11): the register already hands out none of them, and
+        the board must not say `active` about a grant that cannot be used.
+        """
         if self._register is None:
             return _part()
         ids = [row[0] for row in self._conn.execute("SELECT id FROM grants")]
@@ -1026,6 +1531,12 @@ class StateCommands:
                                       "entity_type='grant'"):
             if row[0] not in ids:
                 ids.append(row[0])
+        try:
+            marker = resume.restore_state(self._conn)
+        except Exception as exc:
+            return _part(unreadable=getattr(exc, "code", None)
+                         or ifc.SCHEMA_REFUSED)
+        held = marker.get("state") == "unaccepted"
         found, unreadable = [], None
         for grant_id in sorted(ids):
             try:
@@ -1033,11 +1544,13 @@ class StateCommands:
             except Exception as exc:
                 unreadable = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
                 continue
+            state = ("expired" if one.expires_at
+                     and str(one.expires_at) <= _utc(self._clock())
+                     else one.state)
+            if held and state == "active":
+                state = "OUTCOME_UNKNOWN"
             found.append({"grant_id": one.grant_id, "scope": one.scope,
-                          "state": "expired" if one.expires_at
-                          and str(one.expires_at)
-                          <= _utc(self._clock()) else one.state,
-                          "expires_at": one.expires_at})
+                          "state": state, "expires_at": one.expires_at})
         if unreadable is not None:
             return _part(unreadable=unreadable)
         return _part(True, value=found)

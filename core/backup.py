@@ -579,7 +579,8 @@ def restore(backup_path, target, at=None, replace=False, backup_id=None,
     # touched, including a string that cannot be stored
     drill_id = _encode(drill_id or "drill-" + uuid.uuid4().hex[:12], "restore",
                        "the drill id")
-    keep_at = _encode(at, "restore", "the time")
+    keep_at = ledger.utc_text("backup", "restore", "the time",
+                              _encode(at, "restore", "the time"))
     kept_backup_id = None if backup_id is None else _encode(
         backup_id, "restore", "the backup id")
     # A `-wal` beside the backup holds committed pages the record's hash does not
