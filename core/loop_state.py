@@ -236,13 +236,16 @@ def _moved_files(loop_root):
 def store_for(loop_root, *, control_db=None):
     """The store a loop root uses: the marker decides, never a file that exists.
 
-    A named store (`control_db`, else `MODEL_PROCTOR_CONTROL_DB`) is an explicit
-    crossing; it must exist, or the call refuses. Without one the marker decides:
+    A named store (`control_db`) is an explicit crossing; it must exist, or the
+    call refuses. Without one the marker decides:
     it names the store, and a store that is not there refuses rather than falling
     back to the files. A root with renamed files and no marker refuses by name.
     """
     root = Path(loop_root).expanduser()
-    named = control_db or os.environ.get("MODEL_PROCTOR_CONTROL_DB")
+    # the mode is the marker's alone (review B9); a store is named by a caller
+    # that has no loop root (the runner passes its own binding explicitly), and
+    # the environment never switches a files root
+    named = control_db
     if named:
         path = Path(named).expanduser()
         if not path.exists():

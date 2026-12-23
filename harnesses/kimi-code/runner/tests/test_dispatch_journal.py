@@ -292,6 +292,20 @@ class DispatchJournalTest(unittest.TestCase):
         self.assertGreater(out["journal_events"], 0)
         self.assertEqual(out["open_journal_ids"], [])
 
+    # ── B19 (S2-P12 review): a moved journal needs a store named ─────────
+    def test_a_moved_journal_without_a_store_refuses_by_name(self):
+        ws, task, sdir = self._setup_ready()
+        rc, out = run_runner("dispatch", "--workspace", ws, "--task", task,
+                             "--delegate", str(FAKE_WORKER))
+        self.assertEqual(rc, 0, out)
+        (sdir / "journal.jsonl").rename(sdir / "journal.jsonl.imported")
+        rc, out = run_runner("status", "--workspace", ws)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["error"], "journal_imported_without_store")
+        self.assertIn("journal.jsonl.imported", out["imported"])
+        self.assertFalse((sdir / "journal.jsonl").exists(),
+                         "the command wrote the file it said was moved")
+
     # ── C2: status is a one-shot dead-run detector ──────────────────────
     def test_status_stall_detector(self):
         ws, task, sdir = self._setup_ready()
