@@ -237,6 +237,17 @@ def _ok(answer):
             and not (answer.stderr or "").strip())
 
 
+def _why(answer, what):
+    """A failed git call, with its exit code and the head of its stderr."""
+    if answer is None:
+        return f"{what}: git did not run (no answer, or it timed out)"
+    text = " ".join((answer.stderr or "").split())[:200]
+    if answer.returncode == 0:
+        return f"{what}: git exited 0 but wrote to stderr: {text}"
+    return f"{what}: git exited {answer.returncode}: {text or 'no stderr'}"
+
+
+
 def _status(view, folder, env, exe):
     """(clean, ignored, why): a fresh index under false, then true, autocrlf."""
     ignored, dirty = {"count": 0, "named": []}, None
@@ -245,12 +256,11 @@ def _status(view, folder, env, exe):
         answer = _g(exe, view, scratch, "-c", "core.autocrlf=" + crlf,
                     "read-tree", "HEAD")
         if not _ok(answer):
-            return None, ignored, "HEAD cannot be read"
+            return None, ignored, _why(answer, "HEAD cannot be read")
         answer = _g(exe, view, scratch, "-c", "core.autocrlf=" + crlf,
                     "status", "--porcelain", "-uall", "--ignored")
         if not _ok(answer):
-            said = (answer.stderr or "").strip()[:100] if answer is not None else ""
-            return None, ignored, "git did not answer: " + (said or "no answer")
+            return None, ignored, _why(answer, "git did not answer")
         lines = [one for one in answer.stdout.splitlines() if one.strip()]
         here = [one[3:] for one in lines if one.startswith("!!")]
         ignored = {"count": len(here), "named": here[:20]}
@@ -270,7 +280,7 @@ def _staged(view, env, exe):
     answer = _g(exe, view, dict(env, GIT_INDEX_FILE=str(index)),
                 "diff-index", "--cached", "--name-only", "HEAD", "--")
     if not _ok(answer):
-        return "its index cannot be read"
+        return _why(answer, "its index cannot be read")
     names = [one for one in answer.stdout.splitlines() if one.strip()]
     return names[0] if names else None
 
@@ -281,14 +291,16 @@ def _lost_refs(view, gitdir, env, exe, inside):
             return None
         held = _g(exe, view, env, "for-each-ref", "--contains", "HEAD",
                   "--format=%(refname)", "refs/heads")
-        if _ok(held) and held.stdout.strip():
+        if not _ok(held):
+            return _why(held, "git did not answer about refs/heads")
+        if held.stdout.strip():
             return None
         return ("a detached HEAD on no branch, and its git data lives outside "
                 "the folder, so its commit would be the one lost")
     answer = _g(exe, view, env, "rev-list", "-n", "1", "HEAD", "--all",
                 "--not", "--remotes")
     if not _ok(answer):
-        return "git did not answer whether its commits are pushed"
+        return _why(answer, "git did not answer whether its commits are pushed")
     if answer.stdout.strip():
         return ("a commit reachable from a branch, tag, stash or HEAD is on no "
                 "remote-tracking branch")
@@ -305,12 +317,14 @@ def _lost_refs(view, gitdir, env, exe, inside):
     if older:
         answer = _g(exe, view, env, "rev-list", "-n", "1", *older,
                     "--not", "--remotes")
-        if not _ok(answer) or answer.stdout.strip():
+        if not _ok(answer):
+            return _why(answer, "git did not answer about its stash entries")
+        if answer.stdout.strip():
             return "a stash entry below the top is on no remote-tracking branch"
     refs = _g(exe, view, env, "for-each-ref",
               "--format=%(objecttype)|%(*objecttype)|%(refname)")
     if not _ok(refs):
-        return "git did not answer about its refs"
+        return _why(refs, "git did not answer about its refs")
     for line in refs.stdout.splitlines():
         kind, peeled, name = line.split("|", 2)
         if kind != "commit" and not (kind == "tag" and peeled == "commit"):
@@ -493,7 +507,7 @@ def _ruling(folder, exe=None):
             env = _view_env(view, repo)
             links = _g(exe, view, env, "ls-tree", "-r", "HEAD")
             if not _ok(links):
-                return no(f"{repo}: HEAD cannot be read")
+                return no(f"{repo}: {_why(links, 'HEAD cannot be read')}")
             if any(line.startswith("160000") for line in links.stdout.splitlines()):
                 return no(f"shape not known: {repo} has a gitlink (submodule)")
             clean, sampled, why = _status(view, repo, env, exe)
