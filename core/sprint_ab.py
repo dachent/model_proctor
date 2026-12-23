@@ -769,6 +769,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             declarations.append(entry)
     late = [row for row in declarations if row.get("registered") == "late"]
     early = [row for row in declarations if row.get("registered") != "late"]
+    result.declared = [dict(row) for row in early]   # what the store may rely on
 
     undeclared, missing_declared = [], []
     for name, state in sorted(changed.items()):

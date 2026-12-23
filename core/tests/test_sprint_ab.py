@@ -142,34 +142,36 @@ class Repo:
         return data
 
     def spec(self, *, a_tests=None, b_tests=None, r_tests=None, a_out=None,
-             b_out=None, r_out=None, host=None):
+             b_out=None, r_out=None, host=None, base=None, bid="R-1",
+             aid="A-1", rid="A-2"):
         head = git(self.path, "rev-parse", "HEAD")
+        base = base or self.base
         a_tests = a_tests if a_tests is not None else ids(self.files)
         b_tests = b_tests if b_tests is not None else ids(self.files)
         r_tests = r_tests if r_tests is not None else a_tests
         a_out = dict(a_out) if a_out is not None else {"out.json": "1"}
-        a = self.report("a", "A-1", a_tests, a_out, ref=self.base)
-        r = self.report("r", "A-2", r_tests,
+        a = self.report("a", aid, a_tests, a_out, ref=base)
+        r = self.report("r", rid, r_tests,
                         dict(r_out) if r_out is not None else dict(a_out),
-                        ref=self.base)
-        b = self.report("b", "R-1", b_tests, dict(b_out) if b_out is not None else dict(a_out))
+                        ref=base)
+        b = self.report("b", bid, b_tests, dict(b_out) if b_out is not None else dict(a_out))
         for one in (a, b, r):
             one["manifest_sha256"] = self.manifest_sha()
         for name, data in (("a", a), ("r", r), ("b", b)):
             (self.dir / ("run-%s.json" % name)).write_text(json.dumps(data),
                                                            encoding="utf-8")
         return {"sprint": "s1",
-                "repo": {"path": str(self.path), "base_ref": self.base,
+                "repo": {"path": str(self.path), "base_ref": base,
                          "head_ref": head},
-                "admission": {"main_ref": self.base},
+                "admission": {"main_ref": base},
                 "runs": {"reference": {"run_id": "A-1",
                                        "report": str(self.dir / "run-a.json")},
-                         "repeat": {"run_id": "A-2",
+                         "repeat": {"run_id": rid,
                                     "report": str(self.dir / "run-r.json")},
-                         "candidate": {"run_id": "R-1",
+                         "candidate": {"run_id": bid,
                                        "report": str(self.dir / "run-b.json")}},
                 "host": {"runs": self.write_host(host or [
-                             {"run_id": "R-1", "run_attempt": 1,
+                             {"run_id": bid, "run_attempt": 1,
                               "status": "completed", "conclusion": "success",
                               "completed_test_step": True}]),
                          "pull_requests": self.write_prs()},
@@ -577,6 +579,62 @@ class Store(Base):
             ab_store.store(record, self.store, self.conn, "V-3", sprint="s1")
         self.assertIn(caught.exception.code, ("verdict_differs", "record_disagrees"))
         self.assertEqual(self.counted("ab_verdicts"), before)
+
+
+class Point15(Base):
+    """Two sprints end to end: sprint 1's B is sprint 2's A, by a stored alias."""
+
+    def test_two_sprints_store_two_verdicts_and_an_alias(self):
+        import ab_store
+        import ledger
+        work = Path(tempfile.mkdtemp(prefix="s11-two-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        store = ledger.Ledger.create(work / "control.db", at="2026-12-23T00:00:00Z")
+        self.addCleanup(store.close)
+        conn = store.connection()
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        ab_store.store(sprint_ab.collect(repo.spec()), store, conn, "V-S1",
+                       sprint="s1")
+        at_sprint_two = ids(repo.files)
+        repo.step(2, {"core/tests/test_b.py": cls("B", "test_1", "test_2")},
+                  declarations=[{"test": "core/tests/test_b.py", "kind": "changed"},
+                                {"test": "core/tests/test_b.py::B.test_2",
+                                 "kind": "added"}])
+        second = sprint_ab.collect(repo.spec(
+            base=repo.prs[0]["merge_commit_sha"], a_tests=at_sprint_two,
+            bid="R-2", aid="A-3", rid="A-4"))
+        second["previous_sprint"] = "s1"
+        ab_store.store(second, store, conn, "V-S2", sprint="s2")
+        verdicts = [row[0] for row in conn.execute(
+            "SELECT id FROM ab_verdicts ORDER BY id").fetchall()]
+        self.assertEqual(verdicts, ["V-S1", "V-S2"])
+        alias = conn.execute("SELECT arm FROM ab_runs WHERE id LIKE 's1:A=%'").fetchall()
+        self.assertEqual([row[0] for row in alias], ["A"])
+
+
+class Point16(Base):
+    def test_a_waived_item_is_stored_with_its_source(self):
+        import ab_store
+        import ledger
+        work = Path(tempfile.mkdtemp(prefix="s11-waive-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        store = ledger.Ledger.create(work / "control.db", at="2026-12-23T00:00:00Z")
+        self.addCleanup(store.close)
+        conn = store.connection()
+        files = dict(BASE_FILES)
+        files["core/tests/fixtures/gold.json"] = "1"
+        repo = Repo(files=files)
+        repo.step(1, {"core/tests/fixtures/gold.json": "2"})   # undeclared
+        ab_store.store(sprint_ab.collect(repo.spec()), store, conn, "V-W",
+                       sprint="s1",
+                       waivers={"core/tests/fixtures/gold.json": "github:comment:9"})
+        rows = conn.execute(
+            "SELECT item, owner_source_id FROM waivers WHERE verdict_id='V-W'"
+        ).fetchall()
+        self.assertEqual([list(row) for row in rows],
+                         [["core/tests/fixtures/gold.json", "github:comment:9"]])
 
 
 class Point17(Base):

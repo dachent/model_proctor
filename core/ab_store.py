@@ -65,10 +65,14 @@ def _attempt_rows(record) -> List[Dict[str, Any]]:
 
 
 def compared_paths(result, record) -> List[str]:
-    """Every compared path, and the reason's own path when the verdict is not good."""
-    reference = (record.get("runs") or {}).get("reference") or {}
-    paths = sorted(set(reference.get("tests") or {})
-                   | set(reference.get("outputs") or {}))
+    """Every path of both arms — tests, tests-dir files, outputs — and the reason."""
+    runs = record.get("runs") or {}
+    paths = set()
+    for arm in ("reference", "repeat", "candidate"):
+        run = runs.get(arm) or {}
+        for key in ("tests", "files", "outputs"):
+            paths |= set(run.get(key) or {})
+    paths = sorted(paths)
     if result.verdict not in (ab.PASS, ab.NO_OUTPUT_CHANGE):
         paths.append("reason:%s" % (result.reason or "unknown"))
     return paths
@@ -141,8 +145,16 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
             elif (seen["tree_sha"], seen["manifest_hash"]) != (alias["tree_sha"],
                                                                alias["manifest_hash"]):
                 raise ab.AbRefused("run_differs", alias["run_id"])
-        declared = [row["test"] for row in result.declared
-                    if row.get("registered") == "preregistered"]
+        named = [row["test"] for row in result.declared
+                 if row.get("registered") == "preregistered"]
+        declared = []
+        for path in compared_paths(result, record):
+            if path.startswith("reason:"):
+                continue
+            if result.items.get(path) not in ("changed", "added", "missing"):
+                continue
+            if any(path == one or path.startswith(one + "::") for one in named):
+                declared.append(path)
         waivers_rows = [(item, source, "waived by %s" % source)
                         for item, source in sorted((waivers
                                                     or record.get("waivers")
