@@ -305,6 +305,7 @@ REQUIRED_COMMANDS = (
     "python core/rule_register.py --check",
     "python core/placement.py --check",
     "python core/seed_runner.py --all",
+    "python core/interface_freeze.py --check --base $env:BVH_BASE_SHA",
     "python scripts/check_baseline.py --baseline docs/baseline/baseline.json "
     "--current current-counts.json",
 )
@@ -396,20 +397,32 @@ def evaluate_ci(document):
                 problems.append({"code": "ci_command_not_alone",
                                  "detail": f"{command!r} shares its step with "
                                            f"{[line for line in lines if line != command]}"})
-            if command == REQUIRED_COMMANDS[0]:
+            # Every required command that reads the base — the registry's own
+            # check and anything that expands $env:BVH_BASE_SHA — needs the
+            # pinned value on its own step, not a value it happens to inherit.
+            # The registry's check needs **both**: on a push the previous head is
+            # `BVH_BASE_SHA_PUSH`, and without it the comparison is HEAD with
+            # itself, where a dropped pending row passes.
+            if command == REQUIRED_COMMANDS[0] or "BVH_BASE_SHA" in command:
                 env = step.get("env")
                 if not isinstance(env, dict) or "BVH_BASE_SHA" not in env:
                     problems.append({"code": "ci_base_env_missing",
                                      "detail": f"{command!r} needs BVH_BASE_SHA on "
                                                f"its step"})
                 else:
-                    for key, value in BASE_ENV.items():
-                        actual = env.get(key)
-                        if actual != value:
+                    required = (BASE_ENV if command == REQUIRED_COMMANDS[0]
+                                else {"BVH_BASE_SHA": BASE_ENV["BVH_BASE_SHA"]})
+                    for key, value in required.items():
+                        if key not in env:
+                            problems.append({"code": "ci_base_env_missing",
+                                             "detail": f"{command!r} needs "
+                                                       f"{key} on its step"})
+                            continue
+                        if env[key] != value:
                             problems.append({
                                 "code": "ci_base_env_value", "detail":
                                 f"{key} must be exactly {value!r}, found "
-                                f"{actual!r}"})
+                                f"{env[key]!r} on the step of {command!r}"})
             values.setdefault("_found", set()).add(command)
     found = values.pop("_found", set())
     missing = [command for command in REQUIRED_COMMANDS if command not in found]

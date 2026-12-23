@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "scripts/scope_gate.sh",
+  "reason": "the scope gate is a control — this repo is Kimi Code only and carries no org-specific string — but it is a shell script, and a registry entry is a python module with a __main__ guard whose refusal prints a code. It is a pending row (ctl-scope-gate) until the owner wraps it or gives it a code; CI runs it as its own step today."
+}

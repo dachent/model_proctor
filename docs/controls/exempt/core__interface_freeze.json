@@ -1,5 +1,0 @@
-{
-  "schema": "bvh.controls.exempt/1",
-  "module": "core/interface_freeze.py",
-  "reason": "the S2-IF freeze checker; S2 registers its control"
-}
