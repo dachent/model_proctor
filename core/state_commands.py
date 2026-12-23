@@ -479,7 +479,22 @@ class StateCommands:
                 "request_id=?", (request.sid, request.request_id)).fetchone()
             if row is not None:
                 digest = json.loads(row["answer"] or "{}").get("request_sha256")
-            self._event(conn, request, payload, ok)
+            try:
+                self._event(conn, request, payload, ok)
+            except ifc.InterfaceRefused as exc:
+                # another governor recorded this request first: its row is the
+                # answer, and this one does not overwrite it (N3)
+                if exc.code != ifc.DUPLICATE_EVENT:
+                    raise CommandsRefused("apply", exc.code, str(exc)) from None
+                kept = conn.execute(
+                    "SELECT state, answer FROM spool_requests WHERE sid=? "
+                    "AND request_id=?", (request.sid,
+                                         request.request_id)).fetchone()
+                if kept is None or kept["state"] == "received":
+                    raise CommandsRefused("apply", ifc.REQUEST_ID_REUSED,
+                                          "another governor is recording this "
+                                          "request") from None
+                return self._answer_from(json.loads(kept["answer"]))
             body = dict(state_service.answer_body(answer))
             body["request_sha256"] = digest or _digest_of(_canonical(request))
             conn.execute(
