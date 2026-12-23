@@ -496,7 +496,10 @@ def _move_back(moved):
     """
     stopped = False
     for source, destination in moved:
-        if Path(source).exists() or stopped:
+        # the main file may be occupied by the copy that was just put there, so
+        # every moved file is moved back unconditionally: `moved` names exactly
+        # the ones that are out of place.
+        if stopped:
             continue
         try:
             os.replace(str(destination), str(source))
