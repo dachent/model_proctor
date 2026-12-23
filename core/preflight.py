@@ -35,6 +35,8 @@ from pathlib import Path
 
 SCHEMA = "bvh.versions/v1"
 REQUIRED = ("kimi_code", "superpowers", "gitleaks", "python")
+# The control ids this module declares, read by core/control_registry.py.
+CONTROLS = ("ctl-run-1-preflight-lock",)
 EXIT_OK = 0
 EXIT_REFUSED = 4
 DEFAULT_LOCK_NAME = "versions.lock.json"
@@ -304,6 +306,9 @@ def main(argv=None):
             observed = observe_all()
             problems = check(lock, observed)
     report = {"ok": not problems, "problems": problems,
+              # The refusal's code, beside the same problems and exit code: a
+              # seed in docs/controls/registry names it (CTL-1 R11).
+              "code": None if not problems else "preflight_refused",
               "lock": str(args.lock or default_lock_path())}
     if args.json:
         print(json.dumps(report, indent=2))
