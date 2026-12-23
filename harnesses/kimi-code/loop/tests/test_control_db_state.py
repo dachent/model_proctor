@@ -226,6 +226,298 @@ class Mode(_Case):
 
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
+class GateTable(_Case):
+    """One table, each row built in files mode and in store mode (review A).
+
+    The same expected answer in both modes is the point: the decision is
+    `loop_state.gate`, and a mode changes where the facts are read, not what is
+    allowed.
+    """
+
+    def store_only(self):
+        """A store root with a marker and no loop at all."""
+        ledger.Ledger.create(self.state / "control.db").close()
+        loop_state.write_marker(self.root, self.state / "control.db", "imp")
+        commands = loopctl.commands_for(loop_state.store_for(self.root))
+        try:
+            commands.publish()
+        finally:
+            commands.close()
+
+    def build(self, mode, *, wire="65f71599.jsonl", age_ms=None,
+              max_age_ms=None):
+        extra = {"job0_max_age_ms": max_age_ms} if max_age_ms else {}
+        spec = loop_spec.LoopSpec(session_id="session-store",
+                                  state_dir=str(self.state_dir), **extra)
+        bound = loopctl.bind(spec, workspace=self.workspace, bound_at=1_000_000)
+        self.assertEqual(bound["mode"], "files")
+        loopctl.job0(self.state_dir, wires=[str(WIRE_DIR / wire)],
+                     cwd_boundary=str(self.workspace), wait_seconds=WAIT)
+        if age_ms is not None and mode == "files":
+            run = json.loads((self.state_dir / "job0/last_run.json")
+                             .read_text("utf-8"))
+            run["finished_at"] = int(time.time() * 1000) - age_ms
+            (self.state_dir / "job0/last_run.json").write_text(
+                json.dumps(run), encoding="utf-8")
+        if mode == "store":
+            loopctl.import_files(self.root, every=True)
+            if age_ms is not None:
+                handle = ledger.Ledger.open(self.state / "control.db")
+                try:
+                    handle.connection().execute(
+                        "UPDATE loop_state SET finished_at=?",
+                        (int(time.time() * 1000) - age_ms,))
+                finally:
+                    handle.close()
+            self.tick()
+        return loopctl.advancement_allowed(
+            self.state_dir, **({"state_root": self.root} if mode == "store"
+                               else {}))
+
+    def decide(self):
+        return loop_state.gate(root=self.root, session="session-store")
+
+    def test_the_same_rows_answer_the_same_in_both_modes(self):
+        rows = [
+            ("a stop is unresolved", dict(), (False, "stops_unresolved:1:")),
+            ("job 0 is old at read time, on a fresh snapshot",
+             dict(wire="benign_tdd.jsonl", age_ms=3_600_000, max_age_ms=4000),
+             (False, "job0_stale:")),
+            ("job 0 never ran", None, (False, "job0_never_ran")),
+        ]
+        for label, build, expected in rows:
+            with self.subTest(row=label):
+                answers = {}
+                for mode in ("files", "store"):
+                    self.setUp()
+                    if build is None:
+                        loopctl.bind(self.spec, workspace=self.workspace,
+                                     bound_at=1_000_000)
+                        if mode == "store":
+                            loopctl.import_files(self.root, every=True)
+                        decided = self.decide()
+                    else:
+                        decided = self.build(mode, **build)
+                    answers[mode] = decided
+                    self.assertEqual(decided[0], expected[0], (mode, decided))
+                    self.assertTrue(str(decided[1]).startswith(expected[1]),
+                                    (mode, decided))
+                self.assertEqual(answers["files"][0], answers["store"][0],
+                                 answers)
+
+    def test_an_owner_clear_allows_in_both_modes(self):
+        for mode in ("files", "store"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.build(mode)
+                name = ("job0/last_run.json.imported" if mode == "store"
+                        else "job0/last_run.json")
+                key = json.loads((self.state_dir / name)
+                                 .read_text("utf-8"))["stop_keys"][0]
+                loopctl.clear_key(self.state_dir, key, "owner reviewed",
+                                  state_root=self.root if mode == "store"
+                                  else None)
+                if mode == "store":
+                    self.tick()
+                allowed, reason = self.decide()
+                self.assertTrue(allowed, reason)
+
+    def test_an_unbound_session_is_not_bound_in_both_modes(self):
+        for mode in ("files", "store"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                loopctl.bind(self.spec, workspace=self.workspace,
+                             bound_at=1_000_000)
+                if mode == "store":
+                    loopctl.import_files(self.root, every=True)
+                self.assertEqual(loop_state.gate(root=self.root,
+                                                 session="someone-else"),
+                                 (True, "not_bound"))
+
+    def test_a_session_is_matched_without_case(self):
+        for mode in ("files", "store"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.build(mode, wire="benign_tdd.jsonl")
+                self.assertEqual(loop_state.gate(root=self.root,
+                                                 session="SESSION-STORE")[0],
+                                 True)
+
+    def test_every_matching_loop_must_allow(self):
+        for mode in ("files", "store"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                loopctl.bind(self.spec, workspace=self.workspace,
+                             bound_at=1_000_000)
+                other = self.root / "state2"
+                other.mkdir()
+                spec2 = spec_for(other, session="session-store")
+                loopctl.bind(spec2, workspace=self.workspace, bound_at=1_000_000)
+                loopctl.job0(self.state_dir, wires=[str(WIRE_DIR /
+                             "benign_tdd.jsonl")],
+                             cwd_boundary=str(self.workspace), wait_seconds=WAIT)
+                loopctl.job0(other, wires=[str(WIRE_DIR / "65f71599.jsonl")],
+                             cwd_boundary=str(self.workspace), wait_seconds=WAIT)
+                if mode == "store":
+                    loopctl.import_files(self.root, every=True)
+                    self.tick()
+                allowed, reason = loop_state.gate(root=self.root,
+                                                  session="session-store")
+                self.assertFalse(allowed, reason)
+                self.assertIn("stops_unresolved", reason)
+
+    def test_the_store_rows_that_have_no_files_counterpart(self):
+        # a marker is gone but files were renamed
+        self.setUp()
+        self.build("store")
+        (self.root / "store.json").unlink()
+        allowed, reason = self.decide()
+        self.assertFalse(allowed)
+        self.assertIn("never reads as files", reason)
+        # a broken snapshot, a missing part, an unreadable part
+        path = state_service.snapshot_path(self.state)
+        body = json.loads(path.read_text("utf-8"))
+        cases = []
+        for label, expected in (("broken", "snapshot_unreadable"),
+                                ("no parts", "loop_part_missing"),
+                                ("no loop part", "loop_part_missing"),
+                                ("unreadable part", "loop_part_unreadable")):
+            cases.append((label, expected))
+        for label, expected in cases:
+            with self.subTest(snapshot=label):
+                self.setUp()
+                self.build("store")
+                path = state_service.snapshot_path(self.state)
+                body = json.loads(path.read_text("utf-8"))
+                if label == "broken":
+                    path.write_text("{not a snapshot", encoding="utf-8")
+                elif label == "no parts":
+                    body["payload"].pop("parts")
+                    path.write_text(json.dumps(body), encoding="utf-8")
+                elif label == "no loop part":
+                    body["payload"]["parts"].pop("loop")
+                    path.write_text(json.dumps(body), encoding="utf-8")
+                else:
+                    body["payload"]["parts"]["loop"] = {
+                        "unreadable": "OperationalError", "detail": "x"}
+                    path.write_text(json.dumps(body), encoding="utf-8")
+                allowed, reason = self.decide()
+                self.assertFalse(allowed, (label, reason))
+                self.assertIn(expected, reason, label)
+
+    def test_an_unanswered_loop_job0_or_bind_blocks(self):
+        self.setUp()
+        self.build("store")
+        job0 = loopctl.job0(self.state_dir,
+                            wires=[str(WIRE_DIR / "benign_tdd.jsonl")],
+                            cwd_boundary=str(self.workspace),
+                            wait_seconds=WAIT)
+        self.assertFalse(job0.get("applied", True), job0)
+        allowed, reason = self.decide()
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:loop_job0", reason)
+        self.tick()
+        self.assertTrue(self.decide()[0])
+        bound = loopctl.bind(self.spec, workspace=self.workspace,
+                             state_root=self.root, bound_at=1_000_000,
+                             wait_seconds=WAIT)
+        self.assertFalse(bound.get("applied", True), bound)
+        allowed, reason = self.decide()
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:loop_bind", reason)
+
+    def test_an_unreadable_installed_json_is_not_an_unbound_dir(self):
+        self.setUp()
+        loopctl.bind(self.spec, workspace=self.workspace, bound_at=1_000_000)
+        (self.state_dir / "installed.json").write_text("{broken", encoding="utf-8")
+        allowed, reason = self.decide()
+        self.assertFalse(allowed, reason)
+        self.assertIn("installed_unreadable", reason)
+
+
+class GateHook(_Case):
+    """The hook as a real subprocess: one row of each rule (review A)."""
+
+    def _payload(self, session="session-store"):
+        return json.dumps({"tool_name": "Agent", "session_id": session,
+                           "tool_input": {}})
+
+    def _env(self, **extra):
+        env = dict(os.environ)
+        for key in ("KIMI_HOOKS_OFF", "MODEL_PROCTOR_ADVANCEMENT_GATE",
+                    "MODEL_PROCTOR_LOOPCTL", "MODEL_PROCTOR_CONTROL_DB"):
+            env.pop(key, None)
+        env["MODEL_PROCTOR_LOOP_ROOT"] = str(self.root)
+        env["MODEL_PROCTOR_PYTHON"] = sys.executable
+        env["MODEL_PROCTOR_LOOPCTL"] = str(LOOPCTL)
+        env.update(extra)
+        return env
+
+    def _gate(self, session="session-store", **extra):
+        return subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(HOOK)],
+            input=self._payload(session), capture_output=True, text=True,
+            timeout=180, env=self._env(**extra))
+
+    def _build(self, *, wire="benign_tdd.jsonl"):
+        loopctl.bind(self.spec, workspace=self.workspace, bound_at=1_000_000)
+        loopctl.job0(self.state_dir, wires=[str(WIRE_DIR / wire)],
+                     cwd_boundary=str(self.workspace), wait_seconds=WAIT)
+        loopctl.import_files(self.root, every=True)
+
+    def test_an_allowed_store_row_lets_the_spawn_through(self):
+        self._build()
+        run = self._gate()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_an_unbound_session_is_inert(self):
+        self._build()
+        run = self._gate(session="somebody-else")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_an_unreadable_loop_part_blocks(self):
+        self._build()
+        path = state_service.snapshot_path(self.state)
+        body = json.loads(path.read_text("utf-8"))
+        body["payload"]["parts"]["loop"] = {"unreadable": "OperationalError",
+                                            "detail": "x"}
+        path.write_text(json.dumps(body), encoding="utf-8")
+        run = self._gate()
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("loop_part_unreadable", run.stderr)
+
+    def test_a_pending_request_blocks(self):
+        self._build()
+        loopctl.job0(self.state_dir,
+                     wires=[str(WIRE_DIR / "benign_tdd.jsonl")],
+                     cwd_boundary=str(self.workspace), wait_seconds=WAIT)
+        run = self._gate()
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("pending:loop_job0", run.stderr)
+
+    def test_renamed_files_without_a_marker_block(self):
+        self._build()
+        (self.root / "store.json").unlink()
+        run = self._gate()
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("never reads as files", run.stderr)
+
+    def test_a_loopctl_that_does_not_answer_blocks(self):
+        self._build()
+        for label, code in (
+                ("exit three", 'import sys;print(\'{"allowed": true}\');sys.exit(3)'),
+                ("allowed as text", 'print(\'{"allowed": "false"}\')'),
+                ("extra text", 'print("hello");print(\'{"allowed": true}\')'),
+                ("silent", '')):
+            with self.subTest(case=label):
+                fake = self.tmp / "fake.py"
+                fake.write_text(code + "\n", encoding="utf-8")
+                run = self._gate(MODEL_PROCTOR_LOOPCTL=str(fake))
+                self.assertEqual(run.returncode, 2, (label, run.stdout + run.stderr))
+        run = self._gate(MODEL_PROCTOR_PYTHON=str(self.tmp / "no-python.exe"))
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+
+
 class Gate(_Case):
     def _payload(self, session="session-store"):
         return json.dumps({"tool_name": "Agent", "session_id": session,

@@ -764,11 +764,14 @@ def _journal_view(root):
         return "files", None
     client = _journal_client(store)
     snapshot = client.snapshot()
-    if snapshot.reason in ("snapshot_missing", "snapshot_unreadable",
-                           "snapshot_no_payload", "snapshot_future"):
-        return "unreadable", {"reason": snapshot.reason}
-    if snapshot.stale:
-        return "stale", {"reason": "snapshot_stale", "tick": snapshot.tick}
+    # the one gate: the same question the host hook asks, and the same words
+    try:
+        allowed, reason = _loop_state().gate(store=store.db)
+    except Exception as exc:                     # a gate nobody can read
+        return "unreadable", {"reason": "%s: %s" % (type(exc).__name__, exc)}
+    if not allowed:
+        state = "stale" if str(reason).startswith("snapshot_stale") else             "unreadable"
+        return state, {"reason": reason, "tick": snapshot.tick}
     journal_id = str(Path(root).resolve())
     journal = client.journals()
     view = journal.get(journal_id)

@@ -785,67 +785,27 @@ def stop_keys(state_dir):
 
 def advancement_allowed(state_dir, at=None, *, state_root=None,
                         control_db=None):
-    """(allowed, reason). Fail closed: UNKNOWN is never clear.
+    """(allowed, reason) for one state dir — `loop_state.gate`, nothing else.
 
-    Suppressed when:
-      - Job 0 never ran (no record to read);
-      - Job 0's record is older than this fire's own run (detached, crashed, or
-        the fire never got that far) — the disproof's stale-read fix;
-      - Job 0's verdict is UNKNOWN / LOCKED / DRIFT;
-      - any stop-severity finding is unresolved (no owner clear on record).
-
-    In control.db mode the record is the snapshot's, and a snapshot that is
-    stale, missing or unreadable is a no: the store's last word is not a
-    decision this fire may act on (I13).
+    Files mode and store mode ask the same function (review A); the words it
+    answers with are the ones this module always used, judged at read time.
     """
-    at = at if at is not None else now_ms()
-    state = Path(state_dir)
-    store = store_for(state, state_root, control_db)
-    if store.mode == MODE_CONTROL:
-        return _advancement_store(store, state)
-    return _advancement_files(state, at)
+    del at                # the decision is judged now, never at a recorded time
+    return _loop_state().gate(root=loop_root(state_dir, state_root),
+                              state_dir=state_dir,
+                              store=_named_store(control_db))
 
 
-def _advancement_store(store, state_dir):
-    client = _loop_state().LoopClient(store)
-    snapshot = client.snapshot()
-    if snapshot.reason in _UNREADABLE_SNAPSHOT:
-        return False, f"snapshot_{snapshot.reason}"
-    entry = _snapshot_loop(client, loop_id_of(state_dir))
-    if entry is None:
-        # this session has no bound loop in the store: the gate is inert
-        return True, "not_bound"
-    if snapshot.stale:
-        return False, f"snapshot_stale:tick={snapshot.tick}"
-    decision = entry.get("advancement") or {}
-    return bool(decision.get("allowed")), (decision.get("reason") or
-                                           "job0_never_ran")
+def advancement_for_session(state_root=None, session=None, *, control_db=None):
+    """(allowed, reason) for one session over a root — `loop_state.gate`."""
+    return _loop_state().gate(
+        root=Path(state_root).expanduser() if state_root else None,
+        session=session, store=_named_store(control_db))
 
 
-def _advancement_files(state_dir, at):
-    state = Path(state_dir)
-    installed = load_installed(state)
-    max_age = int(installed.get("job0_max_age_ms") or DEFAULT_JOB0_MAX_AGE_MS)
-    run = read_json(state / JOB0_RUN, {}) or {}
-    if not run:
-        return False, "job0_never_ran"
-    finished = run.get("finished_at")
-    if not isinstance(finished, (int, float)):
-        return False, "job0_unreadable:no_finished_at"
-    age = at - finished
-    if age > max_age:
-        return False, f"job0_stale:age={age}ms>max={max_age}ms"
-    verdict = run.get("verdict")
-    if verdict in ("UNKNOWN", "LOCKED", "DRIFT"):
-        return False, f"job0_{verdict.lower()}:{run.get('reason') or 'no_reason'}"
-    cleared = cleared_keys(state)
-    unresolved = sorted({k for k in stop_keys(state)
-                         if k and k not in cleared})
-    if unresolved:
-        return False, ("stops_unresolved:%d:%s"
-                       % (len(unresolved), ",".join(unresolved[:3])))
-    resolved = len([k for k in stop_keys(state) if k in cleared])
-    return True, ("ok:stops_cleared=%d" % resolved) if resolved else "ok"
+def _named_store(control_db):
+    """`--control-db` names a store outright; it never switches a files root."""
+    return Path(control_db).expanduser() if control_db else None
 
 
 def clear_key(state_dir, key, reason, at=None, by="owner", *, state_root=None,
@@ -1262,30 +1222,6 @@ def _store_arguments(parser):
     parser.add_argument("--control-db", default=None,
                         help="the store file (default: <root>/control.db if it "
                              "exists, else files mode)")
-
-
-def advancement_for_session(state_root, session=None, *, control_db=None):
-    """(allowed, reason) for one session when the root is in control.db mode.
-
-    The question the host gate asks at every spawn. Only control.db mode lands
-    here: with files the gate walks the state dirs itself, so it keeps the
-    "cannot read the gate while bound" refusal it always had.
-    """
-    store = store_for(None, state_root, control_db)
-    if store.mode != MODE_CONTROL:
-        return False, "not_control_mode"
-    client = _loop_state().LoopClient(store)
-    snapshot = client.snapshot()
-    if snapshot.reason in _UNREADABLE_SNAPSHOT:
-        return False, snapshot.reason
-    entry = _snapshot_loop(client, "", session_id=session) if session else None
-    if entry is None:
-        return True, "not_bound"
-    if snapshot.stale:
-        return False, "snapshot_stale:tick=%s" % snapshot.tick
-    decision = entry.get("advancement") or {}
-    return bool(decision.get("allowed")), (decision.get("reason")
-                                           or "job0_never_ran")
 
 
 def import_files(state_root=None, state_dirs=(), journals=(), control_db=None,

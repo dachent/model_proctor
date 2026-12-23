@@ -907,6 +907,7 @@ class LoopHandlers:
                 "job0": {"verdict": row["job0_verdict"],
                          "reason": row["job0_reason"],
                          "finished_at": row["finished_at"],
+                         "max_age_ms": row["job0_max_age_ms"],
                          "stops": row["job0_stops"],
                          "findings": row["job0_findings"],
                          "summary_sha256": row["job0_summary_sha256"],
@@ -1057,6 +1058,271 @@ class LoopClient:
                        "revision": answer.register_revision,
                        "answered_at": answer.answered_at})
         return result
+
+
+# ---------------------------------------------------------------------------
+# The one gate (review A): the hook, `loopctl advancement` and the runner call
+# this and nothing else. Every branch that is not a plain "allowed" is a named
+# refusal, and an unknown is never a clear (I13).
+# ---------------------------------------------------------------------------
+
+GATE_UNREADABLE = ("snapshot_missing", "snapshot_unreadable",
+                   "snapshot_no_payload", "snapshot_future")
+
+
+def _installed(state_dir):
+    """(ok, document) for one installed.json: a file that cannot be read is not
+    "no binding" — every answer about it would be a guess."""
+    path = Path(state_dir) / "installed.json"
+    if not path.is_file():
+        return "absent", None
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return "unreadable", None
+    if not isinstance(body, dict) or not isinstance(body.get("session_id"), str):
+        return "unreadable", None
+    return "ok", body
+
+
+def _decide_entry(entry, at_ms):
+    """One loop's decision from the snapshot's FACTS, judged now (review A.4)."""
+    job0 = entry.get("job0") or {}
+    row = {"finished_at": job0.get("finished_at"),
+           "job0_max_age_ms": job0.get("max_age_ms")
+           or entry.get("job0_max_age_ms") or 600_000,
+           "job0_verdict": job0.get("verdict"),
+           "job0_reason": job0.get("reason"),
+           "stop_keys": job0.get("stop_keys") or entry.get("stop_keys") or []}
+    cleared = entry.get("cleared") or {}
+    return _decide(row, set(cleared), at_ms)
+
+
+def _pending_reason(spool_root, session, loop_ids):
+    """(ok, reason): an unanswered loop_bind or loop_job0 is never a clear.
+
+    Reads the one queue: a request file without its answer file, of a verb that
+    writes the loop's state, for this session or one of these loops. A queue that
+    cannot be listed refuses.
+    """
+    root = Path(spool_root)
+    if not root.is_dir():
+        return True, None                 # nothing was ever submitted
+    try:
+        folders = sorted(root.iterdir())
+    except OSError as exc:
+        return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
+    wanted_loops = {os.path.normcase(str(one)) for one in loop_ids if one}
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        try:
+            requests = sorted(folder.glob("req-*.json"))
+        except OSError as exc:
+            return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
+        for path in requests:
+            if path.with_name("ans-" + path.name[4:]).is_file():
+                continue
+            try:
+                body = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError):
+                return False, "spool_unreadable: %s" % path
+            if not isinstance(body, dict):
+                return False, "spool_unreadable: %s" % path
+            verb = body.get("verb")
+            payload = body.get("payload") if isinstance(body.get("payload"),
+                                                         dict) else {}
+            if verb == "loop_bind":
+                who = str(payload.get("installed", {}).get("session_id")
+                          if isinstance(payload.get("installed"), dict)
+                          else payload.get("session_id") or "")
+                if session and who.casefold() == str(session).casefold():
+                    return False, "pending:loop_bind:%s" % path.name
+                continue
+            if verb == "loop_job0":
+                loop_id = os.path.normcase(str(payload.get("loop_id") or ""))
+                if loop_id and loop_id in wanted_loops:
+                    return False, "pending:loop_job0:%s" % path.name
+                continue
+            if verb in ("loop_clear", "loop_notify", "journal_append"):
+                loop_id = os.path.normcase(str(payload.get("loop_id") or ""))
+                if verb == "loop_clear" and loop_id in wanted_loops:
+                    return False, "pending:loop_clear:%s" % path.name
+    return True, None
+
+
+def gate(root=None, session=None, state_dir=None, *, store=None,
+         require=None):
+    """(allowed, reason) — the one decision, for the hook, loopctl and the runner.
+
+    `root` is a loop root: the marker decides the mode and nothing else does
+    (review A.1, B9); a root with renamed files and no marker is blocked (A.1,
+    B3). `store` names the store outright, for a caller that has no loop root
+    (the runner, `--control-db`).
+
+    Store mode allows only when the snapshot is readable and fresh, its loop part
+    is present and well formed (A.2, B5), no unanswered loop_bind or loop_job0 is
+    in the queue for this session or these loops (A.5, B8), and every matching
+    loop allows by the facts judged now (A.3/A.4, B2/B6/B7). No match is
+    `not_bound`, which is allowed only after all of the above.
+    """
+    if store is not None:
+        db = Path(store).expanduser()
+        if not db.exists():
+            return False, "store_missing"
+        found = Store(MODE_CONTROL, Path(root) if root else db.parent, db)
+    elif root is not None:
+        try:
+            found = store_for(root)
+        except ifc.InterfaceRefused as exc:
+            return False, str(exc.detail or exc.code)
+        if found.mode == MODE_FILES:
+            return _gate_files(found.loop_root, session, state_dir)
+    else:
+        return False, "no_root"
+
+    try:
+        snapshot = state_service.read_snapshot(found.state_root)
+    except Exception as exc:                      # a snapshot nobody can read
+        return False, "snapshot_unreadable: %s" % type(exc).__name__
+    if snapshot.reason in GATE_UNREADABLE:
+        return False, snapshot.reason
+    if snapshot.stale:
+        return False, "snapshot_stale:tick=%s" % snapshot.tick
+    part = ((snapshot.payload or {}).get("parts") or {}).get("loop")
+    if part is None:
+        return False, "loop_part_missing"
+    if not isinstance(part, dict):
+        return False, "loop_part_malformed"
+    if part.get("unreadable"):
+        return False, "loop_part_unreadable:%s" % part.get("unreadable")
+    loops = part.get("loops")
+    if not isinstance(loops, dict):
+        return False, "loop_part_malformed"
+
+    wanted = os.path.normcase(str(Path(state_dir).expanduser().resolve()))         if state_dir else None
+    matches = []
+    for loop_id, entry in sorted(loops.items()):
+        if not isinstance(entry, dict):
+            return False, "loop_part_malformed"
+        bound = str(entry.get("session_id") or "")
+        entry_dir = os.path.normcase(str(entry.get("state_dir")
+                                         or entry.get("loop_id") or loop_id))
+        if session and bound.casefold() == str(session).casefold():
+            matches.append(entry)
+            continue
+        if (wanted and os.path.normcase(str(loop_id)) == wanted) or                 (wanted and entry_dir == wanted):
+            matches.append(entry)
+    if require == "ticking" and not matches:
+        return True, "ok"                         # nothing bound; the store ticks
+    ok, reason = _pending_reason(found.spool, session,
+                                 [entry.get("loop_id") for entry in matches]
+                                 or [state_dir])
+    if not ok:
+        return False, reason
+    if not matches:
+        return True, "not_bound"
+    at_ms = now_ms()
+    allowed_reason = "ok"
+    for entry in matches:
+        allowed, reason = _decide_entry(entry, at_ms)
+        if not allowed:
+            return False, reason
+        if len(matches) == 1:
+            allowed_reason = reason      # one loop answers with its own words
+    return True, allowed_reason
+
+
+def _gate_files(root, session, state_dir=None):
+    """The same question in files mode: every bound dir must allow, judged now.
+
+    With `state_dir` the question is that one dir, as `loopctl advancement
+    --state-dir` has always asked it; with only a session it is every dir that
+    session is bound to (review A.3: every match must allow).
+    """
+    root = Path(root)
+    one = Path(state_dir).expanduser().resolve() if state_dir else None
+    if one is not None:
+        if not one.is_dir():
+            return False, "state_dir_missing:%s" % one.name
+        children = [one]
+    elif not root.is_dir():
+        return True, "not_bound"
+    else:
+        try:
+            children = sorted(root.iterdir())
+        except OSError as exc:
+            return False, "root_unreadable: %s: %s" % (type(exc).__name__, exc)
+    bound = []
+    for child in children:
+        if not child.is_dir():
+            continue
+        state, installed = _installed(child)
+        if state == "unreadable":
+            return False, "installed_unreadable:%s" % child.name
+        if state != "ok":
+            continue
+        if session and installed["session_id"].casefold() != str(
+                session).casefold():
+            continue
+        bound.append((child, installed))
+    if not bound:
+        return True, "not_bound"
+    at_ms = now_ms()
+    allowed_reason = "ok"
+    for child, installed in bound:
+        allowed, reason = _files_decision(child, installed, at_ms)
+        if not allowed:
+            return False, reason
+        if len(bound) == 1:
+            allowed_reason = reason      # one loop answers with its own words
+    return True, allowed_reason
+
+
+def _files_decision(state_dir, installed, at_ms):
+    """One files-mode loop: the words loopctl has always used, judged now."""
+    run_path = Path(state_dir) / "job0" / "last_run.json"
+    run = {}
+    if run_path.is_file():
+        try:
+            run = json.loads(run_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return False, "job0_unreadable:last_run"
+        if not isinstance(run, dict):
+            return False, "job0_unreadable:last_run"
+    cleared, cleared_ok = _delivered_clears(Path(state_dir) / "delivered.jsonl")
+    if not cleared_ok:
+        return False, "delivered_unreadable"
+    row = {"finished_at": run.get("finished_at"),
+           "job0_max_age_ms": run.get("job0_max_age_ms")
+           or installed.get("job0_max_age_ms") or 600_000,
+           "job0_verdict": run.get("verdict"),
+           "job0_reason": run.get("reason"),
+           "stop_keys": run.get("stop_keys") or []}
+    return _decide(row, set(cleared), at_ms)
+
+
+def _delivered_clears(path):
+    """(cleared keys, ok) from delivered.jsonl; a file that cannot be read is
+    not "nothing was cleared"."""
+    path = Path(path)
+    if not path.is_file():
+        return [], True
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return [], False
+    cleared = []
+    for line in raw.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return [], False
+        if isinstance(row, dict) and row.get("kind") == "clear" and row.get("key"):
+            cleared.append(row["key"])
+    return cleared, True
 
 
 # ---------------------------------------------------------------------------
