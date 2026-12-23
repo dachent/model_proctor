@@ -271,6 +271,18 @@ class Count(_Temp):
         self.assertEqual(report.total, 0)
         self.assertTrue(report.complete, report.summary())
 
+    def test_a_problem_makes_the_coverage_incomplete(self):
+        """S6: a record the reader could not place is printed and not complete."""
+        bad = {"type": "new.input", "role": "user", "promptId": "m-7",
+               "content": [{"type": "text", "text": "stop"}], "time": 1500}
+        report = self.check([prompt("msg_1", at=1000), bad],
+                            captured_ids=["msg_1"], covered_ids=["msg_1"])
+        self.assertEqual([item["reason"] for item in report.problems],
+                         ["unknown-shape"])
+        self.assertFalse(report.coverage_complete)
+        self.assertIn("unknown-shape", report.summary())
+        self.assertNotIn("stop", report.summary(), "never the record's text")
+
     def test_a_log_with_no_owner_message_says_there_was_nothing_to_attribute(self):
         report = self.check([injection("msg_x")])
         text = report.summary()
@@ -584,6 +596,32 @@ class CommandLine(_Temp):
                                         "--coverage", str(record)])
         self.assertEqual(code, 1)
         self.assertIn("unattributed", out.getvalue())
+
+    def test_the_cli_prints_a_problem_and_exits_one(self):
+        """S6: problems make the pass incomplete, are printed, and exit non-zero."""
+        import contextlib
+        import hashlib
+        import io
+        bad = {"type": "new.input", "role": "user", "promptId": "m-7",
+               "content": [{"type": "text", "text": "stop"}], "time": 1500}
+        log = self.log([prompt("msg_g", text="go", at=1000), bad])
+        record = self.tmp / "record.json"
+        record.write_text(json.dumps({
+            "schema_version": 1,
+            "sessions": [{"session": SESSION, "captured_ids": ["msg_g"],
+                          "covered_ids": ["msg_g"], "unread": []}],
+            "governor_prompts": [{
+                "id": "msg_g",
+                "text_sha256": hashlib.sha256(b"go").hexdigest(),
+                "session": SESSION, "at": "1970-01-01T00:00:00"}]}),
+            encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = owner_coverage.main(["--log", str(log), "--session", SESSION,
+                                        "--coverage", str(record)])
+        self.assertEqual(code, 1)
+        self.assertIn("unknown-shape", out.getvalue())
+        self.assertNotIn("stop", out.getvalue())
 
     def test_the_cli_exits_one_on_an_incomplete_pass(self):
         log = self.log([prompt("msg_1")])

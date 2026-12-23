@@ -1212,9 +1212,11 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
     for report in result["sessions"]:
         if not report.coverage_complete:
             reasons.append(
-                "session %s: %d uncovered, %d not captured, %d undumped window(s)"
+                "session %s: %d uncovered, %d not captured, %d undumped "
+                "window(s), %d bad record(s)"
                 % (report.session, len(report.uncovered),
-                   len(report.not_captured), len(report.windows)))
+                   len(report.not_captured), len(report.windows),
+                   len(report.problems)))
         if report.unknown_coverage:
             reasons.append("session %s: a lane input claims %s, which the log "
                            "does not hold" % (report.session,

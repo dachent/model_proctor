@@ -1061,6 +1061,17 @@ class Pass(_Registered):
             owner_count.evidence_pass(self.control, [{"trace": self.trace}])
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
+    def test_a_custody_copy_with_a_problem_is_incomplete(self):
+        """S6 in the pass: a bad record in the copy is named, never zero."""
+        self.capture([prompt("m-1", at=1000)])
+        self.log([prompt("m-1", at=1000),
+                  {"type": "new.input", "role": "user", "promptId": "m-7",
+                   "time": 1500}])
+        self.close()
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("bad record", " ".join(result["reasons"]))
+
     def test_a_late_notice_keeps_the_row_and_the_pass_leaves_it_out(self):
         """S2: a task steer stored at the close, whose notice comes after a
         resume: an event says so, the row stays, count and pass name it."""

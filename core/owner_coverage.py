@@ -110,12 +110,15 @@ class Report:
     def coverage_complete(self) -> bool:
         """Every user message is captured and covered, or listed unread.
 
-        A session whose user messages are **all** matched governor prompts has
-        no owner message (R20) and is complete: the log carries a user message
-        and every one of them is the governor's recorded own. A log with no user
-        message at all stays incomplete.
+        A record the one reader could not place is a problem: one bad record
+        never stops the walk, but it keeps the coverage from being complete
+        until a person has looked at it. A session whose user messages are
+        **all** matched governor prompts has no owner message (R20) and is
+        complete when nothing else is named. A log with no user message at all
+        stays incomplete.
         """
-        clean = (not self.uncovered and not self.not_captured
+        clean = (not self.problems and not self.uncovered
+                 and not self.not_captured
                  and not self.unattributed_not_covered
                  and not self.missing_sessions and not self.unmatched_sessions)
         if self.total == 0:
@@ -164,6 +167,12 @@ class Report:
         for item in self.unread:
             lines.append("  unread with a reason: %s -- %s" % (item["id"],
                                                                item["reason"]))
+        for item in self.problems:
+            lines.append("  a record could not be placed: %s at %s -- %s "
+                         "(line %s)"
+                         % (item.get("type"), item.get("position"),
+                            item.get("reason"),
+                            str(item.get("line_hash", ""))[:12]))
         for item in self.unattributed:
             state = "not covered" if item.get("uncovered") else "covered"
             lines.append("  unattributed: %s at %s -- %s (%s)"
