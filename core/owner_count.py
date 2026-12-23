@@ -61,22 +61,17 @@ STAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%f"
 HOST_ORIGINS = ("injection", "task", "cron_job", "skill_activation",
                 "system_trigger")
 ACTIVATION = "skill_activation"
-MESSAGE_TYPES = ("turn.prompt", "prompt.steered", "context.append_message")
+MESSAGE_TYPES = ("turn.prompt", "prompt.steered", "context.append_message",
+                 "turn.steer")
 PROMPT_TYPES = ("turn.prompt", "prompt.steered")
 APPEND_TYPE = "context.append_message"
-#: Record types that legitimately carry a role or a message/prompt id and are no
-#: message. Read from `harnesses/kimi-code/replay/behaviour/*.json` (tool_call,
-#: tool_result, agent_text, turn_ended, turn_cancel, prompt_aborted,
-#: interruption_recorded, prompt_removed, hook_summary, owner_queued) and from
-#: `replay/kimi_wire_projection.py` (the wire types it does not project).
-NOT_MESSAGE_TYPES = (
-    "context.append_loop_event", "prompt.aborted", "prompt.removed",
-    "prompt.queued", "prompt.submitted_failed", "turn.begin", "turn.cancel",
-    "turn.ended", "step.begin", "step.end", "interruptionReminder.recorded",
-    "hook.summary", "hook.finished", "metadata", "usage.record",
-    "file_history.snapshot", "file_history.restore", "tool.discovered",
-    "session.updated",
-)
+#: A type is exempt only for the exact field named in the facts (F5): a companion
+#: record may carry this field and still be no message. Anything else that looks
+#: like a user message is unknown_shape.
+EXEMPT_FIELDS = {
+    "prompt.completed": ((None, "promptId"),),
+    "context.append_loop_event": (("event", "messageId"),),
+}
 MAX_TIME_MS = 4102444800000
 #: Codes this module names itself; `interfaces.CODES` is used where one fits.
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
@@ -254,22 +249,35 @@ def _records_of(raw, path, call="read_log"):
     return records
 
 
-def _carries_message_field(value, depth=0):
-    """Any of role=user (folded), promptId, promptIds, messageId, at any depth."""
-    if depth > 8:
-        return False
-    if isinstance(value, dict):
-        role = value.get("role")
+def looks_like_message(record):
+    """The first message-ish field at the top, in `message` or in `event` (F5).
+
+    Nothing below `event.args`, `event.display` or a tool result is looked at: a
+    tool call's arguments may contain any word.
+    """
+    for where in (None, "message", "event"):
+        scope = record if where is None else record.get(where)
+        if not isinstance(scope, dict):
+            continue
+        role = scope.get("role")
         if isinstance(role, str) and role.casefold() == "user":
-            return True
+            return (where, "role")
+        origin = scope.get("origin")
+        if isinstance(origin, dict) and origin.get("kind") == "user":
+            return (where, "origin")
         for key in ("promptId", "promptIds", "messageId"):
-            if value.get(key) is not None:
-                return True
-        return any(_carries_message_field(item, depth + 1)
-                   for item in value.values())
-    if isinstance(value, list):
-        return any(_carries_message_field(item, depth + 1) for item in value)
-    return False
+            if scope.get(key) is not None:
+                return (where, key)
+    return None
+
+
+def _exempt(record):
+    """True only for the exact fields named in F5, and nothing beside them."""
+    allowed = EXEMPT_FIELDS.get(record.get("type"))
+    if not allowed:
+        return False
+    found = looks_like_message(record)
+    return found is not None and found in allowed
 
 
 def _ids_of(record, position):
@@ -291,54 +299,80 @@ def _ids_of(record, position):
                     ids.append(value)
     elif kind == "context.append_message":
         message = record.get("message")
+        if message is None:
+            return []             # a bare record: named as a problem, no id
         if not isinstance(message, dict):
             raise CountRefused("record_invalid", "read_log",
-                               f"an append_message with no message object at "
-                               f"record {position}")
+                               f"an append_message whose message is not an "
+                               f"object at record {position}")
         if message.get("id") is not None:
             ids.append(_id(message.get("id"), "message.id", position))
     return ids
 
 
-def _task_ids(records):
+def _notice_keys(records):
+    """`{(id, hash)}` of the host's own notice records (F2)."""
     out = set()
     for position, record, _ in records:
         if record.get("type") not in (PROMPT_TYPES + (APPEND_TYPE,)):
             continue
         try:
-            if _origin(record, position) != "task":
+            origin = _origin(record if record.get("type") == "turn.prompt"
+                             else record.get("message") or {}, position)
+            if origin != "task":
                 continue
-            out.update(_ids_of(record, position))
+            ids = _ids_of(record, position)
+            text, extra = _body(record, record.get("type"), position)
         except (_Bad, CountRefused):
             continue
+        digest = message_hash(text, extra)
+        for one in ids:
+            out.add((one, digest))
     return out
 
 
-def _classify(position, record, task_ids):
+def _body(record, kind, position):
+    if kind in ("turn.prompt", "turn.steer"):
+        return content_of(record.get("input"), position=position)
+    if kind == "prompt.steered":
+        return content_of(record.get("content"), position=position)
+    message = record.get("message")
+    return content_of(message.get("content") if isinstance(message, dict)
+                      else None, position=position)
+
+
+def _classify(position, record, notices, final):
     """`(kind, ids, text, extra, at_ms)`, `("unknown", type)` or None."""
     kind = record.get("type")
-    if kind in NOT_MESSAGE_TYPES:
-        return None
     if kind == "turn.prompt":
         origin = _origin(record, position)
         if origin in HOST_ORIGINS:
             return None
-        text, extra = content_of(record.get("input"), position=position)
+        text, extra = _body(record, kind, position)
         return (kind, _ids_of(record, position), text, extra,
                 _time_ms(record.get("time"), position))
     if kind == "prompt.steered":
         ids = _ids_of(record, position)
-        if any(isinstance(one, str) and one.startswith("task:")
-               and one in task_ids for one in ids):
+        text, extra = _body(record, kind, position)
+        digest = message_hash(text, extra)
+        pending = [one for one in ids if one.startswith("task:")
+                   and one not in {notice for notice, _ in notices}]
+        kept = [one for one in ids if (one, digest) not in notices]
+        if pending and not final:
+            kept = [one for one in kept if one not in pending]
+            return ("pending", tuple(pending), None, None, None, ())
+        if not kept:
             return None
-        text, extra = content_of(record.get("content"), position=position)
-        return (kind, ids, text, extra, _time_ms(record.get("time"), position))
+        return (kind, kept, text, extra,
+                _time_ms(record.get("time"), position))
     if kind == "context.append_message":
         message = record.get("message")
+        if message is None:
+            raise _Bad("no-message-object", "an append_message with no message")
         if not isinstance(message, dict):
             raise CountRefused("record_invalid", "read_log",
-                               f"an append_message with no message object at "
-                               f"record {position}")
+                               f"an append_message whose message is not an "
+                               f"object at record {position}")
         role = message.get("role")
         if not isinstance(role, str) or not role.strip():
             raise _Bad("missing-role", "an append_message whose message has no role")
@@ -346,35 +380,44 @@ def _classify(position, record, task_ids):
             return None
         if _origin(message, position) in HOST_ORIGINS:
             return None
-        text, extra = content_of(message.get("content"), position=position)
+        text, extra = _body(record, kind, position)
         return (kind, _ids_of(record, position), text, extra,
                 _time_ms(record.get("time"), position))
-    if _carries_message_field(record):
+    if kind == "turn.steer":
+        origin = _origin(record, position)
+        if origin in HOST_ORIGINS:
+            return None
+        text, extra = _body(record, kind, position)
+        return (kind, [], text, extra, _time_ms(record.get("time"), position))
+    if looks_like_message(record) and not _exempt(record):
         raise _Bad("unknown-shape", "a record this counter does not know")
     return None
 
 
-def read_log(path):
+def read_log(path, final=False):
     """The raw user-role count of one log, and every record it cannot read.
 
     A problem of one record is named in `problems` (position, type, reason, the
     hash of its line — never its text) and the walk goes on; the comparison is
-    then a mismatch. The file itself is the only thing that refuses.
+    then a mismatch. A `task:` steer whose notice is not in the log yet is a
+    problem while the log grows and a message when it is final. The file itself
+    is the only thing that refuses.
     """
     path = _checked_path(path)
     raw = _read_bytes(path)
     if not raw:
         raise CountRefused("log_empty", "read_log", str(path))
     records = _records_of(raw, path)
-    task_ids = _task_ids(records)
+    notices = _notice_keys(records)
     ids = {}
     without_id = []
     problems = []
+    pending = []
     user_records = 0
     activations = 0
     for position, record, line_hash in records:
         try:
-            shape = _classify(position, record, task_ids)
+            shape = _classify(position, record, notices, final)
         except _Bad as exc:
             problems.append({"position": position,
                              "type": str(record.get("type")),
@@ -383,6 +426,11 @@ def read_log(path):
         if shape is None:
             if record.get("type") == "turn.prompt" and _is_activation(record):
                 activations += 1
+            continue
+        if shape[0] == "pending":
+            pending.append({"position": position,
+                            "type": str(record.get("type")),
+                            "reason": "pending-notice", "line_hash": line_hash})
             continue
         kind, message_ids, text, extra, at_ms = shape
         digest = message_hash(text, extra)
@@ -399,7 +447,7 @@ def read_log(path):
             "ids": {key: sorted(value) for key, value in ids.items()},
             "doubles": sorted(key for key, value in ids.items()
                               if len(value) > 1),
-            "without_id": without_id, "problems": problems,
+            "without_id": without_id, "problems": problems, "pending": pending,
             "host_activation": activations}
 
 
@@ -408,22 +456,35 @@ def _is_activation(record):
     return isinstance(origin, dict) and origin.get("kind") == ACTIVATION
 
 
-def compare(log, stored_ids):
-    """The log's ids against the store's, by id; never by total."""
-    stored = {str(one) for one in stored_ids}
+def compare(log, stored):
+    """The log's ids and hashes against the store's; never by total.
+
+    `stored` is `{id: hash}` (or a set of ids, when only the ids are known). A
+    stored id whose hash is not among the log's hashes for that id is
+    `text_changed`: the log carries other text, which is never skipped.
+    """
+    counted = {str(key): value for key, value in
+               (stored.items() if isinstance(stored, dict) else
+                ((one, None) for one in stored))}
     logged = set(log["ids"])
-    missing_in_store = sorted(logged - stored)
-    missing_in_log = sorted(stored - logged)
+    missing_in_store = sorted(logged - set(counted))
+    missing_in_log = sorted(set(counted) - logged)
+    text_changed = sorted(
+        key for key, value in counted.items()
+        if value is not None and key in log["ids"]
+        and value not in log["ids"][key])
     double = list(log["doubles"])
     problems = list(log["problems"])
     without_id = list(log["without_id"])
+    pending = list(log.get("pending") or ())
     return {"missing_in_store": missing_in_store,
-            "missing_in_log": missing_in_log, "double": double,
-            "without_id": without_id, "problems": problems,
+            "missing_in_log": missing_in_log,
+            "text_changed": text_changed, "double": double,
+            "without_id": without_id, "problems": problems, "pending": pending,
             "records": log["user_records"], "distinct": log["count"],
-            "log_count": log["count"], "store_count": len(stored),
-            "match": not (missing_in_store or missing_in_log or double
-                          or problems or without_id)}
+            "log_count": log["count"], "store_count": len(counted),
+            "match": not (missing_in_store or missing_in_log or text_changed
+                          or double or problems or without_id)}
 
 
 def _parse_at(value):
@@ -457,6 +518,27 @@ def _write_copy(destination, raw, source):
     except OSError as exc:
         raise CountRefused("custody_unwritable", "copy_to_custody",
                            f"{destination}: {type(exc).__name__}") from None
+
+
+def _mark_rewrite(control_conn, session, at=None):
+    """Record an unsettled rewrite: every later pass is incomplete until one."""
+    stamp = _stamp(at)
+    try:
+        control_conn.execute("BEGIN IMMEDIATE")
+        try:
+            control_conn.execute(
+                "INSERT INTO session_counts(sid, at, owner_messages, "
+                "governor_prompts, unattributed, mismatch, oracle_source) "
+                "VALUES(?, ?, 0, 0, 0, 1, 'log_rewritten')", (session, stamp))
+            control_conn.execute("COMMIT")
+        except BaseException:
+            try:
+                control_conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    except sqlite3.Error as exc:
+        raise _store_refusal("copy_to_custody", exc) from None
 
 
 def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
@@ -513,13 +595,6 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
             "ORDER BY copied_at DESC, id DESC LIMIT 1", (session,)).fetchone()
     except sqlite3.Error as exc:
         raise _store_refusal("copy_to_custody", exc) from None
-    previous_bytes = b""
-    if previous is not None:
-        try:
-            previous_bytes = _read_bytes(Path(previous["path"]),
-                                         "copy_to_custody")
-        except CountRefused:
-            previous_bytes = b""
 
     destination = _destination(custody_dir, session, source, digest)
     reused = False
@@ -538,16 +613,19 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     else:
         _write_copy(destination, raw, source)
 
-    if previous_bytes and not raw.startswith(previous_bytes):
-        raise CountRefused(
-            "log_rewritten", "copy_to_custody",
-            f"the last copy {previous['path']} is not a prefix of the new "
-            f"bytes; both are kept and the rewrite is named")
+    if previous is not None:
+        prefix = hashlib.sha256(raw[:previous["bytes"]]).hexdigest()
+        if prefix != previous["sha256"]:
+            _mark_rewrite(control_conn, session, at)
+            raise CountRefused(
+                "log_rewritten", "copy_to_custody",
+                f"the last copy {previous['id']} is not a prefix of the new "
+                f"bytes; both copies are kept and the rewrite is recorded")
 
     info = None
     role_counts = None
     try:
-        info = read_log(destination)
+        info = read_log(destination, final=True)
         role_counts = json.dumps({"records": info["records"],
                                   "user_records": info["user_records"],
                                   "distinct_ids": info["count"]}, sort_keys=True)
@@ -600,11 +678,13 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
     session = _text(sid, "close_session", "session id")
     copy = copy_to_custody(control_conn, session, log_path, custody_dir,
                            at=at, reader=reader)
-    info = copy["count"] if copy["count"] is not None else read_log(copy["path"])
+    info = copy["count"] if copy["count"] is not None \
+        else read_log(copy["path"], final=True)
     try:
-        stored = {row["message_id"] for row in trace_conn.execute(
-            "SELECT message_id FROM owner_messages WHERE session_id=?",
-            (session,))}
+        stored = {row["message_id"]: row["text_hash"] for row in
+                  trace_conn.execute(
+                      "SELECT message_id, text_hash FROM owner_messages "
+                      "WHERE session_id=?", (session,))}
         attribution = {"governor": 0, "owner": 0, "unattributed": 0}
         for row in trace_conn.execute(
                 "SELECT attribution, COUNT(*) FROM owner_messages "
@@ -756,8 +836,8 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
         try:
             entry, prompts = _coverage_record(control_conn, session, conn,
                                               covered.get(session, set()), unread)
-            stored = {row["message_id"] for row in conn.execute(
-                "SELECT message_id FROM owner_messages")}
+            stored = {row["message_id"]: row["text_hash"] for row in conn.execute(
+                "SELECT message_id, text_hash FROM owner_messages")}
         except sqlite3.Error as exc:
             raise _store_refusal("evidence_pass", exc) from None
         finally:
@@ -773,7 +853,7 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
                            "zero" % session)
             continue
         try:
-            info = read_log(copy["path"])
+            info = read_log(copy["path"], final=True)
         except CountRefused as exc:
             reasons.append("session %s: the custody copy cannot be counted (%s)"
                            % (session, exc.code))
@@ -792,11 +872,15 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
             reasons.append(
                 "session %s: the store and the custody copy differ now "
                 "(in the store and not the copy=%s, in the copy and not the "
-                "store=%s, double=%s, bad records=%s, without an id=%d)"
+                "store=%s, text changed=%s, double=%s, bad records=%s, "
+                "without an id=%d)"
                 % (session, comparison["missing_in_log"],
-                   comparison["missing_in_store"], comparison["double"],
+                   comparison["missing_in_store"], comparison["text_changed"],
+                   comparison["double"],
                    [item["position"] for item in comparison["problems"]],
                    len(comparison["without_id"])))
+        for reason in _custody_history(control_conn, session, copy):
+            reasons.append(reason)
 
     if not specs:
         reasons.append("no session has a custody copy to pass over")
@@ -834,3 +918,60 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
             "unmatched_sessions": result["unmatched_sessions"],
             "counts": counts, "reasons": reasons,
             "ignored": sorted(set(ignored))}
+
+
+def _custody_history(control_conn, session, newest):
+    """What the custody history says: rows without a file, files without a row.
+
+    A row whose file is missing or no longer hashes to it is named; so is a copy
+    on disk that no row claims (a rewrite leaves its bytes beside the old copy).
+    An unsettled rewrite keeps every later pass incomplete.
+    """
+    reasons = []
+    try:
+        rows = [dict(row) for row in control_conn.execute(
+            "SELECT id, path, sha256 FROM host_log_copies WHERE sid=?",
+            (session,))]
+    except sqlite3.Error as exc:
+        raise _store_refusal("evidence_pass", exc) from None
+    claimed = set()
+    for row in rows:
+        claimed.add(os.path.normcase(os.path.abspath(row["path"])))
+        if not os.path.exists(sweeper.extended_path(row["path"])):
+            reasons.append("session %s: the copy %s has no file"
+                           % (session, row["id"]))
+            continue
+        try:
+            with open(sweeper.extended_path(row["path"]), "rb") as stream:
+                found = hashlib.sha256(stream.read()).hexdigest()
+        except OSError:
+            reasons.append("session %s: the copy %s cannot be read"
+                           % (session, row["id"]))
+            continue
+        if found != row["sha256"]:
+            reasons.append("session %s: the copy %s no longer hashes to its row"
+                           % (session, row["id"]))
+    folder = Path(newest["path"]).parent
+    try:
+        on_disk = sorted(folder.iterdir())
+    except OSError:
+        on_disk = []
+    for item in on_disk:
+        if item.is_dir() or item.name.startswith(".tmp-"):
+            continue
+        if os.path.normcase(os.path.abspath(str(item))) not in claimed:
+            reasons.append("session %s: %s is on disk with no row"
+                           % (session, item.name))
+    try:
+        unsettled = control_conn.execute(
+            "SELECT at FROM session_counts WHERE sid=? AND "
+            "oracle_source='log_rewritten' AND at > (SELECT COALESCE(MAX(at), '') "
+            "FROM session_counts WHERE sid=? AND oracle_source<>'log_rewritten') "
+            "ORDER BY at DESC LIMIT 1", (session, session)).fetchone()
+    except sqlite3.Error as exc:
+        raise _store_refusal("evidence_pass", exc) from None
+    if unsettled is not None:
+        reasons.append("session %s: a rewrite is unsettled since %s; a person "
+                       "settles it" % (session, unsettled["at"]))
+    return reasons
+

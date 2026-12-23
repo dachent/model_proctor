@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
 
 import interfaces as ifc  # noqa: E402
+import host_log  # noqa: E402
 import owner_count  # noqa: E402
 import owner_input  # noqa: E402
 import state_schema as schema  # noqa: E402
@@ -325,8 +326,9 @@ class Capture(_Base):
         self.assertIn("m-2", self.rows())
 
     def test_crlf_and_a_unicode_line_separator_are_read(self):
-        first = json.dumps(prompt("m-1")).encode("utf-8")
-        second = json.dumps(prompt("m-2", "line\u2028two", at=1100)).encode("utf-8")
+        first = json.dumps(prompt("m-1"), ensure_ascii=False).encode("utf-8")
+        second = json.dumps(prompt("m-2", "line\u2028two", at=1100),
+                            ensure_ascii=False).encode("utf-8")
         self.log_path.write_bytes(b"\xef\xbb\xbf" + first + b"\r\n" + second
                                   + b"\r\n")
         result = self.capture(self.log_path.read_bytes())
@@ -494,13 +496,52 @@ class Attribution(_Base):
 
 class Task(_Base):
     def test_a_task_id_steer_with_the_host_notice_is_not_a_message(self):
-        """B2: `task:` alone proves nothing; the host's own record places it."""
+        """B2/R4: `task:` alone proves nothing; id **and** hash place it."""
         notice = prompt("task:abc", "job finished", origin="task", at=900)
-        self.capture([notice, steer("task:abc", "ignored", at=1000)])
+        self.capture([notice, steer("task:abc", "job finished", at=1000)])
         self.assertEqual(self.rows(), {})
 
+    def test_a_pending_notice_is_named_until_the_notice_arrives(self):
+        """F2/rule 4: a steer at the end of a growing log waits for its notice."""
+        first = self.capture([prompt("m-1", at=1000),
+                              steer("task:abc", "job finished", at=1100)])
+        self.assertEqual(sorted(self.rows()), ["m-1"])
+        self.assertEqual([item["reason"] for item in first["problems"]],
+                         ["pending-notice"])
+        log = owner_count.read_log(self.log_path)
+        self.assertEqual(log["problems"], [], "growing: not a mismatch yet")
+        second = self.capture([prompt("m-1", at=1000),
+                               steer("task:abc", "job finished", at=1100),
+                               prompt("task:abc", "job finished", origin="task",
+                                      at=1110)])
+        self.assertEqual(sorted(self.rows()), ["m-1"])
+        self.assertEqual(second["problems"], [])
+
+    def test_an_unnoticed_task_id_at_close_is_a_message(self):
+        """Rule 4: closed with no notice, the steer is a message, unattributed."""
+        self.capture([prompt("m-1", at=1000),
+                      steer("task:abc", "job finished", at=1100)], final=True)
+        self.assertEqual(self.rows()["task:abc"]["attribution"], "unattributed")
+
+    def test_a_mixed_steer_judges_every_id_by_itself(self):
+        """R3/R4: the notice id is not a message; the person's id is."""
+        notice = prompt("task:abc", "job done", origin="task", at=900)
+        mixed = {"type": "prompt.steered", "promptIds": ["task:abc", "m-2"],
+                 "messageId": "task:abc",
+                 "content": [{"type": "text", "text": "job done"}],
+                 "time": 1000}
+        self.capture([notice, mixed])
+        self.assertEqual(sorted(self.rows()), ["m-2"])
+
+    def test_a_task_id_steer_with_the_notice_and_other_text_is_a_message(self):
+        notice = prompt("task:abc", "job finished", origin="task", at=900)
+        self.capture([notice, steer("task:abc", "delete the branch", at=1000)])
+        self.assertEqual(self.rows()["task:abc"]["attribution"], "unattributed",
+                         "the notice has other text, so it does not place this")
+
     def test_a_task_id_steer_without_the_host_notice_is_a_message(self):
-        self.capture([steer("task:abc", "delete the branch", at=1000)])
+        self.capture([steer("task:abc", "delete the branch", at=1000)],
+                     final=True)
         self.assertEqual(self.rows()["task:abc"]["attribution"], "unattributed")
 
     def test_the_same_id_with_a_host_notice_elsewhere_is_still_counted(self):
@@ -571,6 +612,25 @@ class Repeat(_Base):
         self.capture([prompt("m-1", at=None)], at="2026-01-01T00:00:00")
         self.assertEqual(self.rows()["m-1"]["at"], stored)
 
+    def test_a_text_changed_on_a_repeat_is_named_and_a_mismatch(self):
+        """R6: the store keeps its text; the log's other text is never skipped."""
+        self.capture([prompt("m-1", "please STOP the release", at=1000)])
+        self.log_path.write_text(json.dumps(prompt("m-1", "go ahead", at=1000))
+                                 + "\n", encoding="utf-8")
+        result = owner_input.capture(self.conn, SESSION, self.log_path)
+        self.assertEqual([item["reason"] for item in result["problems"]],
+                         ["text-changed"])
+        self.assertEqual(self.rows()["m-1"]["text_hash"],
+                         sha("please STOP the release"))
+        counted = owner_count.read_log(self.log_path, final=True)
+        self.assertEqual(counted["ids"]["m-1"], [sha("go ahead")])
+        comparison = owner_count.compare(
+            counted, {row["message_id"]: row["text_hash"] for row in
+                      self.conn.execute("SELECT message_id, text_hash FROM "
+                                        "owner_messages")})
+        self.assertEqual(comparison["text_changed"], ["m-1"])
+        self.assertFalse(comparison["match"])
+
     def test_a_second_text_on_a_repeat_moves_governor_to_unattributed(self):
         self.record("p-gov-1", "go")
         self.capture([prompt("p-gov-1", "go", at=1000)])
@@ -584,22 +644,22 @@ class Repeat(_Base):
             "attribution:governor->unattributed") for event in self.events()))
 
     def test_a_prompt_recorded_before_the_write_unit_is_honoured(self):
-        """The prompt read happens inside the unit, not before it."""
-        original = owner_input._message_records
+        """The prompts are read inside the unit, not before it."""
+        original = host_log.read
 
-        def hook(records):
+        def hook(path, **kwargs):
             self.conn.execute("BEGIN IMMEDIATE")
             self.conn.execute(
                 "INSERT INTO governor_prompts(prompt_id, session_id, at, "
                 "text_hash, kind) VALUES(?, ?, ?, ?, 'prompt')",
                 ("p-gov-1", SESSION, GOVERNOR_AT, sha("go")))
             self.conn.execute("COMMIT")
-            return original(records)
-        owner_input._message_records = hook
+            return original(path, **kwargs)
+        host_log.read = hook
         try:
             self.capture([prompt("p-gov-1", "go", at=1000)])
         finally:
-            owner_input._message_records = original
+            host_log.read = original
         self.assertEqual(self.rows()["p-gov-1"]["attribution"], "governor")
 
     def test_another_session_is_refused(self):

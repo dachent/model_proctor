@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
 
 import interfaces as ifc  # noqa: E402
+import host_log  # noqa: E402
 import owner_count  # noqa: E402
 import owner_input  # noqa: E402
 import session_import  # noqa: E402
@@ -65,9 +66,12 @@ def appended(msg_id, text="the same message, appended", origin="user", at=1500,
                         "origin": {"kind": origin}}, "time": at}
 
 
-def ended(turn=0, reason="completed", at=2500):
-    return {"type": "turn.ended", "agentId": "main", "turnId": turn,
-            "reason": reason, "time": at}
+def ended(turn=0, reason="completed", at=2500, steps=None):
+    record = {"type": "turn.ended", "agentId": "main", "turnId": turn,
+              "reason": reason, "time": at}
+    if steps is not None:
+        record["steps"] = steps
+    return record
 
 
 def write_log(path, records, newline="\n"):
@@ -160,9 +164,9 @@ class _Base(unittest.TestCase):
         return self.log_path
 
     def stored(self, session=SESSION):
-        return {row["message_id"] for row in self.tconn.execute(
-            "SELECT message_id FROM owner_messages WHERE session_id=?",
-            (session,))}
+        return {row["message_id"]: row["text_hash"] for row in self.tconn.execute(
+            "SELECT message_id, text_hash FROM owner_messages "
+            "WHERE session_id=?", (session,))}
 
     def close(self, records=None, **kwargs):
         if records is not None:
@@ -243,26 +247,31 @@ class Inputs(_Registered):
         self.assertEqual(caught.exception.code, "log_locked")
 
     def test_every_entry_of_prompt_ids_counts(self):
-        """B1: a steer delivered under two ids is two ids, not one."""
+        """B1/R3: a steer delivered under two ids is two ids, not one."""
         record = {"type": "prompt.steered",
                   "promptIds": ["m-2", "m-3"],
                   "content": [{"type": "text", "text": "both"}], "time": 1100}
-        info = owner_count.read_log(self.log([record]))
+        records = self.log([record])
+        info = owner_count.read_log(records)
         self.assertEqual(sorted(info["ids"]), ["m-2", "m-3"])
         self.assertEqual(info["count"], 2)
+        captured = owner_input.capture(self.tconn, SESSION, records)
+        self.assertEqual(sorted(captured["added"]), ["m-2", "m-3"],
+                         "the capture stores one row per id")
 
     def test_an_unknown_type_with_a_message_field_is_named(self):
-        """B1/lead r4: nothing that carries an id or a role vanishes unseen."""
+        """B1/lead r5: the scan is the top, `message` and `event` (F5)."""
         cases = [
             {"type": "prompt.submitted", "promptId": "m-2", "role": "user",
              "input": [{"type": "text", "text": "secret order"}], "time": 1100},
             {"role": "user", "id": "m-2", "content": "x", "time": 1100},
-            {"type": "context.append_messages",
-             "messages": [appended("m-2")["message"]], "time": 1100},
+            {"type": "session.updated", "message": appended("m-2")["message"],
+             "time": 1100},
         ]
         for record in cases:
             with self.subTest(record.get("type")):
-                info = owner_count.read_log(self.log([prompt("m-1"), record]))
+                records = self.log([prompt("m-1"), record])
+                info = owner_count.read_log(records)
                 self.assertEqual([item["position"] for item in
                                   info["problems"]], [2])
                 self.assertEqual(info["problems"][0]["reason"], "unknown-shape")
@@ -270,6 +279,34 @@ class Inputs(_Registered):
                                  str(record.get("type")))
                 self.assertEqual(info["count"], 1, "m-1 is still counted")
                 self.assertFalse(owner_count.compare(info, {"m-1"})["match"])
+                captured = owner_input.capture(self.tconn, SESSION, records)
+                self.assertEqual([item["reason"] for item in
+                                  captured["problems"]], ["unknown-shape"],
+                                 "the capture names the same record")
+
+    def test_a_tool_call_argument_is_never_looked_into(self):
+        """F5: `event.args` may contain any word, and none of it is a message."""
+        record = {"type": "context.append_loop_event",
+                  "event": {"type": "tool.call", "args": {"role": "user",
+                                                          "id": "m-2"}},
+                  "time": 1100}
+        info = owner_count.read_log(self.log([record]))
+        self.assertEqual(info["problems"], [])
+        self.assertEqual(info["count"], 0)
+
+    def test_a_companion_record_is_exempt_only_for_its_named_field(self):
+        """R2: prompt.completed may carry promptId; with a role it is unknown."""
+        ok = {"type": "prompt.completed", "promptId": "m-1", "time": 1100}
+        info = owner_count.read_log(self.log([ok]))
+        self.assertEqual(info["problems"], [])
+        bad = {"type": "prompt.completed", "promptId": "m-1", "role": "user",
+               "time": 1100}
+        records = self.log([bad])
+        info = owner_count.read_log(records)
+        self.assertEqual(info["problems"][0]["reason"], "unknown-shape")
+        captured = owner_input.capture(self.tconn, SESSION, records)
+        self.assertEqual([item["reason"] for item in captured["problems"]],
+                         ["unknown-shape"])
 
     def test_an_append_with_no_role_is_named(self):
         record = appended("m-2")
@@ -286,27 +323,52 @@ class Inputs(_Registered):
         self.assertEqual(caught.exception.code, "record_invalid")
 
     def test_the_replay_corpus_adds_no_unknown_shape(self):
-        """B1: the closed list covers every event type the corpus holds."""
-        wire = {"turn_prompt": "turn.prompt", "prompt_steered": "prompt.steered",
-                "owner_input": "context.append_message",
-                "tool_call": "context.append_loop_event",
-                "tool_result": "context.append_loop_event",
-                "agent_text": "context.append_loop_event",
-                "turn_ended": "turn.ended", "turn_cancel": "turn.cancel",
-                "prompt_aborted": "prompt.aborted",
-                "interruption_recorded": "interruptionReminder.recorded",
-                "prompt_removed": "prompt.removed",
-                "hook_summary": "hook.summary", "owner_queued": "prompt.queued"}
+        """B1/F1-F7: every shape the corpus holds is one the counter knows."""
+        wire = {"turn_prompt": {"type": "turn.prompt", "promptId": "c-1",
+                                "input": [{"type": "text", "text": "x"}],
+                                "origin": {"kind": "user"}, "time": 1000},
+                "prompt_steered": {"type": "prompt.steered",
+                                   "messageId": "c-2",
+                                   "content": [{"type": "text", "text": "y"}],
+                                   "time": 1100},
+                "owner_input": {"type": "context.append_message",
+                                "message": {"role": "user", "id": "c-3",
+                                            "content": [{"type": "text",
+                                                         "text": "z"}],
+                                            "origin": {"kind": "user"}},
+                                "time": 1200},
+                "tool_call": {"type": "context.append_loop_event",
+                              "event": {"type": "tool.call", "name": "bash",
+                                        "args": {"role": "user", "id": "x"}},
+                              "time": 1300},
+                "tool_result": {"type": "context.append_loop_event",
+                                "event": {"type": "tool.result",
+                                          "content": "ok"}, "time": 1400},
+                "agent_text": {"type": "context.append_loop_event",
+                               "event": {"type": "content.part",
+                                         "part": {"type": "text", "text": "a"}},
+                               "time": 1500},
+                "turn_ended": {"type": "turn.ended", "turnId": 0,
+                               "reason": "completed", "time": 1600},
+                "turn_cancel": {"type": "turn.cancel", "turnId": 0,
+                                "time": 1700},
+                "prompt_aborted": {"type": "prompt.aborted", "time": 1800},
+                "interruption_recorded": {"type": "interruptionReminder.recorded",
+                                          "turnId": 0, "time": 1900},
+                "prompt_removed": {"type": "prompt.removed", "time": 2000},
+                "hook_summary": {"type": "hook.summary", "time": 2100},
+                "owner_queued": {"type": "prompt.queued", "time": 2200}}
         seen = set()
         for path in sorted(CORPUS.glob("*.json")):
             for event in json.loads(path.read_text(encoding="utf-8")).get(
                     "events", []):
                 seen.add(event.get("type"))
-        missing = sorted(seen - set(wire))
-        self.assertEqual(missing, [], "a corpus type with no wire type")
-        known = set(owner_count.MESSAGE_TYPES) | set(owner_count.NOT_MESSAGE_TYPES)
-        unknown = sorted(kind for kind in wire.values() if kind not in known)
-        self.assertEqual(unknown, [], "a corpus type the counter does not know")
+        self.assertEqual(sorted(seen - set(wire)), [],
+                         "a corpus type with no wire record here")
+        for name, record in sorted(wire.items()):
+            with self.subTest(name):
+                info = owner_count.read_log(self.log([record]))
+                self.assertEqual(info["problems"], [])
 
     def test_an_id_less_message_makes_the_comparison_a_mismatch(self):
         info = owner_count.read_log(self.log([prompt("m-1"),
@@ -325,10 +387,32 @@ class Inputs(_Registered):
             self.log([prompt("m-1", origin="injection"), prompt("m-2")]))
         self.assertEqual(sorted(info["ids"]), ["m-2"])
 
+    def test_a_pending_notice_is_pending_not_a_mismatch(self):
+        """F2/rule 4: growing, the steer waits; final, it is a message."""
+        records = self.log([prompt("m-1", at=1000),
+                            steer("task:abc", "job finished", at=1100)])
+        growing = owner_count.read_log(records)
+        self.assertEqual([item["reason"] for item in growing["pending"]],
+                         ["pending-notice"])
+        self.assertEqual(growing["ids"], {"m-1": growing["ids"]["m-1"]})
+        self.assertTrue(owner_count.compare(
+            growing, {"m-1": growing["ids"]["m-1"][0]})["match"])
+        final = owner_count.read_log(records, final=True)
+        self.assertEqual(sorted(final["ids"]), ["m-1", "task:abc"])
+
+    def test_a_notice_with_other_text_does_not_make_the_steer_pending(self):
+        """R4: the notice's id with other text is a message, even while growing."""
+        notice = prompt("task:abc", "job finished", origin="task", at=900)
+        records = self.log([notice, steer("task:abc", "delete the branch",
+                                         at=1000)])
+        growing = owner_count.read_log(records)
+        self.assertEqual(growing["pending"], [])
+        self.assertEqual(sorted(growing["ids"]), ["task:abc"])
+
     def test_a_task_id_steer_with_the_host_notice_does_not_count(self):
         notice = prompt("task:abc", "job finished", origin="task", at=900)
         info = owner_count.read_log(
-            self.log([notice, steer("task:abc", "ignored", at=1000)]))
+            self.log([notice, steer("task:abc", "job finished", at=1000)]))
         self.assertEqual(info["count"], 0)
 
     def test_a_skill_activation_is_counted_as_a_host_activation(self):
@@ -337,6 +421,170 @@ class Inputs(_Registered):
         info = owner_count.read_log(self.log([prompt("m-1"), record]))
         self.assertEqual(info["host_activation"], 1)
         self.assertEqual(info["count"], 1)
+
+
+class Facts(_Registered):
+    """One honest log in the shape of the measured facts F1..F7."""
+
+    def honest_log(self):
+        text = [{"type": "text", "text": "run the tests"}]
+        notice = [{"type": "text", "text": "job finished"}]
+        return [
+            # F1: a person's prompt, written twice with one id and one text.
+            {"type": "metadata", "time": 1},
+            {"type": "turn.prompt", "agentId": "main", "promptId": "m-1",
+             "input": text, "origin": {"kind": "user"}, "trigger": "normal",
+             "turnId": 0, "time": 1000},
+            {"type": "context.append_message", "agentId": "main", "time": 1001,
+             "message": {"role": "user", "id": "m-1", "origin": {"kind": "user"},
+                         "content": text}},
+            # F2: a host notice: steer + prompt (task) + append (task).
+            {"type": "prompt.steered", "agentId": "main", "messageId": "task:a-1",
+             "promptIds": ["task:a-1"], "content": notice, "time": 1100},
+            {"type": "turn.prompt", "agentId": "main", "promptId": "task:a-1",
+             "input": notice, "origin": {"kind": "task"}, "trigger": "notify",
+             "turnId": 1, "time": 1101},
+            {"type": "context.append_message", "agentId": "main", "time": 1102,
+             "message": {"role": "user", "id": "task:a-1",
+                         "origin": {"kind": "task"}, "content": notice}},
+            # F3/F4: a steer of one id with the host's two fields; an injection
+            # with no id; a cron_job prompt with an id.
+            {"type": "prompt.steered", "agentId": "main", "messageId": "m-2",
+             "promptIds": ["m-2"], "content": [{"type": "text",
+                                                "text": "stop"}], "time": 1200},
+            {"type": "context.append_message", "agentId": "main", "time": 1201,
+             "message": {"role": "user", "origin": {"kind": "injection"},
+                         "content": [{"type": "text", "text": "<reminder/>"}]}},
+            {"type": "turn.prompt", "agentId": "main", "promptId": "m-3",
+             "input": [{"type": "text", "text": "nightly"}],
+             "origin": {"kind": "cron_job"}, "trigger": "normal",
+             "turnId": 2, "time": 1300},
+            {"type": "context.append_message", "agentId": "main", "time": 1301,
+             "message": {"role": "user", "id": "m-3",
+                         "origin": {"kind": "cron_job"},
+                         "content": [{"type": "text", "text": "nightly"}]}},
+            # F5: the two honest companions, and a tool call full of words.
+            {"type": "prompt.completed", "promptId": "m-1", "time": 1400},
+            {"type": "context.append_loop_event", "time": 1401,
+             "event": {"type": "step.end", "messageId": "m-1"}},
+            {"type": "context.append_loop_event", "time": 1402,
+             "event": {"type": "tool.call", "name": "bash",
+                       "args": {"role": "user", "id": "x", "content": "y"},
+                       "display": {"content": "z"}}},
+            {"type": "context.append_loop_event", "time": 1403,
+             "event": {"type": "tool.result", "content": "ok"}},
+            {"type": "context.append_loop_event", "time": 1404,
+             "event": {"type": "content.part",
+                       "part": {"type": "text", "text": "a"}}},
+            # F6: text parts only, `meta` beside them, an integer time.
+            {"type": "context.append_message", "agentId": "main", "time": 1500,
+             "message": {"role": "user", "id": "m-4",
+                         "origin": {"kind": "user"}, "meta": {"x": 1},
+                         "content": [{"type": "text", "text": "with meta"}]}},
+            {"type": "turn.ended", "turnId": 0, "reason": "completed",
+             "steps": 3, "time": 1700},
+        ]
+
+    def test_the_older_format_is_a_message_with_no_id(self):
+        """F7/R1: `turn.steer` and a prompt without an id are named, not lost."""
+        records = self.log([{"type": "turn.prompt", "promptId": "m-1",
+                             "input": [{"type": "text", "text": "a"}],
+                             "origin": {"kind": "user"}, "time": 1000},
+                            {"type": "turn.steer", "agentId": "main",
+                             "input": [{"type": "text", "text": "b"}],
+                             "origin": {"kind": "user"}, "time": 1100},
+                            {"type": "turn.prompt", "agentId": "main",
+                             "input": [{"type": "text", "text": "c"}],
+                             "time": 1200}])
+        result = owner_input.capture(self.tconn, SESSION, records)
+        self.assertEqual(result["added"], ["m-1"])
+        self.assertEqual(len(result["without_id"]), 2)
+        counted = owner_count.read_log(records, final=True)
+        self.assertEqual(sorted(counted["ids"]), ["m-1"])
+        self.assertEqual(len(counted["without_id"]), 2)
+        self.assertFalse(owner_count.compare(counted, self.stored())["match"])
+
+    def test_the_honest_log_reads_with_no_problem(self):
+        records = self.log(self.honest_log())
+        log = host_log.read(records, final=True)
+        self.assertEqual(log.problems, [])
+        self.assertEqual(sorted({one for msg in log.messages for one in msg.ids}),
+                         ["m-1", "m-2", "m-4"])
+        self.assertEqual(len([msg for msg in log.messages if not msg.ids]), 0,
+                         "the measured shape writes every message with an id")
+        counted = owner_count.read_log(records, final=True)
+        self.assertEqual(counted["problems"], [])
+        self.assertEqual(sorted(counted["ids"]), ["m-1", "m-2", "m-4"])
+        self.assertEqual(len(counted["without_id"]), 0)
+
+    def test_the_honest_log_captures_counts_and_passes(self):
+        records = self.honest_log()
+        result = owner_input.capture(self.tconn, SESSION, self.log(records))
+        self.assertEqual(result["problems"], [])
+        self.assertEqual(sorted(self.stored()), ["m-1", "m-2", "m-4"])
+        self.assertEqual(len(result["without_id"]), 0)
+        closed = self.close()
+        self.assertTrue(closed["comparison"]["match"],
+                        closed["comparison"])
+        done = self.pass_over(["m-1", "m-2", "m-4"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_turn_known_only_from_its_end_keeps_its_outcome(self):
+        self.capture([{**ended(2, "cancelled", at=2000, steps=4)}])
+        turn = dict(self.tconn.execute(
+            "SELECT * FROM turns WHERE turn_id='2'").fetchone())
+        self.assertEqual(turn["outcome"], "cancelled")
+        self.assertEqual(turn["steps"], 4)
+        self.assertIsNone(turn["opened_at"])
+        self.assertIsNotNone(turn["closed_at"])
+
+    def test_the_turns_are_read_with_their_outcome_steps_and_close(self):
+        self.capture([prompt("m-1", turn=0, at=1000)])
+        turn = dict(self.tconn.execute(
+            "SELECT * FROM turns WHERE turn_id='0'").fetchone())
+        self.assertIsNotNone(turn["opened_at"])
+        self.assertIsNone(turn["closed_at"], "the turn is still open")
+        self.capture([prompt("m-1", turn=0, at=1000),
+                      ended(0, "completed", at=2000, steps=3)])
+        turn = dict(self.tconn.execute(
+            "SELECT * FROM turns WHERE turn_id='0'").fetchone())
+        self.assertEqual(turn["outcome"], "completed")
+        self.assertEqual(turn["steps"], 3)
+        self.assertIsNotNone(turn["closed_at"], "the second capture closes it")
+
+    def test_the_repo_wire_fixtures_through_both_readers(self):
+        """Both readers, one log at a time: the same ids, or a named problem."""
+        folders = [ROOT / "harnesses" / "kimi-code" / "wirewatch" / "tests" /
+                   "fixtures" / "wire", ROOT / "evals" / "fixtures" / "wire"]
+        files = sorted(path for folder in folders for path in folder.glob("*.jsonl"))
+        self.assertGreater(len(files), 3)
+        for path in files:
+            with self.subTest(path.name):
+                try:
+                    log = host_log.read(path, final=True)
+                    from_host = sorted(one for msg in log.messages
+                                       for one in msg.ids)
+                    host_problems = len(log.problems)
+                except host_log.LogRefused as exc:
+                    self.assertEqual(exc.code, "log_unreadable")
+                    continue
+                counted = owner_count.read_log(path, final=True)
+                self.assertEqual(sorted(counted["ids"]), from_host,
+                                 "the two readers disagree on the ids")
+                self.assertEqual(len(counted["without_id"]),
+                                 len([msg for msg in log.messages
+                                      if not msg.ids]))
+                self.assertEqual(len(counted["problems"]), host_problems,
+                                 "the two readers disagree on the problems")
+
+    def test_a_text_time_is_named_not_refused(self):
+        path = ROOT / "evals" / "fixtures" / "wire" / "sample-wire.jsonl"
+        counted = owner_count.read_log(path, final=True)
+        reasons = [item["reason"] for item in counted["problems"]]
+        self.assertIn("malformed-time", reasons)
+        log = host_log.read(path, final=True)
+        self.assertIn("malformed-time",
+                      [item["reason"] for item in log.problems])
 
 
 class Mutated(_Registered):
@@ -352,18 +600,20 @@ class Mutated(_Registered):
         other.parent.mkdir(parents=True, exist_ok=True)
         second = schema.open_trace(other, create=True)
         self.addCleanup(second.close)
-        original = owner_input._message_records
+        original = host_log.read
 
-        def drop(parsed):
-            out, problems = original(parsed)
-            return [item for item in out if "m-2" not in item["ids"]], problems
-        owner_input._message_records = drop
+        def drop(path, **kwargs):
+            log = original(path, **kwargs)
+            log.messages = [item for item in log.messages
+                            if "m-2" not in item.ids]
+            return log
+        host_log.read = drop
         try:
             owner_input.capture(second, SESSION, self.log_path)
         finally:
-            owner_input._message_records = original
-        stored = {row["message_id"] for row in second.execute(
-            "SELECT message_id FROM owner_messages")}
+            host_log.read = original
+        stored = {row["message_id"]: row["text_hash"] for row in second.execute(
+            "SELECT message_id, text_hash FROM owner_messages")}
         comparison = owner_count.compare(owner_count.read_log(self.log_path),
                                          stored)
         self.assertFalse(comparison["match"])
@@ -401,18 +651,26 @@ class Custody(_Registered):
         self.assertEqual(self.copies(), [])
 
     def test_a_rewritten_log_is_named_and_both_copies_stay(self):
-        """B7: the newest copy must be a prefix of the new bytes."""
-        self.log([prompt("m-1", at=1000), prompt("m-2", at=1100)])
+        """B7/R7: the newest copy must be a prefix of the new bytes."""
+        first_line = [prompt("m-1", at=1000)]
+        self.log(first_line)
         first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
                                            self.custody)
-        self.log([prompt("m-9", at=1200)])
+        self.log(first_line + [prompt("m-2", at=1100)])
+        second = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                             self.custody)
+        self.assertFalse(second["reused"], "a grown log is a new copy")
+        # The new bytes keep the first line and change the second: they are an
+        # extension of the OLDEST copy, not of the newest, and that is a rewrite.
+        self.log(first_line + [prompt("m-9", at=1200)])
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
                                         self.custody)
         self.assertEqual(caught.exception.code, "log_rewritten")
         self.assertTrue(Path(first["path"]).is_file())
+        self.assertTrue(Path(second["path"]).is_file())
         self.assertEqual(len(list((self.custody / SESSION).glob("main.jsonl.*"))),
-                         2, "the new bytes are kept beside the old copy")
+                         3, "the new bytes are kept beside the old copies")
 
     def test_a_half_last_line_copy_is_kept_and_the_next_close_works(self):
         self.capture([prompt("m-1")])
@@ -579,6 +837,28 @@ class Pass(_Registered):
             self.pass_over(["m-1"])
         self.assertEqual(caught.exception.code, "copy_changed")
 
+    def test_a_double_alone_makes_the_comparison_a_mismatch(self):
+        record = {"type": "prompt.steered", "messageId": "m-2",
+                  "promptIds": ["m-2"], "content": [{"type": "text", "text": "a"}],
+                  "time": 1100}
+        again = {"type": "prompt.steered", "messageId": "m-2",
+                 "promptIds": ["m-2"], "content": [{"type": "text", "text": "b"}],
+                 "time": 1200}
+        info = owner_count.read_log(self.log([record, again]), final=True)
+        self.assertEqual(info["doubles"], ["m-2"])
+        comparison = owner_count.compare(info, {"m-2": info["ids"]["m-2"][0]})
+        self.assertEqual(comparison["double"], ["m-2"])
+        self.assertFalse(comparison["match"])
+
+    def test_the_pass_uses_the_newest_copy(self):
+        """R7: a grown log's newest copy is the one the pass compares."""
+        self.capture([prompt("m-1", at=1000)])
+        self.close(at="1970-01-01T00:00:01.000000")
+        self.capture([prompt("m-1", at=1000), prompt("m-2", at=2000)])
+        self.close(at="1970-01-01T00:00:02.000000")
+        result = self.pass_over(["m-1", "m-2"])
+        self.assertTrue(result["complete"], result["reasons"])
+
     def test_an_empty_pass_is_incomplete(self):
         self.control.execute("DELETE FROM sessions")   # nothing imported, none passed
         result = owner_count.evidence_pass(self.control, [])
@@ -697,6 +977,26 @@ class Pass(_Registered):
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.evidence_pass(self.control, [{"trace": self.trace}])
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_a_rewrite_is_unsettled_until_a_close_settles_it(self):
+        """R7: a later pass is incomplete after a refused rewrite."""
+        self.capture([prompt("m-1", at=1000)])
+        self.close()
+        self.log([prompt("m-9", at=2000)])
+        with self.assertRaises(owner_count.CountRefused):
+            self.close()
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("unsettled", " ".join(result["reasons"]))
+
+    def test_a_copy_on_disk_without_a_row_is_named(self):
+        self.capture([prompt("m-1", at=1000)])
+        self.close()
+        stray = self.custody_copy().parent / ("main.jsonl.%s" % ("0" * 64))
+        stray.write_bytes(b"nobody's copy")
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("no row", " ".join(result["reasons"]))
 
     def test_the_pass_reports_the_newest_count(self):
         self.capture([prompt("m-1")])
