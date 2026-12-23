@@ -819,7 +819,14 @@ class RemoteWriter:
         return marker.get("state") not in (None, "none")
 
     def settle(self, adapter, intent, lease):
-        """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt."""
+        """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt.
+
+        Two questions, not one (r8 a3): the **target** is demanded unless this
+        store's own send path marked the attempt and the store holds no restore
+        (a lookup by key cannot say which ticket an object stands on after a
+        restore); the **content hash** is demanded only when no attempt is
+        marked, because without one nothing tells this write from another.
+        """
         self._require_gated(adapter, "settle")
         stored = self.intent(intent.intent_id)
         if stored is None:
@@ -829,8 +836,10 @@ class RemoteWriter:
             return WriteOutcome(stored, self.result(stored.intent_id), False,
                                 "already confirmed")
         current = self.result(stored.intent_id)
-        strict = self._holds_restore("settle") or not self._attempted(stored)
-        reading = self.look_at(adapter, stored, demand_target=strict)
+        attempted = self._attempted(stored)
+        reading = self.look_at(
+            adapter, stored,
+            demand_target=not attempted or self._holds_restore("settle"))
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
                                        f"confirmed", current)
@@ -838,7 +847,7 @@ class RemoteWriter:
             _kinds, uses_listing = _expected(stored.kind, adapter)
             return self._not_found(adapter, stored, lease, current,
                                    uses_listing)
-        if strict and not reading.compared:
+        if not attempted and not reading.compared:
             return self._doubt(
                 stored, "the object is there but its content hash was not read, "
                         "and only a hash tells this write from another: in "

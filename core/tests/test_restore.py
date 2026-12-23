@@ -2323,6 +2323,34 @@ class Shared(_Helpers):
 
 
     # -- round 8, point 2: a restored store always demands the target ---------
+    def test_a_restored_store_settles_a_hashless_attempt_from_the_read(self):
+        # a3: claim marked, the call ran, no hash, the process died inside it:
+        # the write is settled from what the tracker read, never in doubt for
+        # good — the target is demanded, the hash is not asked of an attempt
+        import remote_writes
+        writer = self.writer()
+        real_after = writer._after
+        real_lookup = self.tracker.lookup_by_key
+
+        def die(*args, **kwargs):
+            raise SystemExit()
+        self.tracker.lookup_by_key = lambda key: ifc.Found(
+            key, real_lookup(key).remote_id, real_lookup(key).kind, None)
+        writer._after = die
+        try:
+            with self.assertRaises(SystemExit):
+                writer.send(self.adapter(), lambda gated, key: gated.comment(
+                    ISSUE, remote_writes.body_with_key("x", key), key),
+                    kind="comment", target=ISSUE, body="x", key="bvh:rw-k",
+                    ticket_key=ISSUE)
+        finally:
+            writer._after = real_after
+        outcomes = [one for one in writer.reconcile(self.adapter())
+                    if one.intent.key == "bvh:rw-k"]
+        self.assertEqual([one.intent.state for one in outcomes], ["CONFIRMED"],
+                         [(one.intent.state, one.why) for one in outcomes])
+        self.assertIn(remote_writes.NOT_COMPARED, outcomes[0].result.read_back)
+
     def test_a_restored_store_demands_the_target_even_with_an_attempt(self):
         # b1: a failed call on another ticket while the lookup lagged
         self.tracker.comment(ISSUE, "x\nbvh:rw-drill", "bvh:rw-drill")
