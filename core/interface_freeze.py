@@ -73,6 +73,8 @@ PARTS = (
     "core/interfaces.py",
     "core/contract_suite.py",
 )
+# The control ids this module declares, read by core/control_registry.py.
+CONTROLS = ("ctl-s2-if-frozen-change-note",)
 FREEZE_RELATIVE = "docs/baseline/interface-freeze.json"
 NOTES_RELATIVE = "docs/baseline/interface-notes"
 VERSION = 3
@@ -791,7 +793,12 @@ def main(argv=None):
         return 0
     if args.check:
         result = check(root, freeze_path, base=args.base)
-        print(json.dumps(result._asdict(), indent=2))
+        payload = result._asdict()
+        # The refusal carries its code under `code` as well, so a seed in
+        # docs/controls/registry can name the exact one (CTL-1: a seed names an
+        # exact code). `reason` stays: existing callers read it.
+        payload["code"] = payload["reason"]
+        print(json.dumps(payload, indent=2))
         return 0 if result.ok else 1
     parser.error("nothing to do: pass --check, --show, --write or --note")
     return 2
