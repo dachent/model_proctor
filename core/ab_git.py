@@ -262,9 +262,23 @@ def git_facts(repo, base: str, head: str, prs: Sequence[Dict[str, Any]],
 def facts_cache_clear() -> None:
     """Forget every cached fact; a long-lived caller calls this after a change."""
     _FACTS.clear()
+    _MANIFESTS.clear()
+    _BASELINES.clear()
+
+
+_MANIFESTS: Dict[Tuple[str, str], Dict[str, Any]] = {}
+_BASELINES: Dict[Tuple[str, str], Dict[str, int]] = {}
+
+
+def _resolved(repo, rev: str) -> str:
+    """A sha is its own answer: no process for a value we already hold."""
+    return rev if SHA40.match(str(rev)) else _rev(repo, rev)
 
 
 def baseline_counts(repo, rev: str) -> Dict[str, int]:
+    cached = _BASELINES.get((str(repo), _resolved(repo, rev)))
+    if cached is not None:
+        return dict(cached)
     data = _json_at(repo, rev, "docs/baseline/baseline.json")
     if data is None:
         raise AbRefused("baseline_missing", f"docs/baseline/baseline.json at {rev[:7]}")
@@ -274,10 +288,15 @@ def baseline_counts(repo, rev: str) -> Dict[str, int]:
     for suite, value in data.items():
         if isinstance(value, dict) and isinstance(value.get("ran"), int):
             out[suite] = value["ran"]
-    return out
+    key = (str(repo), _resolved(repo, rev))
+    _BASELINES[key] = out
+    return dict(out)
 
 
 def manifest_of(repo, base: str, head: str) -> Dict[str, Any]:
+    cache_key = (str(repo), "%s..%s" % (_resolved(repo, base), _resolved(repo, head)))
+    if cache_key in _MANIFESTS:
+        return json.loads(json.dumps(_MANIFESTS[cache_key]))
     found = _file_at(repo, base, MANIFEST_PATH)
     source = "base"
     if found is None:
@@ -292,10 +311,12 @@ def manifest_of(repo, base: str, head: str) -> Dict[str, Any]:
     suites = data.get("suites") if isinstance(data, dict) else None
     if not isinstance(suites, list) or not suites:
         raise AbRefused("manifest_invalid", "suites is not a list")
-    return {"source": source, "path": MANIFEST_PATH, "sha256": found["sha256"],
-            "blob": found["blob"], "suites": [str(s) for s in suites],
-            "commands": data.get("commands") or [],
-            "environment": data.get("environment") or {}}
+    manifest = {"source": source, "path": MANIFEST_PATH, "sha256": found["sha256"],
+                "blob": found["blob"], "suites": [str(s) for s in suites],
+                "commands": data.get("commands") or [],
+                "environment": data.get("environment") or {}}
+    _MANIFESTS[cache_key] = manifest
+    return json.loads(json.dumps(manifest))
 
 
 def declarations_of(repo, head: str, prs: Sequence[Dict[str, Any]],
