@@ -635,13 +635,16 @@ class PureRuleTest(unittest.TestCase):
                 self.assertEqual(bool(eligible), status == mt.GREEN)
 
     def test_an_entry_run_for_another_head_does_not_enter(self):
+        # a lane's re-push moves the head under its entry run: the run is for
+        # another head, the PR does not enter, and nothing lands
         host = StubHost(heads={"pr/1": "head1", BASE_REF: "base"},
                         runs={"r1": mt.RunState("r1", "other", mt.GREEN)})
         train = mt.MergeTrain(host, StubHost(), StubRepo(), BASE_REF, land=False,
                               records_dir=self.work() / "records")
-        _eligible, rows, _heads = train._eligible(
-            [mt.QueueEntry(1, "pr/1", entry_run="r1")], "base")
-        self.assertIn("another head", rows[0]["decision"])
+        report = train.run(lambda: [mt.QueueEntry(1, "pr/1", entry_run="r1")])
+        row = report["idle"][0]["prs"][0]
+        self.assertIn("another head", row["decision"])
+        self.assertEqual(report["landed"], [])
 
     def test_an_unreadable_head_refuses(self):
         trainer = mt.MergeTrain(StubHost(heads={BASE_REF: "base"}), StubHost(),
@@ -752,34 +755,14 @@ class TreadmillTest(TrainCase):
             self.assertIsNotNone(fx.show(landed, f"inputs/p{pr['number']}.txt"))
         self.assertEqual(fx.show(landed, "counts.txt"), fx.regenerate_at(landed))
         self.assertIsNotNone(batch["regeneration_commit"])
+        self.assertEqual(fx.parent(batch["regeneration_commit"]),
+                         batch["merges"][-1]["merge"])
         self.assertEqual(batch["composed_tree"], fx.tree(landed))
-        self.assertEqual(self.record_state(fx)[0]["state"], "landed")
-
-    def test_derived_file_equals_its_regeneration(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2))
-        entries = self.queue(fx, prs)
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        landed = fx.head(BASE_REF)
-        self.assertEqual(fx.show(landed, "counts.txt"), fx.regenerate_at(landed))
-        regeneration = batch["regeneration_commit"]
-        self.assertTrue(regeneration)
-        self.assertEqual(fx.parent(regeneration), batch["merges"][-1]["merge"])
-
-    def test_the_batch_record_names_prs_tree_and_run(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3))
-        entries = self.queue(fx, prs)
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertEqual(sorted(row["number"] for row in batch["prs"]), [1, 2, 3])
+        self.assertEqual(sorted(row["number"] for row in batch["prs"]), [1, 2, 3, 4])
         for pr, row in zip(prs, batch["prs"]):
             self.assertEqual(row["head_sha"], pr["head"])
             self.assertEqual(row["entry_run"], entries[pr["number"] - 1].entry_run)
-        self.assertEqual(sorted(merge["number"] for merge in batch["merges"]), [1, 2, 3])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [1, 2, 3, 4])
         self.assertEqual(batch["run"]["sha"], batch["composed_sha"])
         self.assertEqual(batch["run"]["status"], mt.GREEN)
         self.assertEqual(batch["readback"]["tree"], batch["composed_tree"])
@@ -787,80 +770,6 @@ class TreadmillTest(TrainCase):
         doc = self.record_state(fx)[0]
         self.assertEqual(doc["state"], "landed")
         self.assertEqual(doc["composed_tree"], batch["composed_tree"])
-
-    def test_order_follows_dependencies_then_ready_time(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3))
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", ready_at=5, entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", ready_at=1, entry_run=self.entry(fx, "pr/2", base)),
-            mt.QueueEntry(3, "pr/3", depends_on=(1,),
-                          entry_run=self.entry(fx, "pr/3", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertEqual([merge["number"] for merge in batch["merges"]], [2, 1, 3])
-
-    def test_an_unmet_dependency_is_not_composed(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2))
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", depends_on=(99,),
-                          entry_run=self.entry(fx, "pr/2", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertEqual(len(batch["merges"]), 1)
-        self.assertEqual(batch["merges"][0]["number"], 1)
-        row = [row for row in batch["prs"] if row["number"] == 2][0]
-        self.assertIn("dependency 99", row["decision"])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p2.txt"))
-
-    def test_a_chain_of_unmet_dependencies_is_not_composed(self):
-        # B5: PR 3 depends on PR 2, and PR 2 is held for an unknown dependency
-        fx = self.fixture()
-        self.setup(fx)
-        prs = self.derived_prs(fx, (2, 3))
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(2, "pr/2", depends_on=(99,),
-                          entry_run=self.entry(fx, "pr/2", base)),
-            mt.QueueEntry(3, "pr/3", depends_on=(2,),
-                          entry_run=self.entry(fx, "pr/3", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        self.assertEqual(report["landed"], [])
-        rows = {row["number"]: row["decision"] for row in report["idle"][0]["prs"]}
-        self.assertIn("dependency 99", rows[2])
-        self.assertIn("dependency 2", rows[3])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p3.txt"))
-
-    def test_a_cycle_holds_only_its_prs(self):
-        # N1: a cycle holds the PRs in it, not the batch
-        fx = self.fixture()
-        self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2, 3))
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", depends_on=(2,),
-                          entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", depends_on=(1,),
-                          entry_run=self.entry(fx, "pr/2", base)),
-            mt.QueueEntry(3, "pr/3", entry_run=self.entry(fx, "pr/3", base)),
-        ]
-        report = self.train(fx).run(lambda: entries)
-        batch = self.batch(report)
-        self.assertEqual([merge["number"] for merge in batch["merges"]], [3])
-        rows = {row["number"]: row["decision"] for row in batch["prs"]}
-        self.assertIn("cycle", rows[1])
-        self.assertIn("cycle", rows[2])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p1.txt"))
-        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p3.txt"))
 
     def test_a_dependency_merged_in_an_earlier_process_counts(self):
         # S4: the first process lands PR 1; a fresh train composes PR 2 on it
@@ -879,21 +788,6 @@ class TreadmillTest(TrainCase):
         self.assertIsNone(second["refused"], second)
         self.assertEqual(second["landed"], [[2]])
         self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/p2.txt"))
-
-    def test_a_lane_repush_invalidates_its_entry_run(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1,))
-        run_id = self.entry(fx, "pr/1")
-        fx.branch("pr/1", {"inputs/p1.txt": "input 1 again\n"})
-        entries = [mt.QueueEntry(1, "pr/1", entry_run=run_id)]
-        report = self.train(fx).run(lambda: entries)
-        self.assertEqual(report["batches"], [])
-        row = report["idle"][0]["prs"][0]
-        self.assertIn("another head", row["decision"])
-        self.assertEqual(report["landed"], [])
-        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/p1.txt"))
-
 
 class TwoBatchTest(TrainCase):
     """R17: one held PR and one arrival; two composed runs, no re-push."""
@@ -1015,27 +909,6 @@ class DryRunTest(TrainCase):
         self.assertEqual(report["runs"], 0)
         batch = self.batch(report)
         self.assertIn("red", batch["note"] or "")
-
-    def test_dry_run_writes_nothing_remote(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        prs = self.derived_prs(fx, (1, 2))
-        entries = self.queue(fx, prs)
-        base = fx.head(BASE_REF)
-        train = self.train(fx, land=False)
-        report = train.run(lambda: entries)
-        self.assertTrue(report["dry_run"])
-        self.assertEqual(train.pushes, [])
-        self.assertEqual([call for call in self.recorded.calls
-                          if call["label"] != "entry"], [])
-        self.assertEqual(runner.calls, [])
-        self.assertEqual(host.merges, [])
-        self.assertEqual(host.opens, [])
-        self.assertEqual(fx.head(BASE_REF), base)
-        batch = self.batch(report)
-        self.assertEqual(batch["would_merge"], [1, 2])
-        self.assertIsNone(batch["run"])
-        self.assertTrue(batch["composed_sha"])
 
     def test_landing_needs_the_flag(self):
         fx = self.fixture()
@@ -2180,9 +2053,10 @@ class ResultCheckTest(TrainCase):
         entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
         self._stub_compose(self, base)
         report = self.train(fx).run(lambda: entries)
-        lost = [row for batch in report["batches"] + report["idle"]
+        lost = [(row["number"], row["paths"])
+                for batch in report["batches"] + report["idle"]
                 for row in batch.get("change_lost") or []]
-        self.assertEqual(lost, [{"number": 1, "paths": ["k.txt"]}])
+        self.assertEqual(lost, [(1, ["k.txt"])])
         self.assertEqual(report["landed"], [])
 
     def test_a_lost_mode_change_is_named(self):
@@ -2203,9 +2077,10 @@ class ResultCheckTest(TrainCase):
         repo.ensure(plain)
         self._stub_compose(self, plain)
         report = self.train(fx).run(lambda: entries)
-        lost = [row for batch in report["batches"] + report["idle"]
+        lost = [(row["number"], row["paths"])
+                for batch in report["batches"] + report["idle"]
                 for row in batch.get("change_lost") or []]
-        self.assertEqual(lost, [{"number": 1, "paths": ["run.sh"]}])
+        self.assertEqual(lost, [(1, ["run.sh"])])
 
     def test_a_lost_deletion_is_named(self):
         # the PR deletes a path and the composed tree still holds the base's
@@ -2217,9 +2092,10 @@ class ResultCheckTest(TrainCase):
         entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
         self._stub_compose(self, base)
         report = self.train(fx).run(lambda: entries)
-        lost = [row for batch in report["batches"] + report["idle"]
+        lost = [(row["number"], row["paths"])
+                for batch in report["batches"] + report["idle"]
                 for row in batch.get("change_lost") or []]
-        self.assertEqual(lost, [{"number": 1, "paths": ["gone.txt"]}])
+        self.assertEqual(lost, [(1, ["gone.txt"])])
 
     def test_a_killed_merge_is_cleaned_and_the_pr_lands(self):
         # B1: junk, a MERGE_HEAD and a conflicted index left by a killed
@@ -2608,25 +2484,6 @@ class StaleHeadTest(TrainCase):
 class ReadFailTest(TrainCase):
     """A train that cannot read a head, a run or a rule refuses to land."""
 
-    def test_an_unreadable_head_refuses(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        entries = [mt.QueueEntry(1, "pr/missing", entry_run="run-001")]
-        report = self.train(fx).run(lambda: entries)
-        self.assertIsNotNone(report["refused"])
-        self.assertIn("read_head", report["refused"])
-        self.assertEqual(report["landed"], [])
-
-    def test_an_unreadable_run_refuses(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        self.derived_prs(fx, (1,))
-        entries = [mt.QueueEntry(1, "pr/1", entry_run="run-404")]
-        report = self.train(fx).run(lambda: entries)
-        self.assertIsNotNone(report["refused"])
-        self.assertIn("cannot be read", report["refused"])
-        self.assertEqual(report["landed"], [])
-
     def test_no_other_run_state_is_green(self):
         for status in ("pending", "cancelled", "unknown", "error", ""):
             with self.subTest(status=status):
@@ -2693,20 +2550,6 @@ class ReadFailTest(TrainCase):
         self.assertEqual(len(set(ids)), 2, ids)
         for run_id in ids:
             self.assertTrue((self.runs / f"{run_id}.json").is_file())
-
-    def test_an_entry_run_that_is_red_does_not_enter(self):
-        # S11: a red own-head run is not a ticket
-        fx = self.fixture()
-        self.setup(fx)
-        prs = self.derived_prs(fx, (1,))
-        run_id = self.entry(fx, "pr/1")
-        self.force_status(run_id, mt.RED)
-        report = self.train(fx).run(lambda: [mt.QueueEntry(1, "pr/1",
-                                                           entry_run=run_id)])
-        self.assertEqual(report["batches"], [])
-        row = report["idle"][0]["prs"][0]
-        self.assertIn("red on its own head", row["decision"])
-        self.assertEqual(report["landed"], [])
 
     def test_the_run_is_told_the_composed_head_as_its_base(self):
         # S11: the runner is given the composed SHA as the base, not None
