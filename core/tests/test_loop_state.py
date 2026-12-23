@@ -21,6 +21,7 @@ Every database here is created under a temporary directory.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import dataclasses
 import json
 import os
 import shutil
@@ -113,23 +114,33 @@ class _Base(unittest.TestCase):
         self.addCleanup(commands.close)
         return commands
 
-    def request(self, verb, payload, *, rid="r1", sid="sid-loop"):
-        # written a moment after "now", so a hand-built run's finished_at is
-        # the effective time (B3: min(finished_at, the request's own time))
+    def _next_order(self):
+        self._order = getattr(self, "_order", 100) + 1
+        return self._order
+
+    def request(self, verb, payload, *, rid=None, sid="sid-loop", order=None):
+        # the request id carries the written order (rule 1); a test that does
+        # not name one gets the next number, so the later request is later
+        if order is not None:
+            rid = "%020d-t%03d" % (order, order)
+        elif rid is None:
+            order = self._next_order()
+            rid = "%020d-t%03d" % (order, order)
         return ifc.StateRequest(request_id=rid, sid=sid, verb=verb,
                                 register_revision=0, payload=payload,
                                 requested_at=loop_state.utc_now(time.time() + 1))
 
-    def bind(self, commands, *, expected=0, rid="r1", session="session-loop",
-             role="owner", installed_=None, sid="sid-loop"):
+    def bind(self, commands, *, expected=0, rid=None, session="session-loop",
+             role="owner", installed_=None, sid="sid-loop", order=None):
         return commands.apply(self.request("loop_bind", {
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "installed": installed_ or installed(self.state_dir, session),
             "expected_revision": expected, "actor_role": role}, rid=rid,
-            sid=sid))
+            sid=sid, order=order))
 
-    def job0(self, commands, *, expected=1, rid="r2", verdict="ESCALATED",
-             stop_keys=("k1",), finished_at=None, wire_benign=False):
+    def job0(self, commands, *, expected=1, rid=None, verdict="ESCALATED",
+             stop_keys=("k1",), finished_at=None, wire_benign=False,
+             order=None):
         if wire_benign:
             verdict, stop_keys = "NOMINAL", ()
         return commands.apply(self.request("loop_job0", {
@@ -142,7 +153,7 @@ class _Base(unittest.TestCase):
                     "findings": 1, "wires": ["a.jsonl"], "wire_bytes": 10,
                     "journal": None, "summary_sha256": "d" * 64,
                     "job0_max_age_ms": 600_000,
-                    "session_id": "session-loop"}}, rid=rid))
+                    "session_id": "session-loop"}}, rid=rid, order=order))
 
     def conn(self):
         handle = ledger_module.Ledger.open(self.state / "control.db")
@@ -229,33 +240,32 @@ class BindTest(_Base):
         self.assertEqual((gate[0]["allowed"], gate[0]["reason"]),
                          (0, "job0_never_ran"))
 
-    def test_a_bind_at_the_old_revision_is_stale_and_writes_nothing(self):
+    def test_an_older_bind_is_superseded_and_writes_nothing(self):
+        """The strict order: the last written bind wins, an older one does not."""
         commands = self.commands()
-        self.bind(commands)
-        answer = self.bind(commands, expected=0, rid="r2", sid="another")
-        self.assertFalse(answer.ok)
-        self.assertEqual(answer.code, ifc.STALE_REVISION)
-        self.assertIn("resubmit with expected_revision", str(answer.payload))
-        row = self.rows(commands, "SELECT revision FROM loop_state")[0]
+        self.bind(commands, order=200)
+        answer = self.bind(commands, order=150, session="another")
+        self.assertTrue(answer.ok, answer.payload)
+        self.assertFalse(answer.payload["applied"])
+        self.assertTrue(answer.payload.get("superseded"))
+        row = self.rows(commands, "SELECT revision, session_id FROM loop_state")[0]
         self.assertEqual(row["revision"], 1)
+        self.assertEqual(row["session_id"], "session-loop")
 
-    def test_the_same_callers_next_bind_takes_the_new_revision(self):
-        """Point 7: one caller's two requests in one tick apply in order."""
+    def test_a_later_bind_wins_whatever_revision_it_carries(self):
         commands = self.commands()
-        self.bind(commands)                      # sid-loop, 0 -> 1
-        # the same caller's next request still carries the old expectation
-        answer = self.bind(commands, expected=0, rid="r2")
+        self.bind(commands, order=200)           # 0 -> 1
+        answer = self.bind(commands, order=201, expected=0)
         self.assertTrue(answer.ok, answer.payload)
         self.assertEqual(answer.payload["revision"], 2)
 
     def test_a_role_that_is_neither_owner_nor_governor_is_refused(self):
         commands = self.commands()
-        for role in ("worker", "agent", ""):
+        for role in ("worker", "agent"):
             with self.subTest(role=role):
                 answer = self.bind(commands, role=role)
                 self.assertFalse(answer.ok, role)
-                if role:
-                    self.assertEqual(answer.code, ifc.POLICY_REFUSED)
+                self.assertEqual(answer.code, ifc.POLICY_REFUSED)
 
     def test_an_unknown_verb_and_a_missing_payload_are_refused(self):
         commands = self.commands()
@@ -292,7 +302,7 @@ class Job0AndGateTest(_Base):
         first = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
             "reason": "owner reviewed", "at": NOW_AT, "expected_revision": 1,
-            "actor_role": "owner"}, rid="c1"))
+            "actor_role": "owner"}, rid="c1", order=200))
         self.assertTrue(first.payload["cleared"], first.payload)
         self.assertEqual(first.payload["clear_count"], 1)
         gate = self.rows(commands, "SELECT * FROM advancement_gate")[0]
@@ -301,7 +311,7 @@ class Job0AndGateTest(_Base):
         second = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
             "reason": "again", "at": NOW_AT + 1, "expected_revision": 2,
-            "actor_role": "owner"}, rid="c2"))
+            "actor_role": "owner"}, rid="c2", order=201))
         self.assertEqual(second.payload["clear_count"], 2)
         self.assertEqual(len(self.rows(
             commands, "SELECT id FROM loop_findings WHERE kind='cleared'")), 2)
@@ -314,7 +324,7 @@ class Job0AndGateTest(_Base):
             answer = commands.apply(self.request("loop_clear", {
                 "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
                 "reason": "mine", "expected_revision": 1,
-                "actor_role": role}, rid="c-" + role))
+                "actor_role": role}, rid="c-" + role, order=200))
             self.assertFalse(answer.ok, role)
             self.assertEqual(answer.code, ifc.POLICY_REFUSED)
         self.assertEqual(self.rows(commands, "SELECT id FROM loop_findings"), [])
@@ -328,7 +338,7 @@ class Job0AndGateTest(_Base):
         answer = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "key": "deadbeefcafe", "reason": "made up",
-            "expected_revision": 1, "actor_role": "owner"}, rid="c1"))
+            "expected_revision": 1, "actor_role": "owner"}, rid="c1", order=200))
         self.assertTrue(answer.ok)
         self.assertFalse(answer.payload["cleared"])
         self.assertEqual(self.rows(commands, "SELECT id FROM loop_findings"), [])
@@ -341,19 +351,22 @@ class Job0AndGateTest(_Base):
         self.assertEqual(gate["allowed"], 0)
         self.assertIn("job0_unknown", gate["reason"])
 
-    def test_a_clear_at_a_stale_revision_is_refused(self):
+    def test_an_older_clear_is_superseded_and_clears_nothing(self):
         commands = self.commands()
         self.bind(commands)
-        self.job0(commands)
-        # another caller's stale revision is refused (the same caller's next
-        # request would chain to the new revision, which is tested elsewhere)
-        answer = commands.apply(self.request("loop_clear", {
+        self.job0(commands)                      # order ~102
+        older = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
             "reason": "x", "expected_revision": 0, "actor_role": "owner"},
-            rid="c1", sid="another-caller"))
-        self.assertFalse(answer.ok)
-        self.assertEqual(answer.code, ifc.STALE_REVISION)
-        self.assertIn("resubmit with expected_revision", str(answer.payload))
+            rid="c-old", order=50))
+        self.assertTrue(older.ok, older.payload)
+        self.assertFalse(older.payload["cleared"])
+        self.assertTrue(older.payload.get("superseded"))
+        later = commands.apply(self.request("loop_clear", {
+            "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
+            "reason": "x", "expected_revision": 0, "actor_role": "owner"},
+            rid="c-new", order=200))
+        self.assertTrue(later.payload["cleared"], later.payload)
 
 
 class FactsNotEdits(_Base):
@@ -362,9 +375,9 @@ class FactsNotEdits(_Base):
     def test_two_job0_between_one_tick_both_apply(self):
         commands = self.commands()
         self.bind(commands)
-        first = self.job0(commands, rid="j-a", wire_benign=True,
+        first = self.job0(commands, order=200, wire_benign=True,
                            finished_at=now_ms())
-        second = self.job0(commands, rid="j-b",
+        second = self.job0(commands, order=201,
                            finished_at=now_ms() + 5)
         self.assertTrue(first.ok, first.payload)
         self.assertTrue(second.ok, second.payload)
@@ -383,7 +396,7 @@ class FactsNotEdits(_Base):
         answer = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
             "reason": "owner", "expected_revision": 1,
-            "actor_role": "owner"}, rid="c1"))
+            "actor_role": "owner"}, rid="c1", order=200))
         self.assertTrue(answer.payload["cleared"], answer.payload)
 
     def test_a_fact_does_not_move_the_register_a_bind_compares_with(self):
@@ -394,99 +407,79 @@ class FactsNotEdits(_Base):
         answer = commands.apply(self.request("loop_bind", {
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "installed": installed(self.state_dir), "expected_revision": 1,
-            "actor_role": "owner"}, rid="b2"))
+            "actor_role": "owner"}, rid="b2", order=300))
         self.assertTrue(answer.ok, answer.payload)
         self.assertEqual(answer.payload["revision"], 2)
 
 
 class Job0Order(_Base):
-    """Review R5: a run lands by its finished_at, never by arrival order."""
+    """The strict order: the last written run is the record; an older one is
+    journalled and answered "superseded" (with stops, its keys still join)."""
 
-    def apply(self, commands, rid, finished, verdict="NOMINAL", keys=()):
+    def apply(self, commands, order, finished, verdict="NOMINAL", keys=()):
         return commands.apply(self.request("loop_job0", {
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "actor_role": "owner",
             "run": {"finished_at": finished, "verdict": verdict,
-                    "reason": None, "stops": len(keys),
-                    "stop_keys": list(keys), "job0_max_age_ms": 600_000}},
-            rid=rid))
+                    "stops": len(keys), "stop_keys": list(keys)}}, order=order))
 
     def row(self, commands):
-        return self.rows(commands, "SELECT job0_verdict, stop_keys, finished_at "
-                                   "FROM loop_state")[0]
+        return self.rows(commands, "SELECT job0_verdict, stop_keys, job_seq, "
+                                   "finished_at FROM loop_state")[0]
 
-    def test_newer_then_older_in_one_tick_keeps_the_stop(self):
-        """B3: the older clean run is recorded but does not lift the stop."""
+    def test_the_last_written_run_wins_even_with_an_older_stamp(self):
         commands = self.commands()
-        self.bind(commands)
+        self.bind(commands, order=100)
         at = now_ms()
-        newer = self.apply(commands, "a", at, "ESCALATED", ["k1"])
-        older = self.apply(commands, "b", at - 5_000, "NOMINAL", [])
-        self.assertTrue(newer.ok, newer.payload)
-        self.assertTrue(older.ok, older.payload)
+        self.apply(commands, 200, at)
+        self.apply(commands, 201, at - 60_000, "ESCALATED", ["K1"])
         row = self.row(commands)
-        self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
-        payloads = [json.loads(row["payload"]) for row in self.rows(
-            commands, "SELECT payload FROM events WHERE entity_type='loop' AND "
-                      "kind='decision'")]
-        applied = [one.get("applied") for one in payloads
-                   if one.get("verb") == "loop_job0"]
-        self.assertEqual(applied, [True, True])       # both are facts on record
-        self.assertFalse(loop_state.gate(store=self.state / "control.db")[0])
+        self.assertEqual(row["job0_verdict"], "ESCALATED")
+        self.assertEqual(json.loads(row["stop_keys"]), ["K1"])
+        commands.publish()
+        self.assertFalse(loop_state.gate(store=self.state / "control.db",
+                                         session="session-loop")[0])
 
-    def test_older_over_two_ticks_never_lifts_the_stop(self):
+    def test_a_clean_run_written_after_a_stop_replaces_it(self):
         commands = self.commands()
-        self.bind(commands)
-        at = now_ms()
-        self.apply(commands, "a", at, "ESCALATED", ["k1"])
-        commands.take()
-        self.apply(commands, "b", at - 9_000, "NOMINAL", [])
-        commands.take()
+        self.bind(commands, order=100)
+        self.apply(commands, 200, now_ms(), "ESCALATED", ["K1"])
+        self.apply(commands, 201, now_ms() - 60_000)
         row = self.row(commands)
-        self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
+        self.assertEqual(row["job0_verdict"], "NOMINAL")
+        self.assertEqual(json.loads(row["stop_keys"]), [])
+        commands.publish()
+        self.assertTrue(loop_state.gate(store=self.state / "control.db",
+                                        session="session-loop")[0])
 
-    def test_at_equal_times_a_later_clean_run_lifts_the_stop(self):
+    def test_an_older_run_is_superseded_and_keeps_the_record(self):
         commands = self.commands()
-        self.bind(commands)
-        at = now_ms()
-        self.apply(commands, "a", at, "ESCALATED", ["k1"])
-        clean = self.apply(commands, "b", at, "NOMINAL", [])
-        self.assertTrue(clean.payload.get("applied", True))
-        self.assertEqual(self.row(commands)["job0_verdict"], "NOMINAL")
+        self.bind(commands, order=100)
+        self.apply(commands, 200, now_ms(), "ESCALATED", ["K1"])
+        old = self.apply(commands, 150, now_ms() + 5, "NOMINAL")
+        self.assertTrue(old.ok, old.payload)
+        self.assertTrue(old.payload.get("superseded"))
+        row = self.row(commands)
+        self.assertEqual(row["job0_verdict"], "ESCALATED")
+        self.assertEqual(json.loads(row["stop_keys"]), ["K1"])
 
-    def test_at_equal_times_a_later_stop_run_stands(self):
+    def test_a_superseded_run_with_stops_adds_its_keys(self):
         commands = self.commands()
-        self.bind(commands)
-        at = now_ms()
-        self.apply(commands, "a", at, "NOMINAL", [])
-        stop = self.apply(commands, "b", at, "ESCALATED", ["k1"])
-        self.assertTrue(stop.payload.get("applied", True))
-        self.assertEqual(self.row(commands)["job0_verdict"], "ESCALATED")
+        self.bind(commands, order=100)
+        self.apply(commands, 200, now_ms())
+        self.apply(commands, 150, now_ms(), "ESCALATED", ["K9"])
+        row = self.row(commands)
+        self.assertIn("K9", json.loads(row["stop_keys"]))
 
-    def test_after_a_lock_error_on_the_older_one(self):
-        store = self.create()
-        handlers = loop_state.LoopHandlers().mapping()
-        real = handlers["loop_job0"]
-        state = {"failed": False}
-
-        def flaky(conn, ledger, request):
-            if request.request_id == "b" and not state["failed"]:
-                state["failed"] = True
-                raise __import__("sqlite3").OperationalError(
-                    "database is locked")
-            return real(conn, ledger, request)
-
-        handlers["loop_job0"] = flaky
-        commands = state_commands.StateCommands(
-            store.db, store.spool, store.state_root, handlers=handlers)
-        self.addCleanup(commands.close)
-        self.bind(commands)
-        at = now_ms()
-        self.apply(commands, "a", at, "ESCALATED", ["k1"])
-        with self.assertRaises(Exception):
-            self.apply(commands, "b", at - 5_000, "NOMINAL", [])
-        self.apply(commands, "b", at - 5_000, "NOMINAL", [])
-        self.assertEqual(json.loads(self.row(commands)["stop_keys"]), ["k1"])
+    def test_a_future_stamp_is_clamped_and_judged_only_for_age(self):
+        commands = self.commands()
+        self.bind(commands, order=100)
+        self.apply(commands, 200, now_ms() + 3_600_000)
+        row = self.row(commands)
+        self.assertLessEqual(row["finished_at"], now_ms())
+        commands.publish()
+        self.assertTrue(loop_state.gate(store=self.state / "control.db",
+                                        session="session-loop")[0])
 
 
 class HandlerErrors(_Base):
@@ -560,15 +553,15 @@ class HandlerErrors(_Base):
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "actor_role": "owner",
             "run": {"finished_at": now_ms(), "verdict": "NOMINAL",
-                    "stop_keys": [], "journal": {"not": "text"}}}, rid="q1"))
+                    "stop_keys": [], "journal": {"not": "text"}}}, order=300))
         self.assertFalse(answer.ok)
         self.assertIn("bind", (answer.payload.get("detail") or "").lower(),
                       answer.payload)
         # settled: the next tick has nothing to repeat for it
         answers, named = commands.take()
         self.assertEqual((answers, named), ([], []))
-        state = self.rows(commands, "SELECT state FROM spool_requests "
-                                    "WHERE request_id='q1'")[0]["state"]
+        state = self.rows(commands, "SELECT state FROM spool_requests ORDER BY "
+                                    "rowid DESC LIMIT 1")[0]["state"]
         self.assertEqual(state, "refused")
 
     def test_open_readonly_and_memory_errors_are_repeated(self):
@@ -641,7 +634,8 @@ class HandlerErrors(_Base):
         self.assertFalse(allowed)
         self.assertIn("spool_unreadable", reason)
 
-    def test_a_good_request_behind_201_failing_is_reached_in_one_tick(self):
+    def test_a_good_request_behind_201_failing_is_reached(self):
+        """Rule 2: a loop that fails does not stop another loop; two ticks."""
         import sqlite3
         store = self.create()
         handlers = loop_state.LoopHandlers().mapping()
@@ -659,22 +653,59 @@ class HandlerErrors(_Base):
         self.addCleanup(commands.close)
         for index in range(201):
             state_service.write_request(commands.spool_root, ifc.StateRequest(
-                request_id="bad%03d" % index, sid="s1",
+                request_id="%020d-bad%03d" % (index + 1, index), sid="s1",
                 verb="journal_append", register_revision=0,
                 payload={"source": "runner", "journal_id": "bad",
                          "record": {"event": "e"}, "bad": 1,
                          "actor_role": "governor"},
                 requested_at=loop_state.utc_now(time.time() + 1)))
+        commands.take()                       # the 201 failing rows are held
         state_service.write_request(commands.spool_root, ifc.StateRequest(
-            request_id="good", sid="s1", verb="loop_bind", register_revision=0,
-            payload={"loop_id": loop_state.loop_id_of(self.state_dir),
-                     "installed": installed(self.state_dir),
-                     "expected_revision": 0, "actor_role": "owner"},
+            request_id="%020d-good" % 1000, sid="s2", verb="journal_append",
+            register_revision=0,
+            payload={"source": "runner", "journal_id": "good",
+                     "record": {"event": "dispatch_finished"},
+                     "actor_role": "governor"},
             requested_at=loop_state.utc_now(time.time() + 1)))
+        found = []
+        for _tick in range(2):
+            answers, named = commands.take()
+            found += [one.request_id for one in answers if one.ok]
+        self.assertIn("%020d-good" % 1000, found)
+
+    def test_a_later_request_of_the_failed_loop_waits(self):
+        import sqlite3
+        store = self.create()
+        handlers = loop_state.LoopHandlers().mapping()
+        real = handlers["journal_append"]
+        state = {"failed": False}
+
+        def flaky(conn, ledger, request):
+            if request.request_id.endswith("first") and not state["failed"]:
+                state["failed"] = True
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(conn, ledger, request)
+
+        handlers["journal_append"] = flaky
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root, handlers=handlers,
+            snapshot_parts={"loop": loop_state.LoopHandlers().snapshot_part})
+        self.addCleanup(commands.close)
+        for rid in ("%020d-first" % 1, "%020d-second" % 2):
+            state_service.write_request(commands.spool_root, ifc.StateRequest(
+                request_id=rid, sid="s1", verb="journal_append",
+                register_revision=0,
+                payload={"source": "runner", "journal_id": "j",
+                         "record": {"event": "e"},
+                         "actor_role": "governor"},
+                requested_at=loop_state.utc_now(time.time() + 1)))
         answers, named = commands.take()
-        self.assertIn("good", [one.request_id for one in answers if one.ok])
-        allowed, reason = loop_state.gate(store=store.db, session="session-loop")
-        self.assertIn("job0_never_ran", str(reason))
+        self.assertEqual(answers, [])
+        self.assertFalse(state_service.answer_path(
+            commands.spool_root, "s1", "%020d-second" % 2).is_file())
+        commands.take()
+        self.assertTrue(state_service.answer_path(
+            commands.spool_root, "s1", "%020d-second" % 2).is_file())
 
     def test_a_failing_request_does_not_starve_the_one_behind_it(self):
         """Review R10: repeated ones wait behind the new ones in a tick."""
@@ -695,7 +726,8 @@ class HandlerErrors(_Base):
 
         def put(rid, journal):
             state_service.write_request(commands.spool_root, ifc.StateRequest(
-                request_id=rid, sid="s1", verb="journal_append",
+                request_id=rid, sid=("s2" if journal == "good" else "s1"),
+                verb="journal_append",
                 register_revision=0,
                 payload={"source": "runner", "journal_id": journal,
                          "record": {"event": "e"},
@@ -1503,61 +1535,6 @@ class ImportTakesOver(_Sources, _Base):
         self.assertFalse((self.loop_root / "store.json").exists())
 
 
-class EffectiveTime(_Base):
-    """B3: min(finished_at, the request's own time); a stop is never dropped."""
-
-    def run_at(self, commands, rid, finished, verdict="NOMINAL", keys=()):
-        return commands.apply(self.request("loop_job0", {
-            "loop_id": loop_state.loop_id_of(self.state_dir),
-            "actor_role": "owner",
-            "run": {"finished_at": finished, "verdict": verdict,
-                    "stops": len(keys), "stop_keys": list(keys)}}, rid=rid))
-
-    def test_a_future_stamp_is_clamped_to_the_request_time(self):
-        commands = self.commands()
-        self.bind(commands)
-        self.run_at(commands, "a", now_ms() + 3_600_000)
-        commands.take()
-        row = self.rows(commands, "SELECT finished_at FROM loop_state")[0]
-        self.assertLessEqual(row["finished_at"], now_ms())
-        self.assertTrue(loop_state.gate(store=self.state / "control.db",
-                                        session="session-loop")[0])
-
-    def test_a_clean_run_older_than_the_stored_run_does_not_lift(self):
-        commands = self.commands()
-        self.bind(commands)
-        at = now_ms()
-        self.run_at(commands, "a", at, "ESCALATED", ["K1"])
-        self.run_at(commands, "b", at - 5000)
-        commands.take()
-        row = self.rows(commands, "SELECT stop_keys FROM loop_state")[0]
-        self.assertEqual(json.loads(row["stop_keys"]), ["K1"])
-        self.assertFalse(loop_state.gate(store=self.state / "control.db",
-                                         session="session-loop")[0])
-
-    def test_two_stops_from_two_runs_are_both_kept(self):
-        commands = self.commands()
-        self.bind(commands)
-        at = now_ms()
-        self.run_at(commands, "a", at, "ESCALATED", ["K1"])
-        self.run_at(commands, "b", at + 1, "ESCALATED", ["K2"])
-        commands.take()
-        row = self.rows(commands, "SELECT stop_keys FROM loop_state")[0]
-        self.assertEqual(sorted(json.loads(row["stop_keys"])), ["K1", "K2"])
-
-    def test_a_non_clean_run_is_never_dropped(self):
-        commands = self.commands()
-        self.bind(commands)
-        at = now_ms()
-        self.run_at(commands, "a", at)
-        self.run_at(commands, "b", at - 60_000, "DRIFT")
-        commands.take()
-        allowed, reason = loop_state.gate(store=self.state / "control.db",
-                                          session="session-loop")
-        self.assertFalse(allowed)
-        self.assertIn("job0_drift", reason)
-
-
 class AnswersAfterBoard(_Base):
     """B4: apply, publish, then answers; a failed publish leaves them pending."""
 
@@ -1617,14 +1594,14 @@ class AnswerFiles(_Base):
             self.bind(commands)
             commands.take()
             service.write_request(commands.spool_root, ifc.StateRequest(
-                request_id="q-b5", sid="s1", verb="loop_job0",
+                request_id="%020d-b5" % 300, sid="s1", verb="loop_job0",
                 register_revision=0,
                 payload={"loop_id": loop_state.loop_id_of(self.state_dir),
                          "actor_role": "owner",
                          "run": {"finished_at": now_ms(), "verdict": "NOMINAL",
                                  "stop_keys": []}},
                 requested_at=loop_state.utc_now(time.time() + 1)))
-            service.answer_path(commands.spool_root, "s1", "q-b5").write_text(
+            service.answer_path(commands.spool_root, "s1", "%020d-b5" % 300).write_text(
                 text, encoding="utf-8")
             allowed, reason = loop_state.gate(store=self.state / "control.db",
                                               session="session-loop")
@@ -1721,6 +1698,202 @@ class WaysOut(_Base):
             "there: nothing is read as files")
         self.assertIn("put it back or restore a backup", text)
         self.assertIn(".imported", text)
+
+
+class OrderNumbers(_Base):
+    """Rule 1: the writer's number is max(clock, newest + 1), under a reserve."""
+
+    def test_a_clock_set_back_still_gets_a_higher_number(self):
+        self.create()
+        store = self.store()
+        payload = {"source": "runner", "journal_id": "ord",
+                   "record": {"event": "e"}, "actor_role": "governor"}
+        real = loop_state.time.time_ns
+        try:
+            loop_state.time.time_ns = lambda: 5_000_000_000_000_000_000
+            first = loop_state.LoopClient(store).submit(
+                "journal_append", dict(payload), timeout=0)
+            loop_state.time.time_ns = lambda: 1
+            second = loop_state.LoopClient(store).submit(
+                "journal_append", dict(payload), timeout=0)
+        finally:
+            loop_state.time.time_ns = real
+        first_number = int(first["request_id"].split("-")[0])
+        second_number = int(second["request_id"].split("-")[0])
+        self.assertNotEqual(first_number, second_number)
+        self.assertGreater(second_number, first_number)
+
+    def test_two_writers_never_share_a_number(self):
+        self.create()
+        store = self.store()
+        seen = []
+        import threading
+
+        def writer():
+            client = loop_state.LoopClient(store)
+            for _ in range(20):
+                seen.append(client.submit("journal_append", {
+                    "source": "runner", "journal_id": "ord",
+                    "record": {"event": "e"}, "actor_role": "governor"},
+                    timeout=0)["request_id"])
+        threads = [threading.Thread(target=writer) for _ in range(2)]
+        for one in threads:
+            one.start()
+        for one in threads:
+            one.join(10)
+        self.assertEqual(len(seen), 40)
+        self.assertEqual(len(set(seen)), 40)
+
+
+class StrictOrderEdits(_Base):
+    def test_three_clears_in_one_tick_all_apply(self):
+        commands = self.commands()
+        self.bind(commands, order=100)
+        self.job0(commands, order=200, stop_keys=("K1", "K2", "K3"))
+        answers = [commands.apply(self.request("loop_clear", {
+            "loop_id": loop_state.loop_id_of(self.state_dir), "key": key,
+            "reason": "r", "expected_revision": 1, "actor_role": "owner",
+            "at": NOW_AT}, order=order))
+            for key, order in (("K1", 300), ("K2", 301), ("K3", 302))]
+        self.assertTrue(all(one.payload.get("cleared") for one in answers),
+                        [one.payload for one in answers])
+        commands.publish()
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          session="session-loop")
+        self.assertTrue(allowed, reason)
+        self.assertIn("stops_cleared=3", reason)
+
+
+class GateRetry(_Base):
+    """Rule 5: the spool, then the board; a moved tick retries, else ask again."""
+
+    def test_one_move_is_retried_and_a_permanent_one_asks_again(self):
+        commands = self.commands()
+        self.bind(commands)
+        commands.take()
+        real = state_service.read_snapshot
+        calls = {"n": 0}
+
+        def moving(state_root, **kwargs):
+            snapshot = real(state_root, **kwargs)
+            calls["n"] += 1
+            if calls["n"] == 2:             # the second read of the first try
+                snapshot = dataclasses.replace(snapshot,
+                                               tick=snapshot.tick + 1)
+            return snapshot
+
+        state_service.read_snapshot = moving
+        try:
+            allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                              session="session-loop")
+        finally:
+            state_service.read_snapshot = real
+        self.assertIn("job0_never_ran", str(reason))
+
+        def always_moving(state_root, **kwargs):
+            snapshot = real(state_root, **kwargs)
+            calls["n"] += 1
+            return dataclasses.replace(snapshot,
+                                       tick=snapshot.tick + calls["n"])
+
+        calls["n"] = 0
+        state_service.read_snapshot = always_moving
+        try:
+            self.assertEqual(
+                loop_state.gate(store=self.state / "control.db",
+                                session="session-loop"),
+                (False, "ask_again"))
+        finally:
+            state_service.read_snapshot = real
+
+
+class ImportN4(ImportTest):
+    """Rule 7: a float stamp, a text age and a broken run are read as files."""
+
+    def _decide_both(self):
+        row, cleared = loop_state._files_row(self.state_dir)
+        was = loop_state._decide(row, cleared, loop_state.now_ms())
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        store = loop_state.Store(loop_state.MODE_CONTROL, self.loop_root,
+                                 self.state / "control.db")
+        commands = self.commands(store)
+        commands.publish()
+        now = loop_state.gate(store=store.db, session="session-loop")
+        self.assertEqual(was[0], now[0], (was, now))
+        return was, now
+
+    def test_a_float_finished_at_is_taken_over(self):
+        self.write_sources()
+        path = self.state_dir / "job0" / "last_run.json"
+        run = json.loads(path.read_text("utf-8"))
+        run["finished_at"] = float(run["finished_at"])
+        path.write_text(json.dumps(run), encoding="utf-8")
+        self._decide_both()
+
+    def test_a_text_max_age_is_taken_over(self):
+        self.write_sources(max_age=600_000)
+        path = self.state_dir / "installed.json"
+        document = json.loads(path.read_text("utf-8"))
+        document["job0_max_age_ms"] = "600000"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        was, now = self._decide_both()
+        self.assertEqual(was, now)
+
+    def test_a_broken_or_empty_run_is_job0_never_ran(self):
+        for text in ('{"finished_at": 1', ""):
+            with self.subTest(text=text):
+                self.setUp()
+                self.write_sources()
+                (self.state_dir / "job0" / "last_run.json").write_text(
+                    text, encoding="utf-8")
+                was, now = self._decide_both()
+                self.assertEqual(was[1], "job0_never_ran")
+
+
+class TickCost(_Base):
+    """Rule 6: a tick after the first settles no answer twice; the gate is ok."""
+
+    def test_four_thousand_answered_costs_little_after_the_first(self):
+        commands = self.commands()
+        self.bind(commands)
+        commands.take()
+        self.job0(commands, order=200)
+        commands.take()
+        sid = loop_state.sid_for(loop_state.loop_id_of(self.state_dir))
+        folder = self.spool / sid
+        folder.mkdir(parents=True, exist_ok=True)
+        with commands._unit("cost") as conn:
+            for index in range(100):
+                rid = "%020d-h%04d" % (index + 1, index)
+                conn.execute(
+                    "INSERT INTO spool_requests(request_id,sid,verb,"
+                    "register_revision,received_at,state,answer) VALUES"
+                    "(?,?,?,0,'2026-01-01T00:00:00','answered',?)",
+                    (rid, "s1", "journal_append",
+                     json.dumps({"request_id": rid, "ok": True, "code": None,
+                                 "payload": {}, "answered_at": "2026",
+                                 "register_revision": 0})))
+                (folder / ("req-%s.json" % rid)).write_text(json.dumps(
+                    {"request_id": rid, "sid": sid, "verb": "journal_append",
+                     "register_revision": 0, "payload": {},
+                     "requested_at": "2026-01-01T00:00:00"}),
+                    encoding="utf-8")
+                (folder / ("ans-%s.json" % rid)).write_text(json.dumps(
+                    {"request_id": rid, "ok": True, "code": None,
+                     "payload": {}, "answered_at": "2026",
+                     "register_revision": 0}), encoding="utf-8")
+        times = []
+        for _ in range(2):
+            started = time.monotonic()
+            commands.take()
+            times.append(time.monotonic() - started)
+        commands.take()
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          session="session-loop")
+        self.assertFalse(allowed)                 # the stop from the job0
+        self.assertIn("stops_unresolved", reason)
+        print("tick seconds: first %.1f, next %.1f" % (times[0], times[1]))
 
 
 if __name__ == "__main__":

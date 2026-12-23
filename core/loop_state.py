@@ -38,7 +38,6 @@ is shared, so a direct write to the store is `possible` and is recorded as such
 Stdlib only, Python 3.10. The governor side imports `ledger` and `state_commands`
 lazily, so the client half needs only `state_service`.
 """
-import calendar
 import hashlib
 import json
 import os
@@ -105,6 +104,9 @@ INSTALLED_COLUMNS = ("version", "header", "session_id", "workspace", "state_dir"
                      "outcomes", "drift_guard_scope", "toast_delivery",
                      "bound_at", "spec")
 INSTALLED_JSON_COLUMNS = ("jobs", "outcomes", "spec")
+INSTALLED_NUMERIC_COLUMNS = ("version", "cadence_minutes", "fire_budget_s",
+                             "job0_max_age_ms", "prompt_bytes", "prompt_lines",
+                             "bound_at")
 # job0/last_run.json -> loop_state, as docs/steps/S2.md's schema test names it.
 JOB0_COLUMNS = {"finished_at": "finished_at", "verdict": "job0_verdict",
                 "reason": "job0_reason", "stop_keys": "stop_keys",
@@ -129,34 +131,37 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def _request_ms(request):
-    """When the request was written, in ms.
+def _newest_order(folder):
+    """The newest number in one session folder: requests and live reserves."""
+    best = 0
+    try:
+        names = [one.name for one in Path(folder).iterdir()]
+    except OSError:
+        return 0
+    for name in names:
+        if name.startswith("req-"):
+            part = name[4:].split("-", 1)[0]
+        elif name.startswith(".reserve-"):
+            part = name[9:].split("-", 1)[0]
+        else:
+            continue
+        if part.isdigit():
+            best = max(best, int(part))
+    return best
 
-    `LoopClient` puts `time_ns` at the front of the request id, which is the
-    order the requests were written in; a request built by hand falls back to
-    its `requested_at` (UTC), and a value nobody can read is "now".
+
+def _order_of(request):
+    """The number the writer gave the request: its place in the written order.
+
+    Rule 1 makes the request id start with that number; a hand-built id falls
+    back to its digits, and an id with none is order 0 (the first).
     """
     rid = str(getattr(request, "request_id", "") or "")
     prefix = rid.split("-", 1)[0]
-    if len(prefix) >= 16 and prefix.isdigit():
-        return int(prefix) // 1_000_000
-    text = str(getattr(request, "requested_at", "") or "")
-    try:
-        return int(calendar.timegm(time.strptime(
-            text, "%Y-%m-%dT%H:%M:%S")) * 1000)
-    except (ValueError, OverflowError):
-        return now_ms()
-
-
-def _effective_ms(finished, written):
-    """A run's effective time: the smaller of its stamp and its request (B3).
-
-    A missing or non-numeric `finished_at` is the request's own time; a stamp
-    in the future cannot outrank the moment the request was written.
-    """
-    if isinstance(finished, bool) or not isinstance(finished, (int, float)):
-        return int(written)
-    return int(min(finished, written))
+    if prefix.isdigit():
+        return int(prefix)
+    digits = "".join(ch for ch in rid if ch.isdigit())
+    return int(digits) if digits else 0
 
 
 def _refuse(call, code, detail=None):
@@ -412,7 +417,7 @@ def _decide(row, cleared, at_ms):
     finished = row["finished_at"]
     if not isinstance(finished, (int, float)) or isinstance(finished, bool):
         return False, "job0_unreadable:no_finished_at"
-    max_age = row["job0_max_age_ms"] or 600_000
+    max_age = _int_or(row["job0_max_age_ms"], 600_000) or 600_000
     age = at_ms - finished
     if age > max_age:
         return False, f"job0_stale:age={age}ms>max={max_age}ms"
@@ -429,21 +434,6 @@ def _decide(row, cleared, at_ms):
     return True, ("ok:stops_cleared=%d" % resolved) if resolved else "ok"
 
 
-def _job0_is_newer(stored, incoming):
-    """True only when this run finished strictly after the stored one.
-
-    A fact is applied by the order of the run, never by the order the requests
-    happened to arrive (review R5): an older line that reaches the store late
-    (a retried request, a batch that crossed a tick boundary) is journalled and
-    changes nothing, and an equal `finished_at` from another run is the same.
-    """
-    if isinstance(incoming, bool) or not isinstance(incoming, (int, float)):
-        return False                       # no stamp never overwrites a run
-    if isinstance(stored, bool) or not isinstance(stored, (int, float)):
-        return True                        # nothing stored yet: this is the run
-    return incoming > stored
-
-
 def _reason_head(reason):
     """The class of an advancement reason: the words before the first colon."""
     return str(reason).split(":", 1)[0]
@@ -452,7 +442,7 @@ def _reason_head(reason):
 def _stale_job0(row, at_ms):
     if row is None or not isinstance(row["finished_at"], (int, float)):
         return True
-    max_age = row["job0_max_age_ms"] or 600_000
+    max_age = _int_or(row["job0_max_age_ms"], 600_000) or 600_000
     return at_ms - row["finished_at"] > max_age
 
 
@@ -491,9 +481,6 @@ class LoopHandlers:
 
     def __init__(self, clock=None):
         self._clock = clock or utc_now
-        # the last edit this governor applied per loop: (request sid, revision),
-        # so a same-caller next request chains to the new revision (point 7)
-        self._last_edit = {}
 
     def mapping(self):
         return {verb: getattr(self, verb) for verb in HANDLER_VERBS}
@@ -515,9 +502,16 @@ class LoopHandlers:
         if not isinstance(session, str) or not session.strip():
             _refuse("loop_bind", ifc.REQUEST_INVALID,
                     "the installed document names no session_id")
-        expected = self._expected(payload, "loop_bind")
-        current = self._cas(conn, ledger, loop_id, expected, "loop_bind",
-                            request)
+        self._expected(payload, "loop_bind")          # a whole number, if given
+        row = self._row(conn, loop_id)
+        current, order, superseded = self._order_guard(row, request)
+        if superseded:
+            self._append(conn, ledger, request, "bind", "state", "loop",
+                         loop_id, {"verb": "loop_bind", "order": order,
+                                   "applied": False, "superseded": True})
+            return {"verb": "loop_bind", "loop_id": loop_id,
+                    "revision": current, "applied": False,
+                    "superseded": True, "unnamed": []}
         unnamed = sorted(set(installed) - set(INSTALLED_COLUMNS))
         spec_hash = installed.get("spec_sha256") or state_hash(
             installed.get("spec") if isinstance(installed.get("spec"), dict)
@@ -536,6 +530,7 @@ class LoopHandlers:
                         "spec_hash": spec_hash,
                         "spec_path": payload.get("spec_path"),
                         "state": LOOP_STATE, "revision": current + 1,
+                        "job_seq": order,
                         "updated_at": utc_now(self._clock())})
         row = self._row(conn, loop_id)
         if row is None:
@@ -554,8 +549,7 @@ class LoopHandlers:
                          tuple(columns.values()) + (loop_id,))
         self._jobs(conn, loop_id, installed.get("jobs") or [])
         self._gate(conn, loop_id)
-        self._last_edit[loop_id] = (str(request.sid), current + 1)
-        return {"verb": "loop_bind", "loop_id": loop_id,
+        return {"verb": "loop_bind", "loop_id": loop_id, "applied": True,
                 "revision": current + 1, "unnamed": unnamed}
 
     def loop_job0(self, conn, ledger, request):
@@ -569,31 +563,40 @@ class LoopHandlers:
         if row is None:
             _refuse("loop_job0", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
-        # a fact, not an edit (review B10): no expected revision, so a stop
-        # found between two ticks is never a lost update. It does not move the
-        # register bind/clear compare with (review R7). The binding owns
-        # `session_id` and `job0_max_age_ms`; a run never writes them (B1/B2).
+        # STRICT ORDER (the ruling): the store does what files mode does, in
+        # the order the requests were written; the last written run is the
+        # record. The number is the request id's; an older one never overwrites
+        # (journalled and answered "superseded") — except that a superseded run
+        # with stops still adds its keys.
         verdict = _storable(run.get("verdict"))
         current = int(row["revision"] or 0)
         keys = [key for key in _as_list(run.get("stop_keys")) if key]
-        written = _request_ms(request)
-        effective = _effective_ms(run.get("finished_at"), written)
-        stored = row["finished_at"]
-        prev = stored if isinstance(stored, (int, float)) and not \
-            isinstance(stored, bool) else None
-        stored_keys = [key for key in _as_list(row["stop_keys"]) if key]
-        clean = (verdict == "NOMINAL") and not keys
-        # the last request written is the record (verdict, stamp), as in files;
-        # what a clean run may not do is lift stops that were set after it (B3)
-        if clean:
-            new_keys = [] if (prev is None or effective >= prev) else stored_keys
+        order = _order_of(request)
+        last_order = int(row["job_seq"] or 0)
+        if last_order and order <= last_order:
+            if keys:
+                merged = sorted(set(_as_list(row["stop_keys"])) | set(keys))
+                conn.execute("UPDATE loop_state SET stop_keys=?, updated_at=? "
+                             "WHERE loop_id=?",
+                             (_json_text(merged), utc_now(self._clock()),
+                              loop_id))
+                self._gate(conn, loop_id)
+            self._append(conn, ledger, request, "job0", "decision", "loop",
+                         loop_id, {"verb": "loop_job0", "verdict": verdict,
+                                   "stop_keys": keys, "order": order,
+                                   "applied": False, "superseded": True})
+            return {"verb": "loop_job0", "loop_id": loop_id,
+                    "revision": current, "applied": False,
+                    "superseded": True, "unnamed": [], "new": 0}
+        finished = run.get("finished_at")
+        if isinstance(finished, bool) or not isinstance(finished, (int, float)):
+            stamp = now_ms()              # no stamp: the age is "now"
         else:
-            new_keys = sorted(set(stored_keys) | set(keys))
-        stamp = min(effective, now_ms())
+            stamp = int(min(finished, now_ms()))   # a future stamp is clamped
         self._append(conn, ledger, request, "job0", "decision", "loop", loop_id,
                      {"verb": "loop_job0", "verdict": verdict,
                       "stops": run.get("stops"), "stop_keys": keys,
-                      "effective_ms": effective, "applied": True})
+                      "order": order, "applied": True})
         columns, unknown = {}, []
         for name, value in run.items():
             column = JOB0_COLUMNS.get(name)
@@ -606,9 +609,10 @@ class LoopHandlers:
             if column in JOB0_JSON_COLUMNS:
                 value = _json_text(value)
             columns[column] = value
-        columns["stop_keys"] = _json_text(new_keys)
-        columns["job0_stops"] = len(new_keys)
-        columns["finished_at"] = int(stamp) if stamp is not None else None
+        columns["stop_keys"] = _json_text(keys)
+        columns["job0_stops"] = len(keys)
+        columns["finished_at"] = stamp
+        columns["job_seq"] = order
         columns["updated_at"] = utc_now(self._clock())
         columns["state"] = "drifted" if verdict == "DRIFT" else LOOP_STATE
         assignments = ", ".join("%s=?" % name for name in columns)
@@ -643,9 +647,15 @@ class LoopHandlers:
         if row is None:
             _refuse("loop_clear", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
-        expected = self._expected(payload, "loop_clear")
-        current = self._cas(conn, ledger, loop_id, expected, "loop_clear",
-                            request)
+        self._expected(payload, "loop_clear")        # a whole number, if given
+        current, order, superseded = self._order_guard(row, request)
+        if superseded:
+            self._append(conn, ledger, request, "clear", "decision", "loop",
+                         loop_id, {"verb": "loop_clear", "key": key,
+                                   "order": order, "applied": False,
+                                   "superseded": True})
+            return {"verb": "loop_clear", "loop_id": loop_id, "cleared": False,
+                    "superseded": True, "revision": current}
         known = {one["key"] for one in conn.execute(
             "SELECT DISTINCT key FROM loop_findings WHERE loop_id=?",
             (loop_id,))}
@@ -672,11 +682,10 @@ class LoopHandlers:
             "cleared_by, reason, clear_count) VALUES(?, ?, 'cleared', ?, ?, ?, "
             "?, ?, ?)",
             (finding_id, loop_id, key, at_ms, at_ms, role, reason, count))
-        conn.execute("UPDATE loop_state SET revision=?, updated_at=? WHERE "
-                     "loop_id=?", (current + 1, utc_now(self._clock()),
-                                   loop_id))
+        conn.execute("UPDATE loop_state SET revision=?, job_seq=?, updated_at=? "
+                     "WHERE loop_id=?",
+                     (current + 1, order, utc_now(self._clock()), loop_id))
         self._gate(conn, loop_id)
-        self._last_edit[loop_id] = (str(request.sid), current + 1)
         return {"verb": "loop_clear", "loop_id": loop_id, "cleared": True,
                 "key": key, "clear_count": count, "finding_id": finding_id,
                 "revision": current + 1}
@@ -845,26 +854,18 @@ class LoopHandlers:
                     "expected_revision is a whole number a store can hold")
         return value
 
-    def _cas(self, conn, ledger, loop_id, expected, call, request=None):
-        """The register an edit compares with: the row's revision.
+    @staticmethod
+    def _order_guard(row, request):
+        """(current revision, order, superseded) for one edit, in written order.
 
-        Facts append events and never move this value (review R7). A second edit
-        from the same caller in one tick chains to the revision its own previous
-        request made, so a clear/clear or bind/bind pair applies in order; any
-        other stale request is refused with the revision to resubmit (point 7).
+        The strict-order ruling: the last written request wins, as the last
+        written file does. A request whose number is not after the row's last
+        applied one is superseded — journalled and answered, never applied.
         """
-        row = self._row(conn, loop_id)
         current = int(row["revision"] or 0) if row is not None else 0
-        if expected == current:
-            return current
-        last = self._last_edit.get(loop_id)
-        if (request is not None and expected == current - 1 and last is not None
-                and last[0] == str(getattr(request, "sid", ""))):
-            return current
-        _refuse(call, ifc.STALE_REVISION,
-                f"expected revision {expected}, the store is at {current} for "
-                f"loop {loop_id}; resubmit with expected_revision {current}")
-        return current
+        last = int(row["job_seq"] or 0) if row is not None else 0
+        order = _order_of(request)
+        return current, order, bool(last and order <= last)
 
     @staticmethod
     def _append(conn, ledger, request, suffix, kind, entity_type, entity_id,
@@ -1133,17 +1134,40 @@ class LoopClient:
             sid = sid_for(body.get("loop_id") or body.get("journal_id") or verb)
         if not SID_SHAPE.match(str(sid)):
             sid = sid_for(sid)
-        # a fixed-width nanosecond clock then the random part, so request ids
-        # sort in the order they were written (review B12), also inside one
-        # second and between two processes as far as the clock allows
-        request_id = "%020d-%s" % (time.time_ns(), uuid.uuid4().hex[:8])
-        # the spool's register revision is the tickets' and rulings' one; a
-        # loop has none, so the request carries 0 and its own CAS travels in
-        # the payload as expected_revision
-        request = ifc.StateRequest(request_id=request_id, sid=str(sid),
-                                   verb=verb, register_revision=0,
-                                   payload=body, requested_at=utc_now())
-        path = state_service.write_request(self.store.spool, request)
+        # Rule 1: the order is the writer's. The number is max(the clock, the
+        # newest number already in this session's folder + 1), taken by an
+        # exclusive reserve file that is repeated on collision — so two writers
+        # never get the same number and a clock set back does not matter.
+        folder = Path(self.store.spool) / str(sid)
+        folder.mkdir(parents=True, exist_ok=True)
+        for _attempt in range(50):
+            candidate = max(time.time_ns(), _newest_order(folder) + 1)
+            reserve = folder / (".reserve-%d-%s"
+                                % (candidate, uuid.uuid4().hex[:8]))
+            try:
+                handle = os.open(str(reserve),
+                                 os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(handle)
+            except FileExistsError:
+                continue
+            try:
+                request_id = "%020d-%s" % (candidate, uuid.uuid4().hex[:8])
+                # the spool's register revision is the tickets' and rulings'
+                # one; a loop has none, so the request carries 0 and its own
+                # compare-and-swap travels in the payload
+                request = ifc.StateRequest(request_id=request_id, sid=str(sid),
+                                           verb=verb, register_revision=0,
+                                           payload=body, requested_at=utc_now())
+                path = state_service.write_request(self.store.spool, request)
+            finally:
+                try:
+                    os.unlink(str(reserve))
+                except OSError:
+                    pass
+            break
+        else:
+            _refuse("submit", ifc.LOCK_HELD,
+                    "the spool's next number could not be taken after 50 tries")
         result = {"request_id": request_id, "sid": str(sid), "verb": verb,
                   "request": str(path), "state": "pending"}
         if not self.governor_live():
@@ -1311,15 +1335,34 @@ def _bind_session(body):
     return str(installed.get("session_id") or payload.get("session_id") or "")
 
 
+def _rid_order(rid):
+    """The number a request id starts with (rule 1's written order)."""
+    text = str(rid)
+    prefix = text.split("-", 1)[0]
+    if prefix.isdigit():
+        return int(prefix)
+    digits = "".join(ch for ch in text if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def _bind_dir(body):
+    payload = body.get("payload") if isinstance(body.get("payload"),
+                                                 dict) else {}
+    installed = payload.get("installed") if isinstance(payload.get("installed"),
+                                                        dict) else {}
+    return os.path.normcase(str(installed.get("state_dir")
+                                or payload.get("loop_id") or ""))
+
+
 def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
     """(ok, reason): an unanswered or refused edit is never a clear.
 
     A request whose answer file is there and whose result the store knows is
     settled without opening anything. Anything else is read: an answer that
-    does not parse or does not carry the request's id does not count (B5), a
-    request applied without an answer file is pending (B4, a failed publish),
-    and the newest `loop_bind` for the session decides whether the session is
-    unbound for good (a refused bind blocks until a later one applies).
+    does not parse or does not carry the request's id does not count, and a
+    request applied without an answer file is pending. The newest written
+    `loop_bind` for the session decides whether it is unbound; a refused bind
+    blocks only while no later bind has settled the same directory (N3).
     """
     root = Path(spool_root)
     if not root.is_dir():
@@ -1330,13 +1373,12 @@ def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
         return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
     wanted_loops = {os.path.normcase(str(one)) for one in loop_ids if one}
     wanted_norm = os.path.normcase(str(wanted_dir)) if wanted_dir else None
-    last_bind = None
+    last_bind = None                      # (order, path, answer, known, dir)
+    settled = {}                          # dir -> max order of an applied bind
     for folder in folders:
         if not folder.is_dir():
             continue
         try:
-            # one scan gives each entry's size from the directory read itself,
-            # so the 10,000 answered case costs no per-file open or stat (B5)
             with os.scandir(folder) as scan:
                 sizes = {one.name: one.stat(follow_symlinks=False).st_size
                          for one in scan}
@@ -1344,76 +1386,53 @@ def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
             return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
         answers = {name[4:-5] for name in sizes
                    if name.startswith("ans-") and name.endswith(".json")}
-        requests = sorted(name for name in sizes
-                          if name.startswith("req-") and name.endswith(".json"))
-        for name in requests:
+        for name in sorted(name for name in sizes
+                           if name.startswith("req-") and name.endswith(".json")):
             rid = name[4:-5]
             path = folder / name
             answer_exists = rid in answers
             known_state = known.get(rid) if known is not None else None
             if known_state is not None and answer_exists:
-                body = _read_request(path)      # only a bind still matters
-                if body is not None and body.get("verb") == "loop_bind" \
-                        and _bind_matches(_bind_session(body), body, session,
-                                          wanted_norm) \
-                        and (last_bind is None or rid > last_bind[0]):
-                    last_bind = (rid, path, answer_exists, known_state)
-                continue
-            if answer_exists and known_state is None:
-                # the store does not know it: a tiny file cannot be a request,
-                # so it is skipped without an open (the 10,000 case, B5)
-                if sizes.get(name, 3) <= 2:
-                    continue
                 body = _read_request(path)
                 if body is None:
-                    return False, "spool_unreadable: %s" % path
-                verb = body.get("verb")
-                if verb in ("loop_bind", "loop_job0", "loop_clear"):
-                    answer = _read_answer(path.with_name("ans-" + name[4:]))
-                    if answer is not None and answer.get("request_id") == rid:
-                        known_state = (bool(answer.get("ok")),
-                                       answer.get("code"))
-                if known_state is not None:
-                    if verb == "loop_bind" and _bind_matches(
-                            _bind_session(body), body, session, wanted_norm) \
-                            and (last_bind is None or rid > last_bind[0]):
-                        last_bind = (rid, path, answer_exists, known_state)
-                    continue
-                if verb in ("loop_bind", "loop_job0", "loop_clear"):
-                    if verb == "loop_bind":
-                        if _bind_matches(_bind_session(body), body, session,
-                                         wanted_norm) \
-                                and (last_bind is None or rid > last_bind[0]):
-                            last_bind = (rid, path, answer_exists, None)
-                        continue
-                    if verb == "loop_job0":
-                        payload = body.get("payload") if isinstance(
-                            body.get("payload"), dict) else {}
-                        loop_id = os.path.normcase(str(payload.get("loop_id")
-                                                       or ""))
-                        if loop_id and loop_id in wanted_loops:
-                            return False, "pending:loop_job0:%s" % name
-                        continue
-                    payload = body.get("payload") if isinstance(
-                        body.get("payload"), dict) else {}
-                    if os.path.normcase(str(payload.get("loop_id") or "")) \
-                            in wanted_loops:
-                        return False, "pending:loop_clear:%s" % name
-                    continue
+                    continue              # settled, and only a bind needs more
+                if body.get("verb") == "loop_bind":
+                    order = _rid_order(rid)
+                    directory = _bind_dir(body)
+                    if known_state[0]:
+                        settled[directory] = max(settled.get(directory, -1),
+                                                 order)
+                    if _bind_matches(_bind_session(body), body, session,
+                                     wanted_norm) and (last_bind is None
+                                                       or order > last_bind[0]):
+                        last_bind = (order, path, True, known_state, directory)
                 continue
+            if sizes.get(name, 3) <= 2 and known_state is None:
+                continue                  # not a request body (the 10,000 case)
             body = _read_request(path)
             if body is None:
                 return False, "spool_unreadable: %s" % path
             verb = body.get("verb")
+            if answer_exists and known_state is None and verb in (
+                    "loop_bind", "loop_job0", "loop_clear"):
+                answer = _read_answer(path.with_name("ans-" + name[4:]))
+                if answer is not None and answer.get("request_id") == rid:
+                    known_state = (bool(answer.get("ok")), answer.get("code"))
+            if verb == "loop_bind":
+                order = _rid_order(rid)
+                directory = _bind_dir(body)
+                if answer_exists and known_state is not None and known_state[0]:
+                    settled[directory] = max(settled.get(directory, -1), order)
+                if _bind_matches(_bind_session(body), body, session,
+                                 wanted_norm) and (last_bind is None
+                                                   or order > last_bind[0]):
+                    last_bind = (order, path, answer_exists, known_state,
+                                 directory)
+                continue
+            if answer_exists and known_state is not None:
+                continue
             payload = body.get("payload") if isinstance(body.get("payload"),
                                                          dict) else {}
-            if verb == "loop_bind":
-                if _bind_matches(_bind_session(body), body, session,
-                                 wanted_norm) \
-                        and (last_bind is None or rid > last_bind[0]):
-                    last_bind = (rid, path, answer_exists, known_state)
-                continue
-            # not settled (no answer file, or one that does not count)
             if verb == "loop_job0":
                 loop_id = os.path.normcase(str(payload.get("loop_id") or ""))
                 if loop_id and loop_id in wanted_loops:
@@ -1423,12 +1442,16 @@ def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
                     str(payload.get("loop_id") or "")) in wanted_loops:
                 return False, "pending:loop_clear:%s" % name
     if last_bind is not None:
-        rid, path, answer_exists, known_state = last_bind
+        order, path, answer_exists, known_state, directory = last_bind
+        later = settled.get(directory, -1) > order
         if not answer_exists or known_state is None:
-            return False, "pending:loop_bind:%s" % path.name
+            return (True, None) if later else (False,
+                                               "pending:loop_bind:%s"
+                                               % path.name)
         if not known_state[0]:
-            return False, ("bind_refused:%s:%s"
-                           % (session or "", known_state[1] or "refused"))
+            return (True, None) if later else (
+                False, "bind_refused:%s:%s" % (session or "",
+                                               known_state[1] or "refused"))
     return True, None
 
 
@@ -1560,54 +1583,69 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
     else:
         return False, "no_root"
 
-    try:
-        snapshot = state_service.read_snapshot(found.state_root)
-    except Exception as exc:                      # a snapshot nobody can read
-        return False, "snapshot_unreadable: %s" % type(exc).__name__
-    if snapshot.reason in GATE_UNREADABLE:
-        return False, snapshot.reason
-    if snapshot.stale:
-        return False, "snapshot_stale:tick=%s" % snapshot.tick
+    # Rule 5: the spool first, then the board; if the board's tick moved in
+    # between (a governor published), ask once more; after three tries the
+    # answer is "ask again", never a guess.
+    wanted = (os.path.normcase(str(Path(state_dir).expanduser().resolve()))
+              if state_dir else None)
+    snapshot = None
+    matches = []
+    pending = (True, None)
+    for _attempt in range(3):
+        try:
+            first = state_service.read_snapshot(found.state_root)
+        except Exception as exc:                  # a snapshot nobody can read
+            return False, "snapshot_unreadable: %s" % type(exc).__name__
+        if first.reason in GATE_UNREADABLE:
+            return False, first.reason
+        if first.stale:
+            return False, "snapshot_stale:tick=%s" % first.tick
+        part = ((first.payload or {}).get("parts") or {}).get("loop")
+        if part is None:
+            return False, "loop_part_missing"
+        if not isinstance(part, dict):
+            return False, "loop_part_malformed"
+        if part.get("unreadable"):
+            return False, "loop_part_unreadable:%s" % part.get("unreadable")
+        loops = part.get("loops")
+        if not isinstance(loops, dict):
+            return False, "loop_part_malformed"
+        matches = []
+        for loop_id, entry in sorted(loops.items()):
+            if not isinstance(entry, dict):
+                return False, "loop_part_malformed"
+            bound = str(entry.get("session_id") or "")
+            entry_dir = os.path.normcase(str(entry.get("state_dir")
+                                             or entry.get("loop_id")
+                                             or loop_id))
+            if session and bound.casefold() == str(session).casefold():
+                matches.append(entry)
+                continue
+            if wanted and (os.path.normcase(str(loop_id)) == wanted
+                           or entry_dir == wanted):
+                matches.append(entry)
+        known, why = _store_answers(found.db)
+        if known is None:
+            return False, why
+        pending = _pending_reason(
+            found.spool, session,
+            [entry.get("loop_id") for entry in matches] or [state_dir],
+            known=known, wanted_dir=state_dir)
+        try:
+            second = state_service.read_snapshot(found.state_root)
+        except Exception as exc:
+            return False, "snapshot_unreadable: %s" % type(exc).__name__
+        if second.tick == first.tick and second.tick_at == first.tick_at:
+            snapshot = second
+            break
+    if snapshot is None:
+        return False, "ask_again"
+    if not pending[0]:
+        return False, pending[1]
     part = ((snapshot.payload or {}).get("parts") or {}).get("loop")
-    if part is None:
-        return False, "loop_part_missing"
-    if not isinstance(part, dict):
-        return False, "loop_part_malformed"
-    if part.get("unreadable"):
-        return False, "loop_part_unreadable:%s" % part.get("unreadable")
-    loops = part.get("loops")
-    if not isinstance(loops, dict):
-        return False, "loop_part_malformed"
-
     blocked = restore_block(snapshot=part)
     if blocked:
         return False, blocked
-
-    known, why = _store_answers(found.db)
-    if known is None:
-        return False, why
-
-    wanted = (os.path.normcase(str(Path(state_dir).expanduser().resolve()))
-              if state_dir else None)
-    matches = []
-    for loop_id, entry in sorted(loops.items()):
-        if not isinstance(entry, dict):
-            return False, "loop_part_malformed"
-        bound = str(entry.get("session_id") or "")
-        entry_dir = os.path.normcase(str(entry.get("state_dir")
-                                         or entry.get("loop_id") or loop_id))
-        if session and bound.casefold() == str(session).casefold():
-            matches.append(entry)
-            continue
-        if wanted and (os.path.normcase(str(loop_id)) == wanted
-                       or entry_dir == wanted):
-            matches.append(entry)
-    ok, reason = _pending_reason(
-        found.spool, session,
-        [entry.get("loop_id") for entry in matches] or [state_dir],
-        known=known, wanted_dir=state_dir)
-    if not ok:
-        return False, reason
     if not matches:
         if wanted is not None:
             # an explicit dir the store does not know is not "unbound": it is a
@@ -1818,6 +1856,9 @@ def _job0_type_ok(name, value):
     column = JOB0_COLUMNS.get(name)
     if column in JOB0_JSON_COLUMNS or value is None:
         return True
+    if column == "finished_at":
+        # files mode takes a float stamp; the age is judged from it
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
     if column in JOB0_INT_FIELDS:
         return isinstance(value, int) and not isinstance(value, bool)
     if column in JOB0_TEXT_FIELDS:
@@ -1896,10 +1937,9 @@ def _import_plan(dirs, journals):
                             f"{path} is not an installed document")
                 unnamed, kept = _installed_parts(document, path)
             elif kind == "job0":
-                document = _parse_json(raw, path, "import")
-                if not isinstance(document, dict):
-                    _refuse("import", ifc.REQUEST_INVALID,
-                            f"{path} is not a job0 run")
+                # a broken or empty last_run.json is what files mode reads as
+                # no run at all (`job0_never_ran`), never an import refusal
+                document = _tolerant_json(raw)
                 unnamed, kept = _job0_parts(document, path)
             else:
                 document = _parse_jsonl(raw)
@@ -2126,8 +2166,13 @@ def _import_installed(self, conn, loop_id, installed, current):
     for name in INSTALLED_COLUMNS:
         if name in installed:
             value = installed[name]
-            columns[name] = _json_text(value) if name in INSTALLED_JSON_COLUMNS \
-                else value
+            if name in INSTALLED_NUMERIC_COLUMNS:
+                # a numeric text is read as files mode reads it (int(text))
+                columns[name] = _int_or(value, None)
+            elif name in INSTALLED_JSON_COLUMNS:
+                columns[name] = _json_text(value)
+            else:
+                columns[name] = value
     spec_hash = installed.get("spec_sha256") or state_hash(
         installed.get("spec") or {})
     columns.update({"loop_id": loop_id, "spec_hash": spec_hash,
@@ -2206,6 +2251,29 @@ def _import_findings(self, conn, loop_id, rows):
     return unspecified
 
 
+def _tolerant_json(raw):
+    """A JSON object, or {} when the bytes are not one (a broken run)."""
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return document if isinstance(document, dict) else {}
+
+
+def _int_or(value, default):
+    """A whole number, or the default (a numeric text counts, as files reads it)."""
+    if isinstance(value, bool) or value is None:
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 def _base_read_json(path, default=None):
     try:
         return json.loads(Path(path).read_text("utf-8"))
@@ -2260,7 +2328,8 @@ def _files_row(state_dir):
     installed = _base_read_json(state / "installed.json", {}) or {}
     run = _base_read_json(state / "job0" / "last_run.json", {}) or {}
     row = {"finished_at": run.get("finished_at"),
-           "job0_max_age_ms": installed.get("job0_max_age_ms") or 600_000,
+           "job0_max_age_ms": _int_or(installed.get("job0_max_age_ms"),
+                                      600_000) or 600_000,
            "job0_verdict": run.get("verdict"),
            "job0_reason": run.get("reason"),
            "stop_keys": _files_stop_keys(state, run)}
