@@ -352,6 +352,28 @@
       "reason": "the suite floor: a run below the committed count, or one that gains a skip or runs nothing, fails. The CLI prints the violated suite and exits 1 with no refusal code; its file is one the pinned check owns"
     },
     {
+      "id": "ctl-count-tests-count-undecidable",
+      "requirement": "CTL-1",
+      "module": "scripts/count_tests.py",
+      "owner_step": "S4",
+      "codes": [
+        "count_undecidable"
+      ],
+      "acceptance_test": "scripts/tests/test_count_tests.py::Table::test_the_review_odd_cases",
+      "reason": "plan 4.3 S4 (CTL-1, the count floor): the command is shipped by S-CNT, which is no step of the plan, so the row names S4, the step that runs the counter as a control; a test file the loader cannot decide is refused by name, never counted"
+    },
+    {
+      "id": "ctl-count-tests-suite-unlisted",
+      "requirement": "CTL-1",
+      "module": "scripts/count_tests.py",
+      "owner_step": "S4",
+      "codes": [
+        "suite_unlisted"
+      ],
+      "acceptance_test": "scripts/tests/test_count_tests.py::Controlled::test_an_unlisted_suite_is_refused_on_write",
+      "reason": "plan 4.3 S4 (CTL-1, the count floor): shipped by S-CNT, run by S4; a test directory the baseline does not list is refused on --write, so a new suite cannot enter the count unnoticed"
+    },
+    {
       "id": "ctl-ctl-4-host-gate",
       "requirement": "CTL-4",
       "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
