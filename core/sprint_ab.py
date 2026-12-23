@@ -134,10 +134,22 @@ def collect(spec_source, git_only: bool = False) -> Dict[str, Any]:
     host_spec = spec.get("host") or {}
     host_runs = []
     if host_spec.get("runs"):
-        for run in named("host.runs", host_spec["runs"]) or []:
-            if not isinstance(run, dict) or not SHA40.match(str(run.get("sha") or "")):
+        saved = named("host.runs", host_spec["runs"])
+        host_list = saved.get("workflow_runs") if isinstance(saved, dict) else saved
+        if not isinstance(host_list, list):
+            raise AbRefused("host_invalid", "the host file holds no run list")
+        for run in host_list:
+            if not isinstance(run, dict):
+                raise AbRefused("host_invalid", "a host run is not an object")
+            sha = run.get("head_sha") or run.get("sha")
+            if not SHA40.match(str(sha or "")):
                 raise AbRefused("host_invalid", "a host run has no commit sha")
-            host_runs.append(dict(run))
+            one = dict(run)
+            one["head_sha"] = sha
+            one["run_id"] = str(run.get("run_id") or run.get("id") or "")
+            if not one["run_id"]:
+                raise AbRefused("host_invalid", "a host run has no id")
+            host_runs.append(one)
     restore = spec.get("shared_state") or {}
     admission = spec.get("admission") or {}
     main_tree = admission.get("main_tree_sha")
@@ -596,6 +608,48 @@ def plant(arm: Dict[str, Any], output_paths, work: Path) -> Tuple[bool, List[str
     return (not untried), untried
 
 
+def host_attempts(record) -> List[Dict[str, Any]]:
+    """Every run_attempt of every counted workflow on the frozen head (R3)."""
+    head = (record.get("git") or {}).get("frozen_head")
+    counted = set((record.get("manifest") or {}).get("workflows") or [])
+    out = []
+    for run in (record.get("host") or {}).get("runs") or []:
+        if not isinstance(run, dict) or run.get("head_sha") != head:
+            continue
+        if counted and run.get("name") and run["name"] not in counted:
+            continue
+        attempts = run.get("attempts")
+        last = int(run.get("run_attempt") or 1)
+        if last > 1 and not isinstance(attempts, list):
+            raise AbRefused("attempt_data_missing",
+                            "run %s is at attempt %d; the saved data of the "
+                            "earlier attempts is missing"
+                            % (run.get("run_id") or run.get("id"), last))
+        saved = {int(one["attempt"]): one for one in attempts or []}
+        for number in range(1, last + 1):
+            one = dict(run)
+            one.update(saved.get(number) or {})
+            one["run_id"] = str(run.get("run_id") or run.get("id") or "")
+            one["attempt"] = number
+            out.append(one)
+    return out
+
+
+def attempt_state(one: Dict[str, Any]) -> str:
+    """success / failed / lost / unfinished, from the host's own facts."""
+    conclusion = one.get("conclusion")
+    step = bool(one.get("completed_test_step"))
+    if conclusion == "success" and step:
+        return "success"
+    if conclusion == "failure" and step:
+        return "failed"
+    if conclusion in ("cancelled", "timed_out", "startup_failure") or conclusion is None:
+        return "lost" if True else "lost"
+    if conclusion == "failure" and not step:
+        return "lost"
+    return "unfinished"
+
+
 def _arm(record, name: str) -> Dict[str, Any]:
     run = (record.get("runs") or {}).get(name) or {}
     folder = run.get("folder") or ""
@@ -659,6 +713,37 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         result.problems.append("the candidate run is %r"
                                % runs["candidate"].get("status"))
         result.reason = "candidate_not_complete"
+        return result
+    attempts = host_attempts(record)
+    states = [attempt_state(one) for one in attempts]
+    lost = [one for one, state in zip(attempts, states) if state == "lost"]
+    failed = [one for one, state in zip(attempts, states) if state == "failed"]
+    if len(lost) > MAX_LOST_ATTEMPTS:
+        result.problems.append("%d lost runs, the plan allows %d"
+                               % (len(lost), MAX_LOST_ATTEMPTS))
+        result.reason = "attempts_exhausted"
+        return result
+    if failed and not lost:
+        result.verdict = FAIL
+        result.reason = "b_failed"
+        return result
+    if failed and any(state == "success" for state in states):
+        result.verdict = FAIL
+        result.reason = "same_tree_flip"
+        return result
+    first = next((one for one, state in zip(attempts, states) if state == "success"),
+                 None)
+    if first is None:
+        result.verdict = INCOMPLETE
+        result.reason = "runner_lost"
+        return result
+    named = runs["candidate"].get("run_id")
+    if str(first.get("run_id") or first.get("id")) != str(named):
+        result.notes.append("the candidate report names run %s; the first complete "
+                            "run on that head is %s"
+                            % (named, first.get("run_id") or first.get("id")))
+        result.verdict = NOT_MEASURED
+        result.reason = "candidate_not_first"
         return result
 
     a, r, b = (_arm(record, "reference"), _arm(record, "repeat"),

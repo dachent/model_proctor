@@ -142,7 +142,7 @@ class Repo:
         return data
 
     def spec(self, *, a_tests=None, b_tests=None, r_tests=None, a_out=None,
-             b_out=None, r_out=None):
+             b_out=None, r_out=None, host=None):
         head = git(self.path, "rev-parse", "HEAD")
         a_tests = a_tests if a_tests is not None else ids(self.files)
         b_tests = b_tests if b_tests is not None else ids(self.files)
@@ -152,7 +152,7 @@ class Repo:
         r = self.report("r", "A-2", r_tests,
                         dict(r_out) if r_out is not None else dict(a_out),
                         ref=self.base)
-        b = self.report("b", "B-1", b_tests, dict(b_out) if b_out is not None else dict(a_out))
+        b = self.report("b", "R-1", b_tests, dict(b_out) if b_out is not None else dict(a_out))
         for one in (a, b, r):
             one["manifest_sha256"] = self.manifest_sha()
         for name, data in (("a", a), ("r", r), ("b", b)):
@@ -166,10 +166,23 @@ class Repo:
                                        "report": str(self.dir / "run-a.json")},
                          "repeat": {"run_id": "A-2",
                                     "report": str(self.dir / "run-r.json")},
-                         "candidate": {"run_id": "B-1",
+                         "candidate": {"run_id": "R-1",
                                        "report": str(self.dir / "run-b.json")}},
-                "host": {"runs": "", "pull_requests": self.write_prs()},
+                "host": {"runs": self.write_host(host or [
+                             {"run_id": "R-1", "run_attempt": 1,
+                              "status": "completed", "conclusion": "success",
+                              "completed_test_step": True}]),
+                         "pull_requests": self.write_prs()},
                 "shared_state": {"ok": True}}
+
+    def write_host(self, runs):
+        for one in runs:
+            one.setdefault("head_sha", git(self.path, "rev-parse", "HEAD"))
+            one.setdefault("name", "CI")
+        path = self.dir / "host.json"
+        path.write_text(json.dumps({"total_count": len(runs),
+                                    "workflow_runs": runs}), encoding="utf-8")
+        return str(path)
 
     def write_prs(self):
         path = self.dir / "prs.json"
@@ -387,6 +400,61 @@ class Point3(Base):
         record["runs"]["candidate"]["files"][first] = "0" * 64
         result = sprint_ab.compare(record)
         self.assertEqual(result.reason, "record_disagrees", result.brief())
+
+
+class Point2(Base):
+    """The host's runs are the attempts, and it is the host that decides."""
+
+    def test_a_failed_run_beside_a_green_one_is_a_fail(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        spec = repo.spec(host=[
+            {"run_id": "R-1", "run_attempt": 1, "conclusion": "success",
+             "completed_test_step": True},
+            {"run_id": "R-0", "run_attempt": 1, "conclusion": "failure",
+             "completed_test_step": True}])
+        result = sprint_ab.compare(sprint_ab.collect(spec))
+        self.assertEqual(result.verdict, sprint_ab.FAIL, result.brief())
+
+    def test_a_startup_failure_then_green_is_not_a_flip(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        spec = repo.spec(host=[
+            {"run_id": "R-1", "run_attempt": 2, "conclusion": "success",
+             "completed_test_step": True,
+             "attempts": [{"attempt": 1, "conclusion": "startup_failure",
+                           "completed_test_step": False},
+                          {"attempt": 2, "conclusion": "success",
+                           "completed_test_step": True}]}])
+        result = sprint_ab.compare(sprint_ab.collect(spec))
+        self.assertEqual(result.verdict, sprint_ab.PASS, result.brief())
+
+    def test_a_second_attempt_without_its_data_is_refused(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        spec = repo.spec(host=[
+            {"run_id": "R-1", "run_attempt": 2, "conclusion": "success",
+             "completed_test_step": True}])
+        with self.assertRaises(sprint_ab.AbRefused) as caught:
+            sprint_ab.compare(sprint_ab.collect(spec))
+        self.assertEqual(caught.exception.code, "attempt_data_missing")
+
+    def test_a_null_conclusion_is_a_lost_run(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        spec = repo.spec(host=[
+            {"run_id": "R-1", "run_attempt": 2, "conclusion": "success",
+             "completed_test_step": True,
+             "attempts": [{"attempt": 1, "conclusion": None,
+                           "completed_test_step": False},
+                          {"attempt": 2, "conclusion": "success",
+                           "completed_test_step": True}]}])
+        result = sprint_ab.compare(sprint_ab.collect(spec))
+        self.assertEqual(result.verdict, sprint_ab.PASS, result.brief())
 
 
 class Rows(Base):
