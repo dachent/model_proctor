@@ -6,16 +6,16 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
-| core/tests | 2283 | 0 | 0 |
+| core/tests | 2281 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
-| harnesses/kimi-code/delegate/tests | 252 | 0 | 0 |
+| harnesses/kimi-code/delegate/tests | 287 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
 | harnesses/kimi-code/replay/tests | 145 | 1 | 0 |
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | packages/arguspilot/tests | 34 | 0 | 0 |
 | scripts/tests | 139 | 2 | 0 |
-| **Total** | 3104 | **4** | **0** |
+| **Total** | 3137 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
@@ -29,4 +29,3 @@ row was added by S-IMP and the total was not, which is corrected here.)
 - No pre-existing failures at first measurement.
 - Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Each raise was recounted on the merged head rather than taken from either side; the latest is S4 wave 2 part A round 4 at 1849 for `core/tests` on the tree that carries `integration/s1` 86d1d45, from discovery's own count and CI's `Ran N tests`: the pending file and its twenty-four tests, the coded CLIs with their seeds, the killed-child test's `late.txt` rule (a pid is not evidence on Windows), and round 4's four base-reader cases with the registry's two pinned keys. Recounted at S2-P08 round 4 on the tree that merges `integration/s1` 8da29f0 (S2-P06-B) by discovery: 1814 in `core/tests` without this package's file plus 62 = 1876, total 2693.
 - Recounted at S2-P05 part B round 7 on the merged head `71cd1c8`: integration/s1's own core/tests count is 2197 and this branch's `core/tests/test_lease_close.py` adds 84, so the floor is 2281 (total 3102).
-- Recounted at the S2-P05-B follow-up (PR #180, base `7daa02e`): integration/s1's own core/tests count is 2197 and `core/tests/test_lease_close.py` adds 86 (84 merged at #163 plus the two short-path controls), so the floor is 2283 (total 3104).

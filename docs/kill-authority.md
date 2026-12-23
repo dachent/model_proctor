@@ -42,6 +42,12 @@ comment in delegate.py).
 - The delegate consumes a terminate-request file on first poll with no
   staleness check; defense is the runner's per-dispatch uuid path +
   unlink-before-spawn.
+- A detached payload that spawns descendants of its own before the delegate
+  can take custody leaves them outside the tree the kill authority walks: the
+  authority kills from the bootstrap pid down, and a process that re-parented
+  itself (or a grandchild orphaned before custody) is not in that tree. Not
+  fixed here; the claim keeps a second payload from being launched, not the
+  descendants of an early one.
 - _journal_open masks dispatch_open behind any newer record sharing
   dispatch_id (heartbeats do this today) — follow-up issue, out of TOOL-036
   scope.

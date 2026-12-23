@@ -303,6 +303,14 @@ class CustodyError(Exception):
     """
 
 
+class LaunchInterrupted(CustodyError):
+    """Ctrl-C before the payload could start: nothing was launched.
+
+    Kept apart from the other custody failures so the envelope says what
+    happened — status "interrupted", exit 130 — instead of internal_error.
+    """
+
+
 # Placeholder substituted with the session id inside an agent's resume_args.
 _RESUME_PLACEHOLDER = "{session_id}"
 
@@ -1206,30 +1214,135 @@ _WMI_CREATE_PS = (
 
 
 # The first Win32_Process.Create on a freshly booted host races Winmgmt and
-# PowerShell cold start (CI run 36264707350: the delegate suite's first real
-# WMI spawn failed internal_error on a cold windows-latest runner while every
-# later spawn in the same job passed). Measured on that runner (run
-# 36266718079): each cold attempt errors in ~13s and WMI stayed cold until
-# ~75s into the job, outlasting a 3-attempt/2s-backoff retry — so allow 5
-# attempts with 5s backoff, covering roughly the first two minutes when
-# failures are fast. Launcher-level failures are transient, so retry them
-# before going fail-loud; a nonzero ReturnValue is WMI's definitive answer
-# and is never retried.
+# PowerShell cold start (CI run 36264707350: the suite's first real WMI spawn
+# failed on a cold runner while every later one passed; run 36266718079: each
+# cold attempt errors in ~13 s and WMI stayed cold until ~75 s into the job).
+# Five attempts with 5 s backoff cover that warm-up, and **one 100 s wall
+# budget** bounds what they and their backoffs may spend together: 100 s keeps
+# the budget's own message inside the runner wrapper's deadline
+# (`timeout_s + timeout_stack.RUNNER_BREAKER_MARGIN_S`, 120 s), which a test
+# compares. A nonzero ReturnValue is WMI's definitive answer and is never
+# retried; an attempt with no clear answer is settled by its claim (below), so
+# only an attempt whose claim the launcher itself won can ever be retried.
 _WMI_SPAWN_ATTEMPTS = 5
 _WMI_SPAWN_RETRY_BACKOFF_S = 5.0
-
-# A spawn whose process is already gone at OpenProcess (winerror 87) launched
-# nothing that still runs, so respawning it abandons no payload. Observed on
-# cold windows-latest CI runners, where the job's FIRST WMI-spawned bootstrap
-# died at birth while every later detached dispatch succeeded (PR #112, run
-# 36267769104). Only winerror 87 is retried; a live-but-unopenable process
-# (access denied) must not be spawned again. Each attempt pays a full spawn
-# (~13s cold), which paces the retries through the warm-up window by itself.
-_DETACH_CUSTODY_ATTEMPTS = 3
+_WMI_TOTAL_BUDGET_S = 100.0
+_WMI_MIN_ATTEMPT_S = 5.0
 
 
-def wmi_spawn_detached(command_line, working_dir, timeout_s=30):
-    """Spawn a process via WMI Win32_Process.Create. Returns the new PID.
+def _budget_spent(attempts, budget_s, last_err):
+    """The refusal a spent launch budget produces, naming both numbers."""
+    detail = f": {last_err}" if last_err else ""
+    return CustodyError(
+        f"detached launch budget of {budget_s:.0f}s is spent after {attempts} "
+        f"attempt(s){detail}")
+
+
+def _attempts_spent(attempts, last_err):
+    """The refusal when the attempts ran out while the budget still had room."""
+    detail = f": {last_err}" if last_err else ""
+    return CustodyError(
+        f"the launch made all {attempts} attempt(s) and none answered{detail}")
+
+
+def _claim_file(claim_prefix, attempt):
+    """This attempt's claim: one file per attempt, in the run folder."""
+    return "%s-%d-%d.json" % (claim_prefix, os.getpid(), attempt)
+
+
+def _claim_pid(claim):
+    """The pid a child's claim holds, or None if it holds no whole number.
+
+    The claim is never empty: the bootstrap writes its pid to a temporary file
+    and renames it onto the claim name, which is atomic on this platform, so a
+    reader sees either no claim or the finished one.
+    """
+    try:
+        with open(claim, "r", encoding="utf-8") as handle:
+            text_hint = handle.read().strip()
+    except OSError:
+        return None
+    return int(text_hint) if text_hint.isdigit() else None
+
+
+def _settle_claim(claim):
+    """Who owns the attempt: ("launcher", None) or ("child", pid-or-None).
+
+    Called whenever an attempt has no clear answer (empty, junk, a timeout, an
+    exception, an interrupt, or winerror 87 at OpenProcess). The launcher tries
+    to create the claim exclusively:
+      * it gets the file — the bootstrap's own rename can never land on an
+        existing name, so the attempt can start nothing and a retry is safe;
+      * it does not — the child created it, so the child runs or ran: its pid is
+        the claim's, or None when the file holds no pid, which is "ran and
+        ended before custody".
+    """
+    if not claim:
+        return "launcher", None
+    try:
+        descriptor = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return "child", _claim_pid(claim)
+    os.close(descriptor)
+    return "launcher", None
+
+
+def _ran_and_ended(detail, pid=None):
+    who = f" (pid {pid})" if pid else ""
+    return CustodyError(
+        f"the detached payload{who} ran and ended before custody: its claim "
+        f"exists, so it is not launched again{': ' + str(detail) if detail else ''}")
+
+
+def _payload_rc_path(claim):
+    """The payload's own exit code, named after the claim of ITS attempt.
+
+    Named per claim so a run folder that is reused can never hand a stale code
+    to a new dispatch.
+    """
+    return claim + ".rc"
+
+
+def _read_payload_rc(path):
+    """The exit code a payload that ended before custody reported, or None."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read().strip()
+    except OSError:
+        return None
+    return int(text) if text.lstrip("-").isdigit() else None
+
+
+def _settle_interrupt(claim):
+    """Ctrl-C mid-call: settle the claim, then hand the child over, owned.
+
+    The dispatch's wait loop sees `_interrupted` and terminates the tree
+    through the kill authority, so a child that started is owned before it is
+    killed — never left behind an abandoned second launch. When the launcher
+    itself can take the claim, the attempt can start nothing and the interrupt
+    is refused as an interrupt (status "interrupted", 130) without a launch.
+    """
+    global _interrupt_condition
+    _interrupted.set()
+    if not _interrupt_condition:
+        _interrupt_condition = "received KeyboardInterrupt"
+    owner, claim_pid = _settle_claim(claim)
+    if owner == "launcher":
+        raise LaunchInterrupted(
+            "interrupted: no detached launch is started after Ctrl-C") from None
+    if not claim_pid:
+        raise LaunchInterrupted(
+            "interrupted: the payload's claim holds no pid, so it is not "
+            "launched again") from None
+    try:
+        return (claim_pid, open_waitable_process(claim_pid),
+                _payload_rc_path(claim))
+    except CustodyError as error:
+        raise _ran_and_ended(error, claim_pid) from None
+
+
+def wmi_spawn_detached(command_line, working_dir, claim_prefix, deadline=None):
+    """Spawn a process via WMI Win32_Process.Create; returns a 3-tuple.
 
     The new process is parented to the WMI provider service, so it never
     enters this delegate's job object and survives the delegate's death —
@@ -1237,11 +1350,35 @@ def wmi_spawn_detached(command_line, working_dir, timeout_s=30):
     (and Python's subprocess never requests). The command line travels via
     the MP_DETACH_CL / MP_DETACH_CWD environment variables to avoid nested
     PowerShell quoting; the launcher runs under _MINIMAL_TOOL_ENV like
-    taskkill/icacls. Raises CustodyError on any failure: there is no
-    contained fallback for a caller that asked for detachment. Launcher-level
-    failures (invocation error, timeout, unparseable output) are retried up
-    to _WMI_SPAWN_ATTEMPTS times for cold-start tolerance; a definitive
-    nonzero ReturnValue raises immediately.
+    taskkill/icacls. Raises CustodyError on any failure: there is no contained
+    fallback for a caller that asked for detachment.
+
+    **One wall budget** (`_WMI_TOTAL_BUDGET_S`, or the `deadline` the caller
+    already began) covers every attempt and every backoff: each call gets what
+    is left of it, no attempt starts with less than `_WMI_MIN_ATTEMPT_S` left,
+    and no attempt starts after an interrupt. A call that comes back without an
+    answer (empty, junk, a timeout, an exception, an interrupt) is settled by
+    its **claim**: `claim_prefix` is required, and every attempt has its own
+    `claim-<delegate pid>-<attempt>.json` in the run folder. The bootstrap
+    writes its pid to a temporary file and renames it onto the claim name
+    before it starts anything, so the claim is never empty and the rename can
+    never land on a name the launcher has already taken. If the launcher can
+    create that file instead, the attempt can never start and a retry is safe;
+    if it cannot, the child is the owner — its pid is taken from the claim and
+    it is taken into custody like a normal answer. So there are never two
+    payloads and none without an owner.
+
+    What this cannot cover: a pid reused between the claim and OpenProcess (the
+    claim's pid is right, the process behind it is another one), and
+    descendants a payload spawned before the delegate could take custody (they
+    are outside the tree the kill authority walks — docs/kill-authority.md).
+
+    Returns `(pid, handle, report)`: `report` is `<claim>.rc`, the file the
+    bootstrap writes with the payload's own exit code before it exits. The
+    dispatch reports a run as completed ONLY from that file; a payload that
+    is already over when custody would be taken has `handle` None and the
+    same report — an honest run reported from its own code, never a second
+    launch. No report, no success.
     """
     if not _IS_WINDOWS:
         raise CustodyError("WMI detached launch is Windows-only")
@@ -1255,49 +1392,193 @@ def wmi_spawn_detached(command_line, working_dir, timeout_s=30):
     env["MP_DETACH_CL"] = command_line
     env["MP_DETACH_CWD"] = working_dir
     try:
-        return _launch_through_wmi(env, timeout_s)
+        return _launch_through_wmi(env, deadline, command_line, claim_prefix)
     finally:
         # Every path out, a refusal or Ctrl-C included, drops the scratch folder.
         shutil.rmtree(appdata, ignore_errors=True)
 
 
-def _launch_through_wmi(env, timeout_s):
-    """The attempts, and the pid PowerShell's Win32_Process.Create returned."""
+def _launch_through_wmi(env, deadline, command_line, claim_prefix):
+    """The attempt loop: one budget, one claim per attempt, always an owner."""
+    if deadline is None:
+        deadline = time.monotonic() + _WMI_TOTAL_BUDGET_S
+    attempts = 0
     last_err = None
-    for attempt in range(_WMI_SPAWN_ATTEMPTS):
-        if attempt:
-            time.sleep(_WMI_SPAWN_RETRY_BACKOFF_S)
+    while attempts < _WMI_SPAWN_ATTEMPTS:
+        if _interrupted.is_set():
+            raise LaunchInterrupted(
+                "interrupted: no detached launch is started after Ctrl-C")
+        remaining = deadline - time.monotonic()
+        if remaining < _WMI_MIN_ATTEMPT_S:
+            raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
+        attempts += 1
+        claim = _claim_file(claim_prefix, attempts)
+        attempt_line = "%s %s" % (
+            command_line, subprocess.list2cmdline([claim]))
+        pid, detail = None, None
         try:
-            out = subprocess.run(
-                [_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command", _WMI_CREATE_PS],
-                capture_output=True, timeout=timeout_s, env=env, text=True,
-            )
-        except (OSError, subprocess.TimeoutExpired) as e:
-            last_err = CustodyError(
-                f"WMI launcher invocation failed: {type(e).__name__}: {e}")
-            continue
-        lines = (out.stdout or "").strip().splitlines()
+            pid, detail = _one_wmi_call(env, attempt_line, remaining)
+        except KeyboardInterrupt:
+            return _settle_interrupt(claim)
+        if pid is None:
+            owner, claim_pid = _settle_claim(claim)
+            last_err = detail
+            if owner == "launcher":
+                _backoff(deadline, attempts)
+                continue
+            if claim_pid is None:
+                raise _ran_and_ended(detail)
+            pid = claim_pid
         try:
-            payload = json.loads(lines[-1])
-            pid = int(payload["ProcessId"])
-            rv = int(payload["ReturnValue"])
-        except (ValueError, KeyError, TypeError, IndexError):
-            last_err = CustodyError(
-                "WMI launcher returned unparseable output: "
-                f"stdout={(out.stdout or '')[-200:]!r} stderr={(out.stderr or '')[-200:]!r}")
-            continue
-        if rv != 0 or pid <= 0:
-            raise CustodyError(f"Win32_Process.Create failed: ReturnValue={rv}")
-        return pid
-    raise last_err
+            return pid, open_waitable_process(pid), _payload_rc_path(claim)
+        except CustodyError as error:
+            if getattr(error, "winerror", None) != 87:
+                raise
+            owner, claim_pid = _settle_claim(claim)
+            last_err = error
+            if owner == "launcher":
+                _backoff(deadline, attempts)
+                continue
+            # A short payload is done before custody can be taken; the bootstrap
+            # writes its exit code before it exits, so an honest run is
+            # reported rather than refused — and it is never launched twice.
+            rc_file = _payload_rc_path(claim)
+            if _read_payload_rc(rc_file) is not None:
+                return claim_pid or pid, None, rc_file
+            raise _ran_and_ended(error, pid or claim_pid) from None
+    if deadline - time.monotonic() >= _WMI_MIN_ATTEMPT_S:
+        raise _attempts_spent(attempts, last_err)
+    raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
+
+
+def _backoff(deadline, attempts):
+    """The pause between attempts; there is none after the last one (N2)."""
+    if attempts >= _WMI_SPAWN_ATTEMPTS:
+        return
+    pause = min(_WMI_SPAWN_RETRY_BACKOFF_S,
+                max(0.0, deadline - time.monotonic()))
+    if pause:
+        time.sleep(pause)
+
+
+def _one_wmi_call(env, command_line, remaining):
+    """One PowerShell call: (pid, None) on a clear answer, else (None, error).
+
+    Only a `ReturnValue` other than 0 is final (raised, never retried): WMI
+    says no process was made — a missing exe gets
+    `{"ReturnValue": 9, "ProcessId": null}`.
+
+    `ReturnValue` 0 says a process WAS made. When its `ProcessId` is null,
+    missing or not positive, the answer is unclear: the bootstrap may be
+    running and may have started the payload, so this returns
+    `(None, CustodyError(...))` and the attempt's **claim** decides — the
+    launcher won it, so nothing started and a retry is safe; a child owns it,
+    so that child's pid is adopted. Never final, never a second payload.
+    """
+    call_env = dict(env)
+    call_env["MP_DETACH_CL"] = command_line
+    try:
+        out = subprocess.run(
+            [_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command",
+             _WMI_CREATE_PS],
+            capture_output=True, timeout=remaining, env=call_env, text=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, CustodyError(
+            f"WMI launcher call failed without an answer: "
+            f"{type(error).__name__}: {error}")
+    lines = (out.stdout or "").strip().splitlines()
+    try:
+        payload = json.loads(lines[-1])
+        rv = int(payload["ReturnValue"])
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None, CustodyError(
+            "WMI launcher returned no answer this process can read: "
+            f"stdout={(out.stdout or '')[-200:]!r} "
+            f"stderr={(out.stderr or '')[-200:]!r}")
+    if rv != 0:
+        raise CustodyError(f"Win32_Process.Create failed: ReturnValue={rv}")
+    try:
+        pid = int(payload["ProcessId"])
+    except (KeyError, TypeError, ValueError):
+        return None, CustodyError(
+            "Win32_Process.Create answered 0 with no usable pid: "
+            f"stdout={(out.stdout or '')[-200:]!r}")
+    if pid <= 0:
+        return None, CustodyError(
+            f"Win32_Process.Create answered 0 with pid {pid}")
+    return pid, None
+
+
+def _spawn_detached_payload(spec_path, workspace, deadline):
+    """Spawn the bootstrap and open its handle inside the launch's one budget.
+
+    Returns `(pid, handle, report)`; `report` is the payload's own exit-code
+    file, named after the claim of the attempt that produced this pid.
+    """
+    run_dir = os.path.dirname(spec_path)
+    command_line = subprocess.list2cmdline(
+        [sys.executable, "-c", _DETACH_BOOTSTRAP, spec_path])
+    return wmi_spawn_detached(
+        command_line, workspace, os.path.join(run_dir, "claim"),
+        deadline=deadline)
 
 
 _DETACH_BOOTSTRAP = (
-    "import json, subprocess, sys\n"
-    "spec = json.load(open(sys.argv[1], 'r', encoding='utf-8'))\n"
-    "with open(spec['stdout_log'], 'wb') as out, open(spec['stderr_log'], 'wb') as err:\n"
-    "    rc = subprocess.call(spec['argv'], cwd=spec['cwd'], env=spec['env'],"
-    " stdin=subprocess.DEVNULL, stdout=out, stderr=err)\n"
+    "import json, os, subprocess, sys, time\n"
+    "claim = sys.argv[2] if len(sys.argv) > 2 else None\n"
+    "\n"
+    "def report(rc):\n"
+    "    if claim:\n"
+    "        with open(claim + '.rc', 'w') as done:\n"
+    "            done.write(str(rc))\n"
+    "\n"
+    "if claim:\n"
+    "    token = claim + '~'\n"
+    "    with open(token, 'w') as mine:\n"
+    "        mine.write(str(os.getpid()))\n"
+    "    limit = time.monotonic() + 3.0\n"
+    "    while True:\n"
+    "        try:\n"
+    "            os.rename(token, claim)\n"
+    "            break\n"
+    "        except FileExistsError:\n"
+    "            try:\n"
+    "                os.remove(token)\n"
+    "            except OSError:\n"
+    "                pass\n"
+    "            sys.stderr.write('claim lost: %s already exists\\n' % claim)\n"
+    "            sys.exit(125)\n"
+    "        except OSError as error:\n"
+    "            if time.monotonic() >= limit:\n"
+    "                try:\n"
+    "                    os.remove(token)\n"
+    "                except OSError:\n"
+    "                    pass\n"
+    "                sys.stderr.write("
+    "'claim could not be renamed into place: %s\\n' % error)\n"
+    "                sys.exit(125)\n"
+    "            time.sleep(0.05)\n"
+    "\n"
+    "try:\n"
+    "    spec = json.load(open(sys.argv[1], 'r', encoding='utf-8'))\n"
+    "    with open(spec['stdout_log'], 'wb') as out, "
+    "open(spec['stderr_log'], 'wb') as err:\n"
+    "        try:\n"
+    "            rc = subprocess.call(spec['argv'], cwd=spec['cwd'], "
+    "env=spec['env'], stdin=subprocess.DEVNULL, stdout=out, stderr=err)\n"
+    "        except OSError as error:\n"
+    "            err.write(('payload could not start: %s: %s (%s)\\n'"
+    " % (type(error).__name__, error, spec['argv'][0])).encode('utf-8'))\n"
+    "            err.flush()\n"
+    "            rc = 127\n"
+    "except BaseException as error:\n"
+    "    sys.stderr.write('bootstrap failed: %s: %s\\n'"
+    " % (type(error).__name__, error))\n"
+    "    report(127)\n"
+    "    sys.exit(127)\n"
+    "\n"
+    "report(rc)\n"
     "sys.exit(rc)\n"
 )
 
@@ -1427,22 +1708,43 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
         return _make_result("invalid", agent=agent_name, run_dir=run_dir,
                             child_home=child_home, error=str(exc)), EXIT_INVALID
     write_detach_spec(spec_path, spec)
-    pid = handle = None
-    for attempt in range(_DETACH_CUSTODY_ATTEMPTS):
-        try:
-            pid = wmi_spawn_detached(
-                subprocess.list2cmdline([sys.executable, "-c", _DETACH_BOOTSTRAP, spec_path]),
-                workspace)
-            handle = open_waitable_process(pid)
-        except CustodyError as e:
-            if (getattr(e, "winerror", None) == 87
-                    and attempt + 1 < _DETACH_CUSTODY_ATTEMPTS):
-                time.sleep(1.0)
-                continue
-            return _make_result("internal_error", agent=agent_name, run_dir=run_dir,
-                                acl_warning=acl_warning, child_home=child_home,
-                                error=f"detached custody unavailable: {e}"), EXIT_INTERNAL
-        break
+    pid = handle = report = None
+    try:
+        pid, handle, report = _spawn_detached_payload(
+            spec_path, workspace, time.monotonic() + _WMI_TOTAL_BUDGET_S)
+    except LaunchInterrupted as e:
+        return _make_result("interrupted", agent=agent_name, run_dir=run_dir,
+                            acl_warning=acl_warning, child_home=child_home,
+                            error=str(e)), EXIT_INTERRUPTED
+    except CustodyError as e:
+        return _make_result("internal_error", agent=agent_name, run_dir=run_dir,
+                            acl_warning=acl_warning, child_home=child_home,
+                            error=f"detached custody unavailable: {e}"), EXIT_INTERNAL
+
+    if handle is None:
+        # The payload ended before custody could be taken; the bootstrap wrote
+        # its own exit code before it exited, so this is an honest run reported
+        # from that code — never a second launch and never a refusal.
+        rc = _read_payload_rc(report) if report else None
+        if rc is None:
+            return _make_result(
+                "internal_error", agent=agent_name, run_dir=run_dir,
+                acl_warning=acl_warning, child_home=child_home,
+                error="detached custody unavailable: the payload ended before "
+                      "custody and left no exit code"), EXIT_INTERNAL
+        stdout_text, stdout_trunc = _read_log_capped(
+            spec["stdout_log"], cfg["max_stdout_bytes"])
+        stderr_text, stderr_trunc = _read_log_capped(
+            spec["stderr_log"], cfg["max_stderr_bytes"])
+        return _make_result(
+            "completed" if rc == 0 else "failed", agent=agent_name,
+            child_exit_code=rc, duration=time.monotonic() - start_time,
+            stdout_text=stdout_text, stderr_text=stderr_text,
+            stdout_trunc=stdout_trunc, stderr_trunc=stderr_trunc,
+            run_dir=run_dir, acl_warning=acl_warning,
+            child_session_id=extract_child_session_id(stdout_text, stderr_text),
+            child_home=child_home,
+        ), EXIT_OK
 
     # TOOL-036: the delegate is the sole kill authority for the detached tree
     # too. The authority owns the bootstrap pid only — the waitable handle
@@ -1551,14 +1853,32 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
             spec["stdout_log"], cfg["max_stdout_bytes"])
         stderr_text, stderr_trunc = _read_log_capped(
             spec["stderr_log"], cfg["max_stderr_bytes"])
-        status = "completed" if rc == 0 else "failed"
+        # The rule: only the bootstrap's own report proves the payload ran.
+        # A process that ended without one never gives a success, whatever its
+        # exit code (a lost claim exits 125 and starts nothing); when the
+        # report and the exit code differ, the report counts and the
+        # difference is named.
+        reported = _read_payload_rc(report) if report else None
+        error = None
+        if reported is None:
+            status = "failed"
+            child_code = rc if rc not in (0, None) else 125
+            error = (f"the payload left no report ({report}): nothing proves "
+                     f"it ran; the detached launcher exited {rc}")
+        else:
+            status = "completed" if reported == 0 else "failed"
+            child_code = reported
+            if rc is not None and rc != reported:
+                error = (f"the payload's own report says {reported}; the "
+                         f"detached launcher exited {rc}")
         result = _make_result(
-            status, agent=agent_name, child_exit_code=rc, duration=duration,
+            status, agent=agent_name, child_exit_code=child_code,
+            duration=duration,
             stdout_text=stdout_text, stderr_text=stderr_text,
             stdout_trunc=stdout_trunc, stderr_trunc=stderr_trunc,
             run_dir=run_dir, acl_warning=acl_warning,
             child_session_id=extract_child_session_id(stdout_text, stderr_text),
-            child_home=child_home,
+            child_home=child_home, error=error,
         )
         authority.release()
         return result, EXIT_OK
