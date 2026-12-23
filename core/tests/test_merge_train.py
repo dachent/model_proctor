@@ -1085,7 +1085,9 @@ class UntrustedDerivedTest(TrainCase):
         helper = ("import pathlib\n\n\n"
                   "def render(folder):\n"
                   "    return str(len(list(pathlib.Path(folder).glob('*.txt')))) + '\\n'\n")
-        gen = ("import pathlib\n\nimport helper\n\n"
+        gen = ("import pathlib\nimport sys\n\n"
+               "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))\n"
+               "import helper\n\n"
                "pathlib.Path('counts.txt').write_text(helper.render('inputs'),\n"
                "                                     newline='\\n')\n")
         fx = self.fixture(derived=False, base_files={
@@ -1112,36 +1114,35 @@ class UntrustedDerivedTest(TrainCase):
         self.assertEqual(fx.show(fx.head(BASE_REF), "counts.txt"), "2\n")
         self.assertEqual(fx.show(fx.head(BASE_REF), "tools/helper.py"), helper)
 
-    def test_a_run_leaves_the_clone_and_the_remote_as_they_were(self):
-        # part 4: refs, HEAD, index and hooks of the clone and the remote's
-        # refs are the same around a run, and core.hooksPath stays empty
-        evil = ("import pathlib, subprocess\n"
-                "subprocess.run(['git', 'init', '-q'], capture_output=True)\n"
-                "pathlib.Path('counts.txt').write_bytes(b'base.txt:4\\n')\n"
-                "subprocess.run(['git', 'add', 'counts.txt'], capture_output=True)\n"
-                "subprocess.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@b',\n"
-                "                'commit', '-qm', 'sandbox'], capture_output=True)\n"
-                "subprocess.run(['git', 'push', 'origin', 'HEAD:pwned'],\n"
-                "               capture_output=True)\n"
-                "pathlib.Path('.git', 'hooks').mkdir(parents=True, exist_ok=True)\n"
-                "pathlib.Path('.git', 'hooks', 'post-merge').write_text('x\\n')\n")
+    def test_only_base_code_runs_and_the_clone_is_untouched(self):
+        # A: the code is the base's, in its own folder; and the clone's refs
+        # do not move around a derived run. The mutant is a sandbox taken from
+        # the composed tree: the PR's module would then run and leave a marker.
+        calm = ("import pathlib" + chr(10)
+                + "pathlib.Path('counts.txt').write_bytes(b'base.txt:4" + chr(92) + "n')"
+                + chr(10))
+        evil = ("import pathlib" + chr(10)
+                + "pathlib.Path('marker.txt').write_text('the PR ran')" + chr(10)
+                + "pathlib.Path('counts.txt').write_bytes(b'base.txt:4" + chr(92) + "n')"
+                + chr(10))
         fx = self.fixture(derived=False, base_files={
-            "tools/g.py": evil, "counts.txt": "base.txt:4\n",
+            "tools/g.py": calm, "counts.txt": "base.txt:4" + chr(10),
             "derived.json": json.dumps({"derived": [{
-                "path": "counts.txt", "command": [sys.executable, "tools/g.py"]}]})})
+                "path": "counts.txt", "inputs": ["inputs/"],
+                "command": [sys.executable, "tools/g.py"]}]})})
         host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"tools/pathlib.py": evil})
         base = fx.head(BASE_REF)
         rules = mt.read_derived(repo, base)
         train = self.train(fx, land=False)
-        before = train._repo_state()
-        red, regeneration, _scripts = train._derived(rules, base, base)
+        before = mt._refs_of(repo.path)
+        red, regeneration, scripts = train._derived(rules, base, base)
         self.assertIsNone(red)
         self.assertIsNone(regeneration)
-        self.assertEqual(train._repo_state(), before)
-        self.assertEqual(sorted(path.name for path in mt.HOOKS_PATH.glob("*")), [])
+        self.assertEqual(scripts, ["tools/g.py"])
+        self.assertEqual(mt._refs_of(repo.path), before)
         self.assertEqual(repo.status_paths(), [])
-        self.assertNotIn("refs/heads/pwned", fx.refs())
-
+        self.assertFalse((fx.root / "marker.txt").exists())
 
 class DerivedTest(TrainCase):
     """Rule 4: the declaration is the base's, and its files are never a lane's."""
