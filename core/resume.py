@@ -122,6 +122,11 @@ def _expired(expires_at, at):
 RESTORE_EVENT_SQL = ("SELECT seq, at FROM events INDEXED BY events_cas "
                      "WHERE entity_type=? AND entity_id=? "
                      "AND revision_after IS NOT NULL")
+#: The same read without an id: only asked when the drill table is empty, and
+#: still on the index (a store cannot lose a restore by losing its row).
+RESTORE_ANY_SQL = ("SELECT seq, at, entity_id FROM events INDEXED BY events_cas "
+                   "WHERE entity_type=? AND revision_after IS NOT NULL "
+                   "ORDER BY seq DESC LIMIT 1")
 #: The drill row is the marker's own record and its table is tiny: the latest
 #: restore is its last row, and the event is then read by its entity id.
 LATEST_DRILL_SQL = "SELECT id FROM restore_drills ORDER BY rowid DESC LIMIT 1"
@@ -143,18 +148,28 @@ def restore_state(conn):
     try:
         row = conn.execute(LATEST_DRILL_SQL).fetchone()
         if row is None:
-            return {"state": "none"}
-        drill_id = row["id"]
-        event = conn.execute(RESTORE_EVENT_SQL,
-                             (RESTORE_ENTITY, drill_id)).fetchone()
-        if event is None:
-            raise ResumeRefused(
-                "restore", ifc.SCHEMA_REFUSED,
-                f"the drill {drill_id!r} is recorded and its event is gone: the "
-                f"restore marker cannot be read")
-        marker = {"state": "unaccepted", "drill": drill_id,
-                  "restored_at": event["at"] or "",
-                  "restored_seq": int(event["seq"])}
+            # a restore event without its row still says the store was restored
+            # (r7, point 5): the marker is never "none" while such an event is
+            # there, so a store cannot hide a restore by losing the row
+            event = conn.execute(RESTORE_ANY_SQL,
+                                 (RESTORE_ENTITY,)).fetchone()
+            if event is None:
+                return {"state": "none"}
+            marker = {"state": "unaccepted", "drill": event["entity_id"],
+                      "restored_at": event["at"] or "",
+                      "restored_seq": int(event["seq"])}
+        else:
+            drill_id = row["id"]
+            event = conn.execute(RESTORE_EVENT_SQL,
+                                 (RESTORE_ENTITY, drill_id)).fetchone()
+            if event is None:
+                raise ResumeRefused(
+                    "restore", ifc.SCHEMA_REFUSED,
+                    f"the drill {drill_id!r} is recorded and its event is gone: "
+                    f"the restore marker cannot be read")
+            marker = {"state": "unaccepted", "drill": drill_id,
+                      "restored_at": event["at"] or "",
+                      "restored_seq": int(event["seq"])}
         act = conn.execute(
             "SELECT payload, seq, at FROM events WHERE entity_type=? AND "
             "kind='decision' AND id LIKE 'acceptance:%' AND seq > ? "

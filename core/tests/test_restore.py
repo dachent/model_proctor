@@ -2032,6 +2032,125 @@ class Shared(_Helpers):
         self.assertTrue(answers and answers[0].ok, (answers, named))
 
 
+    # -- round 7, point 5: the small rules ------------------------------------
+    def test_a_witness_in_another_spelling_is_the_same_ticket(self):
+        import remote_writes
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        writer = self.writer()
+        for spelling in ("p-1", " P-1", "P-1 "):
+            with self.subTest(spelling):
+                with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+                    writer.set_aside(self.adapter(), "P-1", "o", "r",
+                                     witness=spelling)
+                self.assertIn("another ticket", str(caught.exception))
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(self.adapter(), "P-1", "o", "r")
+        self.assertIn("also a new one", str(caught.exception))
+
+    def test_a_witness_whose_read_ticket_answers_nothing_is_no_witness(self):
+        import remote_writes
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        real = self.tracker.read_ticket
+        self.tracker.read_ticket = lambda key: None
+        try:
+            with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+                self.writer().set_aside(self.adapter(), "P-1", "o", "r",
+                                        witness=ISSUE)
+        finally:
+            self.tracker.read_ticket = real
+        self.assertIn("cannot be read", str(caught.exception))
+
+    def test_a_listing_with_an_entry_that_is_no_comment_is_no_listing(self):
+        self.tracker.comment(ISSUE, "x\nbvh:rw-odd", "bvh:rw-odd")
+        real = self.tracker.read_comments
+        self.tracker.read_comments = lambda key: [None]
+        try:
+            outcome = self.write_comment("bvh:rw-odd")
+        finally:
+            self.tracker.read_comments = real
+        self.assertFalse(outcome.sent, outcome.why)
+        self.assertIn("the listing failed", outcome.why)
+        self.assertEqual(self.tracker.count(ISSUE), 1)
+
+    def test_a_ticket_set_aside_that_answers_with_an_empty_listing_is_owed_a_read(self):
+        import remote_writes
+        self.writer().send(
+            self.adapter(), lambda gated, key: gated.comment(
+                "P-1", remote_writes.body_with_key("x", key), key),
+            kind="comment", target="P-1", body="x", key="bvh:rw-note",
+            ticket_key="P-1")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        real_c, real_t = self.tracker.read_comments, self.tracker.read_ticket
+
+        def gone(key):
+            if key == "P-1":
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
+                                           ifc.POLICY_REFUSED, "404")
+            return real_c(key)
+
+        def gone_ticket(key):
+            if key == "P-1":
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                           ifc.POLICY_REFUSED, "404")
+            return real_t(key)
+        self.tracker.read_comments = gone
+        self.tracker.read_ticket = gone_ticket
+        self.writer().set_aside(self.adapter(), "P-1", "the-owner", "moved",
+                                witness=ISSUE)
+        # it answers again — with an empty listing, over the row this store
+        # wrote for it: a deletion is not a read
+        self.tracker.read_ticket = real_t
+        self.tracker.comments = [one for one in self.tracker.comments
+                                 if one[0] != "P-1"]
+        self.tracker.read_comments = real_c
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("set aside", refused.payload["detail"])
+        # the act the text names settles the comment, and the ticket is read
+        self.writer().set_aside(self.adapter(), "bvh:rw-note", "the-owner",
+                                "deleted", witness=ISSUE)
+        self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                    tickets=["P-1"]))
+        handed = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
+    def test_a_confirmed_target_is_owed_by_sequence_not_by_time(self):
+        self.write_comment("bvh:rw-note")
+        self.post(AT)
+        self.drill()
+        self.restore(at="2026-12-20T00:00:00")   # stamped before the row
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertIn(ISSUE, answer.payload["missing"], answer.payload)
+        self.assertFalse(answer.payload["complete"], answer.payload)
+
+    def test_a_restore_event_without_its_row_counts_as_a_restore(self):
+        # an older store can hold the event and have lost the row: the marker is
+        # still a restore, never "none"
+        self.conn.execute("DELETE FROM restore_drills")
+        self.conn.commit()
+        self.ledger.append(self.conn, ifc.Event(
+            event_id="restore_drill:drill-orphan:create:1", kind="restore",
+            entity_type="restore_drill", entity_id="drill-orphan", at=AT,
+            payload={"outcome": "passed"}), 0)
+        marker = resume.restore_state(self.conn)
+        self.assertEqual(marker["state"], "unaccepted", marker)
+        self.assertEqual(marker["drill"], "drill-orphan", marker)
+        self.assertEqual(resume.unaccepted_restore(self.conn), "drill-orphan")
+
+
 def _raising(key):
     raise OSError("the tracker is down")
 

@@ -241,6 +241,11 @@ def _locked(exc):
     return "locked" in text or "busy" in text
 
 
+def _same_ticket(one, two):
+    """Two spellings of one ticket key: case and outer spaces do not differ."""
+    return str(one).strip().casefold() == str(two).strip().casefold()
+
+
 def body_with_key(body, key, placement="comment:last-line"):
     body = body or ""
     if placement == "commit:trailer":
@@ -705,6 +710,9 @@ class RemoteWriter:
         except Exception:
             return None
         if not isinstance(comments, list):
+            return None
+        if any(not isinstance(comment, ifc.Comment) for comment in comments):
+            # something that is no comment is no listing: it cannot be read
             return None
         return [comment for comment in comments
                 if getattr(comment, "key", None) == intent.key]
@@ -1231,7 +1239,11 @@ class RemoteWriter:
     # -- adopt: the way out of a restore that removed a row ------------------
     @staticmethod
     def _witness_reads(adapter, ticket):
-        """The witness must be readable in this very call: both of its reads."""
+        """The witness must be readable in this very call: both of its reads.
+
+        A `read_ticket` that answers nothing (None) is no ticket view: an
+        adapter that cannot say which ticket it read cannot vouch for one.
+        """
         for name in ("read_ticket", "read_comments"):
             reader = getattr(adapter, name, None)
             if not callable(reader):
@@ -1240,7 +1252,7 @@ class RemoteWriter:
                     f"the adapter has no {name}; an act needs a witness ticket "
                     f"the tracker answers for")
             try:
-                reader(ticket)
+                got = reader(ticket)
             except ifc.InterfaceRefused as exc:
                 raise RemoteWriteRefused(
                     "aside", ifc.ADAPTER_UNKNOWN,
@@ -1254,6 +1266,12 @@ class RemoteWriter:
                     f"the tracker does not answer ({name} raised "
                     f"{type(exc).__name__}): the witness cannot be read, so "
                     f"nothing is set aside") from None
+            if name == "read_ticket" and not isinstance(got, ifc.TicketView):
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"the witness {ticket} cannot be read (read_ticket answered "
+                    f"{type(got).__name__}, not a ticket view): an act needs a "
+                    f"witness the tracker answers for")
 
     def _witness_listing(self, adapter, witness):
         """The witness ticket's own listing, as a list, or a refusal."""
@@ -1413,14 +1431,15 @@ class RemoteWriter:
         if witness is None:
             raise RemoteWriteRefused(
                 "aside", ifc.ARGUMENT_MISSING,
-                "an act needs a witness: another ticket the tracker still "
-                "answers for, so a failure can be told from an absence")
+                "an act needs a witness: any ticket the tracker answers for, "
+                "also a new one, can be the witness, so a failure can be told "
+                "from an absence")
         witness = _text(witness, "aside", "witness")
-        if witness == what:
+        if _same_ticket(witness, what):
             raise RemoteWriteRefused(
                 "aside", ifc.ARGUMENT_MISSING,
-                "the witness is another ticket: one that is not the thing set "
-                "aside")
+                f"the witness is another ticket: one that is not the thing set "
+                f"aside ({what})")
         self._witness_reads(adapter, witness)
         if what.startswith(KEY_PREFIX):
             self._key_gone(adapter, what, witness)

@@ -598,19 +598,23 @@ class StateCommands:
                 f"the reconciles since the restore cannot be read: "
                 f"{exc.detail or ''}") from None
         for what in acts:
-            if what.startswith(remote_writes.KEY_PREFIX) or what in read:
+            if what.startswith(remote_writes.KEY_PREFIX) or any(
+                    remote_writes._same_ticket(what, one) for one in read):
                 continue
             try:
                 findings = self._writer.drift(self._adapter, what)
             except Exception:
                 continue          # cannot tell: the restore gate still holds
-            if not any(getattr(one, "kind", "") in remote_writes.LISTING_UNREAD
-                       for one in findings):
-                raise CommandsRefused(
-                    "apply", ifc.POLICY_REFUSED,
-                    f"{what} was set aside as gone and the tracker answers for "
-                    f"it now: the act is spent, so ask reconcile for it before "
-                    f"work is handed out")
+            # an empty listing is an answer (the tracker spoke); only a listing
+            # that could not be read leaves the act as it was
+            if findings and all(getattr(one, "kind", "") == "listing:not-checked"
+                                for one in findings):
+                continue
+            raise CommandsRefused(
+                "apply", ifc.POLICY_REFUSED,
+                f"{what} was set aside as gone and the tracker answers for it "
+                f"now: the act is spent, so ask reconcile for it before work is "
+                f"handed out")
 
     def _finish(self, request, answer, digest, event=None):
         """The one writer of final rows (B5): a final row is changed by nobody."""
@@ -1029,11 +1033,12 @@ class StateCommands:
                     and self._ledger.current_state(
                         conn, "ticket", str(row[0])) != "DONE":
                 out.append(str(row[0]))
-        before = str(marker.get("restored_at") or "")
         for row in conn.execute(
-                "SELECT DISTINCT target FROM remote_write_intents WHERE "
-                "kind='comment' AND state='CONFIRMED' AND "
-                "substr(created_at, 1, 19) <= ? ORDER BY target", (before,)):
+                "SELECT DISTINCT i.target FROM remote_write_intents i "
+                "WHERE i.kind='comment' AND i.state='CONFIRMED' AND NOT EXISTS "
+                "(SELECT 1 FROM events e WHERE e.entity_type='remote_write' "
+                "AND e.entity_id=i.intent_id AND e.seq > ?) ORDER BY i.target",
+                (cut,)):
             if row[0] is not None and str(row[0]) not in out \
                     and self._ledger.current_state(
                         conn, "ticket", str(row[0])) != "DONE":
