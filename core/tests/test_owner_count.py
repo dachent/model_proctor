@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """S2-P09 — the independent count, the custody copy and the evidence pass.
 
-Acceptance item (`docs/steps/S2-P09.md`): `led-6-om1-pass-incomplete-reported` —
-Om1::test_the_pass_is_reported_incomplete_with_44_messages.
+Acceptance item: `led-6-om1-pass-incomplete-reported` — Om1::test_the_pass_is_
+reported_incomplete_with_44_messages.
 
-The count is a second reader: it shares no code with `owner_input`, so a mistake
-in the capture parser shows up as a mismatch instead of cancelling out. Custody
-is the moment the log leaves the agent's hands: the copy is hashed, the count
-runs on the copy, and five ways of losing the log each have a name. The pass is
-COMPLETE only with the count matched and every message covered or unread.
+The count is a second reader with its own rule (nothing from `owner_input`), so a
+mistake in the capture shows as a mismatch. Custody is the moment the log leaves
+the agent's hands: the copy is written under its digest, the count runs on it, and
+each way of losing or rewriting the log has a name. The pass takes the log from
+the newest custody copy, hashes it again and compares now.
 
 Run: python -m unittest discover -s core/tests -v
 """
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,17 +35,20 @@ import state_schema as schema  # noqa: E402
 
 SESSION = "00000000-1111-2222-3333-444444444444"
 LANE = ">> s1/ledger"
+CORPUS = ROOT / "harnesses" / "kimi-code" / "replay" / "behaviour"
 
 
 def sha(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def prompt(msg_id, text="run the tests", origin="user", turn=0, at=1000):
-    return {"type": "turn.prompt", "agentId": "main",
-            "input": [{"type": "text", "text": text}],
-            "origin": {"kind": origin}, "turnId": turn, "time": at,
-            "promptId": msg_id}
+    record = {"type": "turn.prompt", "agentId": "main",
+              "input": [{"type": "text", "text": text}],
+              "origin": {"kind": origin}, "turnId": turn, "time": at}
+    if msg_id is not None:
+        record["promptId"] = msg_id
+    return record
 
 
 def steer(msg_id, text="also check the second file", at=2000):
@@ -53,9 +57,10 @@ def steer(msg_id, text="also check the second file", at=2000):
             "messageId": msg_id, "activePromptId": "p-run", "time": at}
 
 
-def appended(msg_id, text="the same message, appended", origin="user", at=1500):
+def appended(msg_id, text="the same message, appended", origin="user", at=1500,
+             role="user"):
     return {"type": "context.append_message", "agentId": "main",
-            "message": {"role": "user", "id": msg_id,
+            "message": {"role": role, "id": msg_id,
                         "content": [{"type": "text", "text": text}],
                         "origin": {"kind": origin}}, "time": at}
 
@@ -67,6 +72,9 @@ def ended(turn=0, reason="completed", at=2500):
 
 def write_log(path, records, newline="\n"):
     path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(records, bytes):
+        path.write_bytes(records)
+        return path
     path.write_text("".join(json.dumps(record) + newline for record in records),
                     encoding="utf-8")
     return path
@@ -80,9 +88,33 @@ def _make_junction(link, target):
     return result.returncode == 0
 
 
-class Host:
-    """A host that answers for the sessions it was given."""
+def _hold(case, path, seconds=0.4):
+    if os.name != "nt":
+        case.skipTest("sharing on Windows")
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32,
+                                     ctypes.c_uint32, ctypes.c_void_p,
+                                     ctypes.c_uint32, ctypes.c_uint32,
+                                     ctypes.c_void_p]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)
+    case.assertNotIn(handle, (None, ctypes.c_void_p(-1).value))
+    state = {"closed": False}
 
+    def release():
+        if not state["closed"]:
+            state["closed"] = True
+            kernel32.CloseHandle(handle)
+    timer = threading.Timer(seconds, release)
+    timer.start()
+    case.addCleanup(timer.join, 5)
+    case.addCleanup(release)
+    return release
+
+
+class Host:
     def __init__(self, present):
         self.present = dict(present)
 
@@ -109,11 +141,16 @@ class _Base(unittest.TestCase):
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.custody = self.tmp / "custody"
 
-    def import_session(self, session=SESSION):
+    def import_session(self, session=SESSION, name=LANE):
+        if isinstance(name, list):
+            return [session_import.import_bootstrap(
+                self.control,
+                [{"name": one, "host_session_id": sid, "bootstrap_line": line}],
+                Host({sid: one})) for sid, one, line in name]
         return session_import.import_bootstrap(
             self.control,
-            [{"name": LANE, "host_session_id": session, "bootstrap_line": 1}],
-            Host({session: LANE}))
+            [{"name": name, "host_session_id": session, "bootstrap_line": 1}],
+            Host({session: name}))
 
     def log(self, records):
         return write_log(self.log_path, records)
@@ -142,8 +179,24 @@ class _Base(unittest.TestCase):
         return [dict(row) for row in self.control.execute(
             "SELECT * FROM host_log_copies ORDER BY copied_at, id")]
 
+    def custody_copy(self, session=SESSION):
+        rows = [row for row in self.copies() if row["sid"] == session]
+        return Path(rows[-1]["path"]) if rows else None
 
-class Inputs(_Base):
+    def pass_over(self, ids, sessions=None, **kwargs):
+        return owner_count.evidence_pass(
+            self.control,
+            sessions or [{"session": SESSION, "trace": self.trace}],
+            [{"session": SESSION, "lane": LANE, "ids": ids}], **kwargs)
+
+
+class _Registered(_Base):
+    def setUp(self):
+        super().setUp()
+        self.import_session()
+
+
+class Inputs(_Registered):
     def test_a_missing_log_refuses(self):
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.read_log(self.tmp / "not-there.jsonl")
@@ -181,7 +234,7 @@ class Inputs(_Base):
 
     def test_a_locked_log_is_lock_held(self):
         self.log([prompt("m-1")])
-        hold = _hold(self, self.log_path, 0.4)
+        hold = _hold(self, self.log_path)
         try:
             with self.assertRaises(owner_count.CountRefused) as caught:
                 owner_count.read_log(self.log_path)
@@ -189,43 +242,94 @@ class Inputs(_Base):
             hold()
         self.assertEqual(caught.exception.code, "log_locked")
 
+    def test_every_entry_of_prompt_ids_counts(self):
+        """B1: a steer delivered under two ids is two ids, not one."""
+        record = {"type": "prompt.steered",
+                  "promptIds": ["m-2", "m-3"],
+                  "content": [{"type": "text", "text": "both"}], "time": 1100}
+        info = owner_count.read_log(self.log([record]))
+        self.assertEqual(sorted(info["ids"]), ["m-2", "m-3"])
+        self.assertEqual(info["count"], 2)
 
-def _hold(case, path, seconds):
-    """Hold `path` open with share mode 0; returns the release callable."""
-    if os.name != "nt":
-        case.skipTest("sharing on Windows")
-    import ctypes
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32,
-                                     ctypes.c_uint32, ctypes.c_void_p,
-                                     ctypes.c_uint32, ctypes.c_uint32,
-                                     ctypes.c_void_p]
-    kernel32.CreateFileW.restype = ctypes.c_void_p
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)
-    case.assertNotIn(handle, (None, ctypes.c_void_p(-1).value))
-    state = {"closed": False}
+    def test_an_unknown_type_with_a_message_field_is_an_unknown_shape(self):
+        """B1: nothing that carries an id or a user role vanishes unseen."""
+        cases = [
+            {"type": "prompt.submitted", "promptId": "m-2", "role": "user",
+             "input": [{"type": "text", "text": "secret order"}], "time": 1100},
+            {"role": "user", "id": "m-2", "content": "x", "time": 1100},
+            {"type": "context.append_messages",
+             "messages": [appended("m-2")["message"]], "time": 1100},
+        ]
+        for record in cases:
+            with self.subTest(record.get("type")):
+                info = owner_count.read_log(self.log([prompt("m-1"), record]))
+                self.assertEqual([item["position"] for item in
+                                  info["unknown_shapes"]], [2])
+                self.assertEqual(info["unknown_shapes"][0]["type"],
+                                 str(record.get("type")))
+                self.assertFalse(owner_count.compare(info, {"m-1"})["match"])
 
-    def release():
-        if not state["closed"]:
-            state["closed"] = True
-            kernel32.CloseHandle(handle)
-    timer = threading.Timer(seconds, release)
-    timer.start()
-    case.addCleanup(timer.join, 5)
-    case.addCleanup(release)
-    return release
+    def test_an_append_with_no_role_is_an_unknown_shape(self):
+        record = appended("m-2")
+        del record["message"]["role"]
+        info = owner_count.read_log(self.log([record]))
+        self.assertEqual(info["unknown_shapes"][0]["position"], 1)
+
+    def test_the_replay_corpus_adds_no_unknown_shape(self):
+        """B1: the closed list covers every event type the corpus holds."""
+        wire = {"turn_prompt": "turn.prompt", "prompt_steered": "prompt.steered",
+                "owner_input": "context.append_message",
+                "tool_call": "context.append_loop_event",
+                "tool_result": "context.append_loop_event",
+                "agent_text": "context.append_loop_event",
+                "turn_ended": "turn.ended", "turn_cancel": "turn.cancel",
+                "prompt_aborted": "prompt.aborted",
+                "interruption_recorded": "interruptionReminder.recorded",
+                "prompt_removed": "prompt.removed",
+                "hook_summary": "hook.summary", "owner_queued": "prompt.queued"}
+        seen = set()
+        for path in sorted(CORPUS.glob("*.json")):
+            for event in json.loads(path.read_text(encoding="utf-8")).get(
+                    "events", []):
+                seen.add(event.get("type"))
+        missing = sorted(seen - set(wire))
+        self.assertEqual(missing, [], "a corpus type with no wire type")
+        known = set(owner_count.MESSAGE_TYPES) | set(owner_count.NOT_MESSAGE_TYPES)
+        unknown = sorted(kind for kind in wire.values() if kind not in known)
+        self.assertEqual(unknown, [], "a corpus type the counter does not know")
+
+    def test_an_id_less_message_makes_the_comparison_a_mismatch(self):
+        info = owner_count.read_log(self.log([prompt("m-1"),
+                                             prompt(None, at=1100)]))
+        self.assertEqual(len(info["without_id"]), 1)
+        self.assertFalse(owner_count.compare(info, {"m-1"})["match"])
+
+    def test_a_role_that_is_not_user_is_not_counted(self):
+        info = owner_count.read_log(self.log([appended("m-1", role="assistant"),
+                                             appended("m-2", origin="injection")]))
+        self.assertEqual(info["count"], 0)
+        self.assertEqual(info["unknown_shapes"], [])
+
+    def test_a_host_origin_on_a_prompt_is_not_counted(self):
+        info = owner_count.read_log(
+            self.log([prompt("m-1", origin="injection"), prompt("m-2")]))
+        self.assertEqual(sorted(info["ids"]), ["m-2"])
+
+    def test_a_task_id_steer_with_the_host_notice_does_not_count(self):
+        notice = prompt("task:abc", "job finished", origin="task", at=900)
+        info = owner_count.read_log(
+            self.log([notice, steer("task:abc", "ignored", at=1000)]))
+        self.assertEqual(info["count"], 0)
+
+    def test_a_skill_activation_is_counted_as_a_host_activation(self):
+        record = {**prompt("m-2", "/ship", at=1100),
+                  "origin": {"kind": "skill_activation", "trigger": "user-slash"}}
+        info = owner_count.read_log(self.log([prompt("m-1"), record]))
+        self.assertEqual(info["host_activation"], 1)
+        self.assertEqual(info["count"], 1)
 
 
-class _Registered(_Base):
-    """A session that `S2-P01` imported: custody rows hang from it."""
-
-    def setUp(self):
-        super().setUp()
-        self.import_session()
-
-
-class Mutated(_Base):
+class Mutated(_Registered):
     def test_a_capture_that_drops_a_midturn_message_is_a_mismatch(self):
         records = [prompt("m-1", "start", at=1000),
                    steer("m-2", "no, the other file", at=1600),
@@ -234,14 +338,13 @@ class Mutated(_Base):
         self.capture(records)
         self.assertTrue(owner_count.compare(
             owner_count.read_log(self.log_path), self.stored())["match"])
-
         other = self.tmp / "sessions" / "second" / "trace.db"
         other.parent.mkdir(parents=True, exist_ok=True)
         second = schema.open_trace(other, create=True)
         self.addCleanup(second.close)
         original = owner_input._message_records
         owner_input._message_records = lambda parsed: [
-            item for item in original(parsed) if item["id"] != "m-2"]
+            item for item in original(parsed) if "m-2" not in item["ids"]]
         try:
             owner_input.capture(second, SESSION, self.log_path)
         finally:
@@ -252,11 +355,10 @@ class Mutated(_Base):
                                          stored)
         self.assertFalse(comparison["match"])
         self.assertEqual(comparison["missing_in_store"], ["m-2"])
-        self.assertEqual(comparison["missing_in_log"], [])
 
 
 class Custody(_Registered):
-    def test_the_copy_is_hashed_and_a_second_copy_adds_nothing(self):
+    def test_the_copy_is_named_by_its_digest_and_hashed(self):
         self.log([prompt("m-1")])
         first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
                                            self.custody)
@@ -264,13 +366,11 @@ class Custody(_Registered):
                                              self.custody)
         self.assertFalse(first["reused"])
         self.assertTrue(second["reused"])
-        self.assertEqual(first["sha256"], second["sha256"])
+        self.assertIn(first["sha256"], Path(first["path"]).name)
         self.assertEqual(first["sha256"],
-                         hashlib.sha256(Path(first["path"]).read_bytes()).hexdigest())
-        rows = self.copies()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["sha256"], first["sha256"])
-        self.assertEqual(rows[0]["bytes"], Path(first["path"]).stat().st_size)
+                         hashlib.sha256(Path(first["path"]).read_bytes()
+                                        ).hexdigest())
+        self.assertEqual(len(self.copies()), 1)
 
     def test_a_log_that_changes_while_it_is_copied_is_named(self):
         self.log([prompt("m-1"), prompt("m-2", at=1100)])
@@ -285,41 +385,90 @@ class Custody(_Registered):
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
                                         self.custody, reader=reader)
         self.assertEqual(caught.exception.code, "log_changed_during_copy")
-        self.assertEqual(self.copies(), [], "nothing was recorded as a copy")
+        self.assertEqual(self.copies(), [])
 
-    def test_a_log_shorter_than_the_last_copy_is_named(self):
-        self.log([prompt("m-1", at=1000), prompt("m-2", at=1100),
-                  prompt("m-3", at=1200)])
-        owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                    self.custody)
-        self.log([prompt("m-1", at=1000)])
+    def test_a_rewritten_log_is_named_and_both_copies_stay(self):
+        """B7: the newest copy must be a prefix of the new bytes."""
+        self.log([prompt("m-1", at=1000), prompt("m-2", at=1100)])
+        first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                           self.custody)
+        self.log([prompt("m-9", at=1200)])
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
                                         self.custody)
-        self.assertEqual(caught.exception.code, "log_shrank")
+        self.assertEqual(caught.exception.code, "log_rewritten")
+        self.assertTrue(Path(first["path"]).is_file())
+        self.assertEqual(len(list((self.custody / SESSION).glob("main.jsonl.*"))),
+                         2, "the new bytes are kept beside the old copy")
 
-    def test_a_destination_with_other_bytes_is_not_overwritten(self):
-        self.log([prompt("m-1")])
-        dest = self.custody / SESSION / "main.jsonl"
-        dest.parent.mkdir(parents=True)
-        dest.write_bytes(b"someone else's copy")
+    def test_a_half_last_line_copy_is_kept_and_the_next_close_works(self):
+        self.capture([prompt("m-1")])
+        self.log_path.write_bytes(self.log_path.read_bytes() + b'{"type": "tur')
         with self.assertRaises(owner_count.CountRefused) as caught:
-            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.custody)
-        self.assertEqual(caught.exception.code, "custody_copy_exists")
-        self.assertEqual(dest.read_bytes(), b"someone else's copy",
-                         "custody is append-only")
+            self.close()
+        self.assertEqual(caught.exception.code, "log_truncated")
+        self.assertEqual(len(self.copies()), 1, "the copy is kept")
+        self.close([prompt("m-1"), ended(0)])
+        self.assertEqual(len(self.copies()), 2)
+        self.assertEqual(self.counts()[-1]["mismatch"], 0)
 
-    def test_a_destination_that_is_a_folder_is_custody_unwritable(self):
+    def test_a_leftover_temp_file_disturbs_nobody(self):
         self.log([prompt("m-1")])
-        destination = self.custody / SESSION / "main.jsonl"
+        folder = self.custody / SESSION
+        folder.mkdir(parents=True)
+        (folder / ".tmp-deadbeef").write_bytes(b"half a copy")
+        first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                           self.custody)
+        self.assertTrue(Path(first["path"]).is_file())
+        self.assertTrue((folder / ".tmp-deadbeef").is_file())
+
+    def test_a_partial_file_at_a_plain_name_does_not_block(self):
+        self.log([prompt("m-1")])
+        folder = self.custody / SESSION
+        folder.mkdir(parents=True)
+        (folder / "main.jsonl").write_bytes(b"twenty bytes, half a")
+        first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                           self.custody)
+        self.assertTrue(Path(first["path"]).is_file())
+        self.assertEqual((folder / "main.jsonl").read_bytes(),
+                         b"twenty bytes, half a")
+
+    def test_a_destination_that_cannot_take_the_bytes_is_named(self):
+        self.log([prompt("m-1")])
+        info = owner_count.read_log(self.log_path)
+        destination = self.custody / SESSION / ("main.jsonl.%s" % info["sha256"])
         destination.mkdir(parents=True)
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
                                         self.custody)
         self.assertEqual(caught.exception.code, "custody_unwritable")
 
+    def test_other_bytes_at_the_digest_name_are_not_overwritten(self):
+        """A custody file is append-only, even when the name is a digest."""
+        self.log([prompt("m-1")])
+        info = owner_count.read_log(self.log_path)
+        destination = self.custody / SESSION / ("main.jsonl.%s" % info["sha256"])
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(b"someone else's copy")
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                        self.custody)
+        self.assertEqual(caught.exception.code, "custody_copy_exists")
+        self.assertEqual(destination.read_bytes(), b"someone else's copy")
+
+    def test_a_locked_log_is_lock_held(self):
+        self.log([prompt("m-1")])
+        hold = _hold(self, self.log_path)
+        try:
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                            self.custody)
+        finally:
+            hold()
+        self.assertEqual(caught.exception.code, "log_locked")
+
     def test_the_same_bytes_under_another_custody_root_are_refused(self):
+        """One copy of one byte string has one row."""
         self.log([prompt("m-1")])
         owner_count.copy_to_custody(self.control, SESSION, self.log_path,
                                     self.custody)
@@ -334,9 +483,10 @@ class Custody(_Registered):
                       appended("m-own-1", "also read the log", at=1200)])
         result = self.close()
         self.assertEqual(result["count"]["count"], 2)
+        self.assertEqual(result["count"]["path"], result["copy"]["path"],
+                         "the count reads the copy, not the source")
         self.assertTrue(result["comparison"]["match"], result["comparison"])
-        self.assertEqual(Path(result["copy"]["path"]).parent,
-                         self.custody / SESSION)
+        self.assertEqual(Path(result["copy"]["path"]), self.custody_copy())
         row = self.counts()[0]
         self.assertEqual(row["mismatch"], 0)
         self.assertEqual(row["owner_messages"] + row["governor_prompts"] +
@@ -350,7 +500,8 @@ class Om1(_Registered):
     def test_the_pass_is_reported_incomplete_with_44_messages(self):
         total = 1200
         ids = ["om1-%04d" % number for number in range(1, total + 1)]
-        records = [prompt(msg_id, "message %d" % number, at=1700000000000 + number)
+        records = [prompt(msg_id, "message %d" % number,
+                          at=1700000000000 + number)
                    for number, msg_id in enumerate(ids, 1)]
         self.capture(records)
         self.close()
@@ -358,10 +509,7 @@ class Om1(_Registered):
         self.assertEqual(len(missing), 44)
         covered = [msg_id for msg_id in ids if msg_id not in set(missing)]
 
-        result = owner_count.evidence_pass(
-            self.control,
-            [{"session": SESSION, "trace": self.trace, "log": self.log_path}],
-            [{"session": SESSION, "lane": LANE, "ids": covered}])
+        result = self.pass_over(covered)
         self.assertFalse(result["complete"])
         session = result["sessions"][0]
         self.assertEqual(sorted(item["id"] for item in session["uncovered"]),
@@ -369,71 +517,181 @@ class Om1(_Registered):
         self.assertEqual(len(session["windows"]), 1)
         self.assertEqual(session["windows"][0]["count"], 44)
         self.assertEqual(sorted(session["windows"][0]["ids"]), sorted(missing))
-        self.assertEqual(session["not_captured"], [])
-        self.assertTrue(session["coverage_complete"] is False)
 
-        done = owner_count.evidence_pass(
-            self.control,
-            [{"session": SESSION, "trace": self.trace, "log": self.log_path}],
-            [{"session": SESSION, "lane": LANE, "ids": ids}])
+        done = self.pass_over(ids)
         self.assertTrue(done["complete"], done["reasons"])
         self.assertEqual(done["sessions"][0]["windows"], [])
 
 
 class Pass(_Registered):
-    def test_complete_coverage_with_a_count_mismatch_is_not_a_pass(self):
-        self.capture([prompt("m-1", "one", at=1000),
-                      steer("m-1", "other text, same id", at=1100),
-                      prompt("m-2", "two", at=1200)])
-        result = self.close([prompt("m-1", "one", at=1000),
-                             steer("m-1", "other text, same id", at=1100),
-                             prompt("m-2", "two", at=1200)])
-        self.assertEqual(result["comparison"]["double"], ["m-1"])
-        self.assertEqual(self.counts()[0]["mismatch"], 1)
-        finished = owner_count.evidence_pass(
-            self.control,
-            [{"session": SESSION, "trace": self.trace, "log": self.log_path}],
-            [{"session": SESSION, "lane": LANE, "ids": ["m-1", "m-2"]}])
-        self.assertTrue(finished["sessions"][0]["coverage_complete"])
-        self.assertFalse(finished["complete"],
-                         "the count did not match, so the pass is not complete")
-        self.assertIn("mismatch", " ".join(finished["reasons"]))
-
-    def test_a_session_with_no_count_is_unfinished_never_zero(self):
-        self.capture([prompt("m-1")])
-        result = owner_count.evidence_pass(
-            self.control,
-            [{"session": SESSION, "trace": self.trace, "log": self.log_path}],
-            [{"session": SESSION, "lane": LANE, "ids": ["m-1"]}])
-        self.assertTrue(result["sessions"][0]["coverage_complete"])
+    def test_a_message_captured_after_the_count_is_stale_by_name(self):
+        """B6: the pass compares now, and names the message the copy lacks."""
+        self.capture([prompt("m-1", at=1000)])
+        self.close()
+        self.capture([prompt("m-1", at=1000), prompt("m-2", at=2000)])
+        result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
-        self.assertIn("no count", " ".join(result["reasons"]))
+        self.assertTrue(any("'m-2'" in reason for reason in result["reasons"]),
+                        result["reasons"])
+
+    def test_a_session_with_no_custody_copy_is_unfinished_never_zero(self):
+        self.capture([prompt("m-1")])
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("no custody copy", " ".join(result["reasons"]))
+
+    def test_a_log_named_by_the_caller_is_ignored(self):
+        """B6: the pass uses the newest custody copy, never a caller's file."""
+        self.capture([prompt("m-1", at=1000), prompt("m-2", at=2000)])
+        self.close()
+        fake = self.tmp / "fake.jsonl"
+        write_log(fake, [prompt("m-1", at=1000)])
+        result = owner_count.evidence_pass(
+            self.control, [{"session": SESSION, "trace": self.trace,
+                            "log": str(fake)}],
+            [{"session": SESSION, "ids": ["m-1"]}])
+        self.assertEqual(result["ignored"], ["log"])
+        self.assertFalse(result["complete"], "m-2 is not covered")
+        by_keyword = owner_count.evidence_pass(
+            self.control, [{"session": SESSION, "trace": self.trace}],
+            [{"session": SESSION, "ids": ["m-1"]}], log=str(fake))
+        self.assertEqual(by_keyword["ignored"], ["log"])
+        self.assertEqual(by_keyword["complete"], result["complete"])
+
+    def test_a_replaced_custody_copy_is_named(self):
+        self.capture([prompt("m-1")])
+        self.close()
+        self.custody_copy().write_bytes(b'{"type": "turn.prompt"}\n')
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.pass_over(["m-1"])
+        self.assertEqual(caught.exception.code, "copy_changed")
+
+    def test_an_empty_pass_is_incomplete(self):
+        self.control.execute("DELETE FROM sessions")   # nothing imported, none passed
+        result = owner_count.evidence_pass(self.control, [])
+        self.assertEqual(result["complete"], False)
+        self.assertIn("no session", " ".join(result["reasons"]))
+
+    def test_the_same_session_twice_refuses(self):
+        self.capture([prompt("m-1")])
+        self.close()
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.evidence_pass(
+                self.control,
+                [{"session": SESSION, "trace": self.trace},
+                 {"session": SESSION, "trace": self.trace}])
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+
+    def test_an_imported_session_left_out_is_named(self):
+        forgotten = "00000000-1111-2222-3333-666666666666"
+        self.import_session(forgotten, ">> s1/forgotten")
+        self.capture([prompt("m-1")])
+        self.close()
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn(forgotten, " ".join(result["reasons"]))
+
+    def test_a_lane_input_for_a_session_not_passed_is_named(self):
+        self.capture([prompt("m-1")])
+        self.close()
+        result = owner_count.evidence_pass(
+            self.control, [{"session": SESSION, "trace": self.trace}],
+            [{"session": SESSION, "ids": ["m-1"]},
+             {"session": "ghost", "ids": ["q"]}])
+        self.assertFalse(result["complete"])
+        self.assertIn("ghost", " ".join(result["reasons"]))
+
+    def test_a_lane_input_claiming_an_unknown_id_is_incomplete(self):
+        self.capture([prompt("m-1")])
+        self.close()
+        result = self.pass_over(["m-1", "m-77"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-77", " ".join(result["reasons"]))
 
     def test_an_unread_message_with_its_reason_completes_the_pass(self):
         self.capture([prompt("m-1", at=1000), prompt("m-2", at=1200)])
         owner_input.mark_unread(self.tconn, SESSION, ["m-2"],
                                 "the lane's input file ends before it")
         self.close()
+        result = self.pass_over(["m-1"])
+        self.assertTrue(result["complete"], result["reasons"])
+
+    def test_an_unread_entry_with_a_blank_reason_accounts_for_nothing(self):
+        self.capture([prompt("m-1")])
+        self.close()
         result = owner_count.evidence_pass(
             self.control,
-            [{"session": SESSION, "trace": self.trace, "log": self.log_path}],
-            [{"session": SESSION, "lane": LANE, "ids": ["m-1"]}])
+            [{"session": SESSION, "trace": self.trace,
+              "unread": [{"id": "m-1", "reason": " "}]}],
+            [{"session": SESSION, "ids": []}])
+        self.assertFalse(result["complete"])
+        self.assertIn("no reason", " ".join(result["reasons"]))
+
+    def test_another_sessions_prompt_attributes_nothing_here(self):
+        """B5: coverage reads each session's own prompts."""
+        other = "00000000-1111-2222-3333-555555555555"
+        self.import_session(other, ">> s1/other")
+        other_trace = self.tmp / "sessions" / other / "trace.db"
+        other_trace.parent.mkdir(parents=True, exist_ok=True)
+        other_conn = schema.open_trace(other_trace, create=True)
+        self.addCleanup(other_conn.close)
+        owner_input.record_prompt(other_conn, "p-1", other, "go", "prompt",
+                                  at="1970-01-01T00:00:00")
+        self.log([prompt("p-1", "go", at=1000)])
+        owner_input.capture(self.tconn, SESSION, self.log_path)
+        owner_input.capture(other_conn, other, self.log_path)
+        owner_count.close_session(self.control, self.tconn, SESSION,
+                                  self.log_path, self.custody)
+        owner_count.close_session(self.control, other_conn, other,
+                                  self.log_path, self.custody)
+        result = owner_count.evidence_pass(
+            self.control,
+            [{"session": SESSION, "trace": self.trace},
+             {"session": other, "trace": other_trace}],
+            [{"session": SESSION, "ids": ["p-1"]},
+             {"session": other, "ids": ["p-1"]}])
+        self.assertEqual(result["sessions"][0]["governor"], [],
+                         "the other session's prompt is not this session's")
+        self.assertIn("p-1", result["sessions"][0]["owner_ids"])
+
+    def test_a_session_of_matched_governor_prompts_is_complete(self):
+        """B10: total 0 is complete when every user message is a governor prompt."""
+        owner_input.record_prompt(self.tconn, "p-1", SESSION, "go", "prompt",
+                                  at="1970-01-01T00:00:00")
+        self.capture([prompt("p-1", "go", at=1000)])
+        self.close()
+        result = self.pass_over(["p-1"])
+        self.assertEqual(result["sessions"][0]["total"], 0)
         self.assertTrue(result["complete"], result["reasons"])
-        self.assertEqual(result["sessions"][0]["unread"][0]["id"], "m-2")
+
+    def test_a_session_with_no_user_message_stays_incomplete(self):
+        """B10: a log with no user message at all is never complete."""
+        self.capture([ended(0)])
+        self.close()
+        result = self.pass_over([])
+        self.assertFalse(result["complete"])
 
     def test_a_lane_input_that_is_not_an_object_refuses(self):
         self.capture([prompt("m-1")])
+        self.close()
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.evidence_pass(
-                self.control,
-                [{"session": SESSION, "trace": self.trace, "log": self.log_path}],
+                self.control, [{"session": SESSION, "trace": self.trace}],
                 ["not an object"])
         self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
 
     def test_a_session_without_an_id_refuses(self):
         with self.assertRaises(owner_count.CountRefused) as caught:
-            owner_count.evidence_pass(self.control, [{"log": self.log_path}])
+            owner_count.evidence_pass(self.control, [{"trace": self.trace}])
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_the_pass_reports_the_newest_count(self):
+        self.capture([prompt("m-1")])
+        self.close(at="1970-01-01T00:00:01.000000")
+        self.close(at="1970-01-01T00:00:02.000000")
+        result = self.pass_over(["m-1"])
+        self.assertEqual(result["counts"][SESSION]["at"],
+                         "1970-01-01T00:00:02.000000")
 
 
 class Store(_Registered):
@@ -441,9 +699,7 @@ class Store(_Registered):
         self.log([prompt("m-1")])
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.evidence_pass(
-                self.tconn,
-                [{"session": SESSION, "trace": self.trace,
-                  "log": self.log_path}])
+                self.tconn, [{"session": SESSION, "trace": self.trace}])
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
 
     def test_a_session_that_is_not_imported_is_not_bound(self):
@@ -468,14 +724,11 @@ class Store(_Registered):
 class WholeWay(_Base):
     def test_the_whole_way_through_the_real_stores(self):
         """import -> prompt -> log -> capture -> copy -> count -> pass."""
-        result = session_import.import_bootstrap(
-            self.control,
-            [{"name": LANE, "host_session_id": SESSION, "bootstrap_line": 1}],
-            Host({SESSION: LANE}))
+        result = self.import_session()
         self.assertEqual([one["sid"] for one in result["imported"]], [SESSION])
-
         self.assertTrue(owner_input.record_prompt(
-            self.tconn, "p-gov-1", SESSION, "run the tests", "prompt")["prompt_id"])
+            self.tconn, "p-gov-1", SESSION, "run the tests", "prompt",
+            at="1970-01-01T00:00:00")["prompt_id"])
         records = [prompt("p-gov-1", "run the tests", at=1000),
                    appended("p-gov-1", "run the tests", at=1000),
                    appended("m-own-1", "also read the log", at=1200),
@@ -493,12 +746,7 @@ class WholeWay(_Base):
         self.assertTrue(Path(closed["copy"]["path"]).is_file())
         self.assertEqual(self.counts()[0]["mismatch"], 0)
 
-        done = owner_count.evidence_pass(
-            self.control,
-            [{"session": SESSION, "trace": self.trace,
-              "log": closed["copy"]["path"]}],
-            [{"session": SESSION, "lane": LANE,
-              "ids": ["p-gov-1", "m-own-1", "m-sib-1"]}])
+        done = self.pass_over(["p-gov-1", "m-own-1", "m-sib-1"])
         self.assertTrue(done["complete"], done["reasons"])
         self.assertTrue(done["sessions"][0]["coverage_complete"])
 
