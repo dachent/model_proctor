@@ -262,11 +262,9 @@ def git_facts(repo, base: str, head: str, prs: Sequence[Dict[str, Any]],
 def facts_cache_clear() -> None:
     """Forget every cached fact; a long-lived caller calls this after a change."""
     _FACTS.clear()
-    _MANIFESTS.clear()
     _BASELINES.clear()
 
 
-_MANIFESTS: Dict[Tuple[str, str], Dict[str, Any]] = {}
 _BASELINES: Dict[Tuple[str, str], Dict[str, int]] = {}
 
 
@@ -294,9 +292,6 @@ def baseline_counts(repo, rev: str) -> Dict[str, int]:
 
 
 def manifest_of(repo, base: str, head: str) -> Dict[str, Any]:
-    cache_key = (str(repo), "%s..%s" % (_resolved(repo, base), _resolved(repo, head)))
-    if cache_key in _MANIFESTS:
-        return json.loads(json.dumps(_MANIFESTS[cache_key]))
     found = _file_at(repo, base, MANIFEST_PATH)
     source = "base"
     if found is None:
@@ -315,8 +310,7 @@ def manifest_of(repo, base: str, head: str) -> Dict[str, Any]:
                 "blob": found["blob"], "suites": [str(s) for s in suites],
                 "commands": data.get("commands") or [],
                 "environment": data.get("environment") or {}}
-    _MANIFESTS[cache_key] = manifest
-    return json.loads(json.dumps(manifest))
+    return manifest
 
 
 def declarations_of(repo, head: str, prs: Sequence[Dict[str, Any]],
