@@ -123,6 +123,9 @@ class GitRefusals(unittest.TestCase):
         cases.append(("manifest_invalid", lambda: ab_git.manifest_of(
             *self.pair({"docs/ab/manifest.json": "{}"}),
             self.pair({"docs/ab/manifest.json": "{}"})[1])))
+        broken = self.repo_with({"docs/ab/derived.json": "not json"})
+        cases.append(("json_invalid", lambda: ab_git._json_at(
+            str(broken), self.first(broken), "docs/ab/derived.json")))
         cases.append(("baseline_missing", lambda: ab_git.baseline_counts(
             *self.pair({}))))
         cases.append(("baseline_invalid", lambda: ab_git.baseline_counts(

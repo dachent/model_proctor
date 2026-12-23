@@ -2660,7 +2660,6 @@
       "module": "core/sprint_ab.py",
       "owner_step": "S11-inc",
       "codes": [
-        "ab_run_differs",
         "attempt_data_missing",
         "host_invalid",
         "run_elsewhere",
@@ -2668,10 +2667,9 @@
         "run_invalid",
         "run_manifest_differs",
         "spec_invalid",
-        "verdict_invalid",
         "waiver_invalid"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py",
+      "acceptance_test": "core/tests/test_ab_refusals.py::ToolRefusals::test_every_code_of_the_tool",
       "reason": "plan 4.3 S11-inc (AB-1): the compare refuses its own inputs by code and gates admission; S10 wires it into the launch path, so no seed can reach these refusals from a shipped entry point yet"
     },
     {
@@ -2686,12 +2684,12 @@
         "derived_invalid",
         "empty_range",
         "git_failed",
-        "json_invalid",
         "manifest_invalid",
         "manifest_missing",
-        "test_file_missing"
+        "test_file_missing",
+        "json_invalid"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py",
+      "acceptance_test": "core/tests/test_ab_refusals.py::GitRefusals::test_every_code_of_the_git_half",
       "reason": "plan 4.3 S11-inc (AB-1): the git half is a library the compare and declare use; its refusals are named here and reached through the compare's own entry point once S10 wires it"
     },
     {
@@ -2705,7 +2703,7 @@
         "sprint_missing",
         "verdict_differs"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py",
+      "acceptance_test": "core/tests/test_ab_refusals.py::StoreRefusals::test_every_code_of_the_store",
       "reason": "plan 4.3 S11-inc (AB-1): storage refuses a reused verdict id, a differing run row and an alias whose run is not complete; the ledger's own refusals pass through untouched"
     }
   ]
