@@ -699,7 +699,7 @@ def _tick(store, adapter, issue_key, at, poster, author):
             return AnchorPost("empty", "", 0, ledger.EMPTY_HEAD,
                               "nothing to anchor: the log is empty and the "
                               "tracker holds no anchor", None)
-        foreign_row = _foreign_key_holder(rows, comments, author)
+        foreign_row = _foreign_key_holder(rows, comments, author, ours)
         if foreign_row is not None:
             # one of our own rows' keys is held by another author: refuse, name
             # both, and post nothing until it is gone or the configured author
@@ -762,7 +762,7 @@ def _tick(store, adapter, issue_key, at, poster, author):
                           "the comment is not visible after the write yet", None)
 
 
-def _foreign_key_holder(rows, comments, author):
+def _foreign_key_holder(rows, comments, author, ours):
     """(row, comment) when our own row's key is held by another author.
 
     Only rows that **our own account has not confirmed** are looked at: a
@@ -771,7 +771,12 @@ def _foreign_key_holder(rows, comments, author):
     ours that our account has not confirmed, with its key in a stranger's hands,
     is the case S2 refuses on.
     """
-    by_id = {row["id"]: row for row in rows if row["state"] != "confirmed"}
+    # only ids our own account has **no** comment for: when our comment is
+    # there too, the row is ours to confirm and a copy of its key is a report,
+    # not a block (round 5)
+    mine = {parsed[0] for _comment, parsed in ours}
+    by_id = {row["id"]: row for row in rows
+             if row["state"] != "confirmed" and row["id"] not in mine}
     if not by_id:
         return None
     for comment in comments:

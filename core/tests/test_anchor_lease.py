@@ -413,6 +413,34 @@ class OtherAuthor(Base):
         self.assertEqual(len(tracker.comments), 2,
                          "the corrected tick posted the next head")
 
+    def test_a_stranger_copying_a_posted_key_does_not_stop_the_anchor(self):
+        """Round 5: our own comment is there, so the copy is only a report."""
+        store = self.store()
+        self.history(store)
+
+        class BlindAfter(FakeTracker):
+            blind = 0
+
+            def read_comments(self, key):
+                if self.writes and self.blind < 1:
+                    self.blind += 1
+                    raise TimeoutError("the read-back went away")
+                return FakeTracker.read_comments(self, key)
+
+        tracker = BlindAfter()
+        first = self.post(store, tracker)
+        self.assertEqual(first.state, "posted", first)
+        # a stranger copies the key of the row that is still `posted`
+        tracker.add(anchor.body_for(first.anchor_id, first.seq, first.head),
+                    "bvh:" + first.anchor_id, author=OTHER)
+        result = self.post(store, tracker)
+        self.assertEqual(result.state, "confirmed", result)
+        row = store.connection().execute(
+            "SELECT state FROM anchors WHERE id=?", (first.anchor_id,)).fetchone()
+        self.assertEqual(row[0], "confirmed", "our own comment was not confirmed")
+        self.assertEqual(self.pages(store), 1,
+                         "the stranger's copy was not reported")
+
     def test_a_copy_of_a_confirmed_key_does_not_stop_the_anchor(self):
         """The other half of S2: a confirmed row is not a block."""
         store = self.store()
