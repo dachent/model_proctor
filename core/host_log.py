@@ -47,8 +47,8 @@ HOST_ORIGINS = ("injection", "task", "cron_job", "skill_activation",
 ACTIVATION = "skill_activation"
 #: A type may carry these exact fields and still be no message (F5).
 EXEMPT_FIELDS = {
-    "prompt.completed": ((None, "promptId"),),
-    "context.append_loop_event": (("event", "messageId"),),
+    "prompt.completed": (((None,), "promptId"),),
+    "context.append_loop_event": ((("event",), "messageId"),),
 }
 #: Never inspected below these names (F5).
 UNSEEN = ("args", "display", "result", "arguments")
@@ -263,32 +263,54 @@ def _time(record):
     return value
 
 
-def looks_like_message(record):
-    """The first message-ish field at the top, in `message` or in `event`."""
-    for where in (None, "message", "event"):
-        scope = record if where is None else record.get(where)
+#: The scopes a message field is looked in: the record, `message`, `event`, and
+#: `event.message` (never `event.args`, `event.display` or a tool result, F5).
+SCOPES = ((None,), ("message",), ("event",), ("event", "message"))
+
+
+def _scope_of(record, path):
+    scope = record
+    for name in path:
+        if name is None:
+            continue
         if not isinstance(scope, dict):
+            return None
+        scope = scope.get(name)
+    return scope if isinstance(scope, dict) else None
+
+
+def message_fields(record):
+    """Every message-ish field of the record, as `(scope path, field)`."""
+    out = []
+    for path in SCOPES:
+        scope = _scope_of(record, path)
+        if scope is None:
             continue
         role = scope.get("role")
         if isinstance(role, str) and role.casefold() == "user":
-            return (where, "role")
+            out.append((path, "role"))
         origin = scope.get("origin")
         if isinstance(origin, dict) and origin.get("kind") == "user":
-            return (where, "origin")
+            out.append((path, "origin"))
         for key in ("promptId", "promptIds", "messageId"):
             if scope.get(key) is not None:
-                return (where, key)
-    return None
+                out.append((path, key))
+    return out
+
+
+def looks_like_message(record):
+    """The first message-ish field, or None."""
+    found = message_fields(record)
+    return found[0] if found else None
 
 
 def _exempt(record):
-    """True only for the exact fields named in F5, and nothing beside them."""
-    kind = record.get("type")
-    allowed = EXEMPT_FIELDS.get(kind)
+    """True only when **every** message field is one the facts allow (F5)."""
+    allowed = EXEMPT_FIELDS.get(record.get("type"))
     if not allowed:
         return False
-    found = looks_like_message(record)
-    return found is not None and found in allowed
+    fields = message_fields(record)
+    return bool(fields) and all(field in allowed for field in fields)
 
 
 def _notices(records):

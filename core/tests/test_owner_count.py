@@ -294,6 +294,36 @@ class Inputs(_Registered):
         self.assertEqual(info["problems"], [])
         self.assertEqual(info["count"], 0)
 
+    def test_every_message_field_must_be_exempt_and_event_message_counts(self):
+        """Lead r6: the exemption sees all fields, and `event.message` is read."""
+        user = {"id": "m-2", "role": "user", "origin": {"kind": "user"},
+                "content": [{"type": "text", "text": "stop"}]}
+        bad = [
+            {"type": "prompt.completed", "promptId": "m-1", "message": user},
+            {"type": "prompt.completed", "promptId": "m-1",
+             "origin": {"kind": "user"}, "input": []},
+            {"type": "context.append_loop_event",
+             "event": {"type": "message", "message": user}},
+        ]
+        for record in bad:
+            with self.subTest(record.get("type")):
+                records = self.log([prompt("m-1"), record])
+                counted = owner_count.read_log(records)
+                self.assertEqual([item["reason"] for item in
+                                  counted["problems"]], ["unknown-shape"])
+                log = host_log.read(records, final=True)
+                self.assertEqual([item["reason"] for item in log.problems],
+                                 ["unknown-shape"])
+                captured = owner_input.capture(self.tconn, SESSION, records)
+                self.assertEqual([item["reason"] for item in
+                                  captured["problems"]], ["unknown-shape"])
+        honest = {"type": "context.append_loop_event",
+                  "event": {"type": "step.end", "messageId": "m-1"},
+                  "time": 1100}
+        records = self.log([prompt("m-1"), honest])
+        self.assertEqual(owner_count.read_log(records)["problems"], [])
+        self.assertEqual(host_log.read(records, final=True).problems, [])
+
     def test_a_companion_record_is_exempt_only_for_its_named_field(self):
         """R2: prompt.completed may carry promptId; with a role it is unknown."""
         ok = {"type": "prompt.completed", "promptId": "m-1", "time": 1100}
