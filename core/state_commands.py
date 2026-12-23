@@ -289,15 +289,20 @@ class StateCommands:
                  + [one for one in self.unsettled if one not in seen]
                  if one not in have]
         todo += fresh[:max(NEW_PLACES, SETTLE_BATCH - len(todo))]
-        # answers a failed publish or a kill left out: the missing ones first
+        # answers a failed publish or a kill left out: the missing ones first.
+        # A correct file is only compared, never rewritten; a wrong one is
+        # replaced by the row (P01), and the cap keeps the tick's cost bounded
         late = sorted((one for one in self.unsettled if one in final),
                       key=lambda one: self._answered_on_disk(*one))
-        late = late[:SETTLE_BATCH]
+        late = late[:50]           # a bounded check of files the rows vouch for
         started = time.monotonic()
         attempted = []
-        for index, (sid, request_id) in enumerate(todo):
+        blocked = set()           # a loop whose request failed must not be
+        for index, (sid, request_id) in enumerate(todo):   # overtaken (r4, B1)
             if index and time.monotonic() - started > TICK_SECONDS:
                 break           # the rest stays queued, in its order (3)
+            if sid in blocked:
+                continue        # later requests of this loop wait, unanswered
             attempted.append((sid, request_id))     # a gone file is named too
             path = self._paths.get((sid, request_id))
             if path is None:
@@ -307,6 +312,9 @@ class StateCommands:
                 if answer is not None:
                     answers.append(answer)
             except CommandsRefused as exc:
+                # a refusal that reaches here is a repeatable one: its loop
+                # waits for the next tick, and nothing behind it is applied
+                blocked.add(sid)
                 if exc.code != ifc.LOCK_HELD:
                     named.append({"path": str(path), "why": exc.code})
             except Exception as exc:
@@ -960,10 +968,12 @@ class StateCommands:
     @staticmethod
     def _same_file(path, answer):
         try:
-            kept = json.loads(Path(path).read_text(encoding="utf-8"))
+            kept = Path(path).read_text(encoding="utf-8")
+            body = json.dumps(state_service.answer_body(answer), indent=2,
+                              sort_keys=True)
         except (OSError, ValueError):
             return False
-        return kept == state_service.answer_body(answer)
+        return kept.strip() == body.strip()
 
     def _settle_all(self, named, order):
         """Settle what this tick applied, one item at a time (A3, point 1).
