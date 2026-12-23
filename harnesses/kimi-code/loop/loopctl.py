@@ -312,8 +312,11 @@ def spec_for_state(state_dir, spec_path=None, store=None):
     if not stored:
         raise SystemExit(json.dumps(
             {"error": "no_installed_spec",
-             "detail": "no binding with a spec: run `loopctl bind --spec "
-                       "<file>` first",
+             "detail": ("state dir has no installed.json with a spec; run "
+                        "`loopctl bind --spec <file>` first")
+                       if store is None or store.mode != MODE_CONTROL else
+                       ("no binding with a spec: run `loopctl bind --spec "
+                        "<file>` first"),
              "state_dir": str(state_dir)}, sort_keys=True))
     return loop_spec.load_spec_dict(stored)
 
@@ -383,8 +386,6 @@ def bind(spec, workspace=None, bound_at=None, *, state_root=None,
         "drift_guard_scope": loop_spec.DRIFT_GUARD_SCOPE,
         "next": "create exactly one cron with cron_arguments verbatim "
                 "(delete the old slot in the same step when replacing)",
-        "mode": MODE_FILES,
-        "applied": True,
     }
 
 
@@ -657,7 +658,8 @@ def job0(state_dir, spec=None, wires=None, journal=None, cwd_boundary=None,
         }
         recorded = recorder.run(run, delivered)
         result["stop_keys"] = stops
-        result["recorded"] = recorded.get("state", "applied")
+        if recorded:
+            result["recorded"] = recorded.get("state", "applied")
         for key in ("mode", "state", "applied", "request", "revision",
                     "detail", "new"):
             if recorded.get(key) is not None:
@@ -739,7 +741,7 @@ class _Recorder:
             _check_path(self.state_dir / JOB0_RUN,
                         self.state_dir.parent)
             write_json(self.state_dir / JOB0_RUN, run)
-            return {"mode": MODE_FILES, "state": "applied", "applied": True}
+            return {}
         entry = _snapshot_loop(self._client(), loop_id_of(self.state_dir))
         expected = int(entry.get("revision") or 0) if entry else 0
         result = self._client().submit("loop_job0", {
@@ -997,7 +999,6 @@ def notify(payload, state_root=None, state_dir=None, toast=None,
             toasted.append({"key": key, "channel": channel})
     action = "toasted" if toasted else "silent"
     return {"action": action, "toasted": toasted, "silent": silent,
-            "mode": MODE_FILES,
             "toast_delivery": loop_spec.TOAST_DELIVERY}
 
 
@@ -1327,7 +1328,10 @@ def main(argv=None):
         return 0
 
     if args.command == "verify":
-        spec = spec_for_state(args.state_dir, args.spec)
+        spec = spec_for_state(args.state_dir, args.spec,
+                              store=store_for(args.state_dir,
+                                              root=args.state_root,
+                                              control_db=args.control_db))
         outcome, detail = drift_check(args.state_dir, spec, **store_args)
         installed = load_installed(args.state_dir)
         print(verdict_line("JOB4", outcome, reason=detail,

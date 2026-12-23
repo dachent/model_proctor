@@ -272,6 +272,26 @@ class DispatchJournalTest(unittest.TestCase):
         rc, out = run_runner("status", "--workspace", ws)
         self.assertIsNone(out["last_kill_evidence"])
 
+    # ── B1 (S2-P12 review): files mode reads the journal, not the mtime ──
+    def test_status_reads_the_journal_file_for_the_stall_clock(self):
+        ws, task, sdir = self._setup_ready()
+        rc, out = run_runner("dispatch", "--workspace", ws, "--task", task,
+                             "--delegate", str(FAKE_WORKER))
+        self.assertEqual(rc, 0, out)
+        path = sdir / "journal.jsonl"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(re.sub(r'"at": "\d{4}-\d\d-\d\dT[^"]*"',
+                              '"at": "2020-01-01T00:00:00"', text),
+                        encoding="utf-8")
+        os.utime(sdir / "state.json")          # fresh, and it must not matter
+        rc, out = run_runner("status", "--workspace", ws)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out["stall_suspected"], out)
+        self.assertEqual(out["journal_source"], "files")
+        self.assertEqual(out["journal_state"], "files")
+        self.assertGreater(out["journal_events"], 0)
+        self.assertEqual(out["open_journal_ids"], [])
+
     # ── C2: status is a one-shot dead-run detector ──────────────────────
     def test_status_stall_detector(self):
         ws, task, sdir = self._setup_ready()

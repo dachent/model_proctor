@@ -1843,11 +1843,16 @@ def cmd_dispatch(args):
         "payload_heartbeat_status": progress["status"],
     })
     cls, rec = classify_and_recommend(state, state["lane"])
+    if _journal_store(sroot) is not None:
+        out_extra = {"journal_source": "control.db",
+                     "journal_state": journal_state}
+    else:
+        out_extra = {}
     if detached:
         rec = {"action": "monitor_detached",
                "note": "payload outlives the dispatch budget by design; "
                        "accept refuses until --allow-detached-payload"}
-    return _emit({
+    return _emit(dict({
         "dispatched": True, "agent": agent, "lane": state["lane"],
         "envelope_status": envelope_status,
         "child_session_id": envelope.get("child_session_id"),
@@ -1856,13 +1861,10 @@ def cmd_dispatch(args):
         "failure_class": cls, "recommendation": rec,
         # A6 (#73): advisory only — see the sweep comment above.
         "journal_orphans": [o["orphaned_dispatch_id"] for o in orphans],
-        "journal_source": ("files" if _journal_store(sroot) is None
-                           else "control.db"),
-        "journal_state": journal_state,
         # #115: what the dispatch-start housekeeping did (advisory).
         "scratch_sweep": scratch_sweep,
         "dispatch_id": dispatch_id,
-    })
+    }, **out_extra))
 
 
 def cmd_verify(args):
@@ -2452,7 +2454,9 @@ def cmd_status(args):
     now = time.time()
 
     journal_state, journal_view = _journal_view(sroot)
-    if journal_state in ("stale", "unreadable"):
+    if journal_state == "files":
+        entries = _journal_entries(sroot)      # the file, as it always was
+    elif journal_state in ("stale", "unreadable"):
         entries = []
     else:
         entries = list((journal_view or {}).get("tail") or [])
@@ -2472,7 +2476,9 @@ def cmd_status(args):
             last_epoch = st_path.stat().st_mtime
     seconds_since = (round(now - last_epoch) if last_epoch is not None else None)
 
-    if journal_state in ("stale", "unreadable"):
+    if journal_state == "files":
+        open_dispatches = _journal_open(sroot)
+    elif journal_state in ("stale", "unreadable"):
         open_dispatches = {}
     elif journal_state in ("ok", "absent"):
         open_dispatches = {row.get("dispatch_id"): row

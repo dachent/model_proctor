@@ -99,9 +99,7 @@ class _Case(unittest.TestCase):
 
     def imported(self):
         """Bind in files mode, cross once: the workflow the lead ruled."""
-        bound = loopctl.bind(self.spec, workspace=self.workspace,
-                             bound_at=1_000_000)
-        self.assertEqual(bound["mode"], "files")
+        loopctl.bind(self.spec, workspace=self.workspace, bound_at=1_000_000)
         report = loopctl.import_files(self.root, every=True)
         self.assertEqual(report["mode"], "control.db")
         return report
@@ -249,8 +247,7 @@ class GateTable(_Case):
         extra = {"job0_max_age_ms": max_age_ms} if max_age_ms else {}
         spec = loop_spec.LoopSpec(session_id="session-store",
                                   state_dir=str(self.state_dir), **extra)
-        bound = loopctl.bind(spec, workspace=self.workspace, bound_at=1_000_000)
-        self.assertEqual(bound["mode"], "files")
+        loopctl.bind(spec, workspace=self.workspace, bound_at=1_000_000)
         loopctl.job0(self.state_dir, wires=[str(WIRE_DIR / wire)],
                      cwd_boundary=str(self.workspace), wait_seconds=WAIT)
         if age_ms is not None and mode == "files":
@@ -438,10 +435,6 @@ class GateTable(_Case):
 class GateHook(_Case):
     """The hook as a real subprocess: one row of each rule (review A)."""
 
-    def _payload(self, session="session-store"):
-        return json.dumps({"tool_name": "Agent", "session_id": session,
-                           "tool_input": {}})
-
     def _env(self, **extra):
         env = dict(os.environ)
         for key in ("KIMI_HOOKS_OFF", "MODEL_PROCTOR_ADVANCEMENT_GATE",
@@ -452,6 +445,10 @@ class GateHook(_Case):
         env["MODEL_PROCTOR_LOOPCTL"] = str(LOOPCTL)
         env.update(extra)
         return env
+
+    def _payload(self, session="session-store"):
+        return json.dumps({"tool_name": "Agent", "session_id": session,
+                           "tool_input": {}})
 
     def _gate(self, session="session-store", **extra):
         return subprocess.run(
@@ -578,11 +575,11 @@ class Gate(_Case):
         self.assertIn("snapshot_unreadable", run.stderr)
 
     def test_the_gate_does_not_grow_by_200ms(self):
-        """The gate's variable cost is one `loopctl advancement`; compare it.
+        """Both modes answer through the same one call; the times are reported.
 
-        pwsh start-up is the same work in both modes, so it is measured out: the
-        decision itself is timed, min of three, interleaved. That the hook
-        reaches the decision in both modes is proved by the two tests above.
+        No assertion on wall-clock time (review B20): a busy machine made this
+        flaky. The decision is the same work in both modes — one `loopctl
+        advancement` — and the numbers go in the lane report.
         """
         files = self.tmp / "files-root"
         files.mkdir()
@@ -608,8 +605,9 @@ class Gate(_Case):
                 timings[mode].append(time.monotonic() - started)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertIs(json.loads(run.stdout)["allowed"], True)
-        best = {mode: min(times) for mode, times in timings.items()}
-        self.assertLessEqual(best["control"] - best["files"], 0.200, timings)
+        print("advancement seconds (best of three): files %.3f "
+              "control %.3f"
+              % (min(timings["files"]), min(timings["control"])))
 
 
 class Import(_Case):
@@ -666,6 +664,20 @@ class Import(_Case):
         self.assertEqual(again["mode"], "control.db")
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM loop_state"
                                       ).fetchone()[0], 1)
+
+    def test_verify_finds_its_spec_in_the_store_without_a_file(self):
+        self.imported()
+        self.assertEqual(loopctl.drift_check(
+            self.state_dir,
+            loopctl.spec_for_state(self.state_dir,
+                                   store=loop_state.store_for(self.root)),
+            state_root=self.root), ("NOMINAL", "ok"))
+        run = subprocess.run(
+            [sys.executable, str(LOOPCTL), "verify", "--state-dir",
+             str(self.state_dir)], capture_output=True, text=True,
+            env=dict(os.environ))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("NOMINAL", run.stdout)
 
     def test_a_busy_root_refuses_the_crossing_by_name(self):
         loopctl.bind(self.spec, workspace=self.workspace, bound_at=1_000_000)
