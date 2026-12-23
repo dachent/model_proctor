@@ -127,6 +127,10 @@ INTERFACE = "AuthorityRegister"
 #: The two names a run is given. Never a candidate key.
 RUN_NAMES = ("run-1", "run-2")
 
+#: The name the cross run gets: a third neutral name, so a script that answers by
+#: the name cannot tell the two-name runs (which agree) from this one.
+CROSS_NAME = "run-3"
+
 #: The suffix of the inputs file beside the script, in the same commit.
 CANDIDATES_SUFFIX = ".candidates.json"
 
@@ -498,6 +502,10 @@ class Definitional:
         if not isinstance(commit, str) or HEX40.match(commit) is None:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
                     f"{commit!r} is not a 40-hex commit")
+        if not isinstance(path, str) or any(one in path for one in "\r\n\x00"):
+            _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
+                    f"{path!r} is not one object name: a line break in a path "
+                    f"would end the batch read early")
         ref = self.integration_ref
         if not ref.startswith("refs/"):
             ref = "refs/heads/" + ref
@@ -507,7 +515,8 @@ class Definitional:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
                     f"commit {commit!r} is not an ancestor of {ref!r} in "
                     f"{str(self.repo)!r}{': ' + err[:160] if err else ''}")
-        blob = _blob(self.repo, commit, path, call)
+        blob, side = _blobs(self.repo, commit,
+                            [path, path + CANDIDATES_SUFFIX], call)
         if blob is None:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
                     f"{path!r} is not in {commit!r}")
@@ -516,7 +525,6 @@ class Definitional:
                     f"{path!r} at {commit!r} hashes to {text_hash(blob)[:12]}, not "
                     f"the registered "
                     f"{str(ruling.measurement_script_sha256)[:12]}")
-        side = _blob(self.repo, commit, path + CANDIDATES_SUFFIX, call)
         if side is None:
             _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
                     f"the inputs file {path}{CANDIDATES_SUFFIX} is not in {commit!r}")
@@ -568,7 +576,7 @@ class Definitional:
             runs[candidate] = {"result": seen[0], "canonical": canonical(seen[0])}
         if len(ruling.candidates) > 1:
             first, second = ruling.candidates[0], ruling.candidates[-1]
-            under = self._run_once(script, blob, RUN_NAMES[0],
+            under = self._run_once(script, blob, CROSS_NAME,
                                    inputs["parameters"][second], lease, call,
                                    second)
             if canonical(under) != runs[second]["canonical"]:
@@ -602,6 +610,7 @@ class Definitional:
                            "TEMP": str(folder), "TMP": str(folder),
                            "PYTHONDONTWRITEBYTECODE": "1",
                            "PYTHONIOENCODING": "utf-8"}
+            process = None
             try:
                 process = subprocess.Popen(
                     [sys.executable, "-I", str(target)], cwd=str(folder),
@@ -619,6 +628,8 @@ class Definitional:
 
             timer = threading.Timer(self.timeout_seconds, _on_timeout)
             timer.start()
+            over = False
+            code = None
             try:
                 try:
                     process.stdin.write(payload)
@@ -626,8 +637,22 @@ class Definitional:
                 except OSError:
                     pass
                 out = process.stdout.read(self.output_cap + 1)
-                code = process.wait(timeout=10)
-                over = len(out) > self.output_cap or bool(process.stdout.read(1))
+                over = len(out) > self.output_cap
+                if over:
+                    # Nobody reads the rest, so the child cannot finish writing
+                    # and would wait for its timeout: end its tree now.
+                    _end_tree(process)
+                try:
+                    code = process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    _end_tree(process)
+                    try:
+                        code = process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        code = None
+                if not over and not fired and code is not None \
+                        and process.stdout.read(1):
+                    over = True
             finally:
                 timer.cancel()
                 _close_job(process, terminate=False)
@@ -656,6 +681,13 @@ class Definitional:
             value = _json_value(text, call, f"candidate {candidate!r} under {name!r}")
             return _check_value(value, call, f"candidate {candidate!r}")
         finally:
+            if process is not None:
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    try:
+                        if stream is not None:
+                            stream.close()
+                    except OSError:
+                        pass
             shutil.rmtree(folder, ignore_errors=True)
 
     def _record_process(self, lease, process, call):
@@ -759,6 +791,15 @@ class Definitional:
 
     def _insert_measurement(self, conn, measurement, origin, inputs_hash, call,
                             runs=None):
+        taken = conn.execute("SELECT 1 FROM measurements WHERE id=?",
+                             (measurement.measurement_id,)).fetchone()
+        events = _events(conn, "measurement", measurement.measurement_id)
+        if taken is not None or events:
+            # A measurement id is one row and one create event: a second use is
+            # not a second measurement (S2-IF-5's scenario).
+            _refuse(call, ifc.DUPLICATE_EVENT,
+                    f"measurement {measurement.measurement_id!r} is already "
+                    f"recorded")
         payload = {"origin": origin,
                    "definitional_id": measurement.definitional_id,
                    "attempt_no": measurement.attempt_no,
@@ -861,24 +902,44 @@ def _utc(value):
     return value
 
 
-def _git(where, arguments, call):
+def _git(where, arguments, call, stdin=None):
     """Git as `core/receipt_store.py` calls it: no `GIT_*`, no replace refs."""
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("GIT_")}
     try:
         result = subprocess.run(
             ["git", "--no-replace-objects", "-C", str(where)] + list(arguments),
-            capture_output=True, env=environment, timeout=120)
+            capture_output=True, env=environment, timeout=120, input=stdin)
     except (OSError, subprocess.SubprocessError) as exc:
         _raw(call, "git", exc)
     return (result.returncode, result.stdout,
             result.stderr.decode("utf-8", "replace") if result.stderr else "")
 
 
-def _blob(repo, commit, path, call):
-    code, out, _err = _git(repo, ["cat-file", "blob", "%s:%s" % (commit, path)],
-                           call)
-    return out if code == 0 else None
+def _blobs(repo, commit, paths, call):
+    """Several objects of one commit in one git call, as raw bytes, or None.
+
+    One process for the script and its inputs: on a loaded machine each `git`
+    start costs as much as a measurement run.
+    """
+    wanted = "".join("%s:%s\n" % (commit, path) for path in paths).encode("utf-8")
+    code, out, _err = _git(repo, ["cat-file", "--batch"], call, stdin=wanted)
+    if code != 0:
+        return [None] * len(paths)
+    answer, at = [], 0
+    for _path in paths:
+        end = out.find(b"\n", at)
+        if end < 0:
+            return [None] * len(paths)
+        header = out[at:end].split()
+        at = end + 1
+        if len(header) != 3 or header[1] != b"blob":
+            answer.append(None)
+            continue
+        size = int(header[2])
+        answer.append(out[at:at + size])
+        at += size + 1
+    return answer
 
 
 def _json_value(text, call, what):
@@ -919,14 +980,31 @@ def _end_tree(process):
         pass
 
 
+def _kernel32():
+    """The one handle load per process: loading the library per run costs more
+    than some runs do."""
+    global _KERNEL32
+    if _KERNEL32 is None:
+        try:
+            import ctypes
+            _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        except Exception:      # noqa: BLE001
+            return None
+    return _KERNEL32
+
+
+_KERNEL32 = None
+
+
 def _close_job(process, terminate):
     """Close the run's job (kill-on-close), which ends anything left in it."""
     job = getattr(process, "_bvh_job", None)
     if not job:
         return
     try:
-        import ctypes
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _kernel32()
+        if kernel32 is None:
+            return
         if terminate:
             kernel32.TerminateJobObject(job, 1)
         kernel32.CloseHandle(job)
