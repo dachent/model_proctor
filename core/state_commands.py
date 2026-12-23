@@ -287,14 +287,13 @@ class StateCommands:
         row = self._row(sid, request_id)
         if row is not None and row["state"] != "received":
             return                      # final; settle handles the file
-        if row is None and self._answered_on_disk(sid, request_id):
-            # the spool is not in a restore: an answer file with no row is work
-            # a store did and the restore undid. The file is its only record, so
-            # it is named and left alone, never applied a second time.
+        if row is None and self._answered_on_disk(sid, request_id) and \
+                self._restore(self._conn).get("state") not in (None, "none"):
+            # only a restored store reads it this way: the spool is not in the
+            # restore, so an answer file with no row is what the restore undid.
+            # The file is named, never applied, and never overwritten.
             named.append({"sid": sid, "request_id": request_id,
-                          "why": "an answer file exists and the store has no "
-                                 "row for it: answered before a restore, not "
-                                 "applied again"})
+                          "why": "an answer file without a row; not applied"})
             self.unsettled.discard((sid, request_id))
             return
         try:
@@ -443,15 +442,17 @@ class StateCommands:
                     "apply", ifc.STALE_REVISION,
                     "the request does not carry the resume hash this session "
                     "was issued")
-            if (resumed is not None and resumed_at and marker.get("state")
-                    not in (None, "none")
-                    and str(resumed_at) < str(marker.get("restored_at") or "")):
-                # a text issued before the restore describes a state the
-                # restore moved; it is not the text this store issued
-                raise CommandsRefused(
-                    "apply", ifc.STALE_REVISION,
-                    f"the resume text was issued at {resumed_at}, before the "
-                    f"restore at {marker.get('restored_at')}: issue a new one")
+            if (resumed is not None and resumed_at
+                    and marker.get("state") not in (None, "none")):
+                issued = self._issued_seq(conn, request.sid)
+                if issued is None or issued <= int(
+                        marker.get("restored_seq") or 0):
+                    # a text issued before the restore describes a state the
+                    # restore moved; the sequence decides, never a clock (h1)
+                    raise CommandsRefused(
+                        "apply", ifc.STALE_REVISION,
+                        "the resume text was issued before the restore: issue "
+                        "a new one (a clock ahead cannot block this)")
             if request.verb == "next":
                 unaccounted = self._unaccounted(conn, marker)
                 if unaccounted["unaccounted"] or unaccounted["missing"] \
@@ -490,28 +491,34 @@ class StateCommands:
                 f"the reconciles since the restore cannot be read: "
                 f"{exc.detail or ''}") from None
         unaccounted = [one for one in prior["found"] if one.get("key") and
+                       one["key"] not in resume.set_aside(conn) and
                        conn.execute("SELECT 1 FROM remote_write_intents WHERE "
                                     "key=?", (one["key"],)).fetchone() is None]
-        missing = [one for one in self._required_reads(conn)
+        missing = [one for one in self._required_reads(conn, marker)
                    if one not in prior["read"]]
         return dict(prior, unaccounted=unaccounted, missing=missing)
 
     @staticmethod
     def _restore_reason(state):
-        """The refusal's words: what is missing, so the caller can ask for it."""
+        """The refusal's words: what is missing, and the act that settles it."""
         parts = []
         if state["unaccounted"]:
             keys = [str(one["key"]) for one in state["unaccounted"]]
             parts.append(
                 "the remote holds %s this store has no intent for (%s): "
-                "adopt(<key>, <ticket>, actor, reason) settles one"
+                "adopt(<key>, <ticket>, actor, reason) settles one, and "
+                "set_aside(<key>, actor, reason) settles one the tracker no "
+                "longer holds"
                 % ("an object" if len(keys) == 1 else "objects",
                    ", ".join(keys[:3])))
         if state["missing"]:
-            parts.append("not read since the restore: %s; ask reconcile for them"
-                         % ", ".join(state["missing"][:3]))
+            parts.append("not read since the restore: %s; ask reconcile for "
+                         "them, or set_aside(<ticket>, actor, reason) when the "
+                         "ticket is gone" % ", ".join(state["missing"][:3]))
         if not state["reconciles"]:
-            parts.append("no reconcile has run since the restore; ask for one")
+            parts.append("no reconcile has run since the restore; ask for one "
+                         "(it needs a tracker adapter: without one nothing is "
+                         "read)")
         return "; ".join(parts) + "; no action is handed out until then"
 
     def _finish(self, request, answer, digest, event=None):
@@ -731,6 +738,14 @@ class StateCommands:
             return None, None
         return row["resume_issued_hash"], row["resume_issued_at"]
 
+    def _issued_seq(self, conn, sid):
+        """The ledger sequence of this session's last pack issuance, or None."""
+        row = conn.execute(
+            "SELECT MAX(seq) FROM events WHERE entity_type='session' AND "
+            "json_extract(payload, '$.action')='resume' AND "
+            "entity_id=?", (str(sid),)).fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else None
+
     # -- the verbs ---------------------------------------------------------
     def _dispatch(self, request):
         if request.verb == "init":
@@ -799,6 +814,8 @@ class StateCommands:
             if read_ok:
                 payload["read"].append(str(key))
         payload.update(self._restore_reading(payload["read"], payload["found"]))
+        asked = [str(one) for one in (request.payload or {}).get("tickets") or ()]
+        unread_asked = [one for one in asked if one not in payload["read"]]
         tracker_failed = any("unreadable" in str(one.get("tracker"))
                              for one in payload["deviations"])
         payload["complete"] = (bool(payload["settled"])
@@ -806,6 +823,7 @@ class StateCommands:
                                and self._adapter is not None
                                and not tracker_failed
                                and not payload["missing"]
+                               and not unread_asked
                                and not payload["unaccounted"])
         return payload
 
@@ -839,33 +857,45 @@ class StateCommands:
             if (one.get("key"), one.get("why"), one.get("ticket")) not in seen:
                 merged.append(one)
                 seen.append((one.get("key"), one.get("why"), one.get("ticket")))
+        settled = resume.set_aside(self._conn)
         unaccounted = [one for one in merged if one.get("key") and
+                       one["key"] not in settled and
                        self._conn.execute("SELECT 1 FROM remote_write_intents "
                                           "WHERE key=?",
                                           (one["key"],)).fetchone() is None]
-        missing = [one for one in self._required_reads(self._conn)
+        missing = [one for one in self._required_reads(self._conn, marker)
                    if one not in merged_read]
         return {"read": merged_read, "found": merged,
                 "unaccounted": unaccounted, "missing": missing,
                 "reconciles": prior["reconciles"]}
 
-    def _required_reads(self, conn):
+    def _required_reads(self, conn, marker):
         """The tickets a reconcile since a restore has to have read (R11).
 
-        Every ticket of this store that is not in a final state, and every target
-        an intent row names — the two things a lost write could have touched.
+        Only two things can have been touched by a write the restore lost: a
+        live ticket the store knew **before** the restore (by ledger sequence),
+        and the target of a **comment-kind** intent still open — push, PR,
+        status and label objects are not listed by `read_comments`, so they are
+        named as not checked and block nothing.
         """
+        cut = int(marker.get("restored_seq") or 0)
         out = []
         for row in conn.execute(
                 "SELECT DISTINCT entity_id FROM events WHERE "
-                "entity_type='ticket' ORDER BY entity_id"):
+                "entity_type='ticket' AND seq < ? ORDER BY entity_id",
+                (cut,)):
             state = self._ledger.current_state(conn, "ticket", row[0])
             if state not in (None, "DONE") and str(row[0]) not in out:
                 out.append(str(row[0]))
-        for row in conn.execute("SELECT DISTINCT target FROM "
-                                "remote_write_intents ORDER BY target"):
+        for row in conn.execute(
+                "SELECT DISTINCT target FROM remote_write_intents WHERE "
+                "kind='comment' AND state IN ('INTENDED', 'WRITTEN', "
+                "'OUTCOME_UNKNOWN') ORDER BY target"):
             if row[0] is not None and str(row[0]) not in out:
                 out.append(str(row[0]))
+        for one in resume.set_aside(conn):
+            if one in out:
+                out.remove(one)
         return out
 
     def _drift(self, ticket_key):

@@ -66,6 +66,9 @@ OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
 #: The drift findings that mean the listing was NOT read. An empty listing is
 #: read (an honest ticket with no comments) unless it contradicts a written row.
 LISTING_UNREAD = ("listing:not-checked", "listing:emptied")
+#: An anchor comment belongs to `anchor.py`: its keys look like an intent key,
+#: and a reconcile leaves them out (named, never counted as an orphan).
+ANCHOR_KEY_PREFIX = KEY_PREFIX + "anchor-"
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SETTLE_SECONDS = 120
 SETTLE_MINIMUM = 30
@@ -905,11 +908,32 @@ class RemoteWriter:
                             "may be written again")
 
     # -- send and reconcile -------------------------------------------------
+    def restored(self):
+        """(unaccepted marker, restored seq, drill) for this store, or Nones."""
+        import resume
+        try:
+            marker = resume.restore_state(self._conn)
+        except Exception as exc:
+            raise RemoteWriteRefused(
+                "send", getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}"
+            ) from None
+        if marker.get("state") in (None, "none"):
+            return None, None, None
+        return (marker if marker.get("state") == "unaccepted" else None,
+                int(marker.get("restored_seq") or 0), marker.get("drill"))
+
     def send(self, adapter, call, *, kind, target, body="", key=None,
              ticket_key=None, run_id=None, key_placement="comment:last-line",
              ttl_seconds=60):
         """One write. Withdraw only on the gate's own refusal before entry;
-        every other failure is doubt, and after entry this never raises."""
+        every other failure is doubt, and after entry this never raises.
+
+        Two rules of a restored store (4.3 S2 R11): while its restore is not
+        accepted nothing is sent at all, and once it is, a write that would be
+        *new* or a *retry* looks the key up first — an object already there is
+        settled from what was read, never sent a second time.
+        """
         self._require_gated(adapter, "send")
         if not callable(call):
             raise RemoteWriteRefused("send", ifc.ARGUMENT_MISSING,
@@ -919,6 +943,13 @@ class RemoteWriter:
                     float(ttl_seconds)) or ttl_seconds <= 0:
             raise RemoteWriteRefused("send", ifc.ARGUMENT_MISSING,
                                      "ttl_seconds must be a positive number")
+        unaccepted, restored_after, drill = self.restored()
+        if unaccepted is not None:
+            raise RemoteWriteRefused(
+                "send", ifc.POLICY_REFUSED,
+                f"the store holds a restore that has not been accepted "
+                f"({drill}): nothing is sent from it. accept_restored records "
+                f"the act, then reconcile and adopt settle what is there")
         with self.holding(ttl_seconds) as lease:
             self._held_owner = lease.owner_id
             try:
@@ -931,6 +962,11 @@ class RemoteWriter:
                                         "already confirmed; the stored result")
                 if mode == "doubt":
                     return self.settle(adapter, intent, lease)
+                if restored_after is not None and mode in ("new", "retry"):
+                    looked = self._settle_from_lookup(adapter, intent, lease,
+                                                      mode)
+                    if looked is not None:
+                        return looked
                 intent = self.claim(intent, lease)
                 watched, entered = self._watch(adapter, "send")
                 try:
@@ -958,6 +994,40 @@ class RemoteWriter:
                 return self._after(intent, lease, adapter)
             finally:
                 self._held_owner = None
+
+    def _settle_from_lookup(self, adapter, intent, lease, mode):
+        """A restored store looks the key up before it writes (R11).
+
+        Found: settled from what was read, nothing sent. Lookup failed: in
+        doubt, nothing sent. Not found: None, so the caller writes. This is the
+        difference between a write the restore forgot and one nobody made.
+        """
+        try:
+            found = adapter.lookup_by_key(intent.key)
+        except ifc.InterfaceRefused as exc:
+            if exc.code == ifc.KEY_LOOKUP_MISSING:
+                return None
+            return self._doubt(
+                intent, f"the lookup before writing answered {exc.code} "
+                        f"({mode}): in doubt, nothing sent. set_aside(key, "
+                        f"actor, reason) settles a key the tracker no longer "
+                        f"holds", self.result(intent.intent_id))
+        except Exception as exc:
+            return self._doubt(
+                intent, f"the lookup before writing failed "
+                        f"({type(exc).__name__}): in doubt, nothing sent. "
+                        f"set_aside(key, actor, reason) settles a key the "
+                        f"tracker no longer holds", self.result(intent.intent_id))
+        if getattr(found, "key", None) != intent.key:
+            return self._doubt(
+                intent, "the lookup answered another key before writing: in "
+                        "doubt, nothing sent", self.result(intent.intent_id))
+        if not getattr(found, "body_hash", None):
+            return self._doubt(
+                intent, "the object is there but its content was not read: in "
+                        "doubt, nothing sent", self.result(intent.intent_id))
+        return self._land(intent, found, self.result(intent.intent_id),
+                          "found by its key after a restore: not sent again")
 
     def _after(self, intent, lease, adapter, raised=None):
         """The call returned: mark it, then the lookup decides — never raise."""
@@ -1049,8 +1119,10 @@ class RemoteWriter:
                           "the listing is not a list; nothing is clean")]
         if not comments:
             written = [one for one in self.intents()
-                       if str(one.ticket_key or "") == str(ticket_key)
-                       and one.state in ("WRITTEN", "CONFIRMED")]
+                       if one.kind == "comment"
+                       and one.state in ("WRITTEN", "CONFIRMED")
+                       and str(ticket_key) in (str(one.target or ""),
+                                               str(one.ticket_key or ""))]
             if written:
                 return [Drift("", str(ticket_key), "listing:emptied",
                               "the listing is empty but this store holds "
@@ -1070,6 +1142,14 @@ class RemoteWriter:
             if isinstance(key, str) and key.startswith(KEY_PREFIX):
                 by_key.setdefault(key, []).append(remote_id)
         for key, remote_ids in by_key.items():
+            if key.startswith(ANCHOR_KEY_PREFIX):
+                # the chain head's own comment: anchor.py posts and confirms it,
+                # so it has no intent row here and is never an orphan of this
+                # path. Named once, with an empty key, so nothing is hidden.
+                findings.append(Drift("", remote_ids[0], "comment:anchor-key",
+                                      "an anchor comment belongs to anchor.py; "
+                                      "it is not a remote write of this path"))
+                continue
             if len(remote_ids) > 1:
                 findings.append(Drift(key, ",".join(remote_ids),
                                       "comment:duplicate",
@@ -1081,6 +1161,69 @@ class RemoteWriter:
         return findings
 
     # -- adopt: the way out of a restore that removed a row ------------------
+    def _refuse_readable(self, adapter, what):
+        """An act settles what is gone; what can still be read is not gone."""
+        if what.startswith(KEY_PREFIX):
+            try:
+                found = adapter.lookup_by_key(what)
+            except ifc.InterfaceRefused as exc:
+                if exc.code == ifc.KEY_LOOKUP_MISSING:
+                    return
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"the lookup before setting {what} aside answered "
+                    f"{exc.code}: an act needs to see that the object is gone, "
+                    f"and an adapter that can look it up") from None
+            except Exception as exc:
+                raise RemoteWriteRefused(
+                    "aside", ifc.ADAPTER_UNKNOWN,
+                    f"the lookup before setting {what} aside failed "
+                    f"({type(exc).__name__}): an act needs an adapter that can "
+                    f"look it up") from None
+            raise RemoteWriteRefused(
+                "aside", ifc.POLICY_REFUSED,
+                f"{what} is still there ({getattr(found, 'remote_id', '')}): "
+                f"adopt it, and set_aside is for what is gone")
+        reader = getattr(adapter, "read_comments", None)
+        try:
+            listing = reader(what) if callable(reader) else None
+        except Exception:
+            return
+        if isinstance(listing, list):
+            raise RemoteWriteRefused(
+                "aside", ifc.POLICY_REFUSED,
+                f"{what} still lists ({len(listing)} object(s)): it can be "
+                f"read, so reconcile reads it and nothing needs setting aside")
+
+    def set_aside(self, adapter, what, actor, reason):
+        """One act: this ticket is gone, or this object was deleted on purpose.
+
+        A reconcile that cannot read a ticket (404) or a key whose object is
+        gone would otherwise hold `next` for ever. The act needs an adapter that
+        can see the thing is gone, and it writes one ledger event with its actor
+        and reason, so a later reconcile does not ask again.
+        """
+        self._require_gated(adapter, "set_aside")
+        what = _text(what, "aside", "what")
+        actor = _text(actor, "aside", "actor")
+        reason = _text(reason, "aside", "reason")
+        self._refuse_readable(adapter, what)
+        import ledger as ledger_module
+        store = ledger_module.Ledger.open(self.path)
+        try:
+            conn = store.connection()
+            with store.unit(conn):
+                revision = store.current_revision(conn, "set_aside", what)
+                store.append(conn, ifc.Event(
+                    event_id="set_aside:%s:%d" % (what, revision + 1),
+                    kind="decision", entity_type="set_aside",
+                    entity_id=what, at=self._now(),
+                    payload={"what": what, "actor": actor,
+                             "reason": reason}), revision)
+        finally:
+            store.close()
+        return what
+
     def adopt(self, adapter, key, ticket, actor, reason):
         """Record an object found by its key, writing nothing to the remote.
 
@@ -1116,10 +1259,12 @@ class RemoteWriter:
                 f"found twice cannot be told from one: nothing is adopted")
         carrying = [one for one in listing
                     if getattr(one, "key", None) == key]
-        if len(carrying) > 1:
+        if len(carrying) != 1:
             raise RemoteWriteRefused(
-                "adopt", ifc.DUPLICATE_EVENT,
-                f"{len(carrying)} objects carry {key}; nothing is adopted")
+                "adopt", ifc.DUPLICATE_EVENT if carrying else
+                ifc.KEY_LOOKUP_MISSING,
+                f"{len(carrying)} objects carry {key} on {ticket}; an adoption "
+                f"needs exactly one, and a guess is not an adoption")
         try:
             found = adapter.lookup_by_key(key)
         except ifc.InterfaceRefused as exc:
@@ -1178,4 +1323,21 @@ class RemoteWriter:
                 raise RemoteWriteRefused(
                     "adopt", ifc.ILLEGAL_TRANSITION,
                     "the row moved under the adoption; nothing is adopted")
+        import ledger as ledger_module
+        store = ledger_module.Ledger.open(self.path)
+        try:
+            events = store.connection()
+            with store.unit(events):
+                revision = store.current_revision(events, "remote_write",
+                                                  intent_id)
+                store.append(events, ifc.Event(
+                    event_id="adopt:%s:1" % intent_id, kind="decision",
+                    entity_type="remote_write", entity_id=intent_id,
+                    at=intent.created_at,
+                    payload={"action": "adopt", "key": key, "ticket": ticket,
+                             "actor": actor, "reason": reason,
+                             "remote_id": getattr(found, "remote_id", None)}),
+                    revision)
+        finally:
+            store.close()
         return intent

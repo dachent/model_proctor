@@ -158,6 +158,33 @@ def _restored(conn, call):
     return marker if marker.get("state") == "unaccepted" else None
 
 
+def _restore_seq(conn, call):
+    """(the restore event's seq or None, its drill id) — any state, by seq."""
+    import resume
+    try:
+        marker = resume.restore_state(conn)
+    except Exception as exc:
+        _refuse(call, getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}")
+    if marker.get("state") in (None, "none"):
+        return None, None
+    return int(marker.get("restored_seq") or 0), marker.get("drill")
+
+
+def _source_after(conn, source, seq):
+    """Is there a ledger event for this source, later than `seq`? (by seq only)"""
+    row = conn.execute(
+        "SELECT MAX(seq) FROM events WHERE seq > ? AND ("
+        "json_extract(payload, '$.source_id') = ? OR "
+        "json_extract(payload, '$.source') = ?)",
+        (int(seq), source, source)).fetchone()
+    return row is not None and row[0] is not None
+
+
+def _named(call, code, detail):
+    _refuse(call, code, detail)
+
+
 def hold_active_grants(store, conn, at, drill_id):
     """Every grant active at this moment is held as OUTCOME_UNKNOWN (R11).
 
@@ -1168,6 +1195,7 @@ class AuthorityRegister:
                 _refuse_scope_twin(conn, grant.scope, "record_grant")
                 _check_owner_channel(conn, source, "record_grant")
             self._check_one_act(conn, grant.scope, source, "record_grant")
+            self._check_source_after_restore(conn, source, "record_grant")
             conn.execute(
                 "INSERT INTO grants(id, scope, state, source_id, source_kind, "
                 "manifest_id, relay_session, relay_seq, expires_at, created_at)"
@@ -1200,11 +1228,13 @@ class AuthorityRegister:
                                 manifest_id=grant.manifest_id, call=call)
 
     def _check_one_act(self, conn, scope, source, call):
-        """A live grant of the pair, then a spent one: one approval, one act.
+        """A live grant of the pair, then a spent or a held one: one act.
 
         The comparison is case-insensitive on purpose: `github:comment:1` and
         `GitHub:comment:1` are one comment, so a second spelling of a spent or
-        live approval is refused, not recorded as a new one.
+        live approval is refused, not recorded as a new one. A **held** row
+        (OUTCOME_UNKNOWN, after a restore) is refused by name too: the question
+        is which act that approval was, and a second record cannot answer it.
         """
         rows = conn.execute("SELECT id, source_id, state, consumed_at FROM grants"
                             " WHERE scope=? AND lower(source_id)=lower(?)",
@@ -1214,6 +1244,12 @@ class AuthorityRegister:
                 _refuse(call, ifc.GRANT_CONSUMED,
                         f"{source!r} is the approval {row['source_id']!r} in "
                         f"another case; one comment is one approval")
+            if row["state"] == "OUTCOME_UNKNOWN":
+                _refuse(call, ifc.POLICY_REFUSED,
+                        f"{scope!r} from {source!r} is held ({row['id']}) since a "
+                        f"restore: decide_grant({row['id']!r}, "
+                        f"'active'|'revoked', actor, reason) settles it, a second "
+                        f"record does not")
             if row["state"] == "active" and row["consumed_at"] is None:
                 _refuse(call, ifc.GRANT_CONSUMED,
                         f"a live grant {row['id']!r} already authorises "
@@ -1223,6 +1259,26 @@ class AuthorityRegister:
                 _refuse(call, ifc.GRANT_CONSUMED,
                         f"the approval {source!r} for {scope!r} was spent "
                         f"({row['id']}); a new approval is a new owner comment")
+
+    def _check_source_after_restore(self, conn, source, call):
+        """In a restored store a grant is usable only from a later source act.
+
+        The store cannot tell a source it already acted on from one the restore
+        removed, so the only source it can vouch for is one whose act the ledger
+        holds **after** the restore (by sequence, never by a clock). Anything
+        else is refused by name: it would be a grant that works again.
+        """
+        seq, drill = _restore_seq(conn, call)
+        if seq is None:
+            return
+        if _source_after(conn, source, seq):
+            return
+        _refuse(call, ifc.POLICY_REFUSED,
+                f"the store was restored ({drill}) and the source act "
+                f"{source!r} is not later than it: a grant recorded or "
+                f"activated now could not be told from one the restore lost. "
+                f"Record the ruling that owns it after the restore, or "
+                f"decide_grant the held row")
 
     def grant(self, grant_id: str) -> ifc.Grant:
         """One grant by its id, checked against its ledger events."""
@@ -1342,6 +1398,7 @@ class AuthorityRegister:
             if row["source_kind"] != "g0_manifest":
                 _check_owner_channel(conn, source, "activate_grant")
             self._check_one_act(conn, row["scope"], source, "activate_grant")
+            self._check_source_after_restore(conn, source, "activate_grant")
             revision = self.ledger.current_revision(conn, "grant", grant_id)
             self.ledger.append(conn, ifc.Event(
                 event_id="grant:%s:active:%d" % (grant_id, revision + 1),

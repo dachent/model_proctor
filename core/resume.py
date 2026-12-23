@@ -29,6 +29,10 @@ INTERFACE = "Resume"
 WORK_TICKET_STATES = ("CODING", "VERIFY", "REVIEW", "INTEGRATE")
 RESTORE_ENTITY = "restore_drill"
 ACCEPTANCE_ENTITY = "anchor_acceptance"
+SET_ASIDE_ENTITY = "set_aside"
+#: A pack issuance is a ledger act of its own (R11: "before the restore" is a
+#: question of sequence, never of two clocks).
+RESUME_ENTITY = "resume"
 #: `state_schema.GRANT_STATES`, the state a grant used after a restore is held in
 GRANT_UNKNOWN = "OUTCOME_UNKNOWN"
 
@@ -154,6 +158,32 @@ def restore_state(conn):
                    "accepted_at": act["at"] or body.get("at") or "",
                    "accepted_by": body.get("actor") or ""})
     return marker
+
+
+def set_aside(conn):
+    """What an act has settled: a ticket that is gone, or a deleted object.
+
+    The acts are ledger events (`RemoteWriter.set_aside` writes one), so a
+    settle outlives the process and a later reconcile need not read it again.
+    """
+    out = []
+    try:
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? ORDER BY seq",
+            (SET_ASIDE_ENTITY,)).fetchall()
+    except sqlite3.Error as exc:
+        raise ResumeRefused(
+            "aside", ifc.SCHEMA_REFUSED,
+            f"the set-aside acts cannot be read: {type(exc).__name__}: {exc}"
+        ) from None
+    for row in rows:
+        try:
+            what = (json.loads(row["payload"] or "{}").get("what") or "").strip()
+        except ValueError:
+            continue
+        if what and what not in out:
+            out.append(what)
+    return out
 
 
 def since_restore(conn, after_seq):
@@ -404,8 +434,13 @@ def _incident_entries(conn):
 
 
 def build(conn, *, register=None, leases=None, at=None, session_sid=None,
-          spool_root=None):
-    """The pack, read again from the stores; unreadable parts are named (R3)."""
+          spool_root=None, ledger=None):
+    """The pack, read again from the stores; unreadable parts are named (R3).
+
+    `ledger` is the store the pack is issued into: given it, the issuance is a
+    ledger act (`resume:<sid>`), which is how a text older than a restore is told
+    apart by sequence and not by two clocks.
+    """
     at = _utc(at)
     entries, unreadable = [], []
     try:
@@ -468,4 +503,17 @@ def build(conn, *, register=None, leases=None, at=None, session_sid=None,
         conn.execute("UPDATE sessions SET resume_issued_hash=?, "
                      "resume_issued_at=? WHERE sid=?",
                      (pack.sha256, at, session_sid))
+        if ledger is not None:
+            # the issuance is a ledger act, so "issued before the restore" is a
+            # question of sequence, never of two clocks (R11, h1). It is a
+            # `note` on the session: the pack states a fact, it moves no state.
+            with ledger.unit(conn):
+                previous = ledger.current_revision(conn, "session",
+                                                   str(session_sid))
+                ledger.append(conn, ifc.Event(
+                    event_id="resume:%s:%d" % (session_sid, previous + 1),
+                    kind="note", entity_type="session",
+                    entity_id=str(session_sid), at=at,
+                    payload={"action": "resume", "sha256": pack.sha256}),
+                    previous)
     return pack
