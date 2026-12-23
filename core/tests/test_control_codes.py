@@ -59,6 +59,16 @@ UNTESTED = {
         "no test in #169 names it",
     ("core/definitional.py", "lease_invalid"):
         "no test in #169 names it",
+    ("core/resume.py", "argument_missing"):
+        "no test in #168 names it",
+    ("core/session_import.py", "argument_missing"):
+        "no test in #168 names it",
+    ("core/session_import.py", "request_invalid"):
+        "no test in #168 names it",
+    ("core/state_commands.py", "adapter_unknown"):
+        "no test in #168 names it",
+    ("core/state_commands.py", "incidents_unmigrated"):
+        "no test in #168 names it",
 }
 
 

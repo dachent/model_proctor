@@ -1848,6 +1848,74 @@
       "reason": "plan 4.3 S4: the path that ships this control refuses seed_runner_recursion through seed_runner.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-session-import-request-id-reused",
+      "requirement": "LED-2",
+      "module": "core/session_import.py",
+      "owner_step": "S7a",
+      "codes": [
+        "request_id_reused"
+      ],
+      "acceptance_test": "core/tests/test_session_import.py::Bootstrap::test_an_id_listed_twice_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses request_id_reused through core/session_import.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-state-commands-plumbing",
+      "requirement": "LED-2",
+      "module": "core/state_commands.py",
+      "owner_step": "S7a",
+      "codes": [
+        "lock_held",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_state_commands.py::AnswerArrives::test_a_file_that_differs_from_the_row_is_replaced_by_the_row",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses lock_held, request_invalid, schema_refused through core/state_commands.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-state-commands-policy-refused",
+      "requirement": "LED-2",
+      "module": "core/state_commands.py",
+      "owner_step": "S7a",
+      "codes": [
+        "policy_refused"
+      ],
+      "acceptance_test": "core/tests/test_state_commands.py::NextDecision::test_a_request_that_names_another_lane_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses policy_refused through core/state_commands.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-state-commands-request-id-reused",
+      "requirement": "LED-2",
+      "module": "core/state_commands.py",
+      "owner_step": "S7a",
+      "codes": [
+        "request_id_reused"
+      ],
+      "acceptance_test": "core/tests/test_state_commands.py::AnswerArrives::test_a_different_file_under_a_claimed_id_is_not_applied",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses request_id_reused through core/state_commands.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-state-commands-request-not-bound",
+      "requirement": "LED-2",
+      "module": "core/state_commands.py",
+      "owner_step": "S7a",
+      "codes": [
+        "request_not_bound"
+      ],
+      "acceptance_test": "core/tests/test_state_commands.py::Values::test_a_body_that_names_another_request_or_session_is_refused",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses request_not_bound through core/state_commands.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-state-commands-stale-revision",
+      "requirement": "LED-2",
+      "module": "core/state_commands.py",
+      "owner_step": "S7a",
+      "codes": [
+        "stale_revision"
+      ],
+      "acceptance_test": "core/tests/test_state_commands.py::Queue::test_a_bad_file_among_good_ones_does_not_stop_the_tick",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through core/state_commands.py.py; the module is a library and its refusal is the code the row names"
+    },
+    {
       "id": "ctl-state-schema-illegal-transition",
       "module": "core/state_schema.py",
       "owner_step": "S7a",
