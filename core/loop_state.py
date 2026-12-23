@@ -1140,8 +1140,7 @@ def _pending_reason(spool_root, session, loop_ids):
     return True, None
 
 
-def gate(root=None, session=None, state_dir=None, *, store=None,
-         require=None):
+def gate(root=None, session=None, state_dir=None, *, store=None):
     """(allowed, reason) — the one decision, for the hook, loopctl and the runner.
 
     `root` is a loop root: the marker decides the mode and nothing else does
@@ -1202,8 +1201,6 @@ def gate(root=None, session=None, state_dir=None, *, store=None,
             continue
         if (wanted and os.path.normcase(str(loop_id)) == wanted) or                 (wanted and entry_dir == wanted):
             matches.append(entry)
-    if require == "ticking" and not matches:
-        return True, "ok"                         # nothing bound; the store ticks
     ok, reason = _pending_reason(found.spool, session,
                                  [entry.get("loop_id") for entry in matches]
                                  or [state_dir])
