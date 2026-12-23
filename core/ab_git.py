@@ -306,8 +306,20 @@ def manifest_of(repo, base: str, head: str) -> Dict[str, Any]:
     suites = data.get("suites") if isinstance(data, dict) else None
     if not isinstance(suites, list) or not suites:
         raise AbRefused("manifest_invalid", "suites is not a list")
+    outputs = data.get("outputs")
+    if outputs is not None and (not isinstance(outputs, list)
+                                or not all(isinstance(one, str) and one
+                                           for one in outputs)):
+        raise AbRefused("manifest_invalid", "outputs is not a list of paths")
+    workflows = data.get("workflows")
+    if workflows is not None and (not isinstance(workflows, list)
+                                  or not all(isinstance(one, str) and one
+                                             for one in workflows)):
+        raise AbRefused("manifest_invalid", "workflows is not a list of names")
     manifest = {"source": source, "path": MANIFEST_PATH, "sha256": found["sha256"],
                 "blob": found["blob"], "suites": [str(s) for s in suites],
+                "outputs": list(outputs or []),
+                "workflows": list(workflows or []),
                 "commands": data.get("commands") or [],
                 "environment": data.get("environment") or {}}
     return manifest
@@ -333,6 +345,14 @@ def declarations_of(repo, head: str, prs: Sequence[Dict[str, Any]],
         data = _json_at(repo, head, path)
         entries = []
         for row in data if isinstance(data, list) else []:
+            if isinstance(row, dict) and row.get("kind") == "renamed":
+                if not (isinstance(row.get("from"), str)
+                        and isinstance(row.get("to"), str)):
+                    raise AbRefused("declaration_invalid",
+                                    f"{path}: a rename needs from and to")
+                entries.append({"test": row["to"], "from": row["from"],
+                                "kind": "renamed"})
+                continue
             if not isinstance(row, dict) or not isinstance(row.get("test"), str):
                 raise AbRefused("declaration_invalid", f"{path}: a row has no test")
             if row.get("kind") not in KINDS:

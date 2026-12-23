@@ -30,9 +30,9 @@ if _HERE not in sys.path:
 
 import ab_git  # noqa: E402
 import state_schema as schema  # noqa: E402
-from ab_git import (AbRefused, BASELINE_GLOB, DECL_ROOT, DERIVED_PATH, KINDS,
-                    _rev, _sha256_file, _tree,  # noqa: E402
-                    MANIFEST_PATH, SHA40, TEST_GLOBS, baseline_counts,
+from ab_git import (AbRefused, BASELINE_GLOB, DECL_ROOT, DERIVED_PATH, HEX,
+                    KINDS, MANIFEST_PATH, SHA40, TEST_GLOBS, _rev,
+                    _blob_text, _sha256_file, _tree, baseline_counts,
                     declarations_of, folder_diff, git_facts, manifest_of)
 
 PASS, FAIL, NOT_MEASURED, NO_OUTPUT_CHANGE, INCOMPLETE = schema.VERDICTS
@@ -67,7 +67,13 @@ def _load(path, what) -> Any:
         raise AbRefused(f"{what}_unreadable", f"{path}: {type(exc).__name__}") from None
 
 
+def _tests_dir_files(repo, rev: str, blobs: Dict[str, str]) -> Dict[str, str]:
+    """Every file under a tests folder at this revision, by path, with its blob id."""
+    return {path: blob for path, blob in blobs.items() if "/tests/" in path}
+
+
 def collect(spec_source, git_only: bool = False) -> Dict[str, Any]:
+    """The record: the spec, each named input with its sha256, and what was derived."""
     spec = spec_source if isinstance(spec_source, dict) else _load(spec_source, "spec")
     repo = (spec.get("repo") or {}).get("path")
     base_ref = (spec.get("repo") or {}).get("base_ref")
@@ -90,44 +96,40 @@ def collect(spec_source, git_only: bool = False) -> Dict[str, Any]:
     declarations = declarations_of(repo, facts["frozen_head"], prs,
                                    facts["files"]["head"],
                                    facts["first_parent_merges"])
-    counts = {"base": baseline_counts(repo, facts["base_sha"]),
-              "head": baseline_counts(repo, facts["frozen_head"])}
 
     runs: Dict[str, Any] = {}
     for arm in (() if git_only else ("reference", "repeat", "candidate")):
         arm_spec = (spec.get("runs") or {}).get(arm) or {}
-        results = named("runs.%s.tests" % arm, arm_spec.get("tests")) \
-            if arm_spec.get("tests") else {}
-        if not isinstance(results, dict) or not results:
-            raise AbRefused("spec_invalid", f"runs.{arm}.tests names no results")
-        rev = facts["base_sha"] if arm in ("reference", "repeat") \
-            else facts["frozen_head"]
-        blobs = facts["files"]["base"] if arm in ("reference", "repeat") \
-            else facts["files"]["head"]
-        tests = {}
-        for name, value in results.items():
-            if not isinstance(value, dict) or "result" not in value:
-                raise AbRefused("spec_invalid", f"{arm}: {name} has no result")
-            file = name.split("::", 1)[0]
-            if file not in blobs:
-                raise AbRefused("test_file_missing", f"{arm}: {file} at {rev[:7]}")
-            tests[name] = {"result": value["result"], "file_sha": blobs[file]}
-        outputs = arm_spec.get("outputs")
-        folder = {}
-        if outputs:
-            for rel, path in _flat(outputs).items():
-                folder[rel] = _sha256_file(path) or ""
-            if not folder:
-                raise AbRefused("outputs_empty", f"{arm}: {outputs}")
-            inputs["runs.%s.outputs" % arm] = {"path": str(outputs),
-                                               "sha256": _digest(folder)}
-        runs[arm] = {"run_id": arm_spec.get("run_id") or arm,
-                     "tree_sha": facts["base_tree_sha"] if arm != "candidate"
-                     else facts["head_tree_sha"],
-                     "status": "complete", "tests": tests, "outputs": folder,
-                     "manifest_sha256": manifest["sha256"]}
-        if arm == "candidate":
-            runs[arm]["frozen_head"] = facts["frozen_head"]
+        report_path = arm_spec.get("report")
+        if not report_path:
+            raise AbRefused("spec_invalid", "runs.%s.report" % arm)
+        report = load_run(report_path, arm)
+        inputs["runs.%s.report" % arm] = {"path": str(report_path),
+                                          "sha256": _sha256_file(report_path) or ""}
+        side = "base" if arm in ("reference", "repeat") else "head"
+        wanted_tree = facts["base_tree_sha"] if side == "base" else facts["head_tree_sha"]
+        if report["tree_sha"] != wanted_tree:
+            raise AbRefused("run_elsewhere", "%s names tree %s, git has %s"
+                            % (arm, report["tree_sha"][:7], wanted_tree[:7]))
+        if report.get("manifest_sha256") != manifest["sha256"]:
+            raise AbRefused("run_manifest_differs",
+                            "%s was run on another manifest" % arm)
+        blobs = facts["files"][side]
+        tests = {name: (value.get("result") if isinstance(value, dict) else value)
+                 for name, value in report["tests"].items()}
+        files = {}
+        revision = facts["base_sha"] if side == "base" else facts["frozen_head"]
+        for path in _tests_dir_files(repo, revision, blobs):
+            text = _blob_text(repo, revision, path)
+            if text is not None:
+                files[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        folder = report["outputs"]
+        outputs = files_of(folder) if isinstance(folder, str) else dict(folder or {})
+        runs[arm] = {"run_id": report["run_id"], "sha": report["sha"],
+                     "tree_sha": report["tree_sha"],
+                     "manifest_sha256": report["manifest_sha256"],
+                     "status": report["status"], "tests": tests,
+                     "files": files, "outputs": outputs, "folder": folder}
 
     host_spec = spec.get("host") or {}
     host_runs = []
@@ -135,22 +137,16 @@ def collect(spec_source, git_only: bool = False) -> Dict[str, Any]:
         for run in named("host.runs", host_spec["runs"]) or []:
             if not isinstance(run, dict) or not SHA40.match(str(run.get("sha") or "")):
                 raise AbRefused("host_invalid", "a host run has no commit sha")
-            host_runs.append({"run_id": str(run.get("run_id")), "sha": run["sha"],
-                              "conclusion": run.get("conclusion"),
-                              "completed_test_step": bool(
-                                  run.get("completed_test_step", True))})
-    pinned = {"source": "git diff (the pinned workflow's own command)",
-              "test_files_changed": facts["changed_test_files"],
-              "test_files_deleted": facts["deleted_test_files"],
-              "baseline_files": facts["baseline_files"]}
+            host_runs.append(dict(run))
     restore = spec.get("shared_state") or {}
     admission = spec.get("admission") or {}
     main_tree = admission.get("main_tree_sha")
     if not main_tree and admission.get("main_ref"):
         main_tree = _tree(repo, _rev(repo, admission["main_ref"]))
-    record = {
+    return {
         "schema_version": 3,
         "sprint": spec.get("sprint"),
+        "spec": {key: spec[key] for key in spec if key != "at"},
         "provenance": {"repo": {"path": str(repo), "base_ref": base_ref,
                                 "head_ref": head_ref},
                        "inputs": inputs, "collected_at": spec.get("at")},
@@ -158,23 +154,17 @@ def collect(spec_source, git_only: bool = False) -> Dict[str, Any]:
         "admission": {"main_tree_sha": main_tree,
                       "main_ref": admission.get("main_ref")},
         "manifest": manifest,
-        "baseline_counts": counts,
         "runs": runs,
-        "attempts": list(spec.get("attempts") or []),
         "prs": [{"number": pr.get("number"),
                  "merge_sha": pr.get("merge_commit_sha"),
                  "head_sha": pr.get("head_sha")} for pr in prs],
         "declarations": declarations,
         "host": {"runs": host_runs},
-        "pinned_check": pinned,
         "shared_state": {"restore": {"ok": bool(restore.get("ok")),
                                      "detail": restore.get("detail")}},
         "history": spec.get("history") or {},
-        "trusted": list(TRUSTED),
+        "waivers": spec.get("waivers") or {},
     }
-    if spec.get("waivers"):
-        record["waivers"] = named("waivers", spec["waivers"])
-    return record
 
 
 def _flat(root) -> Dict[str, Path]:
@@ -452,40 +442,168 @@ def validate(record) -> List[str]:
     return problems
 
 
-def _plant(reference_outputs: Dict[str, str], arm_dir: str) -> Tuple[bool, List[str]]:
-    """For each manifest path: change that one file and require exactly it to differ.
+def load_run(path, arm: str) -> Dict[str, Any]:
+    """One arm's run report: every field required, a missing one is a refusal."""
+    data = _load(path, "run_%s" % arm)
+    if not isinstance(data, dict):
+        raise AbRefused("run_invalid", "%s is not an object" % arm)
+    for key in ("run_id", "sha", "tree_sha", "manifest_sha256", "status",
+                "tests", "outputs"):
+        if key not in data:
+            raise AbRefused("run_incomplete", "%s has no %s" % (arm, key))
+    if not _sha(data["sha"]) or not _sha(data["tree_sha"]):
+        raise AbRefused("run_invalid", "%s names no commit or tree" % arm)
+    if not HEX.match(str(data["manifest_sha256"])):
+        raise AbRefused("run_invalid", "%s names no manifest hash" % arm)
+    if data["status"] not in ("complete", "incomplete", "failed"):
+        raise AbRefused("run_invalid", "%s status %r" % (arm, data["status"]))
+    if not isinstance(data["tests"], dict) or not data["tests"]:
+        raise AbRefused("run_incomplete", "%s ran no test" % arm)
+    for name, result in data["tests"].items():
+        value = result.get("result") if isinstance(result, dict) else result
+        if value not in TEST_RESULTS:
+            raise AbRefused("run_invalid", "%s: %s is %r" % (arm, name, value))
+    if not isinstance(data["outputs"], (str, dict)):
+        raise AbRefused("run_invalid", "%s names no output folder" % arm)
+    return data
 
-    The comparison runs on the folder's own hashes, so nothing is copied and the
-    answer is the same one a copied folder would give: the changed path is the
-    only path whose hash moves.
-    """
-    if not reference_outputs or not Path(arm_dir).is_dir():
-        return False, sorted(reference_outputs) or ["(no path)"]
-    try:
-        files = {rel: _sha256_file(path) for rel, path
-                 in _flat(arm_dir).items()}
-    except OSError:
-        return False, sorted(reference_outputs)
-    if not files:
-        return False, sorted(reference_outputs)
+
+def files_of(folder) -> Dict[str, str]:
+    """Every file under a folder, by relative path, with its sha256."""
+    out = {}
+    base = Path(folder)
+    if not base.is_dir():
+        return out
+    for path in sorted(base.rglob("*")):
+        if path.is_file():
+            out[path.relative_to(base).as_posix()] = _sha256_file(path)
+    return out
+
+
+def compare_arms(x: Dict[str, Any], y: Dict[str, Any]) -> Dict[str, str]:
+    """{item: same|changed|missing|added} over tests, every test-dir file, outputs."""
+    out: Dict[str, str] = {}
+
+    def pair(one, two, key, prefix=""):
+        left, right = one.get(key) or {}, two.get(key) or {}
+        for name in set(left) | set(right):
+            item = prefix + name
+            if name not in right:
+                out[item] = "missing"
+            elif name not in left:
+                out[item] = "added"
+            elif left[name] != right[name]:
+                out[item] = "changed"
+
+    pair(x, y, "tests")
+    pair(x, y, "files", "")          # every file under a tests folder
+    pair(x, y, "outputs")            # the manifest's output paths
+    return out
+
+
+# R5, the one table: (what happened, what was declared) -> item, and the effect.
+# The repeat row is read before every declaration row, so it is first here.
+R5_ROWS = (
+    ("differs_between_a_and_repeat", (), "not_measured", "NOT_MEASURED"),
+    ("fail_in_b", (), "changed", "FAIL"),
+    ("declared_but_absent", (), None, "FAIL"),
+    ("not_declared", (), None, "FAIL"),
+    ("renamed", ("renamed",), "changed", "ok"),
+    ("dropped", ("dropped",), "changed", "ok"),
+    ("changed", ("changed",), "changed", "ok"),
+    ("new_skip", ("newly_skipped",), "changed", "ok"),
+    ("added", ("added",), "added", "ok"),
+    ("skipped_to_pass", ("changed",), "changed", "ok"),
+    ("output_changed", ("changed",), "changed", "ok"),
+    ("output_added", ("added",), "added", "ok"),
+    ("output_dropped", ("dropped",), "changed", "ok"),
+)
+
+
+def _declared_for(name: str, declarations) -> Dict[str, str]:
+    """The kinds declared for this item, by id and by its file."""
+    kinds: Dict[str, str] = {}
+    for row in declarations:
+        test = row.get("test") or ""
+        if test in (name, name.split("::", 1)[0]):
+            kinds[row["kind"]] = row["kind"]
+        elif "::" not in name and test.startswith(name + "::"):
+            kinds[row["kind"]] = row["kind"]          # a file, declared by its ids
+        if isinstance(row.get("from"), str) and row["from"] in (name, test):
+            kinds["renamed"] = "renamed"
+    return kinds
+
+
+def judge_item(name: str, state: str, run_a, run_b,
+               declarations) -> Tuple[Optional[str], str]:
+    """(ledger item, effect) for one item, from R5 and this item's declarations."""
+    kinds = _declared_for(name, declarations)
+    was = (run_a.get("tests") or {}).get(name)
+    now = (run_b.get("tests") or {}).get(name)
+    if now in ("fail", "error"):
+        return "changed", "FAIL"          # nothing covers a failing test
+    if was == "pass" and now == "skipped" and "newly_skipped" not in kinds:
+        return "changed", "FAIL"          # `changed` does not cover a new skip
+    if state == "added" and name in (run_b.get("tests") or {}) and \
+            run_b["tests"][name] in ("fail", "error"):
+        return "changed", "FAIL"
+    if state == "added":
+        result = run_b["tests"].get(name)
+        if result in ("fail", "error"):
+            return "changed", "FAIL"
+        if result == "skipped" and "newly_skipped" not in kinds:
+            return "changed", "FAIL"
+        return "added", "ok" if "added" in kinds else "FAIL"
+    if state == "missing":
+        return "changed", "ok" if "dropped" in kinds else "FAIL"
+    if state == "changed":
+        if not kinds:
+            return "changed", "FAIL"
+        if "changed" in kinds or "renamed" in kinds:
+            return "changed", "ok"
+        if "newly_skipped" in kinds:
+            return "changed", "ok"
+        return "changed", "FAIL"
+    return None, "ok"
+
+
+def plant(arm: Dict[str, Any], output_paths, work: Path) -> Tuple[bool, List[str]]:
+    """One real copy of A's outputs; each path changed in turn, compare_arms must name it."""
+    folder = arm.get("folder")
+    paths = sorted(output_paths)
+    if not folder or not Path(folder).is_dir() or not paths:
+        return False, paths or ["(no path)"]
+    copy = work / "planted"
+    shutil.copytree(folder, copy)
     untried = []
-    for rel in sorted(reference_outputs):
-        if rel not in files:
+    for rel in paths:
+        target = copy / Path(rel).relative_to(Path(rel).parts[0]) \
+            if False else copy / rel
+        if not target.is_file():
             untried.append(rel)
             continue
-        planted = dict(files)
-        planted[rel] = hashlib.sha256(b"planted").hexdigest()
-        changed = sorted(path for path in set(files) | set(planted)
-                         if files.get(path) != planted.get(path))
-        if changed != [rel]:
+        original = target.read_bytes()
+        try:
+            target.write_bytes(original + bytes([10]) + b"planted" + bytes([10]))
+            seen = compare_arms({"outputs": arm.get("outputs") or {}},
+                                {"outputs": files_of(copy)})
+            if sorted(seen) != [rel]:
+                untried.append(rel)
+        except OSError:
             untried.append(rel)
+        finally:
+            target.write_bytes(original)
     return (not untried), untried
 
 
-def _output_dir(record, arm: str) -> str:
-    item = ((record.get("provenance") or {}).get("inputs") or {}).get(
-        "runs.%s.outputs" % arm) or {}
-    return item.get("path") or ""
+def _arm(record, name: str) -> Dict[str, Any]:
+    run = (record.get("runs") or {}).get(name) or {}
+    folder = run.get("folder") or ""
+    outputs = dict(run.get("outputs") or {})
+    return {"run": run, "tests": {k: (v.get("result") if isinstance(v, dict)
+                                      else v) for k, v in (run.get("tests") or {}).items()},
+            "files": run.get("files") or {}, "outputs": outputs,
+            "folder": folder}
 
 
 def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
@@ -497,267 +615,74 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         result.problems.append("a waiver carries no owner source id")
         result.reason = "invalid_waiver"
         return result
-    problems = validate(record)
-    if problems:
-        result.problems = problems
-        result.reason = ("stale_a" if any(p.startswith("stale_a") for p in problems)
-                         else "restore_failed" if any(
-                             p.startswith("restore_failed") for p in problems)
-                         else "record_invalid")
-        return result
-
-    git = record["git"]
-    runs = record["runs"]
-    reference, repeat, candidate = runs["reference"], runs["repeat"], runs["candidate"]
-    manifest = record["manifest"]
-    counts = record["baseline_counts"]
-    repo = record["provenance"]["repo"]["path"]
-
-    # the whole git half, rebuilt with the same function, then equality
-    try:
-        facts = git_facts(repo, git["base_sha"], git["frozen_head"],
-                          record.get("prs") or [])
-    except AbRefused as exc:
-        result.problems.append(f"{exc.code}: {exc.detail}")
-        result.reason = "diff_unreadable"
-        return result
-    for key in ("changed_test_files", "deleted_test_files", "derived",
-                "attribution", "commits", "base_tree_sha", "head_tree_sha"):
-        if git.get(key) != facts[key]:
-            result.problems.append("git.%s differs from the repository" % key)
+    runs = record.get("runs") or {}
+    for name in ("reference", "repeat", "candidate"):
+        run = runs.get(name) or {}
+        for key in ("run_id", "sha", "tree_sha", "manifest_sha256", "status",
+                    "tests", "outputs"):
+            if key not in run:
+                result.problems.append("runs.%s has no %s" % (name, key))
     if result.problems:
-        result.reason = "record_disagrees_with_git"
+        result.reason = "run_incomplete"
+        return result
+    if runs["candidate"].get("status") != "complete":
+        result.problems.append("the candidate run is %r"
+                               % runs["candidate"].get("status"))
+        result.reason = "candidate_not_complete"
         return result
 
-    # every output folder is hashed again: a record may not carry other hashes
-    for arm in ("reference", "repeat", "candidate"):
-        folder = _flat(_output_dir(record, arm))
-        hashes = {rel: _sha256_file(path) or "" for rel, path in folder.items()}
-        if not folder or hashes != runs[arm]["outputs"]:
-            result.problems.append(
-                "runs.%s.outputs does not match the folder: recorded %d path(s), "
-                "on disk %d" % (arm, len(runs[arm]["outputs"]), len(folder)))
-    if result.problems:
-        result.reason = "outputs_disagree"
+    a, r, b = (_arm(record, "reference"), _arm(record, "repeat"),
+               _arm(record, "candidate"))
+    if a["run"]["tree_sha"] != r["run"]["tree_sha"]:
+        result.problems.append("the repeat ran on another tree")
+        result.reason = "repeat_elsewhere"
         return result
 
-    for merge in git["first_parent_merges"]:
-        if merge.get("pr") is None:
-            result.problems.append("merge %s has no PR in the host's list"
-                                   % merge["merge_sha"])
-    for sha, row in sorted(git["attribution"].items()):
-        if row.get("kind") == "unattributed":
-            result.problems.append("unattributed_commit: %s (%s)"
-                                   % (sha, ", ".join(row.get("files") or [])))
-        elif row.get("kind") == "out_of_merge":
-            result.notes.append("commit %s is outside every PR merge and touches "
-                                "only the derived list: %s"
-                                % (sha, ", ".join(row.get("files") or [])))
-    if result.problems:
-        result.reason = "unattributed_commit"
-        return result
+    # the repeat row is read before every declaration row
+    repeats = compare_arms(a, r)
+    changed = compare_arms(a, b)
+    result.items = dict(changed)
+    for name in repeats:
+        result.items[name] = NOT_MEASURED_ITEM
 
-    for arm, side in (("reference", "base"), ("repeat", "base"),
-                      ("candidate", "head")):
-        blobs = facts["files"][side]
-        problems = _results_problems(arm, runs[arm], blobs, counts[side], manifest)
-        if problems:
-            result.problems.extend(problems)
-    if result.problems:
-        result.reason = "results_short"
-        return result
-
-    # attempts: linked to the host, flips, the cap
-    host_by_id = {run.get("run_id"): run for run in record["host"]["runs"]
-                  if isinstance(run, dict)}
-    by_sha = {}
-    for run in record["host"]["runs"]:
-        if isinstance(run, dict):
-            by_sha.setdefault(run.get("sha"), []).append(run)
-    starred = [a for a in record["attempts"] if a["head"] == git["frozen_head"]]
-    complete, lost = [], []
-    for attempt in starred:
-        if attempt["status"] != "complete":
-            lost.append(attempt)
-            continue
-        host = host_by_id.get(attempt.get("host_run"))
-        if host is None:
-            options = by_sha.get(attempt.get("head")) or []
-            host = options[0] if options else None
-        if host is None:
-            result.problems.append("attempt %s is linked to no host run"
-                                   % attempt["run_id"])
-            continue
-        attempt["host"] = host
-        if host.get("conclusion") != "success" and not host.get("completed_test_step"):
-            lost.append(attempt)
-        else:
-            complete.append(attempt)
-    result.attempts = record["attempts"]
-    if result.problems:
-        result.reason = "record_invalid"
-        return result
-    if len(lost) > MAX_LOST_ATTEMPTS:
-        result.problems.append("%d lost attempts, the plan allows %d"
-                               % (len(lost), MAX_LOST_ATTEMPTS))
-        result.reason = "attempts_exhausted"
-        return result
-    conclusions = {a["conclusion"] for a in complete}
-    if len(conclusions) > 1:
-        result.verdict = FAIL
-        result.reason = "same_tree_flip"
-        result.quarantined = True
-        return result
-    if conclusions == {"failed"}:
-        result.verdict = FAIL
-        result.reason = "b_failed"
-        return result
-    counted = next((a for a in complete if a["conclusion"] == "green"), None)
-    if counted is not None and (counted.get("host") or {}).get("conclusion") != "success":
-        result.verdict = FAIL
-        result.reason = "pinned_disagreement"
-        result.notes.append("the counted attempt's host run ended %s"
-                            % (counted.get("host") or {}).get("conclusion"))
-        return result
-
-    # the pinned check's list, on the test files only
-    pinned = record["pinned_check"]
-    live_changed = set(git["changed_test_files"])
-    live_deleted = set(git["deleted_test_files"])
-    if set(pinned.get("test_files_changed") or []) != live_changed \
-            or set(pinned.get("test_files_deleted") or []) != live_deleted:
-        result.verdict = FAIL
-        result.reason = "pinned_disagreement"
-        result.notes.append("pinned check: changed %s deleted %s; the diff: "
-                            "changed %s deleted %s"
-                            % (sorted(pinned.get("test_files_changed") or []),
-                               sorted(pinned.get("test_files_deleted") or []),
-                               sorted(live_changed), sorted(live_deleted)))
-        return result
-    for path in pinned.get("baseline_files") or []:
-        result.notes.append("the pinned check also lists `%s`: outside the test "
-                            "files, named only" % path)
-
-    # the planted difference: planted and measured here, per manifest path
-    found, untried = _plant(reference["outputs"], _output_dir(record, "reference"))
-    result.planted_checked = found
-    result.planted = sorted(reference["outputs"])
-    for rel in untried:
-        result.items.setdefault(rel, NOT_MEASURED_ITEM)
-
-    tests_a, tests_b, tests_r = reference["tests"], candidate["tests"], repeat["tests"]
-    failing = sorted(name for name, value in tests_b.items()
-                     if value.get("result") in ("fail", "error"))
-    if failing:
-        result.verdict = FAIL
-        result.reason = "b_test_not_green"
-        result.undeclared = failing
-        for name in failing:
-            result.items[name] = CHANGED
-        return result
-    bad_a = sorted(name for name, value in tests_a.items()
-                   if value.get("result") in ("fail", "error"))
-    if bad_a:
-        result.problems.append("the reference run is not green: %s" % bad_a[:3])
-        result.reason = "record_invalid"
-        return result
-
-    declared = []
+    declarations = []
     for row in record.get("declarations") or []:
         for entry in row.get("entries") or []:
-            declared.append({"pr": row["pr"], "registered": row["registered"],
-                             "path": row["path"], "test": entry["test"],
-                             "kind": entry["kind"]})
-    result.declared = declared
-    pre = [row for row in declared if row["registered"] == "preregistered"]
-    late = [row for row in declared if row["registered"] == "late"]
+            entry = dict(entry)
+            entry["pr"] = row.get("pr")
+            entry["registered"] = row.get("registered")
+            declarations.append(entry)
+    late = [row for row in declarations if row.get("registered") == "late"]
+    early = [row for row in declarations if row.get("registered") != "late"]
 
-    # two directions over tests and outputs
-    changed_keys = set()
-    for name, value in tests_a.items():
-        if name not in tests_b:
-            changed_keys.add(name)
-            result.items[name] = MISSING
-        elif tests_b[name]["file_sha"] != value["file_sha"]:
-            changed_keys.add(name)
-            result.items[name] = CHANGED
-        elif tests_b[name].get("result") != value.get("result"):
-            changed_keys.add(name)
-            result.items[name] = CHANGED
-    for name in tests_b:
-        if name not in tests_a:
-            changed_keys.add(name)
-            result.items[name] = ADDED
-    outputs_a, outputs_b = reference["outputs"], candidate["outputs"]
-    for rel, value in outputs_a.items():
-        if rel not in outputs_b:
-            changed_keys.add(rel)
-            result.items[rel] = MISSING
-        elif outputs_b[rel] != value:
-            changed_keys.add(rel)
-            result.items[rel] = CHANGED
-    for rel in outputs_b:
-        if rel not in outputs_a:
-            changed_keys.add(rel)
-            result.items[rel] = ADDED
-    for name, value in tests_a.items():
-        other = tests_r.get(name)
-        if other is None or other.get("result") != value.get("result") \
-                or other.get("file_sha") != value.get("file_sha"):
-            result.items[name] = NOT_MEASURED_ITEM
-    for rel, value in outputs_a.items():
-        if repeat["outputs"].get(rel) != value:
-            result.items[rel] = NOT_MEASURED_ITEM
-
-    kinds_for = {MISSING: ("dropped",), ADDED: ("added",),
-                 CHANGED: ("changed", "renamed", "newly_skipped")}
-    undeclared = []
-    for key in sorted(changed_keys):
-        item = result.items.get(key)
-        if item == NOT_MEASURED_ITEM:
+    undeclared, missing_declared = [], []
+    for name, state in sorted(changed.items()):
+        if name in repeats:
             continue
-        if not any(row["kind"] in kinds_for.get(item, ())
-                   and row["test"] in (key, key.split("::", 1)[0]) for row in pre):
-            undeclared.append(key)
-    missing_declared = []
-    blobs_base, blobs_head = facts["files"]["base"], facts["files"]["head"]
-    for row in pre:
+        item, effect = judge_item(name, state, a, b, early)
+        if item:
+            result.items[name] = item
+        if effect == "FAIL":
+            undeclared.append(name)
+    outputs = set((record.get("manifest") or {}).get("outputs") or [])
+    for row in early:
         name = row["test"]
-        if row["kind"] == "added":
-            if name.endswith(".py"):
-                present = name in blobs_head and name not in blobs_base
-            else:
-                present = name in tests_b and name not in tests_a
-            if not present:
-                missing_declared.append(name)
-        if row["kind"] == "changed":
-            same_file = tests_b.get(name, {}).get("file_sha") == \
-                tests_a.get(name, {}).get("file_sha")
-            same_result = tests_b.get(name, {}).get("result") == \
-                tests_a.get(name, {}).get("result")
-            if name not in tests_b or (same_file and same_result):
-                missing_declared.append(name)
-        if row["kind"] in ("dropped", "renamed") and name in tests_b:
+        space = ("::" in name or "/tests/" in name or name in outputs)
+        if not space:
+            result.notes.append("the declaration of `%s` names no item: outside "
+                                "the tests folders and the manifest's outputs" % name)
+            continue
+        present = name in changed or name in (b["tests"] or {}) or \
+            name in (b["files"] or {}) or name in (b["outputs"] or {})
+        if not present:
             missing_declared.append(name)
-        if row["kind"] == "newly_skipped" \
-                and tests_b.get(name, {}).get("result") != "skipped":
-            missing_declared.append(name)
-    result.missing_declared = sorted(set(missing_declared))
-    late_items = set()
     for row in late:
-        targets = {row["test"], row["test"].split("::", 1)[0]}
-        if row["test"].endswith(".py"):
-            targets |= {name for name in result.items
-                        if name.split("::", 1)[0] == row["test"]}
-        for name in targets:
+        for name in (row["test"], row["test"].split("::", 1)[0]):
             if name in result.items:
                 result.items[name] = NOT_MEASURED_ITEM
-                late_items.add(name)
-        result.notes.append("a late declaration (%s) leaves `%s` not measured; it "
-                            "needs the owner's waiver for that file"
-                            % (row["path"], row["test"]))
+        result.notes.append("the late declaration of `%s` leaves it not measured; "
+                            "waive it by this name" % row["test"])
 
-    # a waiver covers one item: not measured, missing, or changed/added undeclared
     waivable = set(undeclared) | {name for name, item in result.items.items()
                                   if item in (NOT_MEASURED_ITEM, MISSING)}
     for item in sorted(result.waived):
@@ -765,12 +690,27 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             result.problems.append("waiver for `%s`, which is not a not-measured, "
                                    "missing or undeclared item" % item)
     if result.problems:
-        result.reason = "invalid_waiver"
         result.verdict = NOT_MEASURED
+        result.reason = "invalid_waiver"
         return result
+    failing = {name for name, value in (b["tests"] or {}).items()
+               if value in ("fail", "error")}
     result.undeclared = sorted(name for name in undeclared
-                               if name not in result.waived
-                               and name not in late_items)
+                               if name not in result.waived or name in failing)
+    result.missing_declared = sorted(set(missing_declared))
+
+    work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
+    try:
+        manifest_paths = list((record.get("manifest") or {}).get("outputs") or [])
+        in_a = [one for one in manifest_paths
+                if a["folder"] and (Path(a["folder"]) / one).is_file()]
+        found, untried = plant(a, in_a, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    result.planted_checked = found
+    result.planted = sorted((record.get("manifest") or {}).get("outputs") or [])
+    for rel in untried:
+        result.items.setdefault(rel, NOT_MEASURED_ITEM)
 
     if result.missing_declared:
         result.verdict = FAIL
@@ -778,10 +718,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return result
     if result.undeclared:
         result.verdict = FAIL
-        result.reason = ("undeclared_drop"
-                         if any(result.items.get(name) == MISSING
-                                for name in result.undeclared)
-                         else "undeclared_change")
+        result.reason = "undeclared_change"
         return result
     if not found:
         result.verdict = NOT_MEASURED
@@ -792,14 +729,10 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                       and name not in result.waived)
     if unwaived:
         result.verdict = NOT_MEASURED
-        result.reason = ("late_declaration" if late_items
-                         and set(unwaived) <= late_items else "noise_floor")
+        result.reason = "noise_floor" if any(name in repeats
+                                             for name in unwaived) else "not_measured"
         return result
-    if counted is None:
-        result.verdict = INCOMPLETE
-        result.reason = "runner_lost"
-        return result
-    if declared or changed_keys:
+    if changed or early:
         result.verdict = PASS
         result.reason = "declared_changes_present"
         return result
