@@ -176,6 +176,10 @@ MINE = {
     "subTest loop": ('class A(unittest.TestCase):\n    def test_a(self):\n'
                      '        for i in range(3):\n'
                      '            with self.subTest(i=i): pass\n',),
+    "annotation over inherited": (CASE + 'class B(A):\n    test_a: int\n',),
+    "annotation after def": ('class A(unittest.TestCase):\n'
+                             '    def test_a(self): pass\n    test_a: int\n',),
+    "module annotation": (CASE + 'A: type\n',),
 }
 
 

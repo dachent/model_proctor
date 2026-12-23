@@ -118,8 +118,8 @@ class Klass:
                     elif isinstance(item.value, ast.Lambda): self.own[target.id] = True
                     else: self.hazards.append((item.lineno, "a test name bound to a call"))
         elif isinstance(item, ast.AnnAssign):
-            if isinstance(item.target, ast.Name) and _is_test(item.target.id):
-                if item.value is None or isinstance(item.value, ast.Constant):
+            if item.value is not None and isinstance(item.target, ast.Name)                     and _is_test(item.target.id):
+                if isinstance(item.value, ast.Constant):
                     self.own[item.target.id] = False
                 elif isinstance(item.value, ast.Lambda): self.own[item.target.id] = True
                 else: self.hazards.append((item.lineno, "a test name bound to a call"))
@@ -200,6 +200,8 @@ class Module:
                             "an assignment outside a function that could add a test")
                 if target.id == "__dir__":
                     _refuse("count_undecidable", where, node.lineno, "an assigned __dir__")
+                if isinstance(node, ast.AnnAssign) and node.value is None:
+                    continue          # an annotation without a value binds nothing
                 self.bindings[target.id] = self._value(node.value)
         elif isinstance(node, ast.Delete):
             for target in node.targets:
