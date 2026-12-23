@@ -37,34 +37,6 @@ UNREACHABLE = {
     ("core/state_schema.py", "migration_incomplete"):
         "guards a migration that half-applies; `apply_migrations` writes the "
         "version marker with its statements, so no fixture can leave it behind",
-    ("core/hooks_check.py", "git_unavailable"):
-        "raised when `subprocess.Popen` itself raises OSError; a test would have "
-        "to patch Popen, and none names the code",
-    ("core/seed_runner.py", "seed_git_init_failed"):
-        "raised when `git init` returns non-zero; the seed builds its tree with "
-        "the real git, so a test would have to patch the call",
-    ("core/owner_coverage.py", "record_missing"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/owner_coverage.py", "spec_invalid"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/replay_suite.py", "entry_point_missing"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/replay_suite.py", "expectations_invalid"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/replay_suite.py", "expectations_missing"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/replay_suite.py", "expectations_unreadable"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/replay_suite.py", "fixture_unreadable"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/traceability_report.py", "contract_unreadable"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/traceability_report.py", "registry_invalid"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/traceability_report.py", "skipped_invalid"):
-        "S11-inc's module: no test in the merged tree names the code",
-    ("core/traceability_report.py", "test_unreadable"):
-        "S11-inc's module: no test in the merged tree names the code",
 }
 
 

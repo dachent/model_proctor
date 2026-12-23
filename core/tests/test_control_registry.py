@@ -719,6 +719,18 @@ class Pending(Base):
         report = self.check()
         self.assertEqual(report["code"], "pending_shape")
 
+    def test_a_row_with_no_codes_names_what_it_raises(self):
+        self.write_pending([self.ROW])
+        report = self.check()
+        self.assertEqual(report["code"], "pending_shape")
+        self.assertTrue(any("raises" in problem.get("detail", "")
+                            for problem in report["problems"]), report["problems"])
+
+    def test_a_row_with_no_codes_and_its_exception_is_green(self):
+        self.write_pending([dict(self.ROW, raises="LaneBlocked")])
+        report = self.check()
+        self.assertTrue(report["ok"], report)
+
     def test_an_unbuilt_row_that_names_a_test_is_refused(self):
         self.write_pending([dict(self.ROW, module=None)])
         self.assertEqual(self.check()["code"], "pending_test_missing")

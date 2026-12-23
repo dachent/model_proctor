@@ -715,6 +715,13 @@ def _pending_problems(rows, registered, root):
         elif len(set(codes)) != len(codes):
             problems.append({"code": "pending_shape", "id": control,
                              "detail": "a code is named twice in one row"})
+        if not codes:
+            raises = row.get("raises")
+            if not isinstance(raises, str) or not raises.strip():
+                problems.append({"code": "pending_shape", "id": control,
+                                 "detail": "a row with no code names what it "
+                                           "raises instead: the exception, or "
+                                           "'exit status' for a script"})
         if not isinstance(row.get("requirement"), str) or \
                 not row["requirement"].strip():
             problems.append({"code": "pending_shape", "id": control,

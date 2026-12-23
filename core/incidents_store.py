@@ -237,7 +237,7 @@ def mark_imported(conn, imported, path, rows=None, skipped=0, sha256=None,
                 continue
             try:
                 _insert_incident(conn, row)
-            except sqlite3.IntegrityError as exc:
+            except (sqlite3.IntegrityError, KeyError) as exc:
                 raise ImportRefused("import_row_invalid",
                                     f"row {row.get('id')!r}: {exc}") from None
         present = conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]

@@ -344,6 +344,14 @@ class SourceFidelityTest(_Base):
         path = self.source_file([odd])
         self.refused("import_row_status_unknown", 1, path, rows=[odd])
 
+    def test_a_row_without_its_opened_at_refuses(self):
+        # A missing column used to raise KeyError out of the import; it is
+        # import_row_invalid like any other row the store cannot hold.
+        broken = self.row("INC-1")
+        del broken["opened_at"]
+        path = self.source_file([broken])
+        self.refused("import_row_invalid", 1, path, rows=[broken])
+
     def test_a_row_the_store_cannot_hold_refuses(self):
         # A row that is already there, imported again as closed: the insert
         # meets the primary key and the import says import_row_invalid. (A row

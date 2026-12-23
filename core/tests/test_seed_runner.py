@@ -295,6 +295,37 @@ class FreezeShape(Base):
         self.assertEqual(caught.exception.code, "freeze_shape")
 
 
+class GitInitFails(unittest.TestCase):
+    def setUp(self):
+        self.mod = load()
+
+    def test_a_git_init_that_fails_refuses_the_seed_tree(self):
+        import tempfile
+        from pathlib import Path
+        real = subprocess.run
+
+        class Failed:
+            returncode = 128
+            stdout = ""
+            stderr = "fatal: seeded"
+
+        def refuse(*args, **kwargs):
+            return Failed()
+
+        tmp = Path(tempfile.mkdtemp(prefix="bvh-seed-git-"))
+        try:
+            subprocess.run = refuse
+            try:
+                with self.assertRaises(self.mod.SeedRefused) as caught:
+                    self.mod.build_tree(tmp / "tree", {"git_init": True})
+                self.assertEqual(caught.exception.code, "seed_git_init_failed")
+            finally:
+                subprocess.run = real
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class Freeze(Base):
     def test_an_inert_control_that_is_not_frozen_is_refused(self):
         self.entries = [entry(seed={"files": {"data.json": "GOOD"},
