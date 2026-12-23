@@ -231,9 +231,10 @@ def scan_modules(root):
                     continue
                 with open(path, encoding="utf-8", errors="replace") as handle:
                     text = handle.read()
-                # A shell check may end `exit 1`/`exit 2`, or `exit $fail`:
-                # the status is still a refusal, and the scan must see it.
-                if re.search(r"(?m)^\s*exit\s+(?:[1-9]|\$)", text):
+                # A shell check may end `exit 1`/`exit 2`, `exit $fail` or
+                # `exit "$fail"`: the status is still a refusal, and the
+                # scan must see it.
+                if re.search(r'(?m)^\s*exit\s+(?:[1-9]|["\']?\$)', text):
                     check_clis.append(rel)
                 continue
             if not name.endswith(".py"):

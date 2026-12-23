@@ -573,8 +573,11 @@ class Pending(Base):
     def write_pending(self, rows):
         path = self.tmp / "docs" / "controls" / "pending.json"
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Raw UTF-8, as the real file is written: an escaped \u201d would be ASCII
+        # and would not exercise the reader's encoding at all.
         path.write_text(json.dumps({"schema": "bvh.controls.pending/1",
-                                    "controls": rows}, indent=2),
+                                    "controls": rows}, indent=2,
+                                   ensure_ascii=False),
                         encoding="utf-8", newline="")
 
     def test_a_good_pending_row_is_green_and_counted(self):
@@ -745,6 +748,49 @@ class Pending(Base):
                               capture_output=True, text=True).stdout.strip()
         self.write_pending([self.ROW])
         self.assertEqual(self.check(base=base)["code"], "base_unreadable")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_curly_quote_at_the_base_is_read_as_utf8(self):
+        # S2-IF-5's crash: the base was decoded as the console's code page.
+        self.write_pending([dict(self.ROW, reason=(
+            "the base says “one path” and this row names it — ” "
+            "is the byte cp1252 cannot decode — which needs twenty characters"))])
+        self.commit_tree("with the curly quote")
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        report = self.check(base=base)
+        self.assertTrue(report["ok"], report)
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_duplicate_key_at_the_base_is_base_unreadable(self):
+        path = self.tmp / "docs" / "controls" / "pending.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"schema": "bvh.controls.pending/1", '
+                        '"schema": "bvh.controls.pending/1", "controls": []}',
+                        encoding="utf-8", newline="")
+        self.commit_tree("duplicate key at the base")
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        self.write_pending([self.ROW])
+        self.assertEqual(self.check(base=base)["code"], "base_unreadable")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_wrong_shape_at_the_base_is_base_unreadable(self):
+        path = self.tmp / "docs" / "controls" / "pending.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([self.ROW]), encoding="utf-8", newline="")
+        self.commit_tree("a list at the base")
+        base = subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        self.write_pending([self.ROW])
+        self.assertEqual(self.check(base=base)["code"], "base_unreadable")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_an_ls_tree_error_is_not_read_as_no_file(self):
+        self.commit_tree("one commit")
+        with self.assertRaises(self.mod.RegistryRefused) as ctx:
+            self.mod._pending_at_base(str(self.tmp), "0" * 40)
+        self.assertEqual(ctx.exception.code, "base_unreadable")
 
     def commit_tree(self, message):
         subprocess.run(["git", "init", "-q", str(self.tmp)], check=True,

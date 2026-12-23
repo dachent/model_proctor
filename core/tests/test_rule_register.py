@@ -105,7 +105,7 @@ def rules():
 def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-latest",
             comment_version=None, comment_runs_on=None, drop=None,
             conditional=None, comment_out_baseline=False, trigger=True,
-            command_shape=None, freeze_env="pinned"):
+            command_shape=None, freeze_env="pinned", registry_env="both"):
     """A workflow in the required shape: one command per step, two lines each."""
     suites = suite_list or SUITES
     suite_lines = chr(10).join('            "%s",' % s for s in suites)
@@ -151,7 +151,9 @@ def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-lat
             out += "        env:" + chr(10)
             out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
                     + chr(10))
-            out += "          BVH_BASE_SHA_PUSH: ${{ github.event.before }}" + chr(10)
+            if registry_env != "no-push":
+                out += ("          BVH_BASE_SHA_PUSH: "
+                        "${{ github.event.before }}" + chr(10))
         elif wants_base == "freeze" and freeze_env != "none":
             # The freeze step carries the base alone: it reads it as an argument.
             out += "        env:" + chr(10)
@@ -294,6 +296,14 @@ class Workflow(Base):
             "          BVH_BASE_SHA: ${{ github.event.before }}", 1)
         report = self.check(ci=text)
         self.assertEqual(report["code"], "ci_base_env_value")
+
+    def test_the_registry_step_needs_both_base_keys(self):
+        # Without the push key a push to main compares HEAD with itself,
+        # and a dropped pending row passes.
+        text = ci_text(registry_env="no-push")
+        report = self.check(ci=text)
+        self.assertEqual(report["code"], "ci_base_env_missing")
+        self.assertIn("BVH_BASE_SHA_PUSH", report["detail"])
 
     def test_the_freeze_step_pins_the_base_expression(self):
         text = ci_text(freeze_env="${{ github.sha }}")

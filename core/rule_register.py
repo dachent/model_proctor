@@ -400,6 +400,9 @@ def evaluate_ci(document):
             # Every required command that reads the base — the registry's own
             # check and anything that expands $env:BVH_BASE_SHA — needs the
             # pinned value on its own step, not a value it happens to inherit.
+            # The registry's check needs **both**: on a push the previous head is
+            # `BVH_BASE_SHA_PUSH`, and without it the comparison is HEAD with
+            # itself, where a dropped pending row passes.
             if command == REQUIRED_COMMANDS[0] or "BVH_BASE_SHA" in command:
                 env = step.get("env")
                 if not isinstance(env, dict) or "BVH_BASE_SHA" not in env:
@@ -407,12 +410,13 @@ def evaluate_ci(document):
                                      "detail": f"{command!r} needs BVH_BASE_SHA on "
                                                f"its step"})
                 else:
-                    for key, value in BASE_ENV.items():
+                    required = (BASE_ENV if command == REQUIRED_COMMANDS[0]
+                                else {"BVH_BASE_SHA": BASE_ENV["BVH_BASE_SHA"]})
+                    for key, value in required.items():
                         if key not in env:
-                            if key == "BVH_BASE_SHA":
-                                problems.append({"code": "ci_base_env_missing",
-                                                 "detail": f"{command!r} needs "
-                                                           f"{key} on its step"})
+                            problems.append({"code": "ci_base_env_missing",
+                                             "detail": f"{command!r} needs "
+                                                       f"{key} on its step"})
                             continue
                         if env[key] != value:
                             problems.append({

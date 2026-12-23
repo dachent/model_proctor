@@ -24,7 +24,7 @@
       "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
       "owner_step": "S7a",
       "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
-      "reason": "plan 4.3 S7a: per-lane durable sessions through the SessionHost adapter; the advancement gate is the PreToolUse hook that host runs, a PowerShell script and not a python module with a __main__ guard"
+      "reason": "the plan's S7a row does not name this hook: the link is mine — the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It is a PowerShell script, not a python module with a __main__ guard, so the seed runner cannot enter through it"
     },
     {
       "id": "ctl-gov-6-floor",
@@ -56,7 +56,7 @@
       "module": "core/state_service.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
-      "reason": "plan 4.3 S7a: the state service refuses a request carrying an older revision before the governor acts on it; the service is a library with no check CLI"
+      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative — one the register never had — as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI"
     },
     {
       "id": "ctl-led-3-receipts",
@@ -124,11 +124,11 @@
     },
     {
       "id": "ctl-run-4-verifier-env-allowlist",
-      "requirement": "STO-4",
+      "requirement": "RUN-4",
       "module": "harnesses/kimi-code/runner/runner.py",
       "owner_step": "S7a",
       "acceptance_test": "harnesses/kimi-code/runner/tests/test_m1_lite.py::A05bVerifierEnvAllowlist::test_an_inherited_variable_does_not_reach_the_verifier",
-      "reason": "plan 4.3 S7a wires the runner and its verifier; the verifier gets an allowlist, not os.environ, but the runner has no check CLI that prints a code a seed could name"
+      "reason": "plan 4.3 S7a wires the runner and its verifier (RUN-4): the verifier gets an allowlist, not os.environ, but the runner has no check CLI that prints a code a seed could name"
     },
     {
       "id": "ctl-s2-if-closed-codes",
@@ -232,7 +232,7 @@
       "module": "core/incidents_store.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_incidents_store.py::MigratedTest::test_custody_for_a_blocked_lane_is_refused",
-      "reason": "plan 4.3 S7a: the incident store refuses a second close on the governor's path; the store is a library with no shipped CLI"
+      "reason": "plan 4.3 S7a: the incident store refuses custody for a lane an incident blocks, on the governor's path; the store is a library with no shipped CLI"
     },
     {
       "id": "ctl-sto-4-incidents",
