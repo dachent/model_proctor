@@ -872,10 +872,8 @@ class Watches(CloseCase):
         (tree / "x.txt").write_text("x", encoding="utf-8")
         real = lease_store.os.scandir
 
-        blind = str(sweeper.extended_path(tree)).lower()
-
         def scandir(path):
-            if str(path).lower().rstrip("\\") == blind.rstrip("\\"):
+            if os.path.basename(str(path).rstrip("\\")) == "blind":
                 raise PermissionError("denied")
             return real(path)
 
