@@ -63,7 +63,10 @@ def _is_reparse(path):
 
 class _Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-incident-migrate-"))
+        # resolved: an 8.3 TEMP (LONGNA~1) makes every path in this file short,
+        # and a junction's target would then never equal the path compared
+        self.tmp = Path(tempfile.mkdtemp(
+            prefix="bvh-incident-migrate-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.db = self.tmp / "state" / "control.db"
         self.conn = store.open_store(self.db, create=True)
@@ -126,6 +129,16 @@ class Import(_Base):
         self.assertEqual(migrate.source_state(self.conn, self.json_path),
                          "missing")
         self.assertEqual(store.source(self.conn), "control.db")
+
+    def test_a_store_without_its_incident_source_is_not_read_as_empty(self):
+        # `_source_marker` cannot say where the incidents in this store came
+        # from; the import refuses rather than treating it as unmigrated.
+        self.conn.execute("DELETE FROM schema_meta WHERE key=?",
+                          (schema.INCIDENTS_SOURCE_KEY,))
+        self.conn.commit()
+        rows = [self.row("INC-1")]
+        self.refused("import_store_unreadable", migrate.import_json, self.conn,
+                     self.write_source(rows))
 
     def test_two_lanes_import_the_same_target_and_both_stay_blocked(self):
         """`sto-4-seeded-key-blocks-one-lane`: the key is (lane, target)."""

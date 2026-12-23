@@ -71,6 +71,22 @@ class Base(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
 
 
+class GitMissing(Base):
+    def test_git_that_cannot_start_is_git_unavailable(self):
+        real = subprocess.run
+
+        def refuse(*args, **kwargs):
+            raise OSError("no such executable")
+
+        subprocess.run = refuse
+        try:
+            with self.assertRaises(self.mod.HookRefused) as caught:
+                self.mod._git(["rev-parse", "--git-dir"], cwd=str(self.repo))
+            self.assertEqual(caught.exception.code, "git_unavailable")
+        finally:
+            subprocess.run = real
+
+
 class Config(Base):
     def test_an_unset_hooks_path_is_refused(self):
         report = self.mod.check(str(self.repo))

@@ -126,6 +126,18 @@ class VersionTest(_Base):
         self.assertEqual(caught.exception.code, "upgrade_required")
         self.assertIn("upgrade_with_copy", caught.exception.detail)
 
+    def test_verify_refuses_a_store_whose_integrity_check_is_not_ok(self):
+        class Rows:
+            def fetchall(self):
+                return [("row 3 missing from index ix_events",)]
+
+        class Broken:
+            def execute(self, sql, *args):
+                return Rows()
+        with self.assertRaises(schema.SchemaRefused) as caught:
+            schema.verify(Broken())
+        self.assertEqual(caught.exception.code, "integrity_failed")
+
     def test_a_foreign_database_with_no_meta_refuses(self):
         self.db.parent.mkdir(parents=True)
         conn = sqlite3.connect(str(self.db))
@@ -364,6 +376,16 @@ class ClosedListTest(_Base):
                 if f"{name} IN (" not in sql:
                     missing.append(f"{table}.{name}")
         self.assertEqual(missing, [], "a closed column without a CHECK")
+
+    def test_check_transition_names_an_unknown_state(self):
+        with self.assertRaises(schema.StateRefused) as caught:
+            schema.check_transition("mission", "CREATED", "unclassified")
+        self.assertEqual(caught.exception.code, "unknown_state")
+
+    def test_check_transition_names_an_illegal_pair(self):
+        with self.assertRaises(schema.StateRefused) as caught:
+            schema.check_transition("mission", "COMPLETE", "ACTIVE")
+        self.assertEqual(caught.exception.code, "illegal_transition")
 
     def test_a_state_outside_the_list_is_refused(self):
         conn = self.fresh_control()

@@ -471,6 +471,22 @@ class BaseResolution(unittest.TestCase):
 
 
 class MissingFiles(unittest.TestCase):
+    def test_a_tree_without_a_registry_folder_is_refused(self):
+        mod = load()
+        import shutil as _shutil
+        tmp = Path(tempfile.mkdtemp(prefix="ctl1-nodir-"))
+        try:
+            (tmp / "tool.py").write_text(MODULE_TEXT, encoding="utf-8", newline="")
+            (tmp / "core" / "tests").mkdir(parents=True)
+            (tmp / "core" / "tests" / "test_stub.py").write_text(
+                STUB_TEST, encoding="utf-8", newline="")
+            write_controls(tmp, [entry()])
+            _shutil.rmtree(tmp / "docs" / "controls" / "registry")
+            report = mod.check(root=tmp, local=True)
+            self.assertEqual(report["code"], "registry_dir_missing")
+        finally:
+            _shutil.rmtree(tmp, ignore_errors=True)
+
     def test_a_missing_exempt_directory_is_a_refusal_with_a_code(self):
         mod = load()
         tmp = Path(tempfile.mkdtemp(prefix="ctl1-exempt-"))
@@ -566,6 +582,8 @@ class Pending(Base):
         "module": "tool.py",
         "owner_step": "S4",
         "acceptance_test": "core/tests/test_stub.py::Stub::test_ok",
+        "codes": [],
+        "raises": "exit status",
         "reason": "the step that ships the command this control refuses through "
                   "has not been built yet, which is why the row exists",
     }
@@ -575,6 +593,8 @@ class Pending(Base):
         path.parent.mkdir(parents=True, exist_ok=True)
         # Raw UTF-8, as the real file is written: an escaped \u201d would be ASCII
         # and would not exercise the reader's encoding at all.
+        rows = [dict(self.ROW, **row) if "codes" not in row else row
+                for row in rows]
         path.write_text(json.dumps({"schema": "bvh.controls.pending/1",
                                     "controls": rows}, indent=2,
                                    ensure_ascii=False),
@@ -699,6 +719,19 @@ class Pending(Base):
         self.write_pending([dict(self.ROW, id=["ctl-x-pending"])])
         report = self.check()
         self.assertEqual(report["code"], "pending_shape")
+
+    def test_a_row_with_no_codes_names_what_it_raises(self):
+        self.write_pending([{key: value for key, value in self.ROW.items()
+                             if key != "raises"}])
+        report = self.check()
+        self.assertEqual(report["code"], "pending_shape")
+        self.assertTrue(any("raises" in problem.get("detail", "")
+                            for problem in report["problems"]), report["problems"])
+
+    def test_a_row_with_no_codes_and_its_exception_is_green(self):
+        self.write_pending([dict(self.ROW, raises="LaneBlocked")])
+        report = self.check()
+        self.assertTrue(report["ok"], report)
 
     def test_an_unbuilt_row_that_names_a_test_is_refused(self):
         self.write_pending([dict(self.ROW, module=None)])
