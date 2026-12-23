@@ -128,6 +128,55 @@ class SharingRetryTest(_Locked):
         self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
         self.assertEqual(list(path.parent.glob(svc.TEMP_PREFIX + "*")), [])
 
+    def test_an_await_waits_past_the_short_read_retry(self):
+        """The lead's case: a 1.0 s hold outlasts read_answer's 0.5 s window.
+
+        `await_answer` has its own rule — a busy refusal means "not there yet"
+        until *its* timeout — and this is the case that shows it: the read's own
+        retry has already expired when the file becomes free.
+        """
+        svc.write_request(self.spool, self.request())
+        svc.write_answer(self.spool, self.answer())
+        path = svc.answer_path(self.spool, "sid-1", "REQ-1")
+        started = time.monotonic()
+        self.hold(path, 1.0)
+        body = svc.await_answer(self.spool, "sid-1", "REQ-1", timeout=5,
+                                poll=0.05)
+        self.assertTrue(body.ok)
+        self.assertLess(time.monotonic() - started, 4.0)
+        self.assertGreaterEqual(time.monotonic() - started, 0.9)
+
+    def test_each_writer_names_its_own_call_when_it_refuses(self):
+        """A refused write says which write refused, not `write_request`.
+
+        The three callers are driven with `os.replace` failing as it does over a
+        held file (a lock cannot be put on a file that does not exist yet), so
+        each refusal carries its own call name, and no temporary file stays.
+        """
+        from unittest import mock
+        svc.write_request(self.spool, self.request())
+        cases = (
+            ("write_request",
+             lambda: svc.write_request(self.spool,
+                                       self.request(request_id="REQ-2"))),
+            ("write_answer", lambda: svc.write_answer(self.spool,
+                                                      self.answer())),
+            ("write_snapshot",
+             lambda: svc.write_snapshot(self.state, {"a": 1}, 1)),
+        )
+        for call, run in cases:
+            with self.subTest(call=call):
+                with mock.patch.object(svc, "READ_RETRY_SECONDS", 0),                         mock.patch.object(
+                            svc.os, "replace",
+                            side_effect=PermissionError(13, "busy")):
+                    with self.assertRaises(ifc.InterfaceRefused) as caught:
+                        run()
+                self.assertEqual(caught.exception.code, ifc.SPOOL_UNREADABLE)
+                self.assertEqual(caught.exception.call, call)
+                self.assertTrue(caught.exception.interface == "StateService")
+                self.assertEqual(list(self.spool.parent.rglob(
+                    svc.TEMP_PREFIX + "*")), [])
+
     def test_a_corrupt_answer_is_refused_at_once(self):
         svc.write_request(self.spool, self.request())
         path = svc.answer_path(self.spool, "sid-1", "REQ-1")
