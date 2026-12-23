@@ -384,6 +384,14 @@ class Measurement(Base):
                  "-m", "second")
         other = self.git("rev-parse", "HEAD")
         self.git("replace", "-f", self.commit_id, other, check=False)
+        # a tag whose short name is the branch's, pointing at an orphan commit
+        # that does not contain the registered one: only the full refs/heads
+        # name passes. No checkout, so the working tree is untouched.
+        tree = self.git("rev-parse", "%s^{tree}" % other)
+        orphan = self.git("-c", "user.email=dev@example.invalid", "-c",
+                          "user.name=definitional", "commit-tree", tree,
+                          "-m", "orphan")
+        self.git("tag", "integration/s1", orphan)
         self.register_ruling(condition=None, name="one_honest.py",
                              candidates=("long",))
         saved = {name: os.environ.get(name) for name in
@@ -494,6 +502,28 @@ class Measurement(Base):
         refused = self.assertRefused(ifc.MEASUREMENT_REFUSED,
                                      self.runner().measure, self.dd())
         self.assertIn("cap", str(refused))
+
+    def test_every_child_is_recorded_under_the_lease(self):
+        """S5: one lease, and one recorded child per run, never this process."""
+        seen = []
+        original = lease_store.LeaseStore.add_process
+
+        def spy(self_, lease_id, identity, kind):
+            seen.append((lease_id, identity.pid, kind))
+            return original(self_, lease_id, identity, kind)
+
+        lease_store.LeaseStore.add_process = spy
+        try:
+            self.register_ruling(condition=None, name="one_honest.py",
+                                 candidates=("long",))
+            self.runner().measure(self.dd())
+        finally:
+            lease_store.LeaseStore.add_process = original
+        self.assertEqual(len(seen), 2, "two runs, two recorded children")
+        self.assertEqual({kind for _, _, kind in seen}, {"measurement"})
+        self.assertEqual(len({lease_id for lease_id, _, _ in seen}), 1,
+                         "one lease for the whole measurement")
+        self.assertNotIn(os.getpid(), [pid for _, pid, _ in seen])
 
     def test_a_timeout_ends_the_whole_tree(self):
         """B3: a grandchild of the run does not survive its timeout."""
