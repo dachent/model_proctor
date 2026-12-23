@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """merge_train - the MRG-3 merge train: compose, test once, land nothing else.
 
-Seven rules: an entry run for the PR own head; dependency order; composition
-as one merge commit per PR, merge behaviour from the base; the derived files
-(a base script, the composed tree declared inputs in a data folder, only
-declared outputs read back); one run for exactly the composed SHA; a red
-composition bisected, the base probed and a flake run twice; and a
-compare-and-swap landing with a read-back. A result check compares the
-composed tree with what the batch says it should be before anything runs. A
-dry run makes no remote write and starts no run. A landed batch is recorded
-before the merge and reconciled after a restart.
-
-The derived command runs as `python -I T/<script>` with its cwd in the data
-folder: only the base code runs, and only the declared outputs come back.
-Stdlib only, Python 3.10.
+Seven rules (entry run, order, compose, derived files, one run per SHA,
+bisect with a base probe and a repeated red prefix, compare-and-swap
+landing with a read-back), a result check before anything runs, a dry run
+that writes nothing, and a record reconciled after a restart. The derived
+command is `python -I T/<script>` with its cwd in the data folder: only the
+base code runs and only declared outputs come back. Stdlib only, 3.10.
 """
 import argparse
 import hashlib
@@ -32,10 +25,9 @@ from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Tuple
 
 DERIVED_RULE_PATH = "derived.json"
-KNOWN_LIMITS = {
-    "rename_edit": ("a rename plus an edit of the same file can be named as a lost "
-                    "change for the wrong PR (docs/steps/S2-MT.md, S8)"),
-}
+KNOWN_LIMITS = {"rename_edit": (
+    "a rename plus an edit of the same file can be named as a lost change for the "
+    "wrong PR, and a path two PRs changed is git's merge (docs/steps/S2-MT.md, S8)")}
 ATTRIBUTE_FILE = ".gitattributes"
 GREEN = "success"
 RED = "failure"
@@ -717,11 +709,7 @@ class ScratchRepo:
         return out.stdout.strip()
 
     def blobs(self, rev, paths):
-        """{path: (mode, blob sha)} for the paths present at `rev`.
-
-        One `ls-tree -z` call for all of them; a path absent from the rev is
-        absent from the mapping, and an unreadable rev refuses.
-        """
+        """{path: (mode, blob)} for the paths present at `rev`, one call each 200."""
         paths = [p for p in dict.fromkeys(paths) if p]
         if not paths:
             return {}
@@ -923,13 +911,8 @@ class ScratchRepo:
         return sorted(set(paths))
 
     def export(self, rev, dest, paths=None):
-        """Write `rev`'s files into `dest` as their stored bytes.
-
-        `paths` limits it to those repo paths (a declared input); otherwise the
-        whole tree. One `ls-tree` and one `cat-file --batch`: no index, no
-        attributes, no line-ending conversion; a link is refused (nothing is
-        followed) and a submodule entry is left out (there is no file).
-        """
+        """Write `rev`'s files into `dest` as their stored bytes: no index, no
+        attributes; a link is refused, a gitlink is skipped."""
         dest = Path(dest)
         dest.mkdir(parents=True, exist_ok=True)
         if paths is not None:
@@ -1014,12 +997,7 @@ class ScratchRepo:
 
 
 def dropped_changes(repo, batch_side, pr_side, result):
-    """Changes one parent made that the resolved result does not carry.
-
-    Compared by (mode, blob): binary files, non-ASCII names, deletes and mode
-    changes are all visible. An unreadable side refuses, so two unreadable
-    sides are never read as equal.
-    """
+    """Changes one parent made that the resolved result does not carry."""
     base_sha = repo.merge_base(batch_side, pr_side)
     sides = (("batch", batch_side), ("pr", pr_side))
     changes = {}
@@ -1312,6 +1290,20 @@ class RecordStore:
                 continue
             if state == "landed" and doc.get("readback"):
                 continue
+            out.append(doc)
+        return out
+
+    def all_records(self):
+        """Every record on disk, oldest batch first; an unreadable one refuses."""
+        out = []
+        for path in sorted(self.dir.glob("batch-*.json"),
+                           key=lambda one: (int(one.stem.split("-")[1]), one.name)):
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raise TrainRefused(f"the record {path} cannot be read")
+            if not isinstance(doc, dict):
+                raise TrainRefused(f"the record {path} is not an object")
             out.append(doc)
         return out
 
@@ -1627,14 +1619,13 @@ class MergeTrain:
                 raise TrainRefused(f"PR {entry.number}: whether {head[:12]} is on "
                                    f"the base cannot be decided")
             if merged:
-                present, missing = self._change_present(head, base_sha)
-                if present:
-                    row["decision"] = "already merged"
-                    self.landed_numbers.add(entry.number)
+                if self._lost_by_record(entry.number, head):
+                    row["decision"] = (
+                        "its head is on the base but a record names its change lost "
+                        "for this head: not counted as landed")
                     continue
-                row["decision"] = (f"its head is on the base through another PR but "
-                                   f"its change is not: {missing}; it is not counted "
-                                   f"as landed")
+                row["decision"] = "already merged"
+                self.landed_numbers.add(entry.number)
                 continue
             if not entry.entry_run:
                 row["decision"] = "not entered: no entry run"
@@ -1655,22 +1646,19 @@ class MergeTrain:
             eligible.append((entry, head))
         return eligible, rows, heads
 
-    def _change_present(self, head, base_sha):
-        """(True, []) when every path the PR changed carries its version on the base.
-
-        A PR whose head is an ancestor of the base because another PR merged it
-        and then removed its change is not on the base in any sense that matters.
-        """
-        base_tree = self.repo.tree_index(base_sha)
-        # the PR's own change is its commit's, not a diff against a base that
-        # already contains it (that diff is empty by construction)
-        own = self.repo.diff_paths(f"{head}^", head)
-        paths = sorted({path for _status, path in own})
-        if not paths:
-            return True, []
-        mine = self.repo.blobs(head, paths)
-        missing = [path for path in paths if base_tree.get(path) != mine.get(path)]
-        return (not missing), missing
+    def _lost_by_record(self, number, head):
+        """True when a record names this PR's change lost for this head and no
+        later record says it landed. A record that cannot be read refuses."""
+        lost = False
+        for record in self.records.all_records():
+            heads = record.get("pr_heads") or {}
+            named = any(item.get("number") == number for item in
+                        record.get("change_lost") or ())
+            if named and str(heads.get(str(number))) == head:
+                lost = True
+            elif lost and record.get("state") in ("landed", "merged") and                     number in (record.get("would_merge") or ()):
+                lost = False
+        return lost
 
     def _order(self, eligible, heads, base_sha, record):
         """Dependency placement; anything not placed takes its dependents with it.
@@ -1760,6 +1748,7 @@ class MergeTrain:
         for rule in rules:
             declared |= set(rule.outputs)
         tools = [tool for rule in rules for tool in rule.tools]
+        declared_inputs = [item for rule in rules for item in rule.inputs]
         base_index = self.repo.tree_index(base_sha)
         base_paths = set(base_index)
         while True:
@@ -1798,6 +1787,17 @@ class MergeTrain:
                                       f"already holds",
                                "left out: a case twin of a base path")
                     break
+                added = [path for status, path in own if status.startswith("A")]
+                if added and declared_inputs:
+                    modes = self.repo.blobs(head, added)
+                    links = sorted(path for path in added
+                                   if (modes.get(path) or ("", ""))[0] == "120000"
+                                   and any(_overlaps(path, item)
+                                           for item in declared_inputs))
+                    if links:
+                        aborted = (entry, f"adds a link under a declared input: {links}",
+                                   "left out: a link under a declared input")
+                        break
                 attr = sorted({path for _status, path in own if _is_attribute_path(path)})
                 if attr:
                     aborted = (entry, f"edits {ATTRIBUTE_FILE}: merge behaviour comes "
@@ -1959,16 +1959,10 @@ class MergeTrain:
     def _result_check(self, composition, base_sha, rules, record, report):
         """Compare the composed tree with what the batch says it should be (R7).
 
-        (a) Every path the composed tree changes must be one a PR of the batch
-        changed, a declared derived output, or a path a resolution names;
-        anything else refuses the batch and names the paths. (b) A path exactly
-        one PR changed, that is no output and no resolution, whose base blob
-        equals the blob at that PR's merge base, must carry the PR's own
-        version, mode and presence: otherwise the PR is named with the path as
-        `change_lost` and left out. (c) A path two PRs changed, or the base
-        changed since, is git's text merge; what is lost there is not found
-        (`docs/steps/S2-MT.md`, S8). Both sides are read from the trees, never
-        from the diff: a deletion is an absence, not an empty entry.
+        (a) every changed path must be a PR's, a declared output or a
+        resolution's; (b) a path exactly one PR changed must carry its own
+        version, else `change_lost`; (c) a path two PRs changed is git's
+        merge and its loss is not found (`docs/steps/S2-MT.md`, S8).
         """
         composed_sha = composition.composed_sha
         outputs = {path for rule in rules for path in rule.outputs}
@@ -1988,10 +1982,10 @@ class MergeTrain:
         candidates = {path: next(iter(numbers)) for path, numbers in counts.items()
                       if len(numbers) == 1 and path not in outputs
                       and path not in resolved}
-        base_index = self.repo.blobs(base_sha, sorted(counts))
-        composed_index = self.repo.blobs(composed_sha, sorted(counts))
         base_tree = self.repo.tree_index(base_sha)
         composed_tree = self.repo.tree_index(composed_sha)
+        base_index = {path: base_tree.get(path) for path in counts}
+        composed_index = {path: composed_tree.get(path) for path in counts}
         changed = {path for path in set(base_tree) | set(composed_tree)
                    if base_tree.get(path) != composed_tree.get(path)}
         stray = sorted(path for path in changed if path not in allowed)
@@ -2343,8 +2337,8 @@ class MergeTrain:
         self.records.complete(record, state="void")
 
     def _merge_message(self, entry, head):
-        return (f"train: compose PR #{entry.number} ({head[:12]})\n\n"
-                f"bvh:merge-pr-{entry.number}")
+        return ("train: compose PR #%d (%s)" % (entry.number, head[:12])
+                + chr(10) + chr(10) + "bvh:merge-pr-%d" % entry.number)
 
     def _pr_body(self, record, composition, intent):
         lines = [intent, "",

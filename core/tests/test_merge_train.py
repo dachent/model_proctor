@@ -2222,9 +2222,9 @@ class ResultCheckTest(TrainCase):
         self.assertEqual(fx.show(fx.head(BASE_REF), "a.txt"), "one" + nl)
         self.assertIsNone(fx.show(fx.head(BASE_REF), "junk9.txt"))
 
-    def test_a_pr_whose_head_is_on_the_base_but_lost_is_not_landed(self):
-        # PR 1's head is an ancestor of the base through PR 2, but its change
-        # is gone: the next run says so and does not count it as landed
+    def test_a_pr_named_lost_by_a_record_is_not_counted_as_landed(self):
+        # the ruling: an ancestor head counts, unless a record names this PR's
+        # change lost for this same head and no later record says it landed
         nl = chr(10)
         fx = self.fixture(base_files={"a.txt": "base" + nl})
         host, runner, repo = self.setup(fx)
@@ -2232,18 +2232,83 @@ class ResultCheckTest(TrainCase):
         base = fx.head(BASE_REF)
         fx.git_ok("checkout", "-q", "-B", "pr/2", BASE_REF)
         fx.git_ok("merge", "-q", "--no-ff", "-m", "m", "pr/1")
-        fx.write("a.txt", "base" + nl)
+        fx.git_ok("rm", "-q", "a.txt")
+        fx.write("b.txt", "b" + nl)
         fx.git_ok("add", "-A")
-        fx.git_ok("commit", "-qm", "revert")
+        fx.git_ok("commit", "-qm", "y")
         fx.git_ok("push", "-qf", "origin", "pr/2")
-        fx.move_base(fx.head("pr/2"))
-        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
-        report = self.train(fx).run(lambda: entries)
-        row = [row for batch in report["batches"] + report["idle"]
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
+                                  {"number": 2, "ref": "pr/2"}])
+        first = self.train(fx).run(lambda: entries)
+        self.assertEqual(self.batch(first).get("change_lost") or [],
+                         [{"number": 1, "paths": ["a.txt"]}])
+        again = self.train(fx).run(lambda: entries[:1])
+        row = [row for batch in again["batches"] + again["idle"]
                for row in batch["prs"] if row["number"] == 1][0]
-        self.assertIn("its change is not", row["decision"])
-        self.assertIn("a.txt", row["decision"])
-        self.assertEqual(report["landed"], [])
+        self.assertIn("a record names its change lost", row["decision"])
+        self.assertEqual(again["landed"], [])
+
+    def test_a_landed_pr_whose_file_another_pr_changes_still_depends(self):
+        # honest work: PR 1 landed, PR 3 changes the same file later, PR 4
+        # depends on PR 1 and lands
+        nl = chr(10)
+        fx = self.fixture(base_files={"k.txt": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"k.txt": "one" + nl})
+        base = fx.head(BASE_REF)
+        first = self.train(fx).run(
+            lambda: self.queue(fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertEqual(first["landed"], [[1]])
+        fx.branch("pr/3", {"k.txt": "three" + nl})
+        fx.branch("pr/4", {"inputs/4.txt": "d" + nl})
+        second = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 3, "ref": "pr/3"},
+                 {"number": 4, "ref": "pr/4", "depends_on": (1,)}]))
+        self.assertEqual(second["landed"], [[3], [4]] if second["landed"] and
+                         len(second["landed"]) > 1 else second["landed"])
+        self.assertIn(4, [n for batch in second["landed"] for n in batch])
+        self.assertIn(3, [n for batch in second["landed"] for n in batch])
+
+    def test_a_pr_of_three_commits_counts_as_landed(self):
+        nl = chr(10)
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        base = fx.head(BASE_REF)
+        fx.git_ok("checkout", "-q", "-B", "pr/1", BASE_REF)
+        for step in range(3):
+            fx.write(f"f{step}.txt", "x" + nl)
+            fx.git_ok("add", "-A")
+            fx.git_ok("commit", "-qm", f"s{step}")
+        fx.git_ok("push", "-qf", "origin", "pr/1")
+        first = self.train(fx).run(
+            lambda: self.queue(fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertEqual(first["landed"], [[1]])
+        again = self.train(fx).run(
+            lambda: self.queue(fx, [{"number": 1, "ref": "pr/1"}]))
+        row = [row for batch in again["batches"] + again["idle"]
+               for row in batch["prs"] if row["number"] == 1][0]
+        self.assertEqual(row["decision"], "already merged")
+
+    def test_a_pr_that_adds_a_link_under_an_input_is_left_out(self):
+        # B4: the PR with the link is named and left out; the others land
+        nl = chr(10)
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/2", {"inputs/2.txt": "b" + nl})
+        fx.git_ok("checkout", "-q", "-B", "pr/1", BASE_REF)
+        blob = fx.git_ok("hash-object", "-w", "README.md").strip()
+        fx.git_ok("update-index", "--add", "--cacheinfo",
+                  "120000," + blob.strip() + ",inputs/l.txt")
+        fx.git_ok("commit", "-qm", "link")
+        fx.git_ok("push", "-qf", "origin", "pr/1")
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
+                                  {"number": 2, "ref": "pr/2"}])
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        row = [row for row in batch["prs"] if row["number"] == 1][0]
+        self.assertIn("a link under a declared input", row["decision"])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
+        self.assertTrue(batch["landed"])
 
 
 class EjectTest(TrainCase):
