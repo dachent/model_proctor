@@ -853,7 +853,7 @@ class Attempts(Case):
 
         def hosted(*states, attempt=None, more=(), pin=pinned):
             one = Evidence(line).host(host_run(7001, CI, *states, start=2), *more,
-                                      *([pin] if pin else []))
+                                      *([dict(pin)] if pin else []))
             one.b["attempt"] = attempt or len(states)
             return one
         red = host_run(6990, CI, "failure", start=0)
