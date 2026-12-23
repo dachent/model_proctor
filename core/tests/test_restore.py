@@ -1239,6 +1239,22 @@ class Restore(_Helpers):
         handed = self.ask(commands, self.put(rid="R3", tickets=["P-1"]))
         self.assertTrue(handed.ok, handed.code)
 
+    # -- round 7, point 6: a held row is the question, from any source --------
+    def test_a_second_record_of_a_held_source_is_refused_even_from_a_fresh_ruling(self):
+        # n5: the held row is answered by decide_grant, not by a second record
+        self.grant(expires_at="2099-01-01T00:00:00")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        self.assertEqual(self.register.grant("G-24H").state, "OUTCOME_UNKNOWN")
+        self.register.record_ruling(self.ruling(
+            "R-FRESH-24", created_at="2027-01-01T00:00:00"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.mk("G-HELD-AGAIN")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("decide_grant", str(caught.exception))
+
 
 _TEMPLATE = []
 _TEMPLATE_COMMENTS = []
@@ -2149,6 +2165,35 @@ class Shared(_Helpers):
         self.assertEqual(marker["state"], "unaccepted", marker)
         self.assertEqual(marker["drill"], "drill-orphan", marker)
         self.assertEqual(resume.unaccepted_restore(self.conn), "drill-orphan")
+
+
+    # -- round 7, point 6: the mutants' own cases ------------------------------
+    def test_an_adopted_target_is_not_owed_a_read(self):
+        # n2: the act after the restore is the sequence that settles it; a
+        # target this store adopted is not owed, one written earlier is
+        import remote_writes
+        self.tracker.comment(ISSUE, "x\nbvh:rw-drill", "bvh:rw-drill")
+        self.assertEqual(self.writer().adopt(self.adapter(), "bvh:rw-drill",
+                                             ISSUE, "the-owner", "ours").state,
+                         "CONFIRMED")
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertEqual(answer.payload["missing"], [], answer.payload)
+        self.assertTrue(answer.payload["complete"], answer.payload)
+        handed = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
+    def test_a_drill_row_without_its_event_is_not_a_store_never_restored(self):
+        # n6: a marker that cannot be read refuses; it never reads as "none"
+        self.conn.execute(
+            "INSERT INTO restore_drills(id, at, backup_id, outcome, notes) "
+            "VALUES('drill-rowless', '2026-12-22T15:00:00', NULL, 'passed', "
+            "'x')")
+        self.conn.commit()
+        with self.assertRaises(resume.ResumeRefused) as caught:
+            resume.restore_state(self.conn)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
 
 
 def _raising(key):
