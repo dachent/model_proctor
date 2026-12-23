@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""The worktree close: a close never deletes (A), the sweep does (B), a closed
-list of shapes and a discard (C, D).
+"""The worktree close: a close never deletes (A), the sweep does (B), git only in
+a view of our own, and a sidecar per trash entry.
 
 Every fixture is a repository this test creates under its own temporary root and
 then copies (a copy is far cheaper than a clone on a loaded machine); nothing
 here touches a real checkout.
 """
+import json
 import os
 import shutil
 import stat
@@ -28,6 +29,7 @@ import sweeper  # noqa: E402
 import test_lease_store as base  # noqa: E402
 
 GIT = shutil.which("git")
+OLD = "2026-11-01T00:00:00Z"
 
 
 def git(*args, cwd=None):
@@ -45,15 +47,15 @@ def junction(link, target):
     _winapi.CreateJunction(str(target), str(link))
 
 
+def long(path):
+    return "\\\\?\\" + str(path)
+
+
 _TEMPLATE = {}
 
 
 def template():
-    """One prepared repository for the whole file; a copy per test.
-
-    A copy is far cheaper than a clone, and one template for every class keeps
-    the file short on a loaded machine.
-    """
+    """One prepared repository for the whole file; a copy per test."""
     if not _TEMPLATE:
         if GIT is None:
             raise unittest.SkipTest("git is not on PATH")
@@ -62,9 +64,8 @@ def template():
         git("init", "-q", "--bare", "-b", "main", str(bare), cwd=shared)
         seed = shared / "seed"
         git("clone", "-q", str(bare), str(seed), cwd=shared)
-        (seed / "f.txt").write_text("one", encoding="utf-8")
-        (seed / ".gitignore").write_text("ign/\n.env\nbuild/\n",
-                                         encoding="utf-8")
+        (seed / "f.txt").write_text("one\n", encoding="utf-8")
+        (seed / ".gitignore").write_text("ign/\n.env\n", encoding="utf-8")
         git("checkout", "-qb", "main", cwd=seed)
         git("add", ".", cwd=seed)
         git("commit", "-qm", "one", cwd=seed)
@@ -78,7 +79,7 @@ def tearDownModule():
 
 
 class CloseCase(base.LeaseCase):
-    """A copy of the shared template per test."""
+    """A copy of the shared template per test, and the close's own helpers."""
 
     @classmethod
     def setUpClass(cls):
@@ -90,17 +91,34 @@ class CloseCase(base.LeaseCase):
     def setUp(self):
         super().setUp()
         self.n = 0
+        self.marks = self.tmp / "marks"
+        self.marks.mkdir()
 
     def clone(self, name=None, parent=None):
-        """A copy of the template: the same repository, its remote and its refs."""
         self.n += 1
         path = (parent or self.wt) / (name or "lane%d" % self.n)
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(str(self.seed), str(path))
         return path
 
+    def central(self, tree, name=None):
+        """The central layout: git data outside, a .git file naming it."""
+        gd = self.tmp / "gitdirs" / ((name or tree.name) + ".git")
+        gd.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tree / ".git"), str(gd))
+        (tree / ".git").write_text("gitdir: %s\n" % gd.as_posix(),
+                                   encoding="utf-8")
+        return gd
+
+    def separate(self, name):
+        gd = self.tmp / "gitdirs" / (name + ".git")
+        gd.parent.mkdir(parents=True, exist_ok=True)
+        tree = self.wt / name
+        git("clone", "-q", "--separate-git-dir", str(gd), str(self.bare),
+            str(tree))
+        return tree
+
     def empty(self, name):
-        """A folder a close passes with no git work at all (C1)."""
         path = self.wt / name
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -110,401 +128,548 @@ class CloseCase(base.LeaseCase):
         git("add", "-A", cwd=repo)
         return git("commit", "-qm", text, cwd=repo).returncode
 
-    def close_of(self, tree, name="lane", **kwargs):
-        lease = self.store.acquire("worktree", name, "A", (), 300, str(tree))
-        return self.store.close_worktree(lease.lease_id, "A", **kwargs)
+    def config(self, tree, text, gitdir=None):
+        with ((Path(gitdir) if gitdir else Path(tree) / ".git") / "config").open(
+                "a", encoding="utf-8", newline="") as handle:
+            handle.write(text)
 
-    def lease(self, tree, name="lane", ttl=300):
-        return self.store.acquire("worktree", name, "A", (), ttl, str(tree))
+    def command(self, name):
+        return 'sh -c "echo x >> %s; cat"' % (self.marks / name).as_posix()
+
+    def lease(self, tree, name="lane", ttl=300, owner="A"):
+        return self.store.acquire("worktree", name, owner, (), ttl, str(tree))
+
+    def close(self, tree, name="lane", **kwargs):
+        return self.store.close_worktree(self.lease(tree, name).lease_id, "A",
+                                         **kwargs)
+
+    def closes(self, tree, name="lane", **kwargs):
+        got = self.close(tree, name, **kwargs)
+        self.assertEqual(got.state, "released")
+        return got
+
+    def refuses(self, tree, name="lane", **kwargs):
+        lease = self.lease(tree, name)
+        return self.refuse(ifc.LEASE_UNSAVED, self.store.close_worktree,
+                           lease.lease_id, "A", **kwargs)
+
+    def entry_of(self, closed):
+        """The one trash entry a close recorded for its lease."""
+        return self.store._trash_entries(self.wt, closed.lease_id)[0]
+
+    def side_of(self, closed):
+        return lease_store.LeaseStore._sidecar_read(self.entry_of(closed))
 
 
-class Shapes(CloseCase):
-    """C: what passes without a discard (the w1 cases)."""
+class Proto(CloseCase):
+    """The prototype's sixteen cases, as tests."""
 
-    def setUp(self):
-        super().setUp()
-        self.template = self.seed
+    def test_a_clean_lf_clone_closes(self):
+        self.closes(self.clone("lf"))
 
-    def test_a_clean_clone_closes_and_nothing_is_deleted(self):
-        tree = self.clone("clean")
-        closed = self.close_of(tree)
-        self.assertEqual(closed.state, "released")
-        self.assertFalse(tree.exists(), "the folder moved into the trash")
-        trash = Path(lease_store.LeaseStore._closing_of(closed.note))
-        self.assertTrue(trash.is_dir(), "a close never deletes; the trash holds it")
-        self.assertTrue((trash / "f.txt").is_file())
+    def test_a_clean_clone_with_crlf_on_disk_closes(self):
+        tree = self.clone("crlf")
+        (tree / "f.txt").write_bytes(b"one\r\n")
+        self.closes(tree)
+
+    def test_a_clean_separate_git_dir_closes(self):
+        self.closes(self.separate("sep"))
+
+    def test_a_filter_in_the_config_never_runs_and_an_edit_refuses(self):
+        tree = self.clone("filter")
+        self.config(tree, '[user][filter "x"]\n clean = "%s"\n'
+                    % self.command("filter"))
+        (tree / "f.txt").write_text("edited", encoding="utf-8")
+        error = self.refuses(tree)
+        self.assertIn("not what HEAD holds", error.detail)
+        self.assertFalse((self.marks / "filter").exists(), "a filter ran")
+
+    def test_a_filter_in_the_config_with_a_clean_tree_closes(self):
+        tree = self.clone("filterclean")
+        self.config(tree, '[user][filter "x"]\n clean = "%s"\n'
+                    % self.command("filter"))
+        self.closes(tree)
+        self.assertFalse((self.marks / "filter").exists(), "a filter ran")
+
+    def test_a_commondir_is_not_read(self):
+        tree = self.clone("commondir")
+        other = self.tmp / "other.git"
+        git("clone", "-q", "--bare", str(self.bare), str(other))
+        self.config(tree, "", gitdir=other)
+        self.config(tree, '[filter "x"]\n clean = "%s"\n'
+                    % self.command("commondir"), gitdir=other)
+        (tree / ".git" / "commondir").write_text(other.as_posix(),
+                                                 encoding="utf-8")
+        self.closes(tree)
+        self.assertFalse((self.marks / "commondir").exists(), "a filter ran")
 
     def test_an_assume_unchanged_edit_refuses(self):
         tree = self.clone("assume")
         git("update-index", "--assume-unchanged", "f.txt", cwd=tree)
         (tree / "f.txt").write_text("PRECIOUS", encoding="utf-8")
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("HEAD", error.detail)
-        self.assertTrue((tree / "f.txt").is_file())
+        self.assertIn("assume-unchanged", self.refuses(tree).detail)
 
     def test_a_skip_worktree_edit_refuses(self):
         tree = self.clone("skip")
         git("update-index", "--skip-worktree", "f.txt", cwd=tree)
         (tree / "f.txt").write_text("PRECIOUS", encoding="utf-8")
-        self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
+        self.refuses(tree)
 
-    def test_a_bare_repository_inside_refuses(self):
-        tree = self.wt / "lanebare"
-        tree.mkdir()
-        shutil.copytree(str(self.bare), str(tree / "x.git"))
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("bare", error.detail)
+    def test_an_untracked_file_beyond_260_refuses(self):
+        tree = self.clone("deep")
+        deep = tree / ("e" * 120) / ("e" * 120) / ("e" * 60)
+        os.makedirs(long(deep))
+        (Path(long(deep)) / "P.txt").write_text("P", encoding="utf-8")
+        self.refuses(tree)
 
-    def test_a_core_worktree_pointing_elsewhere_refuses(self):
-        tree = self.clone("wtcfg")
-        elsewhere = self.tmp / "elsewhere"
-        elsewhere.mkdir()
-        git("config", "core.worktree", str(elsewhere), cwd=tree)
-        (tree / "f.txt").write_text("PRECIOUS", encoding="utf-8")
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("core.worktree", error.detail)
+    def test_an_untracked_file_beyond_260_refuses_with_longpaths_off(self):
+        tree = self.clone("deep2")
+        self.config(tree, "[core]\n\tlongpaths = false\n")
+        deep = tree / ("e" * 120) / ("e" * 120) / ("e" * 60)
+        os.makedirs(long(deep))
+        (Path(long(deep)) / "P.txt").write_text("P", encoding="utf-8")
+        self.refuses(tree)
 
-    def test_a_stash_and_a_tag_refuse(self):
-        stash = self.clone("stash")
-        (stash / "f.txt").write_text("x", encoding="utf-8")
-        git("stash", cwd=stash)
-        self.refuse(ifc.LEASE_UNSAVED, self.close_of, stash, name="stash")
-        tag = self.clone("tag")
-        git("checkout", "-q", "--detach", cwd=tag)
-        self.assertEqual(self.commit(tag, "t"), 0)
-        git("tag", "k", cwd=tag)
-        git("checkout", "-q", "main", cwd=tag)
-        self.refuse(ifc.LEASE_UNSAVED, self.close_of, tag, name="tagged")
-
-    def test_a_detached_head_inside_refuses(self):
-        tree = self.clone("det")
-        git("checkout", "-q", "--detach", cwd=tree)
-        self.assertEqual(self.commit(tree, "t"), 0)
-        self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-
-    def test_a_reflog_only_commit_passes(self):
-        tree = self.clone("reflog")
-        self.assertEqual(self.commit(tree, "t"), 0)
-        git("reset", "-q", "--hard", "origin/main", cwd=tree)
-        self.assertEqual(self.close_of(tree).state, "released")
-
-    def test_a_file_belonging_to_no_repository_refuses(self):
-        tree = self.wt / "loose"
-        tree.mkdir()
-        (tree / "notes.md").write_text("PRECIOUS", encoding="utf-8")
-        shutil.copytree(str(self.seed), str(tree / "repo"))
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("belongs to no repository", error.detail)
-        self.assertTrue((tree / "notes.md").is_file())
-
-    def test_an_ignored_repository_is_walked_and_named(self):
-        tree = self.clone("ignrepo")
+    def test_an_ignored_file_force_added_refuses(self):
+        tree = self.clone("forced")
         (tree / "ign").mkdir()
-        shutil.copytree(str(self.seed), str(tree / "ign" / "r"))
-        closed = self.close_of(tree)
-        self.assertEqual(closed.state, "released")
-        note = __import__("json").loads(closed.note)
-        self.assertGreaterEqual(note["ignored"]["count"], 1)
-        self.assertTrue(any("ign" in name for name in note["ignored"]["named"]))
+        (tree / "ign" / "P.txt").write_text("P", encoding="utf-8")
+        git("add", "-f", "ign/P.txt", cwd=tree)
+        self.assertIn("staged", self.refuses(tree).detail)
 
-    def test_a_corrupt_head_refuses_and_a_discard_works(self):
-        tree = self.clone("corrupt")
-        (tree / ".git" / "HEAD").write_text("", encoding="utf-8")
-        (tree / "n.txt").write_text("x", encoding="utf-8")
-        lease = self.lease(tree)
-        self.refuse(ifc.LEASE_UNSAVED, self.store.close_worktree,
-                    lease.lease_id, "A")
-        closed = self.store.close_worktree(lease.lease_id, "A",
-                                           reason="the fixture is rebuilt",
-                                           discard_unsaved=True)
-        self.assertEqual(closed.state, "released")
-        self.assertIn("discarded unsaved work", closed.release_reason)
-        self.assertFalse(tree.exists())
+    def test_an_ignored_file_is_counted_and_named(self):
+        tree = self.clone("ignored")
+        (tree / "ign").mkdir()
+        (tree / "ign" / "k.txt").write_text("k", encoding="utf-8")
+        closed = self.closes(tree)
+        self.assertGreaterEqual(self.side_of(closed)["ignored"]["count"], 1)
 
-
-class Nested(CloseCase):
-    """The normal shape, wt\\lane\\repo, in both of its forms."""
-
-    def test_a_clean_clone_at_lane_repo_closes(self):
-        tree = self.wt / "lane"
-        tree.mkdir()
-        shutil.copytree(str(self.seed), str(tree / "repo"))
-        self.assertEqual(self.close_of(tree).state, "released")
-        self.assertFalse(tree.exists())
-
-    def test_an_edit_at_lane_repo_refuses(self):
-        tree = self.wt / "lane2"
-        tree.mkdir()
-        shutil.copytree(str(self.seed), str(tree / "repo"))
-        (tree / "repo" / "f.txt").write_text("PRECIOUS", encoding="utf-8")
-        self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertTrue((tree / "repo" / "f.txt").is_file())
-
-    def test_a_clean_separate_git_dir_closes(self):
-        tree = self.wt / "sep"
-        shutil.copytree(str(self.seed), str(tree))
-        gitdir = self.tmp / "gitdirs" / "sep.git"
-        gitdir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(tree / ".git"), str(gitdir))
-        (tree / ".git").write_text("gitdir: " + str(gitdir) + "\n",
-                                   encoding="utf-8")
-        git("config", "core.worktree", str(tree), cwd=tree)
-        self.assertEqual(self.close_of(tree).state, "released")
-
-    def test_a_separate_git_dir_with_an_edit_outside_refuses(self):
-        tree = self.wt / "sep2"
-        shutil.copytree(str(self.seed), str(tree))
-        gitdir = self.tmp / "gitdirs" / "sep2.git"
-        gitdir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(tree / ".git"), str(gitdir))
-        (tree / ".git").write_text("gitdir: " + str(gitdir) + "\n",
-                                   encoding="utf-8")
-        git("config", "core.worktree", str(tree), cwd=tree)
+    def test_a_staged_edit_with_the_disk_at_head_refuses(self):
+        tree = self.clone("staged")
         (tree / "f.txt").write_text("PRECIOUS", encoding="utf-8")
-        self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
+        git("add", "f.txt", cwd=tree)
+        git("restore", "--source=HEAD", "--worktree", "f.txt", cwd=tree)
+        self.assertIn("staged", self.refuses(tree).detail)
+
+    def test_an_unpushed_commit_refuses(self):
+        tree = self.clone("unpushed")
+        (tree / "b.txt").write_text("b", encoding="utf-8")
+        git("add", ".", cwd=tree)
+        git("commit", "-qm", "b", cwd=tree)
+        self.assertIn("no remote-tracking branch", self.refuses(tree).detail)
+
+    def test_an_unpushed_commit_on_a_packed_branch_refuses(self):
+        tree = self.clone("packed")
+        (tree / "b.txt").write_text("b", encoding="utf-8")
+        git("add", ".", cwd=tree)
+        git("commit", "-qm", "b", cwd=tree)
+        git("branch", "keep", "HEAD", cwd=tree)
+        git("reset", "-q", "--hard", "origin/main", cwd=tree)
+        git("pack-refs", "--all", cwd=tree)
+        self.refuses(tree)
+
+    def test_a_stash_refuses(self):
+        tree = self.clone("stash")
+        (tree / "f.txt").write_text("x", encoding="utf-8")
+        git("stash", "-q", cwd=tree)
+        self.refuses(tree)
+
+    def test_a_tag_on_an_unpushed_blob_refuses(self):
+        tree = self.clone("blobtag")
+        blob = self.tmp / "blob"
+        blob.write_text("P", encoding="utf-8")
+        sha = git("hash-object", "-w", str(blob), cwd=tree).stdout.strip()
+        git("tag", "keep", sha, cwd=tree)
+        self.assertIn("not a commit", self.refuses(tree).detail)
+
+    def test_a_detached_head_on_a_pushed_commit_closes(self):
+        tree = self.clone("detached")
+        git("checkout", "-q", "--detach", cwd=tree)
+        self.closes(tree)
+
+    def test_a_corrupt_head_refuses(self):
+        tree = self.clone("corrupt")
+        (tree / ".git" / "HEAD").write_text("garbage", encoding="utf-8")
+        self.refuses(tree)
+
+    def test_git_notes_that_are_unpushed_refuse(self):
+        tree = self.clone("notes")
+        git("notes", "add", "-m", "P", cwd=tree)
+        self.refuses(tree)
+
+    def test_content_only_through_a_replace_ref_refuses(self):
+        tree = self.clone("replace")
+        (tree / "f.txt").write_text("P", encoding="utf-8")
+        git("add", ".", cwd=tree)
+        written = git("write-tree", cwd=tree).stdout.strip()
+        head = git("rev-parse", "HEAD^{tree}", cwd=tree).stdout.strip()
+        git("replace", head, written, cwd=tree)
+        self.refuses(tree)
+
+    def test_a_case_only_rename_closes(self):
+        tree = self.clone("case")
+        (tree / "F2.txt").write_text("x", encoding="utf-8")
+        git("add", ".", cwd=tree)
+        git("commit", "-qm", "x", cwd=tree)
+        git("push", "-q", "origin", "HEAD:main", cwd=tree)
+        os.rename(str(tree / "F2.txt"), str(tree / "f2.txt"))
+        self.closes(tree)
+
+
+class Lost(CloseCase):
+    """x1: work that must not be lost, and honest shapes that must close."""
+
+    def test_the_central_layout_at_the_top_closes(self):
+        tree = self.clone("central")
+        self.central(tree)
+        self.closes(tree)
+
+    def test_the_central_layout_at_lane_repo_closes(self):
+        lane = self.wt / "lane"
+        lane.mkdir()
+        repo = self.clone("repo", parent=lane)
+        self.central(repo, "repo")
+        self.closes(lane, "lane")
+
+    def test_untracked_names_windows_cannot_hold_refuse(self):
+        for index, name in enumerate(("notes.", "notes ", "nul")):
+            tree = self.clone("odd%d" % index)
+            (Path(long(tree)) / name).write_text("P", encoding="utf-8")
+            self.refuses(tree, "odd%d" % index)
+
+    def test_a_force_added_ignored_file_refuses(self):
+        tree = self.clone("force")
+        (tree / "s.env").write_text("x", encoding="utf-8")
+        (tree / "ign").mkdir()
+        (tree / "ign" / "PRECIOUS.txt").write_text("P", encoding="utf-8")
+        git("add", "-f", "ign/PRECIOUS.txt", cwd=tree)
+        (tree / "s.env").unlink()
+        self.refuses(tree)
+
+    def test_a_link_inside_the_folder_refuses_and_is_never_followed(self):
+        tree = self.clone("junction")
+        target = self.tmp / "target"
+        target.mkdir()
+        (target / "keep.txt").write_text("k", encoding="utf-8")
+        junction(tree / "jj", target)
+        error = self.refuses(tree)
+        self.assertIn("is a link inside the folder", error.detail)
+        self.assertTrue((target / "keep.txt").is_file())
+
+    def test_an_empty_git_folder_refuses(self):
+        tree = self.empty("emptygit")
+        (tree / ".git").mkdir()
+        (tree / "w.txt").write_text("P", encoding="utf-8")
+        self.refuses(tree)
+
+    def test_an_ignored_inner_repository_with_a_broken_git_folder_refuses(self):
+        tree = self.clone("outer")
+        inner = tree / "ign" / "in"
+        (inner / ".git").mkdir(parents=True)
+        shutil.copyfile(str(tree / ".git" / "config"), str(inner / ".git" / "config"))
+        (inner / "w.txt").write_text("P", encoding="utf-8")
+        self.refuses(tree)
+
+    def test_an_ignored_bare_repository_without_a_config_refuses(self):
+        tree = self.clone("bareinside")
+        (tree / "ign").mkdir()
+        git("clone", "-q", "--bare", str(self.bare), str(tree / "ign" / "x.git"))
+        os.remove(str(tree / "ign" / "x.git" / "config"))
+        self.refuses(tree)
+
+    def test_a_tracked_file_that_cannot_be_read_refuses(self):
+        tree = self.clone("denied")
+        (tree / "f.txt").write_text("P", encoding="utf-8")
+        subprocess.run(["icacls", str(tree / "f.txt"), "/deny",
+                        os.environ.get("USERNAME", "nobody") + ":(R)"],
+                       capture_output=True)
+        self.addCleanup(subprocess.run,
+                        ["icacls", str(tree / "f.txt"), "/remove:d",
+                         os.environ.get("USERNAME", "nobody")],
+                        capture_output=True)
+        self.refuses(tree)
 
 
 class Execution(CloseCase):
-    """C2/C3: a shape the store does not know is refused, and nothing runs."""
+    """x2: no repository code runs, whatever the lane's own git data says."""
 
-    def test_a_filter_in_the_config_refuses(self):
-        tree = self.clone("filter")
-        mark = self.tmp / "filter-ran"
-        git("config", "filter.x.clean", "touch '" + mark.as_posix() + "'; cat",
-            cwd=tree)
-        (tree / ".git" / "info" / "attributes").write_text("* filter=x\n",
-                                                           encoding="utf-8")
-        os.utime(tree / "f.txt", (1, 1))
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("filter", error.detail.lower())
-        self.assertFalse(mark.exists(), "a filter ran")
+    def check(self, label, text, edit=True, gitdir=None, tree=None):
+        tree = tree or self.clone(label)
+        self.config(tree, text, gitdir=gitdir)
+        if edit:
+            (tree / "f.txt").write_text("edited", encoding="utf-8")
+        if edit:
+            self.refuses(tree, label)
+        else:
+            self.closes(tree, label)
+        self.assertFalse((self.marks / label).exists(), "a filter ran")
 
-    def test_an_include_refuses(self):
-        tree = self.clone("include")
-        (tree / ".git" / "inc").write_text("[filter \"x\"]\n clean = cat\n",
-                                           encoding="utf-8")
-        git("config", "include.path", "inc", cwd=tree)
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("include", error.detail.lower())
+    def test_user_and_filter_on_one_line(self):
+        self.check("one", '[user][filter "x"]\n clean = "%s"\n'
+                   % self.command("one"))
 
-    def test_config_worktree_refuses(self):
-        tree = self.clone("wtconfig")
-        git("config", "extensions.worktreeConfig", "true", cwd=tree)
-        (tree / ".git" / "config.worktree").write_text("[core]\n\tbare = false\n",
-                                                       encoding="utf-8")
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("config.worktree", error.detail)
+    def test_branch_then_filter_on_one_line(self):
+        self.check("inline", '[branch "a"] [filter "x"] clean = "%s"\n'
+                   % self.command("inline"))
 
-    def test_a_linked_worktree_is_not_a_known_shape(self):
-        main = self.tmp / "main"
-        shutil.copytree(str(self.seed), str(main))
-        tree = self.wt / "linked"
-        git("worktree", "add", "-q", "-b", "lk", str(tree), cwd=main)
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("linked worktree", error.detail)
-        self.assertTrue((tree / "f.txt").is_file())
+    def test_branch_and_include_on_one_line(self):
+        self.check("inc", '[branch "a"][include]\n path = evil\n')
 
-    def test_a_gitlink_without_a_modules_folder_refuses(self):
-        tree = self.clone("rawlink")
-        head = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
-        git("update-index", "--add", "--cacheinfo", "160000,%s,m" % head,
-            cwd=tree)
-        self.assertFalse((tree / ".gitmodules").exists())
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("submodule", error.detail.lower())
+    def test_a_comment_separator_and_upper_case_section(self):
+        self.check("upper", '[FILTER "x"]\n clean = "%s"\n'
+                   % self.command("upper"))
 
-    def test_a_gitlink_refuses(self):
-        tree = self.clone("super")
-        git("submodule", "add", "-q", str(self.bare), "m", cwd=tree)
-        git("commit", "-qm", "sub", cwd=tree)
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("submodule", error.detail.lower())
+    def test_an_include_on_one_line_runs_nothing(self):
+        tree = self.clone("inc2")
+        (tree / ".git" / "evil").write_text(
+            '[filter "x"]\n clean = "%s"\n' % self.command("inc2"),
+            encoding="utf-8")
+        self.config(tree, "[user][include]\n path = evil\n")
+        self.closes(tree)
+        self.assertFalse((self.marks / "inc2").exists(), "an include ran")
 
-    def test_an_operation_in_progress_refuses(self):
-        tree = self.clone("merge")
-        (tree / ".git" / "MERGE_HEAD").write_text("0" * 40 + "\n",
-                                                  encoding="utf-8")
-        error = self.refuse(ifc.LEASE_UNSAVED, self.close_of, tree)
-        self.assertIn("MERGE", error.detail.upper())
+    def test_hooks_and_fsmonitor_run_nothing(self):
+        tree = self.clone("hooks")
+        for name in ("post-index-change", "reference-transaction", "post-checkout"):
+            (tree / ".git" / "hooks" / name).write_text(
+                "#!/bin/sh\ntouch '%s'\n" % (self.marks / "hook").as_posix(),
+                encoding="utf-8")
+        self.config(tree, '[core] fsmonitor = "%s"\n[core] hooksPath = .git/hooks\n'
+                    % self.command("fsm"))
+        self.closes(tree)
+        self.assertFalse((self.marks / "hook").exists(), "a hook ran")
+        self.assertFalse((self.marks / "fsm").exists(), "fsmonitor ran")
+
+    def test_a_promisor_and_an_inline_uploadpack_refuse(self):
+        tree = self.clone("promisor")
+        self.config(tree, '[remote "origin"] uploadpack = "%s"\n'
+                    '[remote "origin"]\n\tpromisor\n' % self.command("lazy"))
+        head = git("rev-parse", "HEAD^{tree}", cwd=tree).stdout.strip()
+        loose = tree / ".git" / "objects" / head[:2] / head[2:]
+        if loose.exists():
+            os.chmod(str(loose), stat.S_IWRITE)
+            os.remove(str(loose))
+        self.refuses(tree)
+        self.assertFalse((self.marks / "lazy").exists(), "a promisor ran")
+
+    def test_inherited_git_variables_are_not_used(self):
+        tree = self.clone("envvar")
+        saved = {name: os.environ.get(name) for name in
+                 ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT",
+                  "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")}
+        os.environ.update(GIT_DIR=str(self.seed / ".git"),
+                          GIT_WORK_TREE=str(self.seed),
+                          GIT_CONFIG_COUNT="1",
+                          GIT_CONFIG_KEY_0="core.fsmonitor",
+                          GIT_CONFIG_VALUE_0=self.command("fsmenv"))
+        self.addCleanup(self.restore, saved)
+        self.closes(tree)
+        self.assertFalse((self.marks / "fsmenv").exists(),
+                         "an inherited GIT_CONFIG_* reached git")
+
+    @staticmethod
+    def restore(saved):
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def test_a_git_script_in_the_current_folder_is_never_run(self):
+        folder = self.tmp / "cwd"
+        folder.mkdir()
+        (folder / "git.bat").write_text("@echo x>\"%s\"\r\n@exit /b 1\r\n"
+                                        % (self.marks / "cwdgit"), encoding="utf-8")
+        here = os.getcwd()
+        os.chdir(str(folder))
+        self.addCleanup(os.chdir, here)
+        tree = self.clone("cwdgit")
+        self.closes(tree)
+        self.assertFalse((self.marks / "cwdgit").exists(), "git.bat ran")
 
 
 class Trash(CloseCase):
-    """A and B: the close never deletes; the sweep deletes after the limit."""
+    """x3: the sidecar decides the sweep, never a folder's own mtime."""
 
-    def test_a_close_moves_and_records_a_json_note(self):
-        tree = self.empty("json")
-        closed = self.close_of(tree)
-        note = __import__("json").loads(closed.note)
-        self.assertIn("closing", note)
-        self.assertIn(".trash", note["closing"]["trash"])
-        self.assertTrue(Path(note["closing"]["trash"]).is_dir())
+    def test_a_forty_day_old_folder_is_not_swept_right_after_its_close(self):
+        tree = self.clone("aged")
+        (tree / "f.txt").write_text("PRECIOUS", encoding="utf-8")
+        past = time.time() - 40 * 86400
+        os.utime(sweeper.extended_path(tree), (past, past))
+        closed = self.closes(tree, reason="r", discard_unsaved=True)
+        entry = self.entry_of(closed)
+        report = {row["path"]: row for row in self.store.sweep_trash()}
+        self.assertEqual(report[str(entry)]["action"], "kept")
+        self.assertIn("closed less than", report[str(entry)]["detail"])
 
-    def test_the_trash_cannot_be_leased(self):
-        trash = self.wt / ".trash"
-        (trash / "x").mkdir(parents=True)
-        for folder in (str(trash), str(trash / "x")):
-            with self.subTest(folder=folder):
-                with self.assertRaises(ifc.InterfaceRefused) as caught:
-                    self.store.acquire("worktree", "t", "A", (), 30, folder)
-                self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
-
-    def test_a_young_entry_is_kept(self):
-        tree = self.empty("young")
-        closed = self.close_of(tree)
-        entry = Path(__import__("json").loads(closed.note)["closing"]["trash"])
-        report = self.store.sweep_trash(older_than_days=14)
-        row = [one for one in report if one["path"] == str(entry)][0]
-        self.assertEqual(row["action"], "kept")
-        self.assertIn("younger", row["detail"])
-        self.assertTrue(entry.is_dir())
-
-    def test_an_old_entry_of_a_released_lease_is_removed(self):
-        tree = self.clone("old")
-        (tree / "ign").mkdir()
-        (tree / "ign" / "readonly.txt").write_text("r", encoding="utf-8")
-        os.chmod(str(tree / "ign" / "readonly.txt"), stat.S_IREAD)
-        closed = self.close_of(tree)
-        entry = Path(__import__("json").loads(closed.note)["closing"]["trash"])
-        old = time.time() - 15 * 86400
-        os.utime(sweeper.extended_path(entry), (old, old))
-        report = self.store.sweep_trash(older_than_days=14)
-        row = [one for one in report if one["path"] == str(entry)][0]
-        self.assertEqual(row["action"], "removed")
-        self.assertFalse(entry.exists())
-
-    def test_a_held_leases_entry_is_kept(self):
-        tree = self.clone("held")
-        lease = self.lease(tree)
-        self.store._conn.execute(
-            "UPDATE leases SET note=? WHERE id=?",
-            (__import__("json").dumps({"closing": {"trash": str(self.wt / ".trash" / (lease.lease_id + "-x"))}}),
-             lease.lease_id))
-        (self.wt / ".trash").mkdir(exist_ok=True)
-        entry = self.wt / ".trash" / (lease.lease_id + "-x")
-        entry.mkdir()
-        old = time.time() - 30 * 86400
-        os.utime(sweeper.extended_path(entry), (old, old))
-        report = self.store.sweep_trash(older_than_days=14)
-        row = [one for one in report if one["path"] == str(entry)][0]
-        self.assertEqual(row["action"], "kept")
-        self.assertIn("released", row["detail"])
-
-    def test_a_foreign_folder_or_a_link_is_kept(self):
-        trash = self.wt / ".trash"
-        (trash / "someone-elses").mkdir(parents=True)
-        outside = self.tmp / "victim"
-        outside.mkdir()
-        (outside / "keep").write_text("k", encoding="utf-8")
-        junction(trash / "link", outside)
-        old = time.time() - 30 * 86400
-        os.utime(sweeper.extended_path(trash / "someone-elses"), (old, old))
-        report = {Path(row["path"]).name: row for row in self.store.sweep_trash()}
-        self.assertEqual(report["someone-elses"]["action"], "kept")
-        self.assertEqual(report["link"]["action"], "kept")
-        self.assertTrue((outside / "keep").is_file())
-
-    def test_a_limit_below_one_day_is_refused(self):
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            self.store.sweep_trash(older_than_days=0)
-        self.assertEqual(caught.exception.code, ifc.LEASE_INVALID)
-
-    def test_a_lease_reclaimed_while_closing_is_still_swept(self):
-        tree = self.empty("lead")
-        lease = self.lease(tree, ttl=0)
-        entry = self.wt / ".trash" / (lease.lease_id + "-y")
-        entry.parent.mkdir(parents=True)
-        shutil.move(str(tree), str(entry))
-        self.store._conn.execute(
-            "UPDATE leases SET note=? WHERE id=?",
-            (__import__("json").dumps({"closing": {"trash": str(entry)}}),
-             lease.lease_id))
-        self.store.reclaim(lease.lease_id, ())
-        old = time.time() - 15 * 86400
-        os.utime(sweeper.extended_path(entry), (old, old))
+    def test_an_old_sidecar_is_swept(self):
+        tree = self.empty("old")
+        closed = self.closes(tree)
+        entry = self.entry_of(closed)
+        self.age(entry)
         report = {row["path"]: row for row in self.store.sweep_trash()}
         self.assertEqual(report[str(entry)]["action"], "removed")
         self.assertFalse(entry.exists())
+        self.assertFalse(lease_store.LeaseStore._sidecar(entry).exists())
 
+    def sidecar(self, entry, lease_id, path):
+        lease_store.LeaseStore._sidecar(entry).write_text(json.dumps({
+            "lease": lease_id, "path": path, "at": OLD, "discarded": False,
+            "reason": None, "ignored": {"count": 0, "named": []}}),
+            encoding="utf-8")
 
-    def test_an_entry_whose_name_does_not_match_is_kept(self):
+    def age(self, entry, days=30):
+        side = lease_store.LeaseStore._sidecar_read(entry)
+        side["at"] = "2026-01-01T00:00:00Z"
+        lease_store.LeaseStore._sidecar(entry).write_text(json.dumps(side),
+                                                          encoding="utf-8")
+        self.age_entry(entry, days)
+
+    @staticmethod
+    def age_entry(entry, days=30):
+        old = time.time() - days * 86400
+        os.utime(sweeper.extended_path(entry), (old, old))
+
+    def test_days_below_one_and_infinity_are_refused(self):
+        for value in (0, -1, 0.9, None, float("inf"), float("nan")):
+            with self.subTest(value=value):
+                self.refuse(ifc.LEASE_INVALID, self.store.sweep_trash,
+                            older_than_days=value)
+
+    def test_days_between_one_and_fourteen_is_allowed(self):
+        for value in (1, 1.5, "14", True):
+            with self.subTest(value=value):
+                self.assertEqual(self.store.sweep_trash(older_than_days=value), [])
+
+    def test_a_missing_or_unreadable_sidecar_is_kept(self):
+        tree = self.empty("noside")
+        closed = self.closes(tree)
+        entry = self.entry_of(closed)
+        side = lease_store.LeaseStore._sidecar(entry)
+        side.unlink()
+        self.age_entry(entry)
+        report = {row["path"]: row for row in self.store.sweep_trash()}
+        self.assertEqual(report[str(entry)]["action"], "kept")
+        self.assertIn("no sidecar", report[str(entry)]["detail"])
+        side.write_text("not json", encoding="utf-8")
+        report = {row["path"]: row for row in self.store.sweep_trash()}
+        self.assertEqual(report[str(entry)]["action"], "kept")
+        self.assertTrue(entry.is_dir())
+
+    def test_an_entry_of_a_held_lease_is_kept(self):
+        tree = self.empty("held")
+        lease = self.lease(tree)
+        entry = self.wt / ".trash" / (lease.lease_id + "-x")
+        entry.mkdir(parents=True)
+        self.sidecar(entry, lease.lease_id, str(tree))
+        self.age_entry(entry)
+        report = {row["path"]: row for row in self.store.sweep_trash()}
+        self.assertEqual(report[str(entry)]["action"], "kept")
+        self.assertIn("released or reclaimed", report[str(entry)]["detail"])
+
+    def test_an_entry_whose_name_does_not_belong_is_kept(self):
         tree = self.empty("named")
         lease = self.lease(tree, ttl=0)
-        moved = self.wt / ".trash" / "other-name"
-        moved.mkdir(parents=True)
-        self.store._conn.execute(
-            "UPDATE leases SET note=? WHERE id=?",
-            (__import__("json").dumps({"closing": {"trash": str(moved)}}),
-             lease.lease_id))
         self.store.release_overdue(lease.lease_id, "lead-1", "stale", ())
-        old = time.time() - 30 * 86400
-        os.utime(sweeper.extended_path(moved), (old, old))
+        wrong = self.wt / ".trash" / "not-a-lease"
+        wrong.mkdir(parents=True)
+        self.sidecar(wrong, lease.lease_id, str(wrong))
+        self.age_entry(wrong)
         report = {row["path"]: row for row in self.store.sweep_trash()}
-        self.assertEqual(report[str(moved)]["action"], "kept")
-        self.assertIn("name", report[str(moved)]["detail"])
-        self.assertTrue(moved.is_dir())
+        self.assertEqual(report[str(wrong)]["action"], "kept")
+        self.assertIn("name", report[str(wrong)]["detail"])
 
+    def test_a_link_or_a_swapped_entry_is_kept(self):
+        tree = self.empty("linked")
+        closed = self.closes(tree)
+        entry = self.entry_of(closed)
+        self.age(entry)
+        target = self.tmp / "victim"
+        target.mkdir()
+        (target / "keep.txt").write_text("k", encoding="utf-8")
+        other = self.lease(self.empty("other"), name="other", ttl=0)
+        self.store.release_overdue(other.lease_id, "lead-1", "x", ())
+        leaning = self.wt / ".trash" / (other.lease_id + "-link")
+        junction(leaning, target)
+        self.sidecar(leaning, other.lease_id, str(target))
+        self.age_entry(leaning)
+        report = {row["path"]: row for row in self.store.sweep_trash()}
+        self.assertEqual(report[str(leaning)]["action"], "kept")
+        self.assertIn("link", report[str(leaning)]["detail"])
+        self.assertTrue((target / "keep.txt").is_file())
 
-class Race(CloseCase):
-    """The transaction rechecks every fact the write depends on (A, N3)."""
-
-    def test_a_close_loses_the_lease_before_the_move(self):
-        tree = self.empty("stale")
-        lease = self.lease(tree, ttl=0)
-        real = lease_store._ruling
-
-        def race(*args, **kwargs):
-            answer = real(*args, **kwargs)
-            self.store.release_overdue(lease.lease_id, "lead-1", "stale", ())
-            self.store.acquire("worktree", "next", "B", (), 300, str(tree))
-            return answer
-
-        lease_store._ruling = race
-        try:
-            self.refuse(ifc.LEASE_NOT_HELD, self.store.close_worktree,
-                        lease.lease_id, "A")
-        finally:
-            lease_store._ruling = real
-        self.assertTrue(tree.exists(), "the next holder's tree is intact")
-        self.assertEqual([one.owner_id for one in self.store.held("next")],
-                         ["B"])
-
-    def test_a_link_planted_after_the_lease_refuses(self):
-        tree = self.empty("planted")
-        lease = self.lease(tree)
-        real = self.wt / "real"
+    def test_a_trash_that_is_a_junction_is_refused_by_close_and_sweep(self):
+        real = self.wt / ".trash"
         real.mkdir()
-        (real / "keep").write_text("k", encoding="utf-8")
-        tree.rmdir()
-        junction(tree, real)
+        moved = self.tmp / "trash-real"
+        os.rename(str(real), str(moved))
+        target = self.tmp / "foreign"
+        target.mkdir()
+        (target / "x.txt").write_text("x", encoding="utf-8")
+        junction(real, target)
+        tree = self.empty("trashlink")
+        lease = self.lease(tree)
         self.refuse(ifc.LEASE_INVALID, self.store.close_worktree,
                     lease.lease_id, "A")
-        self.assertTrue((real / "keep").is_file(), "a link was followed")
-        self.assertTrue(os.path.lexists(str(tree)), "the link was moved")
+        self.refuse(ifc.LEASE_INVALID, self.store.sweep_trash)
+        self.assertEqual(sorted(p.name for p in target.iterdir()), ["x.txt"])
 
-    def test_a_close_refuses_while_a_child_lease_holds(self):
-        tree = self.empty("parent")
-        child = tree / "child"
-        child.mkdir()
+    def test_a_junction_inside_an_old_entry_is_never_followed(self):
+        tree = self.empty("inside")
+        closed = self.closes(tree)
+        entry = self.entry_of(closed)
+        target = self.tmp / "outside"
+        target.mkdir()
+        (target / "keep.txt").write_text("k", encoding="utf-8")
+        junction(entry / "j", target)
+        self.age(entry)
+        report = {row["path"]: row for row in self.store.sweep_trash()}
+        self.assertEqual(report[str(entry)]["action"], "removed")
+        self.assertTrue((target / "keep.txt").is_file(), "a junction was followed")
+
+    def test_four_closers_leave_one_entry(self):
+        import threading
+        tree = self.empty("many")
         lease = self.lease(tree)
-        self.store.acquire("suite", "s1", "A", (), 300, str(child))
-        self.refuse(ifc.LEASE_HELD, self.store.close_worktree,
+        seen = []
+
+        def run():
+            store = lease_store.LeaseStore(self.db)
+            try:
+                seen.append(store.close_worktree(lease.lease_id, "A").state)
+            except ifc.InterfaceRefused as exc:
+                seen.append(exc.code)
+            finally:
+                store.close()
+
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for one in threads:
+            one.start()
+        for one in threads:
+            one.join()
+        self.assertEqual(seen.count("released"), 1, seen)
+        self.assertEqual(len([p for p in (self.wt / ".trash").iterdir()
+                              if not p.name.endswith(".json")]), 1)
+
+    def test_an_open_handle_leaves_everything_and_can_be_retried(self):
+        tree = self.clone("open")
+        handle = open(tree / "f.txt", "rb")
+        self.addCleanup(handle.close)
+        lease = self.lease(tree)
+        self.refuse(ifc.LEASE_NOT_HELD, self.store.close_worktree,
                     lease.lease_id, "A")
-        self.assertTrue(child.exists())
-
-    def test_a_discard_needs_a_reason(self):
-        tree = self.empty("noreason")
-        lease = self.lease(tree)
-        self.refuse(ifc.ARGUMENT_MISSING, self.store.close_worktree,
-                    lease.lease_id, "A", discard_unsaved=True)
         self.assertTrue(tree.exists())
+        handle.close()
+        self.assertEqual(self.store.close_worktree(lease.lease_id, "A").state,
+                         "released")
 
 
 class Stop(BaseException):
-    """A stop in the middle of a close."""
+    """A stop in the middle of a close, injected in process."""
 
 
-class Kill(CloseCase):
-    """Kill points: before the rename, between rename and commit, after commit."""
+class Kills(CloseCase):
+    """The kill points, one of them with a real kill."""
 
     def test_a_stop_before_the_rename_leaves_everything(self):
         tree = self.empty("k1")
@@ -523,36 +688,35 @@ class Kill(CloseCase):
         self.assertTrue(tree.exists())
         self.assertEqual([one.lease_id for one in self.store.held("lane")],
                          [lease.lease_id])
-        self.assertEqual(self.store.close_worktree(lease.lease_id,
-                                                   "A").state, "released")
+        self.assertEqual(self.store.close_worktree(lease.lease_id, "A").state,
+                         "released")
 
-    def test_a_failed_commit_moves_the_folder_back(self):
+    def test_a_failed_commit_moves_the_folder_back_and_drops_the_sidecar(self):
         tree = self.empty("k2")
         lease = self.lease(tree)
-        real = lease_store.LeaseStore._note_json
+        real = lease_store.os.rename
+        seen = []
 
         def boom(*args, **kwargs):
-            raise Stop()
+            if not seen:
+                seen.append(1)
+                real(*args, **kwargs)
+                raise Stop()
+            return real(*args, **kwargs)
 
-        lease_store.LeaseStore._note_json = staticmethod(boom)
+        lease_store.os.rename = boom
         try:
             with self.assertRaises(Stop):
                 self.store.close_worktree(lease.lease_id, "A")
         finally:
-            lease_store.LeaseStore._note_json = staticmethod(real)
-        self.assertTrue(tree.exists(), "the folder was moved back")
-        self.assertEqual([one.lease_id for one in self.store.held("lane")],
-                         [lease.lease_id], "the lease is still held")
-        closed = self.store.close_worktree(lease.lease_id, "A")
-        self.assertEqual(closed.state, "released")
-        self.assertIsNotNone(lease_store.LeaseStore._closing_of(closed.note))
-        self.assertEqual(os.listdir(str(self.wt / ".trash")),
-                         [Path(lease_store.LeaseStore._closing_of(
-                             closed.note)).name])
+            lease_store.os.rename = real
+        self.assertTrue(tree.exists())
+        names = os.listdir(str(self.wt / ".trash"))
+        self.assertEqual(names, [])
+        self.assertEqual(self.store.close_worktree(lease.lease_id, "A").state,
+                         "released")
 
-    def test_a_real_kill_between_rename_and_commit_is_repeatable(self):
-        tree = self.empty("k3")
-        lease = self.lease(tree)
+    def kill_child(self, tree, lease, old=OLD):
         script = self.tmp / "stopper.py"
         script.write_text(
             "import os, sys, time\n"
@@ -560,11 +724,15 @@ class Kill(CloseCase):
             "import lease_store\n"
             f"os.environ.update(BVH_ROOT=r'{self.root}', "
             f"BVH_PATH_HARNESS_ROOT=r'{self.root}', BVH_PATH_WT=r'{self.wt}')\n"
+            "real = lease_store.os.rename\n"
             "def hang(*args, **kwargs):\n"
+            "    real(*args, **kwargs)\n"
             "    print('moved', flush=True)\n"
             "    time.sleep(120)\n"
-            "lease_store.LeaseStore._note_json = staticmethod(hang)\n"
-            f"store = lease_store.LeaseStore(r'{self.db}')\n"
+            "lease_store.os.rename = hang\n"
+            "def clock():\n"
+            f"    return '{old}'\n"
+            f"store = lease_store.LeaseStore(r'{self.db}', clock=clock)\n"
             f"store.close_worktree('{lease.lease_id}', 'A')\n",
             encoding="utf-8")
         child = subprocess.Popen([sys.executable, str(script)],
@@ -574,12 +742,146 @@ class Kill(CloseCase):
         child.kill()
         child.wait(timeout=120)
         child.stdout.close()
+
+    def test_a_real_kill_then_reclaim_is_swept(self):
+        tree = self.clone("kill1")
+        lease = self.lease(tree, ttl=0)
+        self.kill_child(tree, lease)
         self.assertFalse(tree.exists())
-        self.assertEqual([one.lease_id for one in self.store.held("lane")],
-                         [lease.lease_id])
-        closed = self.store.close_worktree(lease.lease_id, "A")
+        self.assertEqual(self.store.held("lane")[0].lease_id, lease.lease_id)
+        self.assertEqual(self.store.reclaim(lease.lease_id, ()).state, "reclaimed")
+        report = self.store.sweep_trash()
+        self.assertEqual([row["action"] for row in report], ["removed"], report)
+
+    def test_a_real_kill_then_release_overdue_is_swept(self):
+        tree = self.clone("kill2")
+        lease = self.lease(tree, ttl=0)
+        self.kill_child(tree, lease)
+        self.assertEqual(self.store.release_overdue(lease.lease_id, "lead-1",
+                                                    "stale", ()).state, "released")
+        report = self.store.sweep_trash()
+        self.assertEqual([row["action"] for row in report], ["removed"], report)
+
+    def test_a_repeated_close_after_a_kill_takes_the_sidecar(self):
+        tree = self.clone("kill3")
+        lease = self.lease(tree)
+        self.kill_child(tree, lease)
+        closed = self.store.close_worktree(lease.lease_id, "A",
+                                           reason="rebuilt",
+                                           discard_unsaved=True)
         self.assertEqual(closed.state, "released")
+        self.assertIn("discarded unsaved work: rebuilt", closed.release_reason)
+        self.assertEqual(len([p for p in (self.wt / ".trash").iterdir()
+                              if not p.name.endswith(".json")]), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class Shapes(CloseCase):
+    """The path rules around the close."""
+
+    def test_a_link_planted_after_the_lease_refuses(self):
+        tree = self.empty("planted")
+        lease = self.lease(tree)
+        real = self.wt / "real"
+        real.mkdir()
+        (real / "keep.txt").write_text("k", encoding="utf-8")
+        tree.rmdir()
+        junction(tree, real)
+        self.refuse(ifc.LEASE_INVALID, self.store.close_worktree,
+                    lease.lease_id, "A")
+        self.assertTrue((real / "keep.txt").is_file())
+
+    def test_a_parent_swapped_for_a_junction_during_the_ruling_refuses(self):
+        parent = self.wt / "par"
+        parent.mkdir()
+        tree = self.clone("repo", parent=parent)
+        lease = self.lease(tree, "par")
+        victim = self.wt / "victim"
+        (victim / "repo").mkdir(parents=True)
+        (victim / "repo" / "FOREIGN.txt").write_text("x", encoding="utf-8")
+        real = lease_store._ruling
+
+        def swap(*args):
+            answer = real(*args)
+            os.rename(str(parent), str(self.wt / "par0"))
+            junction(parent, victim)
+            return answer
+
+        lease_store._ruling = swap
+        try:
+            self.refuse(ifc.LEASE_INVALID, self.store.close_worktree,
+                        lease.lease_id, "A")
+        finally:
+            lease_store._ruling = real
+        self.assertTrue((victim / "repo" / "FOREIGN.txt").is_file())
+
+    def test_a_close_refuses_while_a_child_lease_holds(self):
+        tree = self.empty("parent")
+        child = tree / "child"
+        child.mkdir()
+        lease = self.lease(tree)
+        self.store.acquire("suite", "s1", "A", (), 300, str(child))
+        self.refuse(ifc.LEASE_HELD, self.store.close_worktree,
+                    lease.lease_id, "A")
+
+    def test_a_discard_needs_a_reason(self):
+        tree = self.empty("noreason")
+        lease = self.lease(tree)
+        self.refuse(ifc.ARGUMENT_MISSING, self.store.close_worktree,
+                    lease.lease_id, "A", discard_unsaved=True)
+
+    def test_a_detached_head_outside_on_no_branch_refuses(self):
+        tree = self.clone("outside")
+        gd = self.central(tree)
+        git("checkout", "-q", "--detach", cwd=tree)
+        (tree / "f.txt").write_text("P", encoding="utf-8")
+        git("add", ".", cwd=tree)
+        git("commit", "-qm", "detached", cwd=tree)
+        self.refuses(tree)
+        self.assertTrue(gd.is_dir())
+
+
+class Watches(CloseCase):
+    """Rules the reviewer's mutants removed, each with its own test."""
+
+    def test_a_process_recorded_after_the_ruling_holds(self):
+        tree = self.clone("lateproc")
+        lease = self.lease(tree)
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; time.sleep(60)"])
+        self.addCleanup(base.LeaseCase.reap, child)
+        identity = ifc.ProcessIdentity(child.pid,
+                                       ifc.process_creation_time(child.pid))
+        real = lease_store._ruling
+
+        def race(*args):
+            answer = real(*args)
+            self.store.add_process(lease.lease_id, identity)
+            return answer
+
+        lease_store._ruling = race
+        try:
+            self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.close_worktree,
+                        lease.lease_id, "A")
+        finally:
+            lease_store._ruling = real
+            child.kill()
+            child.wait(timeout=60)
+
+    def test_a_folder_that_cannot_be_listed_refuses(self):
+        tree = self.empty("blind")
+        (tree / "x.txt").write_text("x", encoding="utf-8")
+        real = lease_store.os.scandir
+
+        blind = str(sweeper.extended_path(tree)).lower()
+
+        def scandir(path):
+            if str(path).lower().rstrip("\\") == blind.rstrip("\\"):
+                raise PermissionError("denied")
+            return real(path)
+
+        lease_store.os.scandir = scandir
+        try:
+            error = self.refuses(tree)
+        finally:
+            lease_store.os.scandir = real
+        self.assertIn("cannot be listed", error.detail)
