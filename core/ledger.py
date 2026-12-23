@@ -497,6 +497,22 @@ class Ledger:
     def connection(self):
         return self._conn
 
+    def unit(self, conn, call=None):
+        """The transaction unit, as a public name for the packages that write.
+
+        `with store.unit(conn): ...` is one `BEGIN IMMEDIATE` when the caller has
+        no transaction and a `SAVEPOINT` when it has one; a refusal or an error
+        inside it is rolled back to that point (and a raw store error becomes a
+        documented refusal). `store.unit(conn, call)` runs `call()` inside it and
+        returns its result. The packages that write (`anchor`, `backup`, and the
+        later `loop_state` and `state_commands`) share this one implementation
+        rather than copying it.
+        """
+        if call is None:
+            return _Unit(conn)
+        with _Unit(conn):
+            return call()
+
     def append(self, conn, event, expected_revision):
         if not isinstance(event, ifc.Event):
             _refuse("append", ifc.ARGUMENT_MISSING, "an Event is required")

@@ -748,6 +748,40 @@ class Rows(Base):
 # The carried defects this package cannot fix in a frozen file.
 # ---------------------------------------------------------------------------
 
+class PublicUnit(Base):
+    """`Ledger.unit` is the transaction unit the other packages write in."""
+
+    def test_the_public_name_is_the_same_unit(self):
+        store = self.make()
+        conn = store.connection()
+        conn.execute("BEGIN IMMEDIATE")
+        with self.assertRaises(ifc.InterfaceRefused):
+            with store.unit(conn):
+                store.create_mission(conn, "M-1", "a mission")
+                store.create_mission(conn, "M-1", "a mission")
+        conn.execute("COMMIT")
+        self.assertEqual(conn.execute(
+            "SELECT COUNT(*) FROM missions WHERE id='M-1'").fetchone()[0], 0,
+            "the unit did not roll the whole refused unit back")
+
+    def test_the_public_name_runs_a_call_and_returns_it(self):
+        store = self.make()
+        conn = store.connection()
+        made = store.unit(conn, lambda: store.create_mission(conn, "M-2", "x"))
+        self.assertTrue(made.event_id)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM missions WHERE "
+                                      "id='M-2'").fetchone()[0], 1)
+        self.assertFalse(conn.in_transaction)
+
+    def test_the_unit_refuses_a_closed_connection(self):
+        store = self.make()
+        conn = store.connection()
+        store.close()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            store.unit(conn, lambda: None)
+        self.assertIn(caught.exception.code, ifc.CODES)
+
+
 class CarriedGaps(Base):
     """The two carried defects, turned round by S2-IF-2 (PR #151).
 
