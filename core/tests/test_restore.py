@@ -1767,6 +1767,65 @@ class Shared(_Helpers):
         self.assertIn("not been accepted", refused.payload["detail"])
 
 
+    # -- round 7, point 2: a comment of this store deleted on purpose --------
+    def test_a_confirmed_comment_deleted_on_the_tracker_does_not_block_its_ticket(self):
+        """b1: the walk out — the finding names the key, the act settles it, the
+        ticket is read, and work goes on."""
+        self.write_comment("bvh:rw-note")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.tracker.comments = [one for one in self.tracker.comments
+                                 if one[0] != ISSUE]
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=[ISSUE, "P-1"]))
+        self.assertEqual([one["why"] for one in answer.payload["found"]],
+                         ["listing:emptied"], answer.payload)
+        self.assertEqual([one["key"] for one in answer.payload["found"]],
+                         ["bvh:rw-note"], answer.payload)
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        self.assertIn("set_aside(<key>", refused.payload["detail"])
+        writer = self.writer()
+        writer.set_aside(self.adapter(), "bvh:rw-note", "the-owner",
+                         "the comment was deleted", witness=ISSUE)
+        again = self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                            tickets=[ISSUE]))
+        self.assertIn(ISSUE, again.payload["read"], again.payload)
+        self.assertTrue(again.payload["complete"], again.payload)
+        self.assertEqual(again.payload["missing"], [], again.payload)
+        handed = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
+    def test_a_deleted_comment_on_a_finished_ticket_blocks_nothing(self):
+        import remote_writes
+        self.ledger.create_ticket(self.conn, "P-2", "t", at=AT)
+        for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING", "VERIFY",
+                     "REVIEW", "INTEGRATE", "DONE"):
+            self.ledger.advance_ticket(
+                self.conn, "P-2", step,
+                self.ledger.current_revision(self.conn, "ticket", "P-2"),
+                at=AT)
+        self.writer().send(
+            self.adapter(), lambda gated, key: gated.comment(
+                "P-2", remote_writes.body_with_key("x", key), key),
+            kind="comment", target="P-2", body="x", key="bvh:rw-done",
+            ticket_key="P-2")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.tracker.comments = [one for one in self.tracker.comments
+                                 if one[0] != "P-2"]
+        answer = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                             tickets=["P-1"]))
+        self.assertTrue(answer.payload["complete"], answer.payload)
+        handed = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
     # -- round 7, point 1: the second look is not a looser one ---------------
     def _send_here(self, writer, key, target=ISSUE, body="x"):
         import remote_writes

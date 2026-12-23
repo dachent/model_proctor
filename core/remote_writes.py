@@ -1182,9 +1182,19 @@ class RemoteWriter:
                        and str(ticket_key) in (str(one.target or ""),
                                                str(one.ticket_key or ""))]
             if written:
-                return [Drift("", str(ticket_key), "listing:emptied",
-                              "the listing is empty but this store holds "
-                              f"{written[0].intent_id} written for it: not read")]
+                # an act after the restore saying the object was deleted is not
+                # contradicted by the row it settles (r7, b1)
+                import resume
+                settled = resume.set_aside(self._conn)
+                left = [one for one in written if one.key not in settled]
+                if left:
+                    keys = [one.key for one in left]
+                    return [Drift(
+                        keys[0], str(ticket_key), "listing:emptied",
+                        "the listing is empty and this store wrote %s for it: "
+                        "set_aside(<key>, actor, reason, witness=<ticket>) "
+                        "settles a comment deleted on the tracker, then "
+                        "reconcile" % ", ".join(keys[:3]))]
             return []
         by_key = {}
         for comment in comments:

@@ -528,7 +528,11 @@ class StateCommands:
             parts.append("not read since the restore: %s; ask reconcile for "
                          "them, or set_aside(<ticket>, actor, reason, "
                          "witness=<ticket>) when the tracker answers for no "
-                         "read of it" % ", ".join(state["missing"][:3]))
+                         "read of it. A listing that came back empty over a "
+                         "comment this store wrote is a deletion, not a read: "
+                         "set_aside(<key>, actor, reason, witness=<ticket>) "
+                         "settles it, then reconcile" % ", ".join(
+                             state["missing"][:3]))
         if not state["reconciles"]:
             parts.append("no reconcile has run since the restore; ask for one "
                          "(it needs a tracker adapter: without one nothing is "
@@ -964,14 +968,18 @@ class StateCommands:
                 "SELECT DISTINCT target FROM remote_write_intents WHERE "
                 "kind='comment' AND state IN ('INTENDED', 'WRITTEN', "
                 "'OUTCOME_UNKNOWN') ORDER BY target"):
-            if row[0] is not None and str(row[0]) not in out:
+            if row[0] is not None and str(row[0]) not in out \
+                    and self._ledger.current_state(
+                        conn, "ticket", str(row[0])) != "DONE":
                 out.append(str(row[0]))
         before = str(marker.get("restored_at") or "")
         for row in conn.execute(
                 "SELECT DISTINCT target FROM remote_write_intents WHERE "
                 "kind='comment' AND state='CONFIRMED' AND "
                 "substr(created_at, 1, 19) <= ? ORDER BY target", (before,)):
-            if row[0] is not None and str(row[0]) not in out:
+            if row[0] is not None and str(row[0]) not in out \
+                    and self._ledger.current_state(
+                        conn, "ticket", str(row[0])) != "DONE":
                 out.append(str(row[0]))
         for one in resume.set_aside(conn):
             if one in out:
