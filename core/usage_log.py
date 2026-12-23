@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """usage_log — usage the host reported, recorded as reported (GOV-5).
 
-One rule: **a missing reading is UNKNOWN, never 0.** The `usage` table (frozen,
-`core/state_schema.py`) encodes it too: an `unknown` row cannot carry a number
-or a time, and a `reported` row carries at least one number and its time.
+One rule: **a missing reading is UNKNOWN, never 0.** The `usage` table (schema 2)
+encodes it too: an `unknown` row cannot carry a number or a time, and a
+`reported` row carries at least one number and its time.
 
   * `record(scope, ...)` with at least one number (or a credit) writes a
     `reported` row: the numbers as integers of this connection, `reported_at`
@@ -13,24 +13,30 @@ or a time, and a `reported` row carries at least one number and its time.
     `observed = 0`, and the reason in `source`. There is no path on which an
     absent reading becomes a zero, and a later report adds a row rather than
     turning the earlier UNKNOWN into one.
+  * **A report key** (`report_key`) makes a report idempotent per scope: the same
+    scope, key and measurement again returns the stored row and writes nothing
+    (a repeated report is normal); the same key with other numbers is
+    `duplicate_event`, naming the stored row.
+  * **A correction** (`corrects`) names an existing row of the same scope that is
+    not already corrected; a missing row or one of another scope is
+    `argument_missing`, a second correction of one row is `duplicate_event`.
+    Corrections chain (a correction may itself be corrected). The table stays
+    append-only: a usage row is a measurement and is never edited.
   * A number that is not a whole, non-negative integer, a credit that is not a
     non-negative decimal, a time that is not the one UTC shape, and a scope that
-    is empty are refused (`request_invalid` / `argument_missing`). `"unknown"` in
-    a numeric field is refused: it would read as a value.
-  * **A report key cannot be stored.** The frozen `usage` table has no column
-    for the host's report key (session, turn or request id) and none for "this
-    row corrects that one", so `record(report_key=...)` refuses and names the
-    missing columns (the wish is in the lane report). Until a later migration
-    adds them, the same report can be written twice and a caller's sum can count
-    it twice; `total(scope)` says how many rows it summed and how many are
-    UNKNOWN, so a reader is never given a silent zero.
+    is empty are refused (`request_invalid` / `argument_missing`).
   * Reading a row that does not exist is `usage_unknown`, not an empty answer.
+  * **The totals** count the live rows only: a corrected row does not count and
+    its correction does, a chain counts the last one only, and the total says how
+    many rows were left out because they were corrected.
   * The store is `state_schema.open_control`'s; `usage` is required at
     construction, so a store of another shape refuses rather than reading as "no
-    usage". A busy store is `lock_held` (retryable), and a write returns only
-    after COMMIT.
+    usage". A store of schema version 1 is refused by the schema module as
+    `upgrade_required` (migrate a copy and switch after a completed tick). A busy
+    store is `lock_held` (retryable), every sqlite3 failure is a documented
+    refusal, and a write returns only after COMMIT.
 
-Plan 5.1 R076/SoT I11 (GOV-5). Stdlib only, Python 3.10.
+Plan 5.1 R076/SoT I11 (GOV-5); S2-P06-B. Stdlib only, Python 3.10.
 """
 import os
 import sqlite3
@@ -56,33 +62,10 @@ TIME_EXAMPLE = "2030-01-01T00:00:00Z"
 UNKNOWN_SOURCE = "no reading was reported"
 MAX_INT = 2 ** 63 - 1
 
-# The columns the frozen table would need for the report-key rule.
-MISSING_KEY_COLUMNS = ("report_key", "corrects_usage_id")
-
-
-class UsageTotal(NamedTuple):
-    scope: str
-    input_tokens: int
-    output_tokens: int
-    rows: int
-    reported_rows: int
-    unknown_rows: int
-    input_unknown: int
-    output_unknown: int
-    credit_unknown: int
-    keyed_rows: int
-
-    def as_dict(self):
-        return self._asdict()
-
-_COLUMNS = ("id", "scope", "session_id", "lane", "model", "route",
-            "input_tokens", "output_tokens", "credit_remaining", "usage_state",
-            "reported_at", "source", "observed")
-
-
-def wall_clock():
-    """The wall clock in the one shape this module stores (UTC, `Z`)."""
-    return datetime.now(timezone.utc).strftime(TIME_FORMAT)
+# `record.report_key` / `record.corrects` compare a stored row with a new report
+# on these fields: the measurement, never the descriptive columns.
+_MEASUREMENT = ("usage_state", "input_tokens", "output_tokens",
+                "credit_remaining", "corrects_usage_id")
 
 
 class UsageRecord(NamedTuple):
@@ -99,9 +82,34 @@ class UsageRecord(NamedTuple):
     reported_at: Optional[str]
     source: Optional[str]
     observed: int
+    report_key: Optional[str]
+    corrects_usage_id: Optional[str]
 
     def as_dict(self):
         return self._asdict()
+
+
+class UsageTotal(NamedTuple):
+    scope: str
+    input_tokens: int
+    output_tokens: int
+    rows: int
+    counted_rows: int
+    corrected_rows: int
+    reported_rows: int
+    unknown_rows: int
+    input_unknown: int
+    output_unknown: int
+    credit_unknown: int
+    keyed_rows: int
+
+    def as_dict(self):
+        return self._asdict()
+
+
+def wall_clock():
+    """The wall clock in the one shape this module stores (UTC, `Z`)."""
+    return datetime.now(timezone.utc).strftime(TIME_FORMAT)
 
 
 def _number(value, call, what):
@@ -184,7 +192,7 @@ class UsageLog:
         self._clock = clock or wall_clock
         try:
             self._conn = schema.open_control(self.path, create=create)
-        except __import__("sqlite3").Error as exc:
+        except sqlite3.Error as exc:
             raise ifc.InterfaceRefused(
                 INTERFACE, "open", ifc.SCHEMA_REFUSED,
                 f"the store cannot be opened ({type(exc).__name__}: {exc}); "
@@ -228,7 +236,7 @@ class UsageLog:
     def _execute(self, conn, call, sql, params=()):
         try:
             return conn.execute(sql, params)
-        except __import__("sqlite3").Error as exc:
+        except sqlite3.Error as exc:
             raise self._operational(call, exc) from None
 
     def _query(self, call, sql, params=()):
@@ -267,36 +275,34 @@ class UsageLog:
                reported_at=None, source=None, report_key=None, corrects=None):
         """Store one usage row: reported when a number is given, else UNKNOWN.
 
-        A call with no number and no credit writes the same row
-        `record_missing` writes, with `source or "no reading was reported"`.
-        `report_key` and `corrects` name the rule the table cannot store yet:
-        there is no column for them, so they are refused rather than dropped
-        (see the module docstring).
+        `report_key` makes the report idempotent per scope (same key and
+        measurement returns the stored row; same key and other numbers is
+        `duplicate_event` naming it). `corrects` names the row this one
+        corrects: same scope, not already corrected (`argument_missing` /
+        `duplicate_event` with the row named).
         """
         self._require_open("record")
-        if report_key is not None or corrects is not None:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "record", ifc.REQUEST_INVALID,
-                f"the frozen usage table has no column for {list(MISSING_KEY_COLUMNS)}"
-                f"; a keyed report cannot be deduplicated and is refused, not "
-                f"stored without its key")
         scope = _text(scope, "record", "a scope", required=True)
         session_id = _text(session_id, "record", "a session")
         lane = _text(lane, "record", "a lane")
         model = _text(model, "record", "a model")
         route = _text(route, "record", "a route")
         source = _text(source, "record", "a source")
+        report_key = _text(report_key, "record", "a report key")
+        corrects = _text(corrects, "record", "a corrected row")
         tokens_in = _number(input_tokens, "record", "input_tokens")
         tokens_out = _number(output_tokens, "record", "output_tokens")
         credit = _credit(credit_remaining, "record")
         if tokens_in is None and tokens_out is None and credit is None:
-            return self._write(scope, session_id, lane, model, route, None,
-                               None, None, "unknown", None,
-                               source or UNKNOWN_SOURCE, 0, "record")
-        stamp = self._now(reported_at, "record")
+            state, stamp, observed = "unknown", None, 0
+            source = source or UNKNOWN_SOURCE
+        else:
+            state, stamp, observed = "reported", self._now(reported_at,
+                                                          "record"), 1
+            source = source or "reported by the host"
         return self._write(scope, session_id, lane, model, route, tokens_in,
-                           tokens_out, credit, "reported", stamp,
-                           source or "reported by the host", 1, "record")
+                           tokens_out, credit, state, stamp, source, observed,
+                           report_key, corrects)
 
     def record_missing(self, scope, reason, session_id=None, lane=None,
                        model=None, route=None, source=None):
@@ -311,25 +317,103 @@ class UsageLog:
         model = _text(model, "record_missing", "a model")
         route = _text(route, "record_missing", "a route")
         return self._write(scope, session_id, lane, model, route, None, None,
-                           None, "unknown", None, reason, 0, "record_missing")
+                           None, "unknown", None, reason, 0, None, None)
 
     def _now(self, value, call):
         return _time(value, call) if value is not None else _time(
             str(self._clock()), call)
 
+    @staticmethod
+    def _content(state, tokens_in, tokens_out, credit, corrects):
+        return (state, tokens_in, tokens_out, credit, corrects)
+
     def _write(self, scope, session_id, lane, model, route, tokens_in,
-               tokens_out, credit, state, reported_at, source, observed, call):
-        usage_id = "usage-" + uuid.uuid4().hex
+               tokens_out, credit, state, reported_at, source, observed,
+               report_key, corrects):
+        call = "record"
+        content = self._content(state, tokens_in, tokens_out, credit, corrects)
         with self._writing(call) as conn:
-            self._execute(
-                conn, call,
-                "INSERT INTO usage(id, scope, session_id, lane, model, route, "
-                "input_tokens, output_tokens, credit_remaining, usage_state, "
-                "reported_at, source, observed) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (usage_id, scope, session_id, lane, model, route, tokens_in,
-                 tokens_out, credit, state, reported_at, source, observed))
+            if report_key is not None:
+                stored = self._execute(
+                    conn, call,
+                    "SELECT * FROM usage WHERE scope=? AND report_key=?",
+                    (scope, report_key)).fetchone()
+                if stored is not None:
+                    if self._same_content(stored, content):
+                        return self._row(stored)
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, call, ifc.DUPLICATE_EVENT,
+                        f"the report key {report_key!r} in scope {scope!r} is "
+                        f"already stored as {stored['id']} with other numbers")
+            if corrects is not None:
+                target = self._execute(
+                    conn, call, "SELECT * FROM usage WHERE id=?",
+                    (corrects,)).fetchone()
+                if target is None:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, call, ifc.ARGUMENT_MISSING,
+                        f"no usage row {corrects!r} to correct")
+                if target["scope"] != scope:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, call, ifc.ARGUMENT_MISSING,
+                        f"the row {corrects!r} belongs to scope "
+                        f"{target['scope']!r}, not {scope!r}")
+                second = self._execute(
+                    conn, call,
+                    "SELECT id FROM usage WHERE corrects_usage_id=?",
+                    (corrects,)).fetchone()
+                if second is not None:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, call, ifc.DUPLICATE_EVENT,
+                        f"the row {corrects!r} is already corrected by "
+                        f"{second['id']}")
+            usage_id = "usage-" + uuid.uuid4().hex
+            try:
+                self._execute(
+                    conn, call,
+                    "INSERT INTO usage(id, scope, session_id, lane, model, "
+                    "route, input_tokens, output_tokens, credit_remaining, "
+                    "usage_state, reported_at, source, observed, report_key, "
+                    "corrects_usage_id) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (usage_id, scope, session_id, lane, model, route,
+                     tokens_in, tokens_out, credit, state, reported_at,
+                     source, observed, report_key, corrects))
+            except sqlite3.IntegrityError as exc:
+                return self._conflict(conn, call, exc, scope, report_key,
+                                      content)
         return self.read(usage_id)
+
+    def _conflict(self, conn, call, exc, scope, report_key, content):
+        """The schema's own guards, mapped; anything else stays a failure."""
+        text = str(exc)
+        if "usage_key_reused" in text and report_key is not None:
+            stored = self._execute(
+                conn, call, "SELECT * FROM usage WHERE scope=? AND report_key=?",
+                (scope, report_key)).fetchone()
+            if stored is not None and self._same_content(stored, content):
+                return self._row(stored)
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.DUPLICATE_EVENT,
+                f"the report key {report_key!r} in scope {scope!r} is already "
+                f"used" + (f" by {stored['id']}" if stored is not None else ""))
+        if "usage_correction_missing" in text:
+            raise ifc.InterfaceRefused(INTERFACE, call, ifc.ARGUMENT_MISSING,
+                                       "the corrected row does not exist")
+        raise self._operational(call, exc)
+
+    @staticmethod
+    def _same_content(row, content):
+        return tuple(row[name] for name in _MEASUREMENT) == content
+
+    @staticmethod
+    def _row(row):
+        return UsageRecord(row["id"], row["scope"], row["session_id"],
+                           row["lane"], row["model"], row["route"],
+                           row["input_tokens"], row["output_tokens"],
+                           row["credit_remaining"], row["usage_state"],
+                           row["reported_at"], row["source"], row["observed"],
+                           row["report_key"], row["corrects_usage_id"])
 
     # -- reading ----------------------------------------------------------
     def read(self, usage_id):
@@ -343,11 +427,7 @@ class UsageLog:
         if row is None:
             raise ifc.InterfaceRefused(INTERFACE, "read", ifc.USAGE_UNKNOWN,
                                        f"{usage_id!r} is not a usage row")
-        return UsageRecord(row["id"], row["scope"], row["session_id"],
-                           row["lane"], row["model"], row["route"],
-                           row["input_tokens"], row["output_tokens"],
-                           row["credit_remaining"], row["usage_state"],
-                           row["reported_at"], row["source"], row["observed"])
+        return self._row(row)
 
     def for_scope(self, scope):
         """The rows of one scope, in report order; [] is legitimate."""
@@ -356,32 +436,30 @@ class UsageLog:
         rows = self._query(
             "for_scope", "SELECT * FROM usage WHERE scope=? "
             "ORDER BY reported_at, id", (scope,)).fetchall()
-        return [UsageRecord(row["id"], row["scope"], row["session_id"],
-                            row["lane"], row["model"], row["route"],
-                            row["input_tokens"], row["output_tokens"],
-                            row["credit_remaining"], row["usage_state"],
-                            row["reported_at"], row["source"], row["observed"])
-                for row in rows]
+        return [self._row(row) for row in rows]
 
     def total(self, scope):
-        """The scope's numbers, with the rows that carry none counted.
+        """The scope's live numbers, with every missing value counted.
 
-        A NULL is never added as 0 without being counted: `unknown_rows` counts
-        the UNKNOWN rows and `input_unknown` / `output_unknown` /
-        `credit_unknown` count each column separately (a row reporting only
-        output leaves input unknown). `keyed_rows` is 0 because the table has no
-        key column, so the same report can be in the sum twice (documented, not
-        hidden).
+        A corrected row does not count and its correction does; a chain counts
+        the last one only; `corrected_rows` says how many rows were left out
+        because they were corrected. A NULL is never added as 0 without being
+        counted: `input_unknown` / `output_unknown` / `credit_unknown` count each
+        column separately on the counted rows.
         """
         rows = self.for_scope(scope)
-        tokens_in = sum(row.input_tokens or 0 for row in rows
-                        if row.usage_state == "reported")
-        tokens_out = sum(row.output_tokens or 0 for row in rows
-                         if row.usage_state == "reported")
-        reported = [row for row in rows if row.usage_state == "reported"]
+        corrected = {row.corrects_usage_id for row in rows
+                     if row.corrects_usage_id is not None}
+        live = [row for row in rows if row.usage_id not in corrected]
+        reported = [row for row in live if row.usage_state == "reported"]
         return UsageTotal(
-            scope, tokens_in, tokens_out, len(rows), len(reported),
-            len(rows) - len(reported),
-            sum(1 for row in rows if row.input_tokens is None),
-            sum(1 for row in rows if row.output_tokens is None),
-            sum(1 for row in rows if row.credit_remaining is None), 0)
+            scope,
+            sum(row.input_tokens or 0 for row in reported),
+            sum(row.output_tokens or 0 for row in reported),
+            len(rows), len(live), len(rows) - len(live), len(reported),
+            len(live) - len(reported),
+            sum(1 for row in live if row.input_tokens is None),
+            sum(1 for row in live if row.output_tokens is None),
+            sum(1 for row in live if row.credit_remaining is None),
+            sum(1 for row in live if row.report_key is not None))
+

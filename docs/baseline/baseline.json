@@ -1,26 +1,16 @@
 {
-  "packages/arguspilot/tests": {
-    "ran": 34,
+  "core/tests": {
+    "ran": 1811,
     "skipped": 0,
+    "failed": 0
+  },
+  "evals/tests": {
+    "ran": 26,
+    "skipped": 1,
     "failed": 0
   },
   "harnesses/kimi-code/delegate/tests": {
     "ran": 252,
-    "skipped": 0,
-    "failed": 0
-  },
-  "harnesses/kimi-code/runner/tests": {
-    "ran": 157,
-    "skipped": 0,
-    "failed": 0
-  },
-  "harnesses/kimi-code/replay/tests": {
-    "ran": 145,
-    "skipped": 1,
-    "failed": 0
-  },
-  "harnesses/kimi-code/wirewatch/tests": {
-    "ran": 15,
     "skipped": 0,
     "failed": 0
   },
@@ -29,19 +19,29 @@
     "skipped": 0,
     "failed": 0
   },
-  "core/tests": {
-    "ran": 1805,
+  "harnesses/kimi-code/replay/tests": {
+    "ran": 145,
+    "skipped": 1,
+    "failed": 0
+  },
+  "harnesses/kimi-code/runner/tests": {
+    "ran": 157,
+    "skipped": 0,
+    "failed": 0
+  },
+  "harnesses/kimi-code/wirewatch/tests": {
+    "ran": 15,
+    "skipped": 0,
+    "failed": 0
+  },
+  "packages/arguspilot/tests": {
+    "ran": 34,
     "skipped": 0,
     "failed": 0
   },
   "scripts/tests": {
     "ran": 139,
     "skipped": 2,
-    "failed": 0
-  },
-  "evals/tests": {
-    "ran": 26,
-    "skipped": 1,
     "failed": 0
   }
 }
