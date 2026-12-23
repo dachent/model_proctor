@@ -198,11 +198,21 @@ class Capture(_Base):
             hold()
         self.assertEqual(caught.exception.code, "log_locked")
 
-    def test_a_user_message_with_no_id_is_refused(self):
-        with self.assertRaises(owner_input.CaptureRefused) as caught:
-            self.capture([prompt(None, text="no id on it")])
-        self.assertEqual(caught.exception.code, "message_without_id")
-        self.assertEqual(self.rows(), {}, "nothing half-written")
+    def test_a_message_with_no_id_is_named_and_the_others_are_stored(self):
+        """Q3 (lead): reported, never skipped; the session is not lost."""
+        result = self.capture([prompt("m-1", at=1000),
+                               prompt(None, text="no id on it", at=1200),
+                               steer("m-2", at=1400)])
+        self.assertEqual(sorted(self.rows()), ["m-1", "m-2"])
+        self.assertEqual(len(result["without_id"]), 1)
+        named = result["without_id"][0]
+        self.assertEqual(named["position"], 2)
+        self.assertEqual(named["text_hash"], sha("no id on it"))
+        self.assertIsNotNone(named["at"])
+        log = owner_count.read_log(self.log_path)
+        self.assertEqual(log["without_id"], 1)
+        self.assertFalse(owner_count.compare(log, set(self.rows()))["match"],
+                         "an id-less message makes the count a mismatch")
 
     def test_an_agent_id_and_a_turn_are_read_from_the_log(self):
         self.capture([prompt("m-1", turn=4), ended(4, "cancelled", at=2600)])
@@ -291,6 +301,24 @@ class Attribution(_Base):
         self.assertFalse(owner_count.compare(log, set(stored))["match"],
                          "an id with two texts is a mismatch, never a pass")
 
+    def test_a_prompt_and_its_appended_copy_are_one_message(self):
+        """The host's two record kinds for one message: one first use, governor."""
+        owner_input.record_prompt(self.conn, "p-gov-1", SESSION,
+                                  "go and read the file", "prompt")
+        self.capture([prompt("p-gov-1", "go and read the file", at=1000),
+                      appended("p-gov-1", "go and read the file", at=1000)])
+        self.assertEqual(self.rows()["p-gov-1"]["attribution"], "governor")
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_a_same_kind_second_entry_with_the_recorded_id_is_unattributed(self):
+        """R24: a lane copying id and text looks like a second prompt."""
+        owner_input.record_prompt(self.conn, "p-gov-1", SESSION,
+                                  "go and read the file", "prompt")
+        self.capture([prompt("p-gov-1", "go and read the file", at=1000),
+                      prompt("p-gov-1", "go and read the file", at=1100)])
+        self.assertEqual(self.rows()["p-gov-1"]["attribution"], "unattributed",
+                         "the log cannot tell a copy from a second send")
+
     def test_a_single_message_that_copies_a_prompt_id_is_unattributed(self):
         """One message, a recorded id, other text: the id does not attribute it."""
         other = self.tmp / "sessions" / "copy" / "trace.db"
@@ -305,6 +333,13 @@ class Attribution(_Base):
                              "WHERE message_id='p-gov-2'").fetchone()
         self.assertEqual(row["attribution"], "unattributed")
         self.assertEqual(row["prompt_id"], "p-gov-2", "the claim is still recorded")
+
+    def test_an_id_with_two_texts_is_never_the_owner(self):
+        """The two-texts rule comes before the second source too."""
+        self.capture([prompt("m-1", "first", at=1000),
+                      appended("m-1", "second", at=1100)],
+                     owners={"m-1"})
+        self.assertEqual(self.rows()["m-1"]["attribution"], "unattributed")
 
     def test_an_id_in_the_second_source_is_the_owner(self):
         self.capture([appended("m-owner-1", "read the other file")],

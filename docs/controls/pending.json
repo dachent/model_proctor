@@ -2721,17 +2721,6 @@
       ]
     },
     {
-      "id": "ctl-owner-input-message-without-id",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_user_message_with_no_id_is_refused",
-      "reason": "LED-6 R20/R21: reconcile is by id, so a user message with no id cannot be stored under an invented one; it refuses and nothing is half-written.",
-      "codes": [
-        "message_without_id"
-      ]
-    },
-    {
       "id": "ctl-owner-input-request-id-reused",
       "requirement": "LED-6",
       "module": "core/owner_input.py",

@@ -12,18 +12,30 @@ step and opens the next one, so the turn it arrived in is the one it preempted).
 **Attribution is a closed rule**, applied per distinct `(id, text hash)`:
 
 1. the id is recorded in `governor_prompts` for **this** session, the message's
-   hash is the recorded one, and this is the id's first distinct message ->
-   `governor`;
-2. the id is recorded but the text differs, or the id carries more than one
-   text -> `unattributed` (R24: a copied prompt id with other text is nobody's);
+   hash is the recorded one, and this is the id's **first use** -> `governor`;
+2. the id is recorded but the text differs, the id carries more than one text, or
+   this is not its first use -> `unattributed` (R24: a prompt id counts once);
 3. the id is in the caller's second source (`owners=`) -> `owner`;
 4. otherwise -> `unattributed`, never `owner`: every lane can read the host token
    and send a user message, so nothing but a second source makes one the owner's
    (R21).
 
+*First use* is the host's own pair of record kinds for one message — the prompt
+it opened the turn with (`turn.prompt` or `prompt.steered`) and the
+`context.append_message` copy — each appearing once, with one text. Any other
+combination, a kind repeated included, is a second use: a lane that copies a
+prompt id **and** its text produces exactly that shape, the log cannot tell the
+two apart, and the answer is `unattributed`. A recorded id is never the owner's.
+
+A user message that carries no id is **reported, never skipped**: it cannot be
+stored under an invented id, so the capture stores every other message and names
+it in the result (`without_id`: position in the log, time, text hash). The count
+reports it as a mismatch and the evidence pass is then incomplete; refusing the
+whole session would lose the rest.
+
 The `task:` message-id prefix decides only whether a `prompt.steered` is a
 person's steer or a host task notification (the host carries no origin on a
-steer); it attributes nothing. A recorded id is never the owner's.
+steer); it attributes nothing.
 
 Two runs over the same log add nothing: a row whose id is stored with the same
 data is skipped, and a stored id with other data refuses rather than being
@@ -56,7 +68,7 @@ HOST_ORIGINS = ("injection", "task", "cron_job", "skill_activation",
 #: Codes this module names itself (the interface vocabulary has no turn for a
 #: host log); `interfaces.CODES` is used where one fits.
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
-            "log_locked", "log_refused", "message_without_id")
+            "log_locked", "log_refused")
 
 
 class CaptureRefused(RuntimeError):
@@ -134,7 +146,11 @@ def _reparse_component(path):
 
 
 def _raw_records(path, call="capture"):
-    """Every JSON object of the log, or a named refusal. Never a silent skip."""
+    """Every JSON object of the log with its 1-based position, or a refusal.
+
+    Nothing is skipped silently: a line that is not an object, a broken last
+    line and an unreadable file each refuse with their line number.
+    """
     path = Path(path)
     if not path.exists():
         raise CaptureRefused("log_missing", call, str(path))
@@ -172,7 +188,7 @@ def _raw_records(path, call="capture"):
             raise CaptureRefused("log_unreadable", call,
                                  f"{path}[{number + 1}]: a line that is not "
                                  f"an object") from None
-        records.append(record)
+        records.append((number + 1, record))
     if not records:
         raise CaptureRefused("log_empty", call, str(path))
     return records
@@ -194,12 +210,14 @@ def _message_id(record):
 def _message_records(records):
     """Every user message of the log, one dict per occurrence, in log order.
 
+    `records` is `(position, record)` as `_raw_records` returns it; `position` is
+    kept so a message that carries no id can be named by its place in the log.
     A test replaces this function to simulate a capture whose parser misses a
     message: the independent count must then report the id as missing.
     """
     out = []
     turn = None
-    for record in records:
+    for position, record in records:
         kind = record.get("type")
         if kind == "turn.prompt":
             value = _whole(record.get("turnId"))
@@ -231,16 +249,39 @@ def _message_records(records):
         else:
             continue
         out.append({"id": msg_id, "hash": text_hash(text),
-                    "at_ms": record.get("time"), "turn": turn})
+                    "at_ms": record.get("time"), "turn": turn,
+                    "kind": kind, "position": position})
     return out
 
 
-def _attribution(msg_id, digest, hashes, recorded, owners):
+#: The host's own two record kinds for one message: the prompt it opened the turn
+#: with, and the copy it appends to the context (the replay corpus shows both).
+PROMPT_KINDS_RECORD = ("turn.prompt", "prompt.steered")
+APPEND_KIND = "context.append_message"
+
+
+def _first_use(kinds):
+    """True only for the host's prompt+append pair of one message (R24).
+
+    One prompt entry and at most one appended copy, nothing else: any other
+    combination — a kind repeated included — is a second use. A lane that copies
+    a prompt id and its text produces exactly that shape, and since the log
+    cannot tell the two apart the message is unattributed rather than claimed.
+    """
+    prompts = [kind for kind in kinds if kind in PROMPT_KINDS_RECORD]
+    appends = [kind for kind in kinds if kind == APPEND_KIND]
+    return (len(prompts) == 1 and len(appends) <= 1
+            and len(prompts) + len(appends) == len(kinds))
+
+
+def _attribution(msg_id, digest, hashes, kinds, recorded, owners):
     """The closed rule of the module docstring, in that order."""
     if len(hashes) > 1:
         return "unattributed"
     if msg_id in recorded:
-        return "governor" if recorded[msg_id] == digest else "unattributed"
+        if recorded[msg_id] != digest or not _first_use(kinds):
+            return "unattributed"
+        return "governor"
     if msg_id in owners:
         return "owner"
     return "unattributed"
@@ -248,7 +289,7 @@ def _attribution(msg_id, digest, hashes, recorded, owners):
 
 def _write_turns(conn, session, records, stamp):
     changed = 0
-    for record in records:
+    for _, record in records:
         kind = record.get("type")
         if kind == "turn.prompt":
             turn = _whole(record.get("turnId"))
@@ -294,7 +335,7 @@ def _write_events(conn, records, stamp):
              "turn.cancel": "cancel"}
     seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM host_events"
                        ).fetchone()[0]
-    for record in records:
+    for _, record in records:
         kind = kinds.get(record.get("type"))
         if kind is None:
             continue
@@ -379,16 +420,21 @@ def capture(conn, session_id, log_path, *, owners=(), at=None):
     except sqlite3.Error as exc:
         raise _store_refusal("capture", exc) from None
 
-    order, grouped = [], {}
+    order, grouped, anonymous = [], {}, []
     for item in _message_records(records):
         if not item["id"]:
-            raise CaptureRefused(
-                "message_without_id", "capture",
-                "a user message with no id cannot be reconciled by id")
+            # Never a refusal: a message with no id cannot be stored under one,
+            # but the session's other messages must still be captured. It is
+            # named here, the count reports it and the pass is incomplete.
+            anonymous.append({"position": item["position"],
+                              "at": _iso(item["at_ms"], stamp),
+                              "text_hash": item["hash"]})
+            continue
         if item["id"] not in grouped:
-            grouped[item["id"]] = {"first": item, "hashes": set()}
+            grouped[item["id"]] = {"first": item, "hashes": set(), "kinds": []}
             order.append(item["id"])
         grouped[item["id"]]["hashes"].add(item["hash"])
+        grouped[item["id"]]["kinds"].append(item["kind"])
 
     added, skipped = [], []
     try:
@@ -399,7 +445,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None):
                 item = entry["first"]
                 prompt_id = msg_id if msg_id in recorded else None
                 who = _attribution(msg_id, item["hash"], entry["hashes"],
-                                   recorded, second_source)
+                                   entry["kinds"], recorded, second_source)
                 row = conn.execute(
                     "SELECT * FROM owner_messages WHERE message_id=?",
                     (msg_id,)).fetchone()
@@ -440,6 +486,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None):
         attribution[row[0]] = row[1]
     return {"session": session, "added": added, "skipped": skipped,
             "messages": len(order), "turns": turns,
+            "without_id": anonymous,
             "events": conn.execute("SELECT COUNT(*) FROM host_events"
                                    ).fetchone()[0],
             "governor": attribution.get("governor", 0),
