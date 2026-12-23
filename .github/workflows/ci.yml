@@ -49,7 +49,10 @@ jobs:
           $current = [ordered]@{}
           foreach ($s in $suites) {
             Write-Host "=== $s ==="
-            python -m unittest discover -s $s 2>&1 | Tee-Object -Variable out
+            # One result per test beside the same text: the sprint's A/B compare
+            # (S11-inc-B) reads one report per arm, and nothing else writes it.
+            $report = "test-reports/$($s.Replace('/', '__')).json"
+            python scripts/run_report.py run --suite $s --out $report 2>&1 | Tee-Object -Variable out
             $code = $LASTEXITCODE
             $text = $out | Out-String
             $ran = [regex]::Match($text, '(?m)^Ran (\d+) tests? in')
@@ -118,3 +121,14 @@ jobs:
           python -c "import sys, pathlib; sys.path.insert(0, 'scripts'); import install; t = pathlib.Path(sys.argv[1]); missing = [n for n in install.REQUIRED_AFTER_INSTALL if not (t / n).is_file()]; print('missing:', missing); sys.exit(1 if missing else 0)" $tools
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Test-Path (Join-Path $skills "model-proctor/SKILL.md"))) { Write-Host "skill not installed"; exit 1 }
+      - name: Keep this run's per-test reports
+        # Even a failed run must leave its reports behind: they are the arm's
+        # evidence for the sprint compare, and a red suite is the case they matter most.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-reports
+          path: |
+            test-reports/
+            current-counts.json
+          if-no-files-found: warn

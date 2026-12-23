@@ -1,0 +1,60 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "scripts/run_report.py",
+  "controls": [
+    {
+      "id": "s-rep-join-refuses-an-absent-manifest",
+      "requirement": "AB-1",
+      "owner_step": "S10",
+      "module": "scripts/run_report.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/scripts/run_report.py",
+        "join",
+        "--root",
+        "{repo}",
+        "--suites",
+        "reports",
+        "--outputs",
+        "out",
+        "--run-id",
+        "1",
+        "--attempt",
+        "1",
+        "--sha",
+        "HEAD"
+      ],
+      "seed": {
+        "files": {
+          "reports/.keep": ""
+        },
+        "args": [
+          "--manifest",
+          "m.json",
+          "--out",
+          "r.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "manifest_missing"
+      },
+      "twin": {
+        "files": {
+          "m.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"suites\": [\n    \"pkg/tests\"\n  ],\n  \"outputs\": [\n    \"r.json\"\n  ]\n}\n",
+          "reports/pkg__tests.json": "{\n  \"schema\": \"bvh.run.suite/1\",\n  \"suite\": \"pkg/tests\",\n  \"status\": \"complete\",\n  \"exit_code\": 0,\n  \"tests\": {\n    \"pkg/tests/test_a.py::A.test_a\": {\n      \"result\": \"pass\",\n      \"seconds\": 0.0\n    }\n  }\n}\n"
+        },
+        "dirs": [
+          "out"
+        ],
+        "args": [
+          "--manifest",
+          "m.json",
+          "--out",
+          "r.json"
+        ]
+      },
+      "acceptance_test": "scripts/tests/test_run_report.py::Join::test_an_absent_manifest_is_refused",
+      "note": "a joined report is never built from a manifest that is not there: the run is unmeasured, not clean"
+    }
+  ]
+}
