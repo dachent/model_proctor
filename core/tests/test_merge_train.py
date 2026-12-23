@@ -1735,32 +1735,197 @@ class DropTest(TrainCase):
             mt.dropped_changes(repo, "0" * 40, base, base)
 
     def test_a_clean_merge_that_reverts_another_prs_change_is_named(self):
-        # S1: reported, not refused
+        # pr/2 merges pr/1 and removes the file again: its net diff does not
+        # hold inputs/1.txt, so only PR 1 changed it and the composed tree
+        # lacks it -- (b) names PR 1 with the path and leaves it out
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/1.txt": "a"})
-        fx.git_ok("checkout", "--quiet", "-B", "pr/2", BASE_REF)
-        fx.git_ok("merge", "--quiet", "--no-ff", "-m", "m", "pr/1")
-        fx.git_ok("rm", "--quiet", "inputs/1.txt")
-        fx.write("inputs/2.txt", "b")
+        fx.branch("pr/1", {"inputs/1.txt": "a" + chr(10)})
+        fx.git_ok("checkout", "-q", "-B", "pr/2", BASE_REF)
+        fx.git_ok("merge", "-q", "--no-ff", "-m", "m", "pr/1")
+        fx.git_ok("rm", "-q", "inputs/1.txt")
+        fx.write("inputs/2.txt", "b" + chr(10))
         fx.git_ok("add", "-A")
-        fx.git_ok("commit", "--quiet", "-m", "y")
-        fx.git_ok("push", "--quiet", "--force", "origin", "pr/2")
+        fx.git_ok("commit", "-qm", "y")
+        fx.git_ok("push", "-qf", "origin", "pr/2")
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
+                                  {"number": 2, "ref": "pr/2"}])
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual(batch["change_lost"],
+                         [{"number": 1, "paths": ["inputs/1.txt"]}])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/1.txt"))
+        # PR 1's head is an ancestor of the base through PR 2 although its
+        # change is not there; a later run says so and does not count it
+        again = self.train(fx).run(lambda: entries[:1])
+        row = [row for batch_ in again["batches"] + again["idle"]
+               for row in batch_["prs"] if row["number"] == 1][0]
+        self.assertIn("its change is not", row["decision"])
+        self.assertEqual(again["landed"], [])
+
+    def test_two_prs_changed_a_path_and_it_ends_as_in_the_base(self):
+        # (c) leaves this to git; the older lost-change report names the PR
+        # whose version the composed tree does not hold
+        nl = chr(10)
+        fx = self.fixture(base_files={"v.txt": "a" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"v.txt": "one" + nl})
+        head = fx.branch("pr/2", {"v.txt": "two" + nl})
         base = fx.head(BASE_REF)
+        patch = fx.root / "p.diff"
+        patch.write_text("--- a/v.txt" + nl + "+++ b/v.txt" + nl
+                         + "@@ -1,5 +1,1 @@" + nl + "-<<<<<<< HEAD" + nl
+                         + "-one" + nl + "-=======" + nl + "-two" + nl
+                         + "->>>>>>> " + head + nl + "+a" + nl,
+                         encoding="utf-8", newline=chr(10))
         entries = [
             mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(patch=str(patch),
+                                                   dropped={"v.txt": "ruled"})),
         ]
         report = self.train(fx).run(lambda: entries)
         batch = self.batch(report)
-        self.assertTrue(batch["landed"])
-        self.assertEqual([(lost["number"], lost["path"]) for lost in batch["lost_changes"]],
-                         [(1, "inputs/1.txt")])
+        named = sorted((lost["number"], lost["path"])
+                       for lost in batch["lost_changes"])
+        self.assertEqual(named, [(1, "v.txt"), (2, "v.txt")])
+
+    def test_a_declared_drop_lands_and_is_recorded(self):
+        for side in ("batch", "pr"):
+            with self.subTest(take=side):
+                fx, host, runner, repo, entries = self._conflicting()
+                entries[1] = mt.QueueEntry(
+                    2, "pr/2", entry_run=entries[1].entry_run,
+                    resolution=mt.Resolution(take={"src/app.txt": side},
+                                             dropped={"src/app.txt": "ruled"}))
+                report = self.train(fx).run(lambda: entries)
+                self.assertIsNone(report["refused"], report)
+                batch = self.batch(report)
+                self.assertTrue(batch["landed"])
+                self.assertEqual(len(batch["dropped_changes"]), 1)
+                drop = batch["dropped_changes"][0]
+                self.assertEqual(drop["path"], "src/app.txt")
+                self.assertEqual(drop["side"], "pr" if side == "batch" else "batch")
+                self.assertEqual(drop["pr"], 2)
+
+    def test_a_patch_resolution_combines_both_sides(self):
+        # R4: a `patch` resolution may keep both sides of a conflicted file
+        fx = self.fixture(base_files={"a.txt": "base\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one\n"})
+        head = fx.branch("pr/2", {"a.txt": "two\n"})
+        base = fx.head(BASE_REF)
+        patch = fx.root / "both.diff"
+        patch.write_text("--- a/a.txt\n+++ b/a.txt\n@@ -1,5 +1,2 @@\n"
+                         "-<<<<<<< HEAD\n one\n-=======\n two\n"
+                         f"->>>>>>> {head}\n", newline="\n")
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(patch=str(patch),
+                                                   dropped={"a.txt": "both kept"})),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNone(report["refused"], report)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertEqual(fx.show(fx.head(BASE_REF), "a.txt"), "one\ntwo\n")
+        self.assertEqual(sorted(drop["path"] for drop in batch["dropped_changes"]),
+                         ["a.txt", "a.txt"], "both sides' change is named")
+        self.assertEqual({drop["side"] for drop in batch["dropped_changes"]},
+                         {"batch", "pr"})
+
+    def test_two_unreadable_sides_are_never_equal(self):
+        # B4: an unreadable side refuses instead of comparing equal
+        fx = self.fixture()
+        repo = mt.ScratchRepo(fx.remote, fx.root / "scratch")
+        base = fx.head(BASE_REF)
+        with self.assertRaises(mt.TrainRefused):
+            mt.dropped_changes(repo, "0" * 40, base, base)
+
+    def test_a_clean_merge_that_reverts_another_prs_change_is_named(self):
+        # pr/2 merges pr/1 and removes the file again: its net diff does not
+        # hold inputs/1.txt, so only PR 1 changed it and the composed tree
+        # lacks it -- (b) names PR 1 with the path and leaves it out
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a" + chr(10)})
+        fx.git_ok("checkout", "-q", "-B", "pr/2", BASE_REF)
+        fx.git_ok("merge", "-q", "--no-ff", "-m", "m", "pr/1")
+        fx.git_ok("rm", "-q", "inputs/1.txt")
+        fx.write("inputs/2.txt", "b" + chr(10))
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "-qm", "y")
+        fx.git_ok("push", "-qf", "origin", "pr/2")
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
+                                  {"number": 2, "ref": "pr/2"}])
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertEqual(batch["change_lost"],
+                         [{"number": 1, "paths": ["inputs/1.txt"]}])
+        self.assertEqual([merge["number"] for merge in batch["merges"]], [2])
         self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/1.txt"))
+        # PR 1's head is an ancestor of the base through PR 2 although its
+        # change is not there; a later run says so and does not count it
+        again = self.train(fx).run(lambda: entries[:1])
+        row = [row for batch_ in again["batches"] + again["idle"]
+               for row in batch_["prs"] if row["number"] == 1][0]
+        self.assertIn("its change is not", row["decision"])
+        self.assertEqual(again["landed"], [])
 
+    def test_a_declared_drop_lands_and_is_recorded(self):
+        for side in ("batch", "pr"):
+            with self.subTest(take=side):
+                fx, host, runner, repo, entries = self._conflicting()
+                entries[1] = mt.QueueEntry(
+                    2, "pr/2", entry_run=entries[1].entry_run,
+                    resolution=mt.Resolution(take={"src/app.txt": side},
+                                             dropped={"src/app.txt": "ruled"}))
+                report = self.train(fx).run(lambda: entries)
+                self.assertIsNone(report["refused"], report)
+                batch = self.batch(report)
+                self.assertTrue(batch["landed"])
+                self.assertEqual(len(batch["dropped_changes"]), 1)
+                drop = batch["dropped_changes"][0]
+                self.assertEqual(drop["path"], "src/app.txt")
+                self.assertEqual(drop["side"], "pr" if side == "batch" else "batch")
+                self.assertEqual(drop["pr"], 2)
 
-class BaseRefTest(TrainCase):
-    """R24 (5.1): a base-ref test green in its PR fails on the frozen base."""
+    def test_a_patch_resolution_combines_both_sides(self):
+        # R4: a `patch` resolution may keep both sides of a conflicted file
+        fx = self.fixture(base_files={"a.txt": "base\n"})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one\n"})
+        head = fx.branch("pr/2", {"a.txt": "two\n"})
+        base = fx.head(BASE_REF)
+        patch = fx.root / "both.diff"
+        patch.write_text("--- a/a.txt\n+++ b/a.txt\n@@ -1,5 +1,2 @@\n"
+                         "-<<<<<<< HEAD\n one\n-=======\n two\n"
+                         f"->>>>>>> {head}\n", newline="\n")
+        entries = [
+            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
+            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
+                          resolution=mt.Resolution(patch=str(patch),
+                                                   dropped={"a.txt": "both kept"})),
+        ]
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNone(report["refused"], report)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        self.assertEqual(fx.show(fx.head(BASE_REF), "a.txt"), "one\ntwo\n")
+        self.assertEqual(sorted(drop["path"] for drop in batch["dropped_changes"]),
+                         ["a.txt", "a.txt"], "both sides' change is named")
+        self.assertEqual({drop["side"] for drop in batch["dropped_changes"]},
+                         {"batch", "pr"})
+
+    def test_two_unreadable_sides_are_never_equal(self):
+        # B4: an unreadable side refuses instead of comparing equal
+        fx = self.fixture()
+        repo = mt.ScratchRepo(fx.remote, fx.root / "scratch")
+        base = fx.head(BASE_REF)
+        with self.assertRaises(mt.TrainRefused):
+            mt.dropped_changes(repo, "0" * 40, base, base)
 
     def test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base(self):
         fx = self.fixture()
@@ -1947,66 +2112,138 @@ class SurvivorTest(TrainCase):
 
 
 class ResultCheckTest(TrainCase):
-    """R7: the result check, on trees."""
+    """R7/R8: the result check, on trees."""
+
+    def _stub_compose(self, test, composed_sha):
+        """Make `_compose` report a composed commit this test built by hand."""
+        real = mt.MergeTrain._compose
+
+        def stubbed(inner, items, base_sha, rules, record, final=True):
+            composition = real(inner, items, base_sha, rules, record, final)
+            composition.composed_sha = composed_sha
+            composition.composed_tree = inner.repo.tree(composed_sha)
+            return composition
+
+        mt.MergeTrain._compose = stubbed
+        test.addCleanup(setattr, mt.MergeTrain, "_compose", real)
 
     def test_a_change_no_pr_made_refuses_the_batch(self):
-        # (a): a file a killed merge left in the clone must never land
+        # (a): the two TREES are compared; a composed commit holding a stray
+        # file refuses, and the file never reaches the base
         nl = chr(10)
         fx = self.fixture(base_files={"a.txt": "base" + nl})
         host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"a.txt": "one" + nl})
+        stray = fx.branch("stray", {"junk9.txt": "left by a killed merge" + nl})
         base = fx.head(BASE_REF)
         entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
-        (repo.path / "junk9.txt").write_text("left by a killed merge" + nl,
-                                             encoding="utf-8")
+        repo.ensure(stray)
+        self._stub_compose(self, stray)
         report = self.train(fx).run(lambda: entries)
         self.assertIn("junk9.txt", str(report["refused"]))
         self.assertEqual(report["landed"], [])
         self.assertIsNone(fx.show(fx.head(BASE_REF), "junk9.txt"))
 
-    def test_a_composed_tree_equal_to_the_base_says_every_change_is_lost(self):
-        # (b) runs even when the diff is empty: a lost change is still named
+    def test_a_composed_tree_equal_to_the_base_names_its_change(self):
+        # (b) runs even when the composed tree equals the base: every change is
+        # lost, and the PR is named
         nl = chr(10)
         fx = self.fixture(base_files={"k.txt": "base" + nl})
         host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"k.txt": "pr" + nl})
         base = fx.head(BASE_REF)
         entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
-        train = self.train(fx)
-        real = mt.MergeTrain._compose
-
-        def same_tree(inner, items, base_sha, rules_, record, final=True):
-            composition = real(inner, items, base_sha, rules_, record, final)
-            composition.composed_sha = base_sha  # the composed tree equals the base
-            return composition
-
-        mt.MergeTrain._compose = same_tree
-        try:
-            report = train.run(lambda: entries)
-        finally:
-            mt.MergeTrain._compose = real
-        lost = [row for batch in report["batches"] + report["idle"]
-                for row in batch.get("change_lost") or []]
-        self.assertEqual(lost, [{"number": 1, "paths": ["k.txt"]}])
-
-    def test_a_lost_mode_change_is_named(self):
-        # a mode change is a change: 100644 -> 100755 must survive or be named
-        nl = chr(10)
-        fx = self.fixture(base_files={"run.sh": "base" + nl})
-        host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"run.sh": "one" + nl})
-        head = fx.branch("pr/2", {"run.sh": "two" + nl})
-        base = fx.head(BASE_REF)
-        entries = [
-            mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base)),
-            mt.QueueEntry(2, "pr/2", entry_run=self.entry(fx, "pr/2", base),
-                          resolution=mt.Resolution(take={"run.sh": "batch"},
-                                                   dropped={"run.sh": "ruled"})),
-        ]
+        self._stub_compose(self, base)
         report = self.train(fx).run(lambda: entries)
         lost = [row for batch in report["batches"] + report["idle"]
                 for row in batch.get("change_lost") or []]
-        self.assertEqual(lost, [], "a resolution's path is not a lost change")
+        self.assertEqual(lost, [{"number": 1, "paths": ["k.txt"]}])
+        self.assertEqual(report["landed"], [])
+
+    def test_a_lost_mode_change_is_named(self):
+        # a mode change is a change: 100755 on the PR, 100644 in the composed
+        # tree, named
+        nl = chr(10)
+        fx = self.fixture(base_files={"run.sh": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        base = fx.head(BASE_REF)
+        fx.git_ok("checkout", "-q", "-B", "mode", BASE_REF)
+        fx.write("run.sh", "one" + nl)
+        fx.git_ok("add", "-A")
+        fx.git_ok("update-index", "--chmod=+x", "run.sh")
+        fx.git_ok("commit", "-qm", "mode")
+        fx.git_ok("push", "-qf", "origin", "mode")
+        plain = fx.branch("plain", {"run.sh": "one" + nl})
+        entries = [mt.QueueEntry(1, "mode", entry_run=self.entry(fx, "mode", base))]
+        repo.ensure(plain)
+        self._stub_compose(self, plain)
+        report = self.train(fx).run(lambda: entries)
+        lost = [row for batch in report["batches"] + report["idle"]
+                for row in batch.get("change_lost") or []]
+        self.assertEqual(lost, [{"number": 1, "paths": ["run.sh"]}])
+
+    def test_a_lost_deletion_is_named(self):
+        # the PR deletes a path and the composed tree still holds the base's
+        nl = chr(10)
+        fx = self.fixture(base_files={"gone.txt": "keep me" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {}, remove=["gone.txt"])
+        base = fx.head(BASE_REF)
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
+        self._stub_compose(self, base)
+        report = self.train(fx).run(lambda: entries)
+        lost = [row for batch in report["batches"] + report["idle"]
+                for row in batch.get("change_lost") or []]
+        self.assertEqual(lost, [{"number": 1, "paths": ["gone.txt"]}])
+
+    def test_a_killed_merge_is_cleaned_and_the_pr_lands(self):
+        # B1: junk, a MERGE_HEAD and a conflicted index left by a killed
+        # process; the next run cleans its clone, lands the PR, and the junk
+        # never reaches the base
+        nl = chr(10)
+        fx = self.fixture(base_files={"a.txt": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one" + nl})
+        base = fx.head(BASE_REF)
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
+        repo.reset(base)
+        junk = repo.path / "junk9.txt"
+        junk.write_text("left by a killed merge" + nl, encoding="utf-8")
+        (repo.path / ".git" / "MERGE_HEAD").write_text(base + nl, encoding="utf-8")
+        hashed = subprocess.run(["git", "hash-object", "-w", "a.txt"],
+                                cwd=str(repo.path), capture_output=True, text=True)
+        blob = hashed.stdout.strip()
+        info = "".join(f"100644 {blob} {stage}{chr(9)}a.txt{nl}"
+                       for stage in (1, 2, 3))
+        subprocess.run(["git", "update-index", "--index-info"], cwd=str(repo.path),
+                       input=info.encode(), capture_output=True)
+        report = self.train(fx).run(lambda: entries)
+        self.assertEqual(report["landed"], [[1]], report)
+        self.assertEqual(fx.show(fx.head(BASE_REF), "a.txt"), "one" + nl)
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "junk9.txt"))
+
+    def test_a_pr_whose_head_is_on_the_base_but_lost_is_not_landed(self):
+        # PR 1's head is an ancestor of the base through PR 2, but its change
+        # is gone: the next run says so and does not count it as landed
+        nl = chr(10)
+        fx = self.fixture(base_files={"a.txt": "base" + nl})
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"a.txt": "one" + nl})
+        base = fx.head(BASE_REF)
+        fx.git_ok("checkout", "-q", "-B", "pr/2", BASE_REF)
+        fx.git_ok("merge", "-q", "--no-ff", "-m", "m", "pr/1")
+        fx.write("a.txt", "base" + nl)
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "-qm", "revert")
+        fx.git_ok("push", "-qf", "origin", "pr/2")
+        fx.move_base(fx.head("pr/2"))
+        entries = [mt.QueueEntry(1, "pr/1", entry_run=self.entry(fx, "pr/1", base))]
+        report = self.train(fx).run(lambda: entries)
+        row = [row for batch in report["batches"] + report["idle"]
+               for row in batch["prs"] if row["number"] == 1][0]
+        self.assertIn("its change is not", row["decision"])
+        self.assertIn("a.txt", row["decision"])
+        self.assertEqual(report["landed"], [])
 
 
 class EjectTest(TrainCase):

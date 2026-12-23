@@ -572,7 +572,7 @@ class ScratchRepo:
         self.path = Path(path)
         self._index_cache = {}
         self._known = set()
-        self._dirty = False
+        self._dirty = True  # a new process cleans its clone before it works
         # one fresh empty folder for this train's git calls (S1)
         self.hooks = Path(tempfile.mkdtemp(prefix="bvh-train-hooks-"))
         if not (self.path / ".git").exists():
@@ -781,6 +781,7 @@ class ScratchRepo:
 
     def reset(self, sha, clean=False):
         self.ensure(sha)
+        self._clear_merge_state()
         out = self._git(["checkout", "--quiet", "--force", "--detach", sha], cwd=self.path)
         if out.returncode != 0:
             raise TrainRefused(f"scratch checkout of {sha[:12]} failed: "
@@ -790,6 +791,17 @@ class ScratchRepo:
             if out.returncode != 0:
                 raise TrainRefused(f"scratch clean failed: {out.stderr.strip()[:400]}")
             self._dirty = False
+
+    def _clear_merge_state(self):
+        """Forget a merge, cherry-pick or revert a killed process left behind."""
+        git_dir = self.path / ".git"
+        self._dirty = True
+        for name in ("MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "CHERRY_PICK_HEAD",
+                     "REVERT_HEAD", "AUTO_MERGE"):
+            try:
+                (git_dir / name).unlink()
+            except OSError:
+                pass
 
     def merge(self, sha, message):
         self.ensure(sha)
@@ -1615,8 +1627,14 @@ class MergeTrain:
                 raise TrainRefused(f"PR {entry.number}: whether {head[:12]} is on "
                                    f"the base cannot be decided")
             if merged:
-                row["decision"] = "already merged"
-                self.landed_numbers.add(entry.number)
+                present, missing = self._change_present(head, base_sha)
+                if present:
+                    row["decision"] = "already merged"
+                    self.landed_numbers.add(entry.number)
+                    continue
+                row["decision"] = (f"its head is on the base through another PR but "
+                                   f"its change is not: {missing}; it is not counted "
+                                   f"as landed")
                 continue
             if not entry.entry_run:
                 row["decision"] = "not entered: no entry run"
@@ -1636,6 +1654,23 @@ class MergeTrain:
             row["decision"] = "queued"
             eligible.append((entry, head))
         return eligible, rows, heads
+
+    def _change_present(self, head, base_sha):
+        """(True, []) when every path the PR changed carries its version on the base.
+
+        A PR whose head is an ancestor of the base because another PR merged it
+        and then removed its change is not on the base in any sense that matters.
+        """
+        base_tree = self.repo.tree_index(base_sha)
+        # the PR's own change is its commit's, not a diff against a base that
+        # already contains it (that diff is empty by construction)
+        own = self.repo.diff_paths(f"{head}^", head)
+        paths = sorted({path for _status, path in own})
+        if not paths:
+            return True, []
+        mine = self.repo.blobs(head, paths)
+        missing = [path for path in paths if base_tree.get(path) != mine.get(path)]
+        return (not missing), missing
 
     def _order(self, eligible, heads, base_sha, record):
         """Dependency placement; anything not placed takes its dependents with it.
@@ -1955,8 +1990,10 @@ class MergeTrain:
                       and path not in resolved}
         base_index = self.repo.blobs(base_sha, sorted(counts))
         composed_index = self.repo.blobs(composed_sha, sorted(counts))
-        changed = {path for path in counts
-                   if base_index.get(path) != composed_index.get(path)}
+        base_tree = self.repo.tree_index(base_sha)
+        composed_tree = self.repo.tree_index(composed_sha)
+        changed = {path for path in set(base_tree) | set(composed_tree)
+                   if base_tree.get(path) != composed_tree.get(path)}
         stray = sorted(path for path in changed if path not in allowed)
         if stray:
             record["pages"].append(f"result check: the composed tree changes "
