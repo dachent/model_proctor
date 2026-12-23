@@ -16,7 +16,10 @@ records `host_log_copies`, and the count runs on **that copy**. Five ways of
 losing the log each have a name, and none is read as "0 messages": a missing log,
 a locked log, a log that changes while it is copied, a log shorter than this
 session's last copy, and a half last line. An empty log refuses too: an empty
-input is not a session with no owner messages.
+input is not a session with no owner messages. The `session_counts` row reads its
+three counts as **rows attributed to** the owner, the governor and neither, so
+their sum is the store's count and the number the oracle is compared with;
+`mismatch` is 1 when the by-id comparison fails. S7a reads it that way.
 
 **The pass (R8).** `evidence_pass` builds one `owner_coverage` record per session
 — `captured_ids` from `owner_messages`, `covered_ids` from the lane inputs,
@@ -376,7 +379,15 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
 
 def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
                   at=None, reader=None):
-    """The session-end moment: copy, count on the copy, record the comparison."""
+    """The session-end moment: copy, count on the copy, record the comparison.
+
+    The `session_counts` row means, for S7a: `owner_messages` is the rows of the
+    session attributed to the owner, `governor_prompts` the rows attributed to
+    the governor, `unattributed` the rest — and **their sum is the store's count,
+    the number the oracle is compared with**. `mismatch` is 1 when that by-id
+    comparison fails (an id in the log and not the store, the reverse, an id with
+    two texts, an entry with no id), and 0 only when it holds.
+    """
     session = _text(sid, "close_session", "session id")
     copy = copy_to_custody(control_conn, session, log_path, custody_dir,
                            at=at, reader=reader)
