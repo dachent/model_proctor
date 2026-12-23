@@ -11,7 +11,7 @@
   },
   "harnesses/kimi-code/delegate/tests": {
     "failed": 0,
-    "ran": 275,
+    "ran": 281,
     "skipped": 0
   },
   "harnesses/kimi-code/loop/tests": {

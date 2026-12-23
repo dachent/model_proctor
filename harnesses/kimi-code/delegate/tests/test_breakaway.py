@@ -205,11 +205,17 @@ class TestWmiSpawn(unittest.TestCase):
     """wmi_spawn_detached: real Win32_Process.Create round-trips, read back
     from the kernel (pid + exit code), not from the PowerShell stdout alone."""
 
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="wmi-spawn-")
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.claims = os.path.join(self.tmpdir, "claim")
+
     def test_spawn_returns_live_pid_and_exit_code(self):
-        pid, handle = delegate.wmi_spawn_detached("cmd.exe /c exit 0",
-                                                  tempfile.gettempdir())
+        pid, handle, ended = delegate.wmi_spawn_detached(
+            "cmd.exe /c exit 0", tempfile.gettempdir(), self.claims)
         self.assertIsInstance(pid, int)
         self.assertGreater(pid, 0)
+        self.assertIsNone(ended, "a live process has no ended-report")
         try:
             rc = None
             deadline = time.time() + 30
@@ -220,21 +226,32 @@ class TestWmiSpawn(unittest.TestCase):
             delegate.close_process_handle(handle)
 
     def test_bad_command_raises_custody_error(self):
-        # Win32_Process.Create returns nonzero ReturnValue for a missing exe;
-        # the helper must raise, never return a bogus pid or fall back. A
-        # nonzero ReturnValue is WMI's definitive answer: raised at once, never
-        # retried, so no backoff applies here.
-        with unittest.mock.patch.object(delegate, "_WMI_SPAWN_RETRY_BACKOFF_S", 0.0):
-            with self.assertRaises(delegate.CustodyError):
+        # Win32_Process.Create answers a missing exe with
+        # {"ReturnValue": 9, "ProcessId": null}: the code is read first, so it
+        # is WMI's definitive answer — raised at once, never retried.
+        real = delegate._one_wmi_call
+        calls = []
+
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        with unittest.mock.patch.object(delegate, "_one_wmi_call", counted):
+            with self.assertRaises(delegate.CustodyError) as caught:
                 delegate.wmi_spawn_detached(
-                    r"C:\no\such\exe-mp103-zzz.exe /c exit 0", tempfile.gettempdir())
+                    r"C:\no\such\exe-mp103-zzz.exe /c exit 0",
+                    tempfile.gettempdir(), self.claims)
+        self.assertEqual(len(calls), 1,
+                         "a nonzero ReturnValue is final: exactly one call")
+        self.assertIn("ReturnValue=9", str(caught.exception))
 
     def test_bad_powershell_raises_custody_error(self):
         with unittest.mock.patch.object(
                 delegate, "_POWERSHELL_EXE", r"C:\no\such\powershell-zzz.exe"), \
                 unittest.mock.patch.object(delegate, "_WMI_SPAWN_RETRY_BACKOFF_S", 0.0):
             with self.assertRaises(delegate.CustodyError):
-                delegate.wmi_spawn_detached("cmd.exe /c exit 0", tempfile.gettempdir())
+                delegate.wmi_spawn_detached("cmd.exe /c exit 0",
+                                            tempfile.gettempdir(), self.claims)
 
 
 class FakeClock:
@@ -270,16 +287,18 @@ class FakeRun:
 
 
 class TestLaunchBudget(unittest.TestCase):
-    """One budget and a claim per attempt (S-FAST round 4).
+    """One budget and a claim per attempt (S-FAST rounds 4 and 5).
 
     The call and the clock are patched in (`delegate.subprocess.run`,
     `delegate.time`), the way the rest of the suite does it: nothing waits.
+    Everything the test creates lives under one temp root.
     """
 
     def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="launch-budget-")
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.claims = os.path.join(self.tmpdir, "claim")
         self.clock = FakeClock()
-        self.claims = tempfile.mkdtemp(prefix="claims-")
-        self.addCleanup(shutil.rmtree, self.claims, ignore_errors=True)
         for target, attribute, value in (
                 (delegate, "_IS_WINDOWS", True),
                 (delegate.time, "monotonic", self.clock),
@@ -292,15 +311,33 @@ class TestLaunchBudget(unittest.TestCase):
         return delegate._claim_file(self.claims, attempt)
 
     def child_claim(self, attempt=1, pid=4242):
-        """What the bootstrap does FIRST: create its claim and write its pid."""
+        """What the bootstrap does FIRST: rename its claim into place."""
         with open(self.claim_path(attempt), "w", encoding="utf-8") as handle:
             handle.write(str(pid))
 
     def spawn(self, runner, deadline=None, claim_prefix=None):
         with unittest.mock.patch.object(delegate.subprocess, "run", runner):
             return delegate.wmi_spawn_detached(
-                "cmd.exe /c exit 0", ".", deadline=deadline,
-                claim_prefix=claim_prefix or self.claims)
+                "cmd.exe /c exit 0", ".", claim_prefix or self.claims,
+                deadline=deadline)
+
+    def bootstrap_starts_a_payload(self, claim):
+        """Run the REAL bootstrap on a claim; True if it started the payload."""
+        run_dir = tempfile.mkdtemp(prefix="claim-real-", dir=self.tmpdir)
+        counter = os.path.join(run_dir, "started.txt")
+        spec_path = os.path.join(run_dir, "detach_spec.json")
+        delegate.write_detach_spec(spec_path, {
+            "argv": [sys.executable, "-c", _ONE_PAYLOAD, counter],
+            "cwd": run_dir,
+            "env": dict(_CHILD_ENV),
+            "stdout_log": os.path.join(run_dir, "stdout.log"),
+            "stderr_log": os.path.join(run_dir, "stderr.log"),
+        })
+        done = subprocess.run(
+            [sys.executable, "-c", delegate._DETACH_BOOTSTRAP, spec_path, claim],
+            capture_output=True, timeout=60, env=dict(_CHILD_ENV))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return os.path.exists(counter)
 
     def failing(self, cost):
         return FakeRun(self.clock, lambda: (_ for _ in ()).throw(
@@ -316,6 +353,15 @@ class TestLaunchBudget(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("budget of 100s", message)
         self.assertIn("3 attempt(s)", message)
+
+    def test_the_attempts_message_is_its_own(self):
+        """Attempts exhausted with budget left is not the budget's message."""
+        runner = self.failing(0.0)
+        with self.assertRaises(delegate.CustodyError) as caught:
+            self.spawn(runner)
+        message = str(caught.exception)
+        self.assertIn("made all 5 attempt(s)", message)
+        self.assertNotIn("budget of", message)
 
     def test_a_call_gets_what_is_left_of_the_budget(self):
         runner = self.failing(60.0)
@@ -334,14 +380,29 @@ class TestLaunchBudget(unittest.TestCase):
         self.assertIn("budget of 100s", str(caught.exception))
 
     def test_a_timeout_is_retried_when_the_launcher_wins_the_claim(self):
-        """The child never started, so the retry cannot make a second one."""
-        runner = FakeRun(self.clock, lambda: (_ for _ in ()).throw(
-            subprocess.TimeoutExpired("powershell", 100)), cost=10.0)
+        """The child never started, so the retry cannot make a second one.
+
+        The claim is TAKEN, not merely looked for: it has to exist before the
+        next call, and the real bootstrap run on it starts nothing.
+        """
+        taken = []
+
+        def timeout_after_taking_the_claim():
+            taken.append([os.path.exists(self.claim_path(n)) for n in (1, 2)])
+            raise subprocess.TimeoutExpired("powershell", 100)
+
+        runner = FakeRun(self.clock, timeout_after_taking_the_claim, cost=10.0)
         with self.assertRaises(delegate.CustodyError):
             self.spawn(runner)
         self.assertEqual(len(runner.timeouts), delegate._WMI_SPAWN_ATTEMPTS,
                          "every attempt's claim was the launcher's, so each "
                          "timeout was retried (cost 10 s leaves the budget)")
+        self.assertTrue(taken[1][0],
+                        "call 2 ran only because the launcher had TAKEN claim 1")
+        self.assertFalse(taken[1][1], "claim 2 belongs to the running call")
+        self.assertFalse(self.bootstrap_starts_a_payload(self.claim_path(1)),
+                         "a bootstrap that arrives late finds the claim taken "
+                         "and starts nothing")
 
     def test_a_timeout_with_the_childs_claim_takes_that_child_into_custody(self):
         def child_owned_timeout():
@@ -351,9 +412,36 @@ class TestLaunchBudget(unittest.TestCase):
         runner = FakeRun(self.clock, child_owned_timeout, cost=10.0)
         with unittest.mock.patch.object(delegate, "open_waitable_process",
                                         lambda pid: ("handle", pid)):
-            pid, handle = self.spawn(runner)
+            pid, handle, ended = self.spawn(runner)
         self.assertEqual(pid, 4242, "the pid comes from the claim")
+        self.assertIsNone(ended, "a child in custody has no ended-report")
         self.assertEqual(len(runner.timeouts), 1, "no second launch")
+
+    def test_the_launch_hands_powershell_its_own_appdata(self):
+        """A minimal env has no LOCALAPPDATA; PowerShell gets a scratch one."""
+        appdata = tempfile.mkdtemp(prefix="mp-wmi-appdata-", dir=self.tmpdir)
+        seen = []
+
+        class Done:
+            stdout = json.dumps({"ProcessId": 4242, "ReturnValue": 0})
+            stderr = ""
+
+        def look(argv, **kwargs):
+            env = kwargs["env"]
+            seen.append(env.get("LOCALAPPDATA"))
+            seen.append(env.get("APPDATA"))
+            seen.append(os.path.isdir(appdata))
+            return Done()
+
+        with unittest.mock.patch.object(delegate.tempfile, "mkdtemp",
+                                        lambda **kw: appdata), \
+                unittest.mock.patch.object(delegate, "open_waitable_process",
+                                           lambda pid: ("handle", pid)):
+            pid, handle, ended = self.spawn(look)
+        self.assertEqual(pid, 4242)
+        self.assertEqual(seen, [appdata, appdata, True],
+                         "the PowerShell call must carry the scratch appdata, "
+                         "and the folder must exist while it runs")
 
     def test_the_scratch_folder_is_gone_after_a_timeout(self):
         """PR #170's PowerShell scratch folder: dropped on a timeout too."""
@@ -382,7 +470,7 @@ class TestLaunchBudget(unittest.TestCase):
         runner = FakeRun(self.clock, junk_after_a_valid_line, cost=10.0)
         with unittest.mock.patch.object(delegate, "open_waitable_process",
                                         lambda pid: ("handle", pid)):
-            pid, handle = self.spawn(runner)
+            pid, handle, ended = self.spawn(runner)
         self.assertEqual(pid, 4343, "the claim's pid, not the junk line's")
         self.assertEqual(len(runner.timeouts), 1, "no second launch")
 
@@ -396,7 +484,7 @@ class TestLaunchBudget(unittest.TestCase):
             self.spawn(runner)
         self.assertEqual(len(runner.timeouts), 1,
                          "pid <= 0 is not retried: WMI answered definitively")
-        self.assertIn("ReturnValue", str(caught.exception))
+        self.assertIn("pid 0", str(caught.exception))
 
     def test_no_launch_after_an_interrupt(self):
         runner = FakeRun(self.clock, lambda: None)
@@ -417,7 +505,7 @@ class TestLaunchBudget(unittest.TestCase):
         self.addCleanup(delegate._interrupted.clear)
         with unittest.mock.patch.object(delegate, "open_waitable_process",
                                         lambda pid: ("handle", pid)):
-            pid, handle = self.spawn(runner)
+            pid, handle, ended = self.spawn(runner)
         self.assertEqual(pid, 4343, "the child is owned, not abandoned")
         self.assertEqual(len(runner.timeouts), 1, "no second launch")
         self.assertTrue(delegate._interrupted.is_set(),
@@ -427,10 +515,12 @@ class TestLaunchBudget(unittest.TestCase):
         runner = FakeRun(self.clock, lambda: (_ for _ in ()).throw(
             KeyboardInterrupt()), cost=10.0)
         self.addCleanup(delegate._interrupted.clear)
-        with self.assertRaises(delegate.CustodyError) as caught:
+        with self.assertRaises(delegate.LaunchInterrupted) as caught:
             self.spawn(runner)
         self.assertEqual(len(runner.timeouts), 1)
         self.assertIn("interrupted", str(caught.exception).lower())
+        self.assertFalse(self.bootstrap_starts_a_payload(self.claim_path(1)),
+                         "the launcher's claim keeps the payload from starting")
 
     def test_winerror_87_with_the_childs_claim_is_not_retried(self):
         def gone(pid):
@@ -454,11 +544,13 @@ class TestLaunchBudget(unittest.TestCase):
         self.assertEqual(len(runner.timeouts), 1, "no second launch")
 
     def test_winerror_87_without_a_claim_is_retried(self):
-        calls = {"n": 0}
+        """The launcher takes the claim before the retry, so nothing runs."""
+        gone = {"n": 0}
+        taken = []
 
         def gone_once(pid):
-            calls["n"] += 1
-            if calls["n"] == 1:
+            gone["n"] += 1
+            if gone["n"] == 1:
                 error = delegate.CustodyError("process already gone")
                 error.winerror = 87
                 raise error
@@ -468,14 +560,25 @@ class TestLaunchBudget(unittest.TestCase):
             stdout = json.dumps({"ProcessId": 4242, "ReturnValue": 0})
             stderr = ""
 
-        runner = FakeRun(self.clock, lambda: Done(), cost=10.0)
+        def done_and_note():
+            taken.append([os.path.exists(self.claim_path(n)) for n in (1, 2)])
+            return Done()
+
+        runner = FakeRun(self.clock, done_and_note, cost=10.0)
         with unittest.mock.patch.object(delegate, "open_waitable_process",
                                         gone_once):
-            pid, handle = self.spawn(runner)
+            pid, handle, ended = self.spawn(runner)
         self.assertEqual(pid, 4242)
         self.assertEqual(len(runner.timeouts), 2,
                          "the launcher could take the claim, so the retry is "
                          "safe; the child that never started left no claim")
+        self.assertEqual(len(taken), 2, "exactly two calls")
+        self.assertTrue(taken[1][0],
+                        "call 2 ran only because the launcher had TAKEN claim 1")
+        self.assertFalse(taken[1][1], "claim 2 belongs to the running call")
+        self.assertFalse(self.bootstrap_starts_a_payload(self.claim_path(1)),
+                         "a bootstrap that arrives late finds the claim taken "
+                         "and starts nothing")
 
     def test_a_successful_call_returns_the_pid(self):
         class Done:
@@ -483,7 +586,7 @@ class TestLaunchBudget(unittest.TestCase):
             stderr = ""
         with unittest.mock.patch.object(delegate, "open_waitable_process",
                                         lambda pid: ("handle", pid)):
-            pid, handle = self.spawn(FakeRun(self.clock, lambda: Done()))
+            pid, handle, ended = self.spawn(FakeRun(self.clock, lambda: Done()))
         self.assertEqual(pid, 4242)
 
     def test_the_budget_ends_before_the_runner_wrapper_does(self):
@@ -515,6 +618,9 @@ class TestWmiSpawnRetry(unittest.TestCase):
             stderr="")
 
     def _spawn(self, fake_run):
+        claims = os.path.join(tempfile.mkdtemp(prefix="wmi-retry-"), "claim")
+        self.addCleanup(shutil.rmtree, os.path.dirname(claims),
+                        ignore_errors=True)
         with unittest.mock.patch.object(delegate, "_IS_WINDOWS", True), \
                 unittest.mock.patch.object(delegate.subprocess, "run", fake_run), \
                 unittest.mock.patch.object(
@@ -522,7 +628,7 @@ class TestWmiSpawnRetry(unittest.TestCase):
                     lambda pid: ("handle", pid)), \
                 unittest.mock.patch.object(delegate.time, "sleep"):
             return delegate.wmi_spawn_detached(
-                "cmd.exe /c exit 0", tempfile.gettempdir())
+                "cmd.exe /c exit 0", tempfile.gettempdir(), claims)
 
     def test_transient_invocation_failure_is_retried(self):
         """An invocation error leaves no claim: the launcher takes it, retry."""
@@ -534,7 +640,7 @@ class TestWmiSpawnRetry(unittest.TestCase):
                 raise OSError("cold start: the launcher could not be started")
             return self._completed()
 
-        pid, handle = self._spawn(fake_run)
+        pid, handle, ended = self._spawn(fake_run)
         self.assertEqual(pid, 1234)
         self.assertEqual(len(calls), 2,
                          "a cold-start launcher failure must be retried")
@@ -542,6 +648,9 @@ class TestWmiSpawnRetry(unittest.TestCase):
     def test_unparseable_output_retried_then_raises(self):
         garbage = subprocess.CompletedProcess(
             args=[], returncode=0, stdout="boom", stderr="")
+        claims = os.path.join(tempfile.mkdtemp(prefix="wmi-garbage-"), "claim")
+        self.addCleanup(shutil.rmtree, os.path.dirname(claims),
+                        ignore_errors=True)
         with unittest.mock.patch.object(
                 delegate, "_IS_WINDOWS", True), \
                 unittest.mock.patch.object(
@@ -549,24 +658,32 @@ class TestWmiSpawnRetry(unittest.TestCase):
                 unittest.mock.patch.object(delegate.time, "sleep"):
             with self.assertRaises(delegate.CustodyError):
                 delegate.wmi_spawn_detached(
-                    "cmd.exe /c exit 0", tempfile.gettempdir())
+                    "cmd.exe /c exit 0", tempfile.gettempdir(), claims)
         self.assertEqual(m.call_count, delegate._WMI_SPAWN_ATTEMPTS,
                          "a persistent no-answer stays fail-loud after the "
                          "bounded retries")
 
     def test_definitive_return_value_not_retried(self):
+        """WMI answers a missing exe with ReturnValue 9 and a null pid."""
+        missing = subprocess.CompletedProcess(
+            args=[], returncode=0,
+            stdout=json.dumps({"ReturnValue": 9, "ProcessId": None}),
+            stderr="")
+        claims = os.path.join(tempfile.mkdtemp(prefix="wmi-final-"), "claim")
+        self.addCleanup(shutil.rmtree, os.path.dirname(claims),
+                        ignore_errors=True)
         with unittest.mock.patch.object(
                 delegate, "_IS_WINDOWS", True), \
                 unittest.mock.patch.object(
-                    delegate.subprocess, "run",
-                    return_value=self._completed(rv=8)) as m, \
+                    delegate.subprocess, "run", return_value=missing) as m, \
                 unittest.mock.patch.object(delegate.time, "sleep"):
-            with self.assertRaises(delegate.CustodyError):
+            with self.assertRaises(delegate.CustodyError) as caught:
                 delegate.wmi_spawn_detached(
-                    r"C:\no\such\exe-zzz.exe", tempfile.gettempdir())
+                    r"C:\no\such\exe-zzz.exe", tempfile.gettempdir(), claims)
         self.assertEqual(m.call_count, 1,
-                         "a nonzero ReturnValue is WMI's definitive answer; "
-                         "retrying only delays the fail-loud contract")
+                         "ReturnValue is read first, so a null pid is WMI's "
+                         "definitive answer: one call, never retried")
+        self.assertIn("ReturnValue=9", str(caught.exception))
 
 
 class TestDetachCustodyRetry(DelegateTestBase):
@@ -589,29 +706,37 @@ class TestDetachCustodyRetry(DelegateTestBase):
         return e
 
     def _dispatch(self, answers, open_side_effect, child_claim=None,
-                  payload_rc=None):
+                  payload_rc=None, interrupt=False, stale_rc=None):
         """One detached dispatch; `answers` are the launch calls' results.
 
         `child_claim` writes a claim the way the bootstrap does BEFORE the
         launch call, as if the child had taken it first; `payload_rc` writes
-        the exit code a payload that ended before custody leaves behind.
+        the exit code a payload that ended before custody leaves behind, named
+        after attempt 1's claim; `stale_rc` plants a report from an OLD
+        dispatch in the same run folder; `interrupt` raises KeyboardInterrupt
+        from the launch call.
         """
         run_dir, acl_warning = delegate.create_run_dir()
         calls = []
+        claim = delegate._claim_file(os.path.join(run_dir, "claim"), 1)
         try:
             def one_wmi_call(env, command_line, remaining):
                 calls.append(remaining)
+                if interrupt:
+                    raise KeyboardInterrupt()
                 return answers[min(len(calls) - 1, len(answers) - 1)]
 
             if child_claim is not None:
-                claim = delegate._claim_file(
-                    os.path.join(run_dir, "claim"), 1)
                 with open(claim, "w", encoding="utf-8") as handle:
                     handle.write(str(child_claim))
             if payload_rc is not None:
-                with open(os.path.join(run_dir, "payload.rc"), "w",
+                with open(delegate._payload_rc_path(claim), "w",
                           encoding="utf-8") as handle:
                     handle.write(str(payload_rc))
+            if stale_rc is not None:
+                with open(os.path.join(run_dir, "payload.rc"), "w",
+                          encoding="utf-8") as handle:
+                    handle.write(str(stale_rc))
 
             with unittest.mock.patch.object(
                     delegate, "_one_wmi_call", one_wmi_call), \
@@ -687,7 +812,7 @@ class TestDetachCustodyRetry(DelegateTestBase):
         self.assertEqual(len(calls), 1, "no second launch")
 
     def test_a_report_without_a_number_is_a_refusal(self):
-        """An empty or unreadable payload.rc proves nothing: refuse, no retry."""
+        """An empty or unreadable report proves nothing: refuse, no retry."""
         for broken in ("", "boom", "-"):
             with self.subTest(payload_rc=broken):
                 result, code, calls = self._dispatch(
@@ -698,6 +823,26 @@ class TestDetachCustodyRetry(DelegateTestBase):
                 self.assertEqual(code, delegate.EXIT_INTERNAL)
                 self.assertIn("ran and ended before custody", result["error"])
                 self.assertEqual(len(calls), 1, "no second launch")
+
+    def test_a_stale_report_cannot_report_a_new_dispatch(self):
+        """A run folder is reused: an old report must never be read as ours."""
+        result, code, calls = self._dispatch(
+            [(4321, None), (4322, None)],
+            [self._gone(), ("handle", 4322)], child_claim=4343, stale_rc=0)
+        self.assertEqual(result["status"], "internal_error")
+        self.assertEqual(code, delegate.EXIT_INTERNAL)
+        self.assertIn("ran and ended before custody", result["error"])
+        self.assertEqual(len(calls), 1, "no second launch")
+
+    def test_a_ctrl_c_with_no_payload_is_an_interrupt(self):
+        """Ctrl-C before the claim is won: status interrupted, 130."""
+        self.addCleanup(delegate._interrupted.clear)
+        result, code, calls = self._dispatch([(4321, None)], [self._gone()],
+                                             interrupt=True)
+        self.assertEqual(result["status"], "interrupted")
+        self.assertEqual(code, delegate.EXIT_INTERRUPTED)
+        self.assertIn("interrupted", result["error"].lower())
+        self.assertEqual(len(calls), 1, "no launch after Ctrl-C")
 
     def test_live_but_unopenable_process_is_never_retried(self):
         result, code, calls = self._dispatch([(4321, None)], [self._gone(5)])
@@ -776,7 +921,7 @@ class TestClaimRealProcesses(DelegateTestBase):
             return None, delegate.CustodyError("simulated lost answer")
 
         with unittest.mock.patch.object(delegate, "_one_wmi_call", answer_lost):
-            pid, handle = delegate._spawn_detached_payload(
+            pid, handle, ended = delegate._spawn_detached_payload(
                 spec_path, run_dir, time.monotonic() + 60)
         try:
             claim = delegate._claim_file(prefix, 1)
@@ -817,16 +962,48 @@ class TestClaimRealProcesses(DelegateTestBase):
             claim_pid = int(stream.read().strip())
         with unittest.mock.patch.object(
                 delegate, "_one_wmi_call", lambda *a: (claim_pid, None)):
-            pid, handle = delegate._spawn_detached_payload(
+            pid, handle, ended = delegate._spawn_detached_payload(
                 spec_path, run_dir, time.monotonic() + 60)
         self.assertEqual(pid, claim_pid, "the pid WMI answered with")
         self.assertIsNone(handle, "a payload that ended has no handle to wait on")
         self.assertEqual(
-            delegate._read_payload_rc(delegate._payload_rc_path(prefix)), 0,
-            "the bootstrap's report carries the payload's own exit code")
+            ended, delegate._payload_rc_path(delegate._claim_file(prefix, 1)),
+            "the report is named after the claim of the attempt that ran")
+        self.assertEqual(delegate._read_payload_rc(ended), 0,
+                         "the bootstrap's report carries the payload's code")
         with open(counter, encoding="utf-8") as stream:
             self.assertEqual(stream.read().split(), ["started"],
                              "exactly one payload ran")
+
+    @unittest.skipUnless(_IS_WINDOWS, "custody needs OpenProcess (Windows-only)")
+    def test_a_payload_that_could_not_start_is_reported_as_failed(self):
+        """A missing exe is a payload failure with its reason, not "ran and ended"."""
+        run_dir = tempfile.mkdtemp(prefix="claim-missing-")
+        self.addCleanup(shutil.rmtree, run_dir, ignore_errors=True)
+        spec_path = os.path.join(run_dir, "detach_spec.json")
+        spec = self._spec(run_dir, os.path.join(run_dir, "unused.txt"))
+        spec["argv"] = [r"C:\no\such\payload-mp-zzz.exe"]
+        delegate.write_detach_spec(spec_path, spec)
+        prefix = os.path.join(run_dir, "claim")
+        done = subprocess.run(
+            [sys.executable, "-c", delegate._DETACH_BOOTSTRAP, spec_path,
+             delegate._claim_file(prefix, 1)],
+            env=dict(_CHILD_ENV), timeout=60)
+        self.assertNotEqual(done.returncode, 0,
+                            "a payload that could not start is a failure")
+        claim_pid = int(open(delegate._claim_file(prefix, 1),
+                             encoding="utf-8").read().strip())
+        with unittest.mock.patch.object(
+                delegate, "_one_wmi_call", lambda *a: (claim_pid, None)):
+            pid, handle, ended = delegate._spawn_detached_payload(
+                spec_path, run_dir, time.monotonic() + 60)
+        self.assertIsNone(handle)
+        self.assertEqual(delegate._read_payload_rc(ended), done.returncode,
+                         "the report carries the bootstrap's failure code")
+        with open(spec["stderr_log"], encoding="utf-8") as stream:
+            text = stream.read()
+        self.assertIn("could not start", text)
+        self.assertIn("no\\such\\payload-mp-zzz.exe", text)
 
     def test_the_bootstrap_starts_nothing_when_the_claim_exists(self):
         """A claim already created is the child's: the bootstrap exits at once."""
@@ -849,6 +1026,46 @@ class TestClaimRealProcesses(DelegateTestBase):
         with open(claim, "r", encoding="utf-8") as stream:
             self.assertEqual(stream.read(), "999999",
                              "the existing claim keeps its writer")
+
+    @unittest.skipUnless(_IS_WINDOWS, "custody needs OpenProcess (Windows-only)")
+    def test_a_bootstrap_that_arrives_late_starts_nothing(self):
+        """The reviewer's case: a child that claims 9 s late must start nothing.
+
+        The launcher, with no answer, takes the claim and retries; the real
+        bootstrap wakes up afterwards, finds its claim taken and starts
+        nothing — so the retry never makes a second payload.
+        """
+        run_dir = tempfile.mkdtemp(prefix="claim-late-")
+        self.addCleanup(shutil.rmtree, run_dir, ignore_errors=True)
+        counter = os.path.join(run_dir, "started.txt")
+        spec_path = os.path.join(run_dir, "detach_spec.json")
+        delegate.write_detach_spec(spec_path, self._spec(run_dir, counter))
+        prefix = os.path.join(run_dir, "claim")
+        late = subprocess.Popen(
+            [sys.executable, "-c",
+             "import time; time.sleep(9)\n" + delegate._DETACH_BOOTSTRAP,
+             spec_path, delegate._claim_file(prefix, 1)],
+            env=dict(_CHILD_ENV))
+        try:
+            with unittest.mock.patch.object(
+                    delegate, "_WMI_SPAWN_RETRY_BACKOFF_S", 0.0), \
+                    unittest.mock.patch.object(
+                        delegate, "_one_wmi_call",
+                        lambda *a: (None, delegate.CustodyError("no answer"))):
+                with self.assertRaises(delegate.CustodyError):
+                    delegate._spawn_detached_payload(
+                        spec_path, run_dir, time.monotonic() + 60)
+            late.wait(timeout=60)
+        finally:
+            if late.poll() is None:
+                late.kill()
+                late.wait()
+        self.assertFalse(os.path.exists(counter),
+                         "a late bootstrap found its claim taken: no payload")
+        self.assertFalse(
+            os.path.exists(delegate._payload_rc_path(
+                delegate._claim_file(prefix, 1))),
+            "and it wrote no report, because it started nothing")
 
 
 
