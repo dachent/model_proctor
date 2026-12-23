@@ -1355,6 +1355,32 @@ class Restore(_Helpers):
         self.assertTrue(answers and answers[0].ok, answers)
         self.assertEqual(answers[0].payload["revision"], 0)
 
+    def test_a_result_without_the_lease_mark_is_no_attempt(self):
+        # k1: an older store can hold a result row with no claim mark; the row
+        # alone is no evidence (this store was never restored)
+        import remote_writes
+        writer = self.writer()
+        digest = remote_writes.body_hash("x\nbvh:rw-hand")
+        self.conn.execute(
+            "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+            "target, key_placement, ticket_key, run_id, body_hash, body_ref, "
+            "created_by, created_at) VALUES('rw-hand', 'bvh:rw-hand', "
+            "'comment', 'OUTCOME_UNKNOWN', 'P-7', 'comment:last-line', 'P-7', "
+            "NULL, ?, NULL, 'o', ?)", (digest, AT))
+        self.conn.execute(
+            "INSERT INTO remote_write_results(intent_id, outcome, remote_id, "
+            "read_back, body_hash, written_at, confirmed_at, reconcile_seq) "
+            "VALUES('rw-hand', 'OUTCOME_UNKNOWN', NULL, NULL, ?, NULL, NULL, 0)",
+            (digest,))
+        self.conn.commit()
+        self.tracker.comment(ISSUE, "x\nbvh:rw-hand", "bvh:rw-hand")
+        outcomes = [one for one in writer.reconcile(self.adapter())
+                    if one.intent.key == "bvh:rw-hand"]
+        self.assertEqual([one.intent.state for one in outcomes],
+                         ["OUTCOME_UNKNOWN"],
+                         [(one.intent.state, one.why) for one in outcomes])
+        self.assertIn("another ticket", outcomes[0].why)
+
 
 _TEMPLATE = []
 _TEMPLATE_COMMENTS = []
@@ -2344,6 +2370,38 @@ class Shared(_Helpers):
         self.tracker.read_comments = real
 
     # -- round 8, point 6: the mutants' own cases -----------------------------
+    def test_one_act_does_not_clear_another_written_key(self):
+        # k2: two comments deleted on one ticket; one act settles one key
+        import remote_writes
+        for key in ("bvh:rw-1", "bvh:rw-2"):
+            self.writer().send(
+                self.adapter(), lambda gated, k: gated.comment(
+                    "P-1", remote_writes.body_with_key("x", k), k),
+                kind="comment", target="P-1", body="x", key=key,
+                ticket_key="P-1")
+        self.post(AT)
+        self.drill()
+        self.restore()
+        self.accept()
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        self.tracker.comments = [one for one in self.tracker.comments
+                                 if one[0] != "P-1"]
+        first = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                            tickets=["P-1", ISSUE]))
+        self.assertFalse(first.payload["complete"], first.payload)
+        writer = self.writer()
+        writer.set_aside(self.adapter(), "bvh:rw-1", "o", "r", witness=ISSUE)
+        again = self.ask(commands, self.put(rid="Q2", verb="reconcile",
+                                            tickets=["P-1"]))
+        self.assertFalse(again.payload["complete"], again.payload)
+        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertEqual(refused.code, "policy_refused")
+        writer.set_aside(self.adapter(), "bvh:rw-2", "o", "r", witness=ISSUE)
+        self.ask(commands, self.put(rid="Q3", verb="reconcile",
+                                    tickets=["P-1"]))
+        handed = self.ask(commands, self.put(rid="R2", tickets=["P-1"]))
+        self.assertTrue(handed.ok, handed.code)
+
 
 def _raising(key):
     raise OSError("the tracker is down")
