@@ -1,0 +1,36 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "scripts/count_tests.py",
+  "controls": [
+    {
+      "id": "s-cnt-count-tests-refuses-a-drifted-baseline",
+      "requirement": "CTL-1",
+      "owner_step": "S-CNT",
+      "module": "scripts/count_tests.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/scripts/count_tests.py",
+        "--check",
+        "--root",
+        "{tree}"
+      ],
+      "seed": {
+        "files": {
+          "docs/baseline/baseline.json": "{\n  \"core/tests\": {\n    \"ran\": 0,\n    \"skipped\": 0,\n    \"failed\": 0\n  }\n}\n",
+          "core/tests/test_one.py": "import unittest\n\n\nclass One(unittest.TestCase):\n    def test_one(self):\n        pass\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "count_changed"
+      },
+      "twin": {
+        "files": {
+          "docs/baseline/baseline.json": "{\n  \"core/tests\": {\n    \"ran\": 1,\n    \"skipped\": 0,\n    \"failed\": 0\n  }\n}\n",
+          "core/tests/test_one.py": "import unittest\n\n\nclass One(unittest.TestCase):\n    def test_one(self):\n        pass\n"
+        }
+      },
+      "acceptance_test": "scripts/tests/test_count_tests.py::Controlled::test_every_case_is_an_answer_or_a_refusal",
+      "note": "a baseline that disagrees with the tree is refused by name, not silently accepted"
+    }
+  ]
+}

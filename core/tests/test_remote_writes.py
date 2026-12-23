@@ -435,6 +435,18 @@ class SameKeyTest(_Base):
         self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
         self.assertEqual(len(self.project.remote.objects()), 1)
 
+    def test_a_key_with_nothing_after_the_prefix_is_refused(self):
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            send(self.project.writer, self.project.adapter, key="bvh:")
+        self.assertEqual(caught.exception.code, ifc.INTENT_KEY_REQUIRED)
+
+    def test_a_write_through_an_ungated_adapter_is_policy_refused(self):
+        plain = self.project.remote
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            send(self.project.writer, plain, key="bvh:ungated")
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(self.project.remote.objects(), {})
+
     def test_another_kind_under_one_key_is_refused(self):
         send(self.project.writer, self.project.adapter, key="bvh:one")
         with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:

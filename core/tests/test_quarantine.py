@@ -80,6 +80,13 @@ class Flip(Base):
         self.assertEqual(verdict["code"], "run_inconsistent")
 
 
+class Shape(Base):
+    def test_a_run_row_that_is_not_an_object_is_document_shape(self):
+        with self.assertRaises(self.mod.QuarantineRefused) as caught:
+            self.mod._run(["not an object"], "runs[0]")
+        self.assertEqual(caught.exception.code, "document_shape")
+
+
 class Retrigger(Base):
     def test_a_second_run_of_the_same_commit_is_not_a_pass(self):
         verdict = self.decide(green=run("green", "passed", sha=A))

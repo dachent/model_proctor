@@ -340,6 +340,31 @@ class FiveOne(_Temp):
         self.assertEqual(report.five_one[1].at_ids, ["SES-1"])
 
 
+class ReportRefusals(_Temp):
+    def test_a_contract_without_rows_is_contract_unreadable(self):
+        with self.assertRaises(tr.ReportRefused) as caught:
+            tr.parse_contract("no rows here")
+        self.assertEqual(caught.exception.code, "contract_unreadable")
+
+    def test_a_registry_that_is_not_entries_is_registry_invalid(self):
+        path = self.write("bad-registry.json", "[]")
+        with self.assertRaises(tr.ReportRefused) as caught:
+            tr.load_registry(path)
+        self.assertEqual(caught.exception.code, "registry_invalid")
+
+    def test_a_skipped_list_that_is_bad_json_is_skipped_invalid(self):
+        path = self.write("skipped.json", "[not json")
+        with self.assertRaises(tr.ReportRefused) as caught:
+            tr.load_skipped(path)
+        self.assertEqual(caught.exception.code, "skipped_invalid")
+
+    def test_a_test_that_is_not_in_the_tree_is_test_unreadable(self):
+        with self.assertRaises(tr.ReportRefused) as caught:
+            tr.test_source_hash(
+                "core/tests/no_such.py::C::test_x", _ROOT)
+        self.assertEqual(caught.exception.code, "test_unreadable")
+
+
 class Registry(_Temp):
     def test_an_at_with_no_registry_entry_fails_the_report(self):
         entries = dict(registry()["entries"])

@@ -317,6 +317,19 @@ class Workflow(Base):
         text = ci_text(freeze_env="none")
         self.assertEqual(self.check(ci=text)["code"], "ci_base_env_missing")
 
+    def test_a_workflow_without_the_required_job_names_the_code(self):
+        text = ci_text().replace("  suites:" + chr(10), "  gates:" + chr(10), 1)
+        self.assertEqual(self.check(ci=text)["code"], "ci_job_missing")
+
+    def test_a_locator_that_is_not_an_object_is_rule_register_shape(self):
+        self.write()
+        register = self.tmp / "docs" / "controls" / "rule-register.json"
+        document = json.loads(register.read_text(encoding="utf-8"))
+        document["rules"][0]["locator"] = "not an object"
+        register.write_text(json.dumps(document), encoding="utf-8", newline="")
+        report = self.mod.check(root=self.tmp)
+        self.assertEqual(report["code"], "rule_register_shape")
+
     def test_a_registry_file_without_an_id_is_refused_by_name(self):
         self.write()
         target = self.tmp / "docs" / "controls" / "registry" / "tool.json"
