@@ -1,0 +1,2 @@
+core/tests/test_ab_acceptance.py text eol=lf
+core/tests/ab_acceptance_lib.py text eol=lf
