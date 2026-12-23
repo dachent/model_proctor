@@ -33,7 +33,8 @@ closed list of forms:
 An id the store knows as something else — a ticket key in any spelling, a relay
 (or a session), a hold, a measurement, or a ruling that is not owner-authored —
 is not a source, and the refusal names which. A source id that differs from a
-stored one only in case is refused too: `C-1` and `c-1` are one approval.
+stored one only in case is refused too: `github:comment:1` and
+`GitHub:comment:1` are one approval.
 
 ## One approval, one act
 
@@ -352,10 +353,6 @@ SOURCE_FORMS = {
         re.compile(r"github:review:%s" % COMMENT_ID, re.ASCII),
         re.compile(r"bitbucket:comment:%s" % COMMENT_ID, re.ASCII),
         re.compile(r"jira:comment:%s" % COMMENT_ID, re.ASCII),
-        # the capture id of an owner input: the frozen contract suite uses it.
-        # P09 must give every host message exactly one capture id, and the form
-        # goes when S2-IF-5 changes the suite (docs/steps/S2-P07.md).
-        re.compile(r"C-[1-9][0-9]{0,9}", re.ASCII),
     ),
     "pr_comment": (
         re.compile(r"github:comment:%s" % COMMENT_ID, re.ASCII),
@@ -363,7 +360,6 @@ SOURCE_FORMS = {
         re.compile(r"github:review:%s" % COMMENT_ID, re.ASCII),
         re.compile(r"bitbucket:comment:%s" % COMMENT_ID, re.ASCII),
         re.compile(r"jira:comment:%s" % COMMENT_ID, re.ASCII),
-        re.compile(r"C-[1-9][0-9]{0,9}", re.ASCII),
     ),
     "g0_manifest": (re.compile(r"pin:[0-9a-f]{40}", re.ASCII),),
 }
@@ -451,8 +447,8 @@ def canonical_source(conn, source_kind, source_id, manifest_id=None, call="recor
         _refuse(call, ifc.ARGUMENT_MISSING,
                 f"{source_id!r} is not a source id: a source is "
                 f"github:comment:N, github:review_comment:N, github:review:N, "
-                f"bitbucket:comment:N, jira:comment:N, pin:<40 lower-case hex> or "
-                f"C-N (the capture id of an owner input), and nothing else")
+                f"bitbucket:comment:N, jira:comment:N or pin:<40 lower-case "
+                f"hex>, and nothing else")
     _refuse_store_id(conn, source_id, call)
     _refuse_case_twin(conn, source_id, call)
     return source_id
@@ -503,8 +499,8 @@ def _refuse_source_shaped_id(conn, value, what, call):
     """A new row's own id must not look like an approval source.
 
     Otherwise the record would block its own source: `_refuse_store_id` refuses
-    any id the store holds, so a grant with id `C-300` would make the comment
-    `C-300` unusable.
+    any id the store holds, so a grant with id `github:comment:300` would make
+    the comment `github:comment:300` unusable.
     """
     if value is None:
         return
@@ -1150,9 +1146,9 @@ class AuthorityRegister:
     def _check_one_act(self, conn, scope, source, call):
         """A live grant of the pair, then a spent one: one approval, one act.
 
-        The comparison is case-insensitive on purpose: `C-1` and `c-1` are one
-        comment, so a second spelling of a spent or live approval is refused, not
-        recorded as a new one.
+        The comparison is case-insensitive on purpose: `github:comment:1` and
+        `GitHub:comment:1` are one comment, so a second spelling of a spent or
+        live approval is refused, not recorded as a new one.
         """
         rows = conn.execute("SELECT id, source_id, state, consumed_at FROM grants"
                             " WHERE scope=? AND lower(source_id)=lower(?)",

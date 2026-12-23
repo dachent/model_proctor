@@ -1266,14 +1266,34 @@ class LedgerCoupling(Base):
 
     def test_the_same_receipt_id_is_refused_twice(self):
         self.store.issue(self.receipt())
-        refused = self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.issue,
+        refused = self.assertRefused(ifc.RECEIPT_EXISTS, self.store.issue,
                                      self.receipt())
         self.assertIn("receipt_id", str(refused))
         self.assertEqual(self.counts(), (1, 1))
 
+    def test_a_receipt_event_without_its_row_is_refused(self):
+        """The other `receipt_exists` path: the event is there, the row is not."""
+        conn = self.store.connection()
+        conn.execute("INSERT INTO events(id, seq, at, kind, entity_type, "
+                     "entity_id, state_to, revision_before, revision_after) "
+                     "VALUES('receipt:R-EV', "
+                     "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), 't', "
+                     "'receipt', 'receipt', 'R-EV', 'passed', 0, 1)")
+        refused = self.assertRefused(ifc.RECEIPT_EXISTS, self.store.issue,
+                                     self.receipt(receipt_id="R-EV"))
+        self.assertIn("ledger event", str(refused))
+        self.assertEqual(self.counts(), (0, 1))
+
+    def test_the_store_refusal_maps_a_duplicate_to_receipt_exists(self):
+        """`_store_refusal`'s unique path: a duplicate that got past the read."""
+        refusal = receipt_store._store_refusal(
+            "issue", sqlite3.IntegrityError("UNIQUE constraint failed: "
+                                            "receipts.id"))
+        self.assertEqual(refusal.code, ifc.RECEIPT_EXISTS)
+
     def test_one_passed_receipt_per_tree_and_a_failed_one_blocks_nothing(self):
         self.store.issue(self.receipt(receipt_id="R-A"))
-        self.assertRefused(ifc.RECEIPT_INCOMPLETE, self.store.issue,
+        self.assertRefused(ifc.RECEIPT_EXISTS, self.store.issue,
                            self.receipt(receipt_id="R-B"))
         # a failed receipt for the same item and tree blocks nothing
         failed = self.store.issue(self.receipt(
