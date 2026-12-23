@@ -84,6 +84,7 @@ JOB0_INLINE_SECONDS = 30
 DEFAULT_JOB0_MAX_AGE_MS = 600_000
 MODE_FILES = "files"
 MODE_CONTROL = "control.db"
+IMPORT_SUFFIX = ".imported"
 
 EXIT_BY_OUTCOME = {"NOMINAL": 0, "ESCALATED": 1, "UNKNOWN": 3, "LOCKED": 4,
                    "DRIFT": 5}
@@ -784,16 +785,59 @@ def stop_keys(state_dir):
     return keys
 
 
+def files_decision(state_dir, at=None):
+    """(allowed, reason) for one files-mode dir — the base, unchanged.
+
+    This is base commit 7daa02e's `advancement_allowed` body, moved here rather
+    than re-written: the same files, the same words, and the same leniency (a
+    cut line in `delivered.jsonl` is skipped; a `last_run.json` that does not
+    parse reads as `job0_never_ran`). `loop_state.gate` calls this and keeps no
+    second copy, so files mode answers exactly as it always did.
+    """
+    at = at if at is not None else now_ms()
+    state = Path(state_dir)
+    installed = load_installed(state)
+    max_age = int(installed.get("job0_max_age_ms") or DEFAULT_JOB0_MAX_AGE_MS)
+    run = read_json(state / JOB0_RUN, {}) or {}
+    if not run:
+        return False, "job0_never_ran"
+    finished = run.get("finished_at")
+    if not isinstance(finished, (int, float)) or isinstance(finished, bool):
+        return False, "job0_unreadable:no_finished_at"
+    age = at - finished
+    if age > max_age:
+        return False, f"job0_stale:age={age}ms>max={max_age}ms"
+    verdict = run.get("verdict")
+    if verdict in ("UNKNOWN", "LOCKED", "DRIFT"):
+        return False, f"job0_{verdict.lower()}:{run.get('reason') or 'no_reason'}"
+    cleared = set(cleared_keys(state))
+    keys = stop_keys(state)
+    unresolved = sorted({k for k in keys if k and k not in cleared})
+    if unresolved:
+        return False, ("stops_unresolved:%d:%s"
+                       % (len(unresolved), ",".join(unresolved[:3])))
+    resolved = len([k for k in keys if k in cleared])
+    return True, ("ok:stops_cleared=%d" % resolved) if resolved else "ok"
+
+
 def advancement_allowed(state_dir, at=None, *, state_root=None,
                         control_db=None):
-    """(allowed, reason) for one state dir — `loop_state.gate`, nothing else.
+    """(allowed, reason) for one state dir.
 
-    Files mode and store mode ask the same function (review A); the words it
-    answers with are the ones this module always used, judged at read time.
+    Files mode is `files_decision` — the base's own function, including its `at`
+    (the loop suite judges a run at a chosen time). Store mode is
+    `loop_state.gate`, whose facts are judged at read time.
     """
-    del at                # the decision is judged now, never at a recorded time
-    return _loop_state().gate(root=loop_root(state_dir, state_root),
-                              state_dir=state_dir,
+    root = loop_root(state_dir, state_root)
+    try:
+        store = _loop_state().store_for(root,
+                                        control_db=_named_store(control_db))
+    except Exception as exc:           # a refused mode is a block, not a crash
+        return False, str(getattr(exc, "detail", None)
+                          or getattr(exc, "code", None) or exc)
+    if store.mode == MODE_FILES:
+        return files_decision(state_dir, at)
+    return _loop_state().gate(root=root, state_dir=state_dir,
                               store=_named_store(control_db))
 
 
@@ -1234,13 +1278,20 @@ def import_files(state_root=None, state_dirs=(), journals=(), control_db=None,
     _check_path(db, root)
     if every:
         marker = client.read_marker(root)
-        if marker is None:
-            bound = [path for path, _ in bindings(root)]
-        else:
+        # a kill during the renames leaves installed.json.imported behind and
+        # (before the CLI publishes) no snapshot, so `--all` finds dirs by the
+        # files it can see and by the store's rows, whichever answers
+        bound = []
+        for name in ("installed.json", "installed.json" + IMPORT_SUFFIX):
+            for path in root.glob("*/" + name):
+                if path.parent not in bound:
+                    bound.append(path.parent)
+        if marker is not None:
             store = client.store_for(root)
-            bound = [Path(entry["state_dir"]) for entry in
-                     client.LoopClient(store).loops().values()
-                     if entry.get("state_dir")]
+            for entry in (client.LoopClient(store).loops().values()):
+                state_dir = entry.get("state_dir")
+                if state_dir and Path(state_dir) not in bound:
+                    bound.append(Path(state_dir))
         state_dirs = list(state_dirs or ()) + [str(one) for one in bound]
     if not state_dirs and not journals:
         raise SystemExit(json.dumps(
@@ -1319,12 +1370,41 @@ def main(argv=None):
             allowed, reason = advancement_allowed(args.state_dir,
                                                   state_root=args.state_root,
                                                   control_db=args.control_db)
+        elif not args.session:
+            # a whole-root question with no session names nobody: that is a
+            # wrong call, not an allow (review R6)
+            print(json.dumps(
+                {"error": "wrong_call",
+                 "detail": "advancement needs --state-dir, or --state-root "
+                           "with --session"}, sort_keys=True))
+            return EXIT_USAGE
         else:
             root = args.state_root or default_state_root()
             allowed, reason = advancement_for_session(
                 root, args.session, control_db=args.control_db)
-        print(json.dumps({"allowed": allowed, "reason": reason},
-                         sort_keys=True))
+        answer = {"allowed": allowed, "reason": reason}
+        if not allowed:
+            # the way out rides along only in store mode: files mode's CLI
+            # output is byte for byte the base's (review A, D)
+            try:
+                mode = store_for(
+                    args.state_dir, args.state_root or None,
+                    args.control_db).mode if args.state_dir else store_for(
+                    None, args.state_root or default_state_root(),
+                    args.control_db).mode
+            except (SystemExit, Exception):
+                # a refusal (e.g. renamed files without a marker) already got
+                # its answer above; asking a second time must not turn it into
+                # a traceback the hook reads as "no decision"
+                mode = None
+            if mode == MODE_CONTROL:
+                try:
+                    hint = _loop_state().way_out(reason)
+                except Exception:
+                    hint = None
+                if hint:
+                    answer["hint"] = hint
+        print(json.dumps(answer, sort_keys=True))
         return 0
 
     if args.command == "verify":

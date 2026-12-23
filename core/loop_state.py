@@ -380,6 +380,21 @@ def _decide(row, cleared, at_ms):
     return True, ("ok:stops_cleared=%d" % resolved) if resolved else "ok"
 
 
+def _job0_is_newer(stored, incoming):
+    """True only when this run finished strictly after the stored one.
+
+    A fact is applied by the order of the run, never by the order the requests
+    happened to arrive (review R5): an older line that reaches the store late
+    (a retried request, a batch that crossed a tick boundary) is journalled and
+    changes nothing, and an equal `finished_at` from another run is the same.
+    """
+    if isinstance(incoming, bool) or not isinstance(incoming, (int, float)):
+        return False                       # no stamp never overwrites a run
+    if isinstance(stored, bool) or not isinstance(stored, (int, float)):
+        return True                        # nothing stored yet: this is the run
+    return incoming > stored
+
+
 def _stale_job0(row, at_ms):
     if row is None or not isinstance(row["finished_at"], (int, float)):
         return True
@@ -450,7 +465,7 @@ class LoopHandlers:
             else {})
         self._append(conn, ledger, request, "bind", "state", "loop", loop_id,
                      {"verb": "loop_bind", "session_id": session,
-                      "spec_hash": spec_hash, "unnamed": unnamed}, current)
+                      "spec_hash": spec_hash, "unnamed": unnamed})
         columns, values = {}, {}
         for name in INSTALLED_COLUMNS:
             if name not in installed:
@@ -495,13 +510,25 @@ class LoopHandlers:
             _refuse("loop_job0", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
         # a fact, not an edit (review B10): no expected revision, so a stop
-        # found between two ticks is never a lost update
-        current = ledger.current_revision(conn, "loop", loop_id)
+        # found between two ticks is never a lost update. It does not move the
+        # register bind/clear compare with (review R7).
         verdict = _storable(run.get("verdict"))
+        current = int(row["revision"] or 0)
+        incoming = run.get("finished_at")
+        take = _job0_is_newer(row["finished_at"], incoming)
         self._append(conn, ledger, request, "job0", "decision", "loop", loop_id,
                      {"verb": "loop_job0", "verdict": verdict,
                       "stops": run.get("stops"),
-                      "stop_keys": _as_list(run.get("stop_keys"))}, current)
+                      "stop_keys": _as_list(run.get("stop_keys")),
+                      "applied": take,
+                      **({} if take else {"why": "older_or_equal_run"})})
+        if not take:
+            # journalled, and no state changes: a run that finished no later
+            # than the stored one (an older line applied late, or an equal
+            # stamp from another run) never overwrites the newer facts
+            return {"verb": "loop_job0", "loop_id": loop_id,
+                    "revision": current, "applied": False,
+                    "why": "older_or_equal_run", "unnamed": [], "new": 0}
         columns, unknown = {}, []
         for name, value in run.items():
             column = JOB0_COLUMNS.get(name)
@@ -511,7 +538,6 @@ class LoopHandlers:
             if column in JOB0_JSON_COLUMNS:
                 value = _json_text(value)
             columns[column] = value
-        columns["revision"] = current + 1
         columns["updated_at"] = utc_now(self._clock())
         columns["state"] = "drifted" if verdict == "DRIFT" else LOOP_STATE
         assignments = ", ".join("%s=?" % name for name in columns)
@@ -527,8 +553,8 @@ class LoopHandlers:
                       utc_now(self._clock()), loop_id))
         self._gate(conn, loop_id)
         return {"verb": "loop_job0", "loop_id": loop_id,
-                "revision": current + 1, "unnamed": sorted(unknown),
-                "new": new}
+                "revision": current, "applied": True,
+                "unnamed": sorted(unknown), "new": new}
 
     def loop_clear(self, conn, ledger, request):
         payload = self._payload(request)
@@ -561,7 +587,7 @@ class LoopHandlers:
                               "delivered", "revision": current}
         self._append(conn, ledger, request, "clear", "decision", "loop",
                      loop_id, {"verb": "loop_clear", "key": key, "by": role,
-                               "reason": reason}, current)
+                               "reason": reason})
         counts = self._cleared_keys(conn, loop_id)
         count = counts.get(key, 0) + 1
         at_ms = payload.get("at")
@@ -597,7 +623,7 @@ class LoopHandlers:
         if row is None:
             _refuse("loop_notify", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
-        current = ledger.current_revision(conn, "loop", loop_id)
+        current = int(row["revision"] or 0)
         last = {}
         for one in conn.execute("SELECT key, at FROM loop_findings WHERE "
                                 "loop_id=? AND kind='toast'", (loop_id,)):
@@ -607,7 +633,7 @@ class LoopHandlers:
         self._append(conn, ledger, request, "notify", "note", "loop", loop_id,
                      {"verb": "loop_notify",
                       "findings": [_storable(one.get("key")) for one in findings
-                                   if isinstance(one, dict)]}, current)
+                                   if isinstance(one, dict)]})
         for finding in findings:
             if not isinstance(finding, dict):
                 continue
@@ -632,12 +658,11 @@ class LoopHandlers:
                  _storable(finding.get("title")),
                  _storable(finding.get("body"))))
             toasted.append(key)
-        conn.execute("UPDATE loop_state SET revision=?, updated_at=? WHERE "
-                     "loop_id=?", (current + 1, utc_now(self._clock()),
-                                   loop_id))
+        conn.execute("UPDATE loop_state SET updated_at=? WHERE loop_id=?",
+                     (utc_now(self._clock()), loop_id))
         self._gate(conn, loop_id)
         return {"verb": "loop_notify", "loop_id": loop_id, "toasted": toasted,
-                "silent": recent, "revision": current + 1}
+                "silent": recent, "revision": current}
 
     def journal_append(self, conn, ledger, request):
         payload = self._payload(request)
@@ -669,16 +694,14 @@ class LoopHandlers:
         if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
             _refuse("journal_append", ifc.REQUEST_INVALID,
                     "a journal record carries its whole-number seq")
-        if conn.execute("SELECT 1 FROM journal_entries WHERE source=? AND "
-                        "journal_id=? AND seq=?",
-                        (source, journal_id, seq)).fetchone() is not None:
-            _refuse("journal_append", ifc.DUPLICATE_EVENT,
-                    f"{source}/{journal_id} already has seq {seq}")
+        # no pre-check: `UNIQUE(source, journal_id, seq)` is the one guard, and
+        # the state service turns its violation into the same DUPLICATE_EVENT
+        # answer a pre-check gave (review: one mechanism, not two).
         current = ledger.current_revision(conn, "journal", journal_id)
         self._append(conn, ledger, request, f"journal:{seq}",
                      _journal_kind(event, record), "journal", journal_id,
                      {"source": source, "event": event, "seq": seq,
-                      "at": record.get("at")}, current)
+                      "at": record.get("at")})
         columns, unknown = {}, []
         for name, value in record.items():
             if name in ("journal_seq", "event"):
@@ -750,9 +773,15 @@ class LoopHandlers:
                     "expected_revision is a whole number a store can hold")
         return value
 
-    @staticmethod
-    def _cas(conn, ledger, loop_id, expected, call):
-        current = ledger.current_revision(conn, "loop", loop_id)
+    def _cas(self, conn, ledger, loop_id, expected, call):
+        """The register an edit compares with: the row's revision.
+
+        Facts append events and never move this value (review R7), so a job0
+        that lands between a bind and the tick that applies the bind does not
+        make the bind look stale.
+        """
+        row = self._row(conn, loop_id)
+        current = int(row["revision"] or 0) if row is not None else 0
         if expected != current:
             _refuse(call, ifc.STALE_REVISION,
                     f"expected revision {expected}, the store is at {current} "
@@ -761,14 +790,23 @@ class LoopHandlers:
 
     @staticmethod
     def _append(conn, ledger, request, suffix, kind, entity_type, entity_id,
-                payload, expected):
+                payload):
+        """One ledger event on this unit's connection.
+
+        The ledger's own revision is read here, inside the one writer's unit, so
+        the append never depends on a revision a caller computed earlier. The
+        loop's bind/clear register is the row's `revision`, not this one: a fact
+        (job0, notify) may grow the events without moving the register that
+        edits compare with (review R7).
+        """
         role = request.payload.get("actor_role") or GOVERNOR
         event = ifc.Event(
             event_id=_event_id(f"{request.sid}:{request.request_id}:{suffix}"),
             kind=kind, entity_type=entity_type, entity_id=entity_id,
             at=utc_now(), actor=role, actor_role=role,
             register_revision=request.register_revision, payload=payload)
-        ledger.append(conn, event, expected)
+        ledger.append(conn, event,
+                      ledger.current_revision(conn, entity_type, entity_id))
 
     @staticmethod
     def _row(conn, loop_id):
@@ -1059,6 +1097,50 @@ GATE_UNREADABLE = ("snapshot_missing", "snapshot_unreadable",
                    "snapshot_no_payload", "snapshot_future")
 
 
+def _resume_module():
+    """PR 178's `resume` module, when it is in this checkout; never required."""
+    try:
+        import importlib
+        return importlib.import_module("resume")
+    except Exception:
+        return None
+
+
+def _restore_from_snapshot(snapshot):
+    """A restore the board names (a drill id or an object) blocks; else None."""
+    if not isinstance(snapshot, dict):
+        return None
+    drill = snapshot.get("unaccepted_restore")
+    if isinstance(drill, dict):
+        drill = drill.get("drill_id") or drill.get("id") or "unnamed"
+    if drill:
+        return "a restore is not accepted: accept_restored (%s)" % drill
+    return None
+
+
+def restore_block(conn=None, snapshot=None):
+    """The one seam for PR 178's restore: None, or the way out, `accept_restored`.
+
+    PR 178 brings `resume.unaccepted_restore(conn)` -> None or the drill id, and
+    its `_claim` holds handler verbs in the spool (received, not refused) while
+    a restore is not accepted, to run after `accept_restored`. With a store
+    connection this asks that one function; without one it reads what the board
+    names (`unaccepted_restore`). Neither is in this base today, so the answer
+    is None and nothing is blocked; `gate` and `import` already call this, and
+    the lead connects the two at the merge.
+    """
+    if conn is not None:
+        module = _resume_module()
+        if module is not None:
+            try:
+                drill = module.unaccepted_restore(conn)
+            except Exception:
+                drill = None
+            if drill:
+                return "a restore is not accepted: accept_restored (%s)" % drill
+    return _restore_from_snapshot(snapshot)
+
+
 def _installed(state_dir):
     """(ok, document) for one installed.json: a file that cannot be read is not
     "no binding" — every answer about it would be a guess."""
@@ -1106,12 +1188,19 @@ def _pending_reason(spool_root, session, loop_ids):
         if not folder.is_dir():
             continue
         try:
-            requests = sorted(folder.glob("req-*.json"))
+            # one listing per folder; an answer is matched by name without
+            # opening either file, so the gate's cost does not grow with the
+            # answered queue (D)
+            names = [one.name for one in folder.iterdir()]
         except OSError as exc:
             return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
-        for path in requests:
-            if path.with_name("ans-" + path.name[4:]).is_file():
-                continue
+        answered = {name[4:-5] for name in names
+                    if name.startswith("ans-") and name.endswith(".json")}
+        pending = [name for name in names
+                   if name.startswith("req-") and name.endswith(".json")
+                   and name[4:-5] not in answered]
+        for name in sorted(pending):
+            path = folder / name
             try:
                 body = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError, UnicodeDecodeError):
@@ -1140,6 +1229,46 @@ def _pending_reason(spool_root, session, loop_ids):
     return True, None
 
 
+def way_out(reason):
+    """The one sentence a refusal must carry: how the reader gets unstuck.
+
+    A snapshot nobody ticks is not a stop to clear, and a broken spool file is
+    not a finding to clear either; each refusal names its own way out (D).
+    """
+    text = str(reason)
+    if text.startswith(("snapshot_missing", "snapshot_unreadable",
+                        "snapshot_no_payload", "snapshot_future",
+                        "snapshot_stale")):
+        return ("no governor is ticking: run `python loopctl.py tick "
+                "--control-db <the store>`, then retry")
+    if text.startswith("spool_unreadable:"):
+        path = text.split(":", 1)[1].strip()
+        return ("the queue holds a file that cannot be read: %s — move it away "
+                "(rename it out of the spool), then retry" % path)
+    if text.startswith("pending:"):
+        return ("a request is still unanswered: run `python loopctl.py tick` so "
+                "the governor applies it, then retry")
+    if text.startswith("loop_unknown:"):
+        return ("the store does not know that state dir: name a bound dir, or "
+                "cross it with `python loopctl.py import --state-dir <dir>`")
+    if text.startswith("stops_unresolved"):
+        return ("a stop finding is unresolved: the owner clears it with "
+                "`python loopctl.py clear --state-dir <dir> --id <key> "
+                "--reason \"<why>\"`")
+    if text.startswith("job0_"):
+        return ("Job 0 has not landed fresh: run `python loopctl.py job0 "
+                "--state-dir <dir>` (and `tick` if the root is on a store), "
+                "then retry")
+    if text.startswith("a restore is not accepted"):
+        return text
+    if text.startswith("restore_not_accepted"):
+        return "a restore is in the store: run `accept_restored` for it, then retry"
+    if "never reads as files" in text or text.startswith(
+            ("loop_part", "store_missing")):
+        return "the store cannot be trusted: run `python loopctl.py tick` and retry"
+    return None
+
+
 def gate(root=None, session=None, state_dir=None, *, store=None):
     """(allowed, reason) — the one decision, for the hook, loopctl and the runner.
 
@@ -1152,7 +1281,8 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
     is present and well formed (A.2, B5), no unanswered loop_bind or loop_job0 is
     in the queue for this session or these loops (A.5, B8), and every matching
     loop allows by the facts judged now (A.3/A.4, B2/B6/B7). No match is
-    `not_bound`, which is allowed only after all of the above.
+    `not_bound`, which is allowed only after all of the above; an explicit
+    `state_dir` the store does not know is `loop_unknown`, which blocks.
     """
     if store is not None:
         db = Path(store).expanduser()
@@ -1188,7 +1318,12 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
     if not isinstance(loops, dict):
         return False, "loop_part_malformed"
 
-    wanted = os.path.normcase(str(Path(state_dir).expanduser().resolve()))         if state_dir else None
+    blocked = restore_block(snapshot=part)
+    if blocked:
+        return False, blocked
+
+    wanted = (os.path.normcase(str(Path(state_dir).expanduser().resolve()))
+              if state_dir else None)
     matches = []
     for loop_id, entry in sorted(loops.items()):
         if not isinstance(entry, dict):
@@ -1199,7 +1334,8 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
         if session and bound.casefold() == str(session).casefold():
             matches.append(entry)
             continue
-        if (wanted and os.path.normcase(str(loop_id)) == wanted) or                 (wanted and entry_dir == wanted):
+        if wanted and (os.path.normcase(str(loop_id)) == wanted
+                       or entry_dir == wanted):
             matches.append(entry)
     ok, reason = _pending_reason(found.spool, session,
                                  [entry.get("loop_id") for entry in matches]
@@ -1207,6 +1343,10 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
     if not ok:
         return False, reason
     if not matches:
+        if wanted is not None:
+            # an explicit dir the store does not know is not "unbound": it is a
+            # question the store cannot answer, and an unanswered gate blocks
+            return False, "loop_unknown:%s" % state_dir
         return True, "not_bound"
     at_ms = now_ms()
     allowed_reason = "ok"
@@ -1219,96 +1359,68 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
     return True, allowed_reason
 
 
+def _loopctl_module():
+    """`loopctl.py` — the loop's own module, which owns the files-mode decision.
+
+    Files mode is decided by exactly one function, `loopctl.files_decision`
+    (the base's `advancement_allowed`, unchanged); this module asks it and never
+    keeps a second copy. When the loop folder is not beside this one the
+    question cannot be answered, and an unanswered gate blocks.
+    """
+    try:
+        import importlib
+        return importlib.import_module("loopctl")
+    except Exception:                      # no loopctl on the path: never an allow
+        return None
+
+
 def _gate_files(root, session, state_dir=None):
-    """The same question in files mode: every bound dir must allow, judged now.
+    """Files mode: the state dirs the base hook walked, decided by the base.
 
     With `state_dir` the question is that one dir, as `loopctl advancement
-    --state-dir` has always asked it; with only a session it is every dir that
-    session is bound to (review A.3: every match must allow).
+    --state-dir` has always asked it (the base answered for the dir whatever its
+    `installed.json` says). With only a session it is every dir the base hook
+    would have walked: a dir whose `installed.json` is readable and names this
+    session (the base hook's `-ne` is case-insensitive). No match is inert.
+    Every match must allow, or the gate blocks with that loop's own words.
     """
+    module = _loopctl_module()
+    if module is None:
+        return False, ("files_decision_unavailable: core/loop_state.py cannot "
+                       "find loopctl.py; files mode is decided there and an "
+                       "unanswered gate never opens")
+    if state_dir:
+        return module.files_decision(state_dir)
     root = Path(root)
-    one = Path(state_dir).expanduser().resolve() if state_dir else None
-    if one is not None:
-        if not one.is_dir():
-            return False, "state_dir_missing:%s" % one.name
-        children = [one]
-    elif not root.is_dir():
+    if not root.is_dir():
         return True, "not_bound"
-    else:
-        try:
-            children = sorted(root.iterdir())
-        except OSError as exc:
-            return False, "root_unreadable: %s: %s" % (type(exc).__name__, exc)
-    bound = []
+    try:
+        children = sorted(root.iterdir())
+    except OSError as exc:
+        return False, "root_unreadable: %s: %s" % (type(exc).__name__, exc)
+    matched = []
     for child in children:
         if not child.is_dir():
             continue
-        state, installed = _installed(child)
-        if state == "unreadable":
-            return False, "installed_unreadable:%s" % child.name
-        if state != "ok":
+        try:
+            installed = json.loads((child / "installed.json").read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue          # the base hook could not walk it either
+        if not isinstance(installed, dict) or not installed.get("session_id"):
             continue
-        if session and installed["session_id"].casefold() != str(
+        if session and str(installed["session_id"]).casefold() != str(
                 session).casefold():
             continue
-        bound.append((child, installed))
-    if not bound:
+        matched.append(child)
+    if not matched:
         return True, "not_bound"
-    at_ms = now_ms()
-    allowed_reason = "ok"
-    for child, installed in bound:
-        allowed, reason = _files_decision(child, installed, at_ms)
+    reason = "ok"
+    for child in matched:
+        allowed, reason = module.files_decision(child)
         if not allowed:
             return False, reason
-        if len(bound) == 1:
-            allowed_reason = reason      # one loop answers with its own words
-    return True, allowed_reason
-
-
-def _files_decision(state_dir, installed, at_ms):
-    """One files-mode loop: the words loopctl has always used, judged now."""
-    run_path = Path(state_dir) / "job0" / "last_run.json"
-    run = {}
-    if run_path.is_file():
-        try:
-            run = json.loads(run_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
-            return False, "job0_unreadable:last_run"
-        if not isinstance(run, dict):
-            return False, "job0_unreadable:last_run"
-    cleared, cleared_ok = _delivered_clears(Path(state_dir) / "delivered.jsonl")
-    if not cleared_ok:
-        return False, "delivered_unreadable"
-    row = {"finished_at": run.get("finished_at"),
-           "job0_max_age_ms": run.get("job0_max_age_ms")
-           or installed.get("job0_max_age_ms") or 600_000,
-           "job0_verdict": run.get("verdict"),
-           "job0_reason": run.get("reason"),
-           "stop_keys": run.get("stop_keys") or []}
-    return _decide(row, set(cleared), at_ms)
-
-
-def _delivered_clears(path):
-    """(cleared keys, ok) from delivered.jsonl; a file that cannot be read is
-    not "nothing was cleared"."""
-    path = Path(path)
-    if not path.is_file():
-        return [], True
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return [], False
-    cleared = []
-    for line in raw.split("\n"):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            return [], False
-        if isinstance(row, dict) and row.get("kind") == "clear" and row.get("key"):
-            cleared.append(row["key"])
-    return cleared, True
+    return True, reason
 
 
 # ---------------------------------------------------------------------------
@@ -1337,6 +1449,21 @@ def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
     if not root.is_dir():
         _refuse("import", ifc.ARGUMENT_MISSING, f"{root} is not a loop root")
     db = Path(db).expanduser() if db else default_store_path()
+    # a moved root has one store; an import into another one would split its
+    # history (review R6)
+    marker = read_marker(root)
+    if marker is not None:
+        try:
+            same = os.path.normcase(str(Path(marker["store"]).expanduser()
+                                        .resolve())) == os.path.normcase(
+                str(Path(db).expanduser().resolve()))
+        except OSError:
+            same = str(marker["store"]) == str(db)
+        if not same:
+            _refuse("import", ifc.REQUEST_INVALID,
+                    f"{marker_path(root)} names the store {marker['store']}; "
+                    f"this import names {db}. A moved root is imported into "
+                    f"the store its marker names, or not at all")
     dirs = [Path(one).expanduser().resolve() for one in state_dirs]
     jrns = [Path(one).expanduser().resolve() for one in journals]
     on_disk = sorted(one.parent.resolve() for one in root.glob("*/installed.json"))
@@ -1354,13 +1481,23 @@ def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
     handle = (ledger_module.Ledger.open(db) if db.exists()
               else ledger_module.Ledger.create(db))
     importer = _Importer(handle)
-    import_id = uuid.uuid4().hex
+    import_id = (marker["import_id"] if marker is not None
+                 else uuid.uuid4().hex)
     try:
+        # PR 178: never import into a store whose restore is not accepted; the
+        # handlers held behind it run after `accept_restored`
+        blocked = restore_block(conn=handle.connection())
+        if blocked:
+            _refuse("import", ifc.LOCK_HELD, blocked)
         with handle.unit(handle.connection()):
             importer.write_all(plan)
     finally:
         handle.close()
-    if dirs or marker_path(root).is_file():
+    # only the binding files write the marker, and only the first crossing does;
+    # `import --journal` never writes it, and a repeat that only finishes the
+    # renames keeps the marker the killed run wrote (review R6, "a repeat only
+    # renames")
+    if dirs and marker is None:
         write_marker(root, db, import_id)
     if rename:
         for source in plan:
@@ -1405,6 +1542,60 @@ class _Source:
         return out
 
 
+JOB0_INT_FIELDS = ("finished_at", "job0_wire_bytes", "job0_findings",
+                   "job0_max_age_ms", "job0_stops")
+JOB0_TEXT_FIELDS = ("verdict", "reason", "job0_journal", "job0_summary_sha256",
+                    "session_id")
+
+
+def _job0_type_ok(name, value):
+    column = JOB0_COLUMNS.get(name)
+    if column in JOB0_JSON_COLUMNS or value is None:
+        return True
+    if column in JOB0_INT_FIELDS:
+        return isinstance(value, int) and not isinstance(value, bool)
+    if column in JOB0_TEXT_FIELDS:
+        return isinstance(value, str)
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+
+
+def _installed_parts(document, path):
+    """(unnamed, kept) for one installed.json — a wrong type is named, whole.
+
+    The import refuses rather than binding a dict into a column: the answer
+    names the file and the field so the human can fix the one thing that is
+    wrong (review C: a wrong-typed installed field names file and field).
+    """
+    unnamed = sorted(set(document) - set(INSTALLED_COLUMNS))
+    kept = {name: document[name] for name in unnamed}
+    for name in INSTALLED_COLUMNS:
+        if name not in document or name in INSTALLED_JSON_COLUMNS:
+            continue
+        value = document[name]
+        if value is None or (isinstance(value, (str, int, float))
+                             and not isinstance(value, bool)):
+            continue
+        _refuse("import", ifc.REQUEST_INVALID,
+                f"{path} field {name!r} is {type(value).__name__}; installed.json "
+                f"holds text or a number there (the file and the field are "
+                f"named)")
+    return unnamed, kept
+
+
+def _job0_parts(document, path):
+    """(unnamed, kept) for one job0 run; a wrong-typed value keeps, in full."""
+    unnamed = sorted(set(document) - set(JOB0_COLUMNS))
+    kept = {name: document[name] for name in unnamed}
+    for name in JOB0_COLUMNS:
+        if name not in document or _job0_type_ok(name, document[name]):
+            continue
+        kept[name] = document[name]
+        if name not in unnamed:
+            unnamed.append(name)
+        document[name] = None          # never bind a value the column cannot hold
+    return sorted(unnamed), kept
+
+
 def _import_plan(dirs, journals):
     plan = []
     for directory in dirs:
@@ -1415,11 +1606,11 @@ def _import_plan(dirs, journals):
         files = []
         if installed.is_file():
             files.append((installed, "installed"))
-        elif (directory / (installed.name + IMPORT_SUFFIX)).is_file():
-            continue                       # this one was imported before
-        else:
+        elif not (directory / (installed.name + IMPORT_SUFFIX)).is_file():
             _refuse("import", ifc.ARGUMENT_MISSING,
                     f"{installed} is not there: nothing to import as a binding")
+        # a binding already renamed still needs its siblings imported and
+        # renamed: a kill during the renames is finished by the repeat
         for name, kind in (("delivered.jsonl", "delivered"),
                            ("owner-inbox.jsonl", "inbox"),
                            ("job0/last_run.json", "job0")):
@@ -1437,15 +1628,13 @@ def _import_plan(dirs, journals):
                 if not isinstance(document, dict):
                     _refuse("import", ifc.REQUEST_INVALID,
                             f"{path} is not an installed document")
-                unnamed = sorted(set(document) - set(INSTALLED_COLUMNS))
-                kept = {name: document[name] for name in unnamed}
+                unnamed, kept = _installed_parts(document, path)
             elif kind == "job0":
                 document = _parse_json(raw, path, "import")
                 if not isinstance(document, dict):
                     _refuse("import", ifc.REQUEST_INVALID,
                             f"{path} is not a job0 run")
-                unnamed = sorted(set(document) - set(JOB0_COLUMNS))
-                kept = {name: document[name] for name in unnamed}
+                unnamed, kept = _job0_parts(document, path)
             else:
                 document = _parse_jsonl(raw)
                 unnamed = []
@@ -1454,7 +1643,8 @@ def _import_plan(dirs, journals):
                         kept["row %d" % index] = row
                         unnamed.append("row %d: not an object" % index)
                         continue
-                    extra = _finding_extras(row)
+                    extra = _finding_extras(row, delivered=(kind ==
+                                                            "delivered"))
                     if extra:
                         kept["row %d" % index] = extra
                         unnamed.extend("row %d: %s" % (index, name)
@@ -1591,14 +1781,26 @@ _FINDING_FIELDS = {"kind", "key", "first_seen", "at", "cleared_at", "severity",
                    "session_id", "cwd", "title", "body"}
 
 
-def _finding_extras(row):
-    """What one delivered/inbox row holds and no column can: kept whole."""
+def _finding_extras(row, *, delivered=True):
+    """What one delivered/inbox row holds and no column can: kept whole.
+
+    A wrong-typed integer field (including `at`) and — for a delivered row — a
+    finding kind this store does not know are kept, with their kind and key, so
+    nothing is cut and nothing is only named (review C). An inbox row's `kind`
+    is its severity label and has a column (`toast`), so it is not unknown.
+    """
     extra = {name: row[name] for name in row if name not in _FINDING_FIELDS}
-    for field in ("first_seen", "cleared_at", "clear_count"):
+    for field in ("first_seen", "cleared_at", "clear_count", "at"):
         value = row.get(field)
         if value is not None and (isinstance(value, bool) or
                                   not isinstance(value, int)):
             extra[field] = value
+    kind = row.get("kind")
+    if delivered and kind is not None and kind not in ("pending", "clear",
+                                                       "toast"):
+        extra["kind"] = kind
+        if "key" in row:
+            extra["key"] = row["key"]
     return extra
 
 
@@ -1714,14 +1916,20 @@ def _import_findings(self, conn, loop_id, rows):
 
 
 def _insert_unparseable(conn, loop_id, row, index):
-    """A finding-ish row nothing can classify: kept whole, named by what it is."""
+    """A finding-ish row nothing can classify: kept whole, named by what it is.
+
+    Its kind and key are not lost: the key is the row's own, and the kind is
+    written into the row's reason as well as the import event's kept payload.
+    """
+    key = row.get("key")
+    key = key if isinstance(key, str) and key else "unparsed-%d" % index
     finding_id = "F-" + hashlib.sha256(
         ("%s|opaque|%d|%s" % (loop_id, index, json.dumps(row, sort_keys=True,
                                                          default=str))).encode(
             "utf-8")).hexdigest()[:24]
     _insert_if_absent(conn, "loop_findings", {
-        "id": finding_id, "loop_id": loop_id, "kind": "delivered",
-        "key": "unparsed-%d" % index})
+        "id": finding_id, "loop_id": loop_id, "kind": "delivered", "key": key,
+        "reason": "unparsed kind: %r" % (row.get("kind"),)})
     return finding_id
 
 
@@ -1787,15 +1995,35 @@ def _import_job0(self, conn, loop_id, run, current):
 
 
 def _import_journal_file(self, conn, path, raw, digest):
-    """One journal in one pass: seq is the position, the old number is kept."""
+    """One journal in one pass: position + line hash is the identity (R8).
+
+    A line is the same line only at the same position with the same bytes; such
+    a line is skipped (a repeat after a kill writes nothing twice). Any other
+    line gets the next seq, so a file re-created at the same path after its
+    first import lands beside the old rows instead of overwriting them. The
+    old `journal_seq` is kept in the row's payload.
+    """
     journal_id = str(path.resolve().parent)
     unspecified = []
-    seq = 0
+    stored = {int(row["seq"]): row["id"] for row in conn.execute(
+        "SELECT seq, id FROM journal_entries WHERE source='runner' AND "
+        "journal_id=?", (journal_id,))}
+    row = conn.execute("SELECT MAX(seq) FROM journal_entries WHERE "
+                       "source='runner' AND journal_id=?",
+                       (journal_id,)).fetchone()
+    next_seq = (int(row[0]) + 1) if row is not None and row[0] is not None \
+        else 0
     for number, line in enumerate(raw.decode("utf-8", "replace").split("\n")):
         if line.endswith("\r"):
             line = line[:-1]
         if not line.strip():
             continue
+        line_hash = hashlib.sha256(line.encode("utf-8")).hexdigest()
+        identity = "J-" + hashlib.sha256(
+            ("%s|%s|%d|%s" % (journal_id, str(path), number, line_hash)).encode(
+                "utf-8")).hexdigest()[:24]
+        if stored.get(number) == identity:
+            continue                       # the identical line, same position
         try:
             record = json.loads(line)
         except ValueError:
@@ -1803,6 +2031,8 @@ def _import_journal_file(self, conn, path, raw, digest):
         if not isinstance(record, dict):
             record = {"event": "journal_line_unparseable",
                       "raw": json.dumps(record)}
+        seq = next_seq
+        next_seq += 1
         old_seq = record.get("journal_seq")
         kept = {}
         if old_seq is not None and old_seq != seq:
@@ -1813,11 +2043,14 @@ def _import_journal_file(self, conn, path, raw, digest):
                    "imported_from": str(path), "imported_sha256": digest,
                    "line": number + 1}
         for name, value in record.items():
-            if name in ("journal_seq", "event", "at", "source", "journal_id",
-                        "line"):
+            if name in ("journal_seq", "event", "at", "line"):
                 if name in ("journal_seq", "line") and value is not None \
                         and value != seq:
                     kept[name] = value
+                continue
+            if name in ("source", "journal_id"):
+                # the line's own word for where it came from, kept in full
+                kept[name] = value
                 continue
             name = JOURNAL_ALIASES.get(name, name)
             if name == "payload":
@@ -1853,11 +2086,9 @@ def _import_journal_file(self, conn, path, raw, digest):
             columns["payload"] = _json_text(kept)
             unspecified.append("line %d: %s (kept)" % (number + 1,
                                                        ", ".join(sorted(kept))))
-        columns["id"] = "J-" + hashlib.sha256(
-            ("%s|%s|%d" % (journal_id, path, seq)).encode("utf-8")
-        ).hexdigest()[:24]
+        columns["id"] = identity
         _insert_if_absent(conn, "journal_entries", columns)
-        seq += 1
+        stored[seq] = identity
     return unspecified
 
 

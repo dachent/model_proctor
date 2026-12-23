@@ -98,6 +98,27 @@ class _Queue(dict):
     def discard(self, k): self.pop(k, None)
 
 
+def _repeatable(exc):
+    """True only for a store that is locked, busy, full, or an I/O error (R10).
+
+    Everything else — a binding error, a constraint the arguments break, a
+    wrong type — is final: it is answered with its own text, so nothing stays
+    "pending" for ever and a leader can act on the answer.
+    """
+    if isinstance(exc, ifc.InterfaceRefused):
+        if exc.code == ifc.LOCK_HELD:
+            return True
+        text = ("%s %s" % (exc.detail or "", exc)).lower()
+        return exc.code == ifc.SCHEMA_REFUSED and "disk" in text
+    if isinstance(exc, OSError):
+        return True
+    if isinstance(exc, sqlite3.OperationalError):
+        text = str(exc).lower()
+        return ("locked" in text or "busy" in text or "disk" in text
+                or "i/o" in text)
+    return False
+
+
 class StateCommands:
     """The governor's side of the spool.
 
@@ -547,17 +568,21 @@ class StateCommands:
                 with self._ledger.unit(conn):     # the handler's savepoint
                     payload = handler(conn, self._ledger, request) or {}
             except ifc.InterfaceRefused as exc:
-                # a busy or unwritable store is not the handler's judgement:
-                # the unit is rolled back, no answer is written, and the next
-                # tick repeats the request (review B11)
-                if exc.code in (ifc.LOCK_HELD, ifc.SCHEMA_REFUSED):
+                # only a locked, busy, full or I/O store is tried again; the
+                # unit is rolled back, no answer is written, and the next tick
+                # repeats it. Everything else is the final answer its text names.
+                if _repeatable(exc):
                     raise CommandsRefused("apply", exc.code, str(exc)) from None
                 payload, ok, code = ({"detail": exc.detail or str(exc)},
                                      False, exc.code)
             except (sqlite3.Error, OSError) as exc:
-                # a locked, full or vanished disk: retried, never a final answer
-                raise CommandsRefused("apply", ifc.LOCK_HELD,
-                                      "%s: %s" % (type(exc).__name__, exc)) from None
+                # a raw store error the ledger did not translate: same rule
+                if _repeatable(exc):
+                    raise CommandsRefused(
+                        "apply", ifc.LOCK_HELD,
+                        "%s: %s" % (type(exc).__name__, exc)) from None
+                payload = {"detail": "%s: %s" % (type(exc).__name__, exc)}
+                ok, code = False, ifc.REQUEST_INVALID
             except Exception as exc:
                 # a programming error is final, and it names its type
                 payload = {"detail": "%s: %s" % (type(exc).__name__, exc)}

@@ -2674,11 +2674,10 @@
       "module": "core/loop_state.py",
       "owner_step": "S7a",
       "codes": [
-        "duplicate_event",
         "stale_revision"
       ],
       "acceptance_test": "core/tests/test_loop_state.py::BindTest::test_a_bind_at_the_old_revision_is_stale_and_writes_nothing",
-      "reason": "plan 4.3 S7a: every loop change is a compare-and-swap on the ledger's revision and every journal line is unique per seq; the retry belongs to the governor that answers the requests"
+      "reason": "plan 4.3 S7a: every loop edit is a compare-and-swap on the row's revision; a journal line's uniqueness is `UNIQUE(source, journal_id, seq)` and its duplicate_event answer comes through state_commands, so this module raises only stale_revision here"
     },
     {
       "id": "ctl-loop-clear-is-the-owners",

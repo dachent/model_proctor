@@ -332,13 +332,15 @@ class GateTable(_Case):
                                  (True, "not_bound"))
 
     def test_a_session_is_matched_without_case(self):
+        """A difference in case must still *find* the loop (and block on it)."""
         for mode in ("files", "store"):
             with self.subTest(mode=mode):
                 self.setUp()
-                self.build(mode, wire="benign_tdd.jsonl")
-                self.assertEqual(loop_state.gate(root=self.root,
-                                                 session="SESSION-STORE")[0],
-                                 True)
+                self.build(mode)          # the default wire carries a stop
+                allowed, reason = loop_state.gate(root=self.root,
+                                                  session="SESSION-STORE")
+                self.assertFalse(allowed, reason)
+                self.assertIn("stops_unresolved", reason)
 
     def test_every_matching_loop_must_allow(self):
         for mode in ("files", "store"):
@@ -423,13 +425,137 @@ class GateTable(_Case):
         self.assertFalse(allowed, reason)
         self.assertIn("pending:loop_bind", reason)
 
-    def test_an_unreadable_installed_json_is_not_an_unbound_dir(self):
+    def test_an_unreadable_installed_json_is_inert_as_the_base_hook_was(self):
+        """Files mode is the base's walk: an unreadable binding is not walked.
+
+        The base hook enumerated readable `installed.json` files, so a dir whose
+        binding does not parse carried no session to match and the spawn was
+        allowed. An explicit `--state-dir` still answers for that dir, because
+        the base `advancement --state-dir` read its `last_run.json` directly.
+        """
         self.setUp()
         loopctl.bind(self.spec, workspace=self.workspace, bound_at=1_000_000)
         (self.state_dir / "installed.json").write_text("{broken", encoding="utf-8")
-        allowed, reason = self.decide()
-        self.assertFalse(allowed, reason)
-        self.assertIn("installed_unreadable", reason)
+        self.assertEqual(self.decide(), (True, "not_bound"))
+        self.assertEqual(loopctl.advancement_allowed(self.state_dir),
+                         (False, "job0_never_ran"))
+
+
+class FilesModeMatchesBase(_Case):
+    """q1.txt, row for row: files mode answers what base 7daa02e recorded.
+
+    The reviewer's `c1_filesgate.py` ran these eight states against the base and
+    the head; every row is a test here, with the base's own words. The reason
+    strings are the base's, so a change to files mode turns this class red.
+    """
+
+    def _hook(self, session="session-store"):
+        env = dict(os.environ)
+        for key in ("KIMI_HOOKS_OFF", "MODEL_PROCTOR_ADVANCEMENT_GATE",
+                    "MODEL_PROCTOR_LOOPCTL", "MODEL_PROCTOR_CONTROL_DB"):
+            env.pop(key, None)
+        env.update({"MODEL_PROCTOR_LOOP_ROOT": str(self.root),
+                    "MODEL_PROCTOR_PYTHON": sys.executable,
+                    "MODEL_PROCTOR_LOOPCTL": str(LOOPCTL)})
+        return subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(HOOK)],
+            input=json.dumps({"tool_name": "Agent", "session_id": session}),
+            capture_output=True, text=True, timeout=180, env=env)
+
+    def _dir(self, name="rowdir"):
+        path = self.root / name
+        path.mkdir()
+        return path
+
+    def _bind(self, path, **extra):
+        spec = spec_for(path)
+        loopctl.bind(spec, workspace=self.workspace, bound_at=1_000_000)
+        if extra:
+            target = path / "installed.json"
+            document = json.loads(target.read_text("utf-8"))
+            document.update(extra)
+            target.write_text(json.dumps(document), encoding="utf-8")
+
+    def _run(self, path, **record):
+        (path / "job0").mkdir(exist_ok=True)
+        (path / "job0" / "last_run.json").write_text(json.dumps(record),
+                                                     encoding="utf-8")
+
+    def test_the_base_rows_answer_the_same(self):
+        now = int(time.time() * 1000)
+        stop_key = "K" + "9a21f04da905"
+
+        def bound_never_ran():
+            path = self._dir()
+            self._bind(path)
+            return path, (False, "job0_never_ran"), 2
+
+        def unbound_job0_stop():
+            path = self._dir()
+            self._run(path, finished_at=now, verdict="NOMINAL", stops=1,
+                      stop_keys=["Kunbound"])
+            return path, (False, "stops_unresolved:1:Kunbound"), None
+
+        def no_such_dir():
+            return self.root / "gone", (False, "job0_never_ran"), None
+
+        def stops_in_escalations():
+            path = self._dir()
+            self._bind(path)
+            self._run(path, finished_at=now, verdict="NOMINAL", stops=1)
+            (path / "wirewatch").mkdir()
+            (path / "wirewatch" / "escalations.jsonl").write_text(
+                json.dumps({"severity": "stop", "key": "Kesc"}) + "\n",
+                encoding="utf-8")
+            return path, (False, "stops_unresolved:1:Kesc"), 2
+
+        def rebound_shorter_age():
+            path = self._dir()
+            self._bind(path, job0_max_age_ms=30000)
+            self._run(path, finished_at=now - 60_000, verdict="NOMINAL",
+                      stops=0, stop_keys=[])
+            return path, (False, "job0_stale:"), 2
+
+        def cut_line_delivered():
+            path = self._dir()
+            self._bind(path)
+            self._run(path, finished_at=now, verdict="NOMINAL", stops=0,
+                      stop_keys=[])
+            (path / "delivered.jsonl").write_text('{"kind":"pen\n',
+                                                  encoding="utf-8")
+            return path, (True, "ok"), 0
+
+        def cut_line_cleared():
+            path = self._dir()
+            self._bind(path)
+            self._run(path, finished_at=now, verdict="ESCALATED", stops=1,
+                      stop_keys=[stop_key])
+            (path / "delivered.jsonl").write_text(
+                json.dumps({"kind": "clear", "key": stop_key}) + "\n"
+                + '{"kind":"pen\n', encoding="utf-8")
+            return path, (True, "ok:stops_cleared=1"), 0
+
+        def broken_last_run():
+            path = self._dir()
+            self._bind(path)
+            (path / "job0").mkdir()
+            (path / "job0" / "last_run.json").write_text("{x", encoding="utf-8")
+            return path, (False, "job0_never_ran"), 2
+
+        for build in (bound_never_ran, unbound_job0_stop, no_such_dir,
+                      stops_in_escalations, rebound_shorter_age,
+                      cut_line_delivered, cut_line_cleared, broken_last_run):
+            with self.subTest(row=build.__name__):
+                self.setUp()
+                path, expected, hook_exit = build()
+                allowed, reason = loopctl.advancement_allowed(path)
+                self.assertEqual(allowed, expected[0], (build.__name__, reason))
+                self.assertTrue(reason.startswith(expected[1]),
+                                (build.__name__, reason))
+                if hook_exit is not None:
+                    run = self._hook()
+                    self.assertEqual(run.returncode, hook_exit,
+                                     (build.__name__, run.stdout + run.stderr))
 
 
 class GateHook(_Case):
@@ -617,6 +743,93 @@ class Gate(_Case):
         print("advancement seconds (best of three): files %.3f "
               "control %.3f"
               % (min(timings["files"]), min(timings["control"])))
+
+
+class StoreModeRefusals(_Case):
+    """R6, R7's unknown dir, and D: each refusal names its own way out."""
+
+    def _hook(self, session="session-store"):
+        env = dict(os.environ)
+        for key in ("KIMI_HOOKS_OFF", "MODEL_PROCTOR_ADVANCEMENT_GATE",
+                    "MODEL_PROCTOR_LOOPCTL", "MODEL_PROCTOR_CONTROL_DB"):
+            env.pop(key, None)
+        env.update({"MODEL_PROCTOR_LOOP_ROOT": str(self.root),
+                    "MODEL_PROCTOR_PYTHON": sys.executable,
+                    "MODEL_PROCTOR_LOOPCTL": str(LOOPCTL)})
+        return subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(HOOK)],
+            input=json.dumps({"tool_name": "Agent", "session_id": session}),
+            capture_output=True, text=True, timeout=180, env=env)
+
+    def test_an_explicit_dir_the_store_does_not_know_is_loop_unknown(self):
+        self.imported()
+        self.tick()
+        unknown = self.root / "nope"
+        allowed, reason = loopctl.advancement_allowed(unknown)
+        self.assertFalse(allowed, reason)
+        self.assertIn("loop_unknown", reason)
+        # files mode blocks the same dir too (the base said job0_never_ran)
+        files = self.tmp / "files-root"
+        files.mkdir()
+        allowed, reason = loopctl.advancement_allowed(files / "gone")
+        self.assertFalse(allowed, reason)
+
+    def test_advancement_with_a_root_and_no_session_is_a_wrong_call(self):
+        self.imported()
+        run = subprocess.run(
+            [sys.executable, str(LOOPCTL), "advancement", "--state-root",
+             str(self.root)], capture_output=True, text=True, timeout=180,
+            env={**os.environ, "MODEL_PROCTOR_LOOP_ROOT": str(self.root)})
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout)["error"], "wrong_call")
+
+    def test_an_unreadable_spool_file_blocks_names_the_path_and_says_move_it(self):
+        self.imported()
+        self.tick()
+        folder = Path(os.environ["BVH_PATH_SPOOL"]) / "other"
+        folder.mkdir(parents=True)
+        (folder / "req-x y.json").write_text("{bad", encoding="utf-8")
+        allowed, reason = loopctl.advancement_for_session(self.root,
+                                                          "session-store")
+        self.assertFalse(allowed, reason)
+        self.assertIn("req-x y.json", reason)
+        self.assertIn("move it away", loopctl._loop_state().way_out(reason))
+        run = self._hook()
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("move it away", run.stderr)
+        self.assertNotIn("clear --state-dir", run.stderr)
+
+    def test_a_stale_snapshot_says_no_governor_ticks_not_clear_a_finding(self):
+        self.imported()
+        path = state_service.snapshot_path(self.state)
+        body = json.loads(path.read_text("utf-8"))
+        body["tick_at"] = "2020-01-01T00:00:00"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        run = self._hook()
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("no governor is ticking", run.stderr)
+        self.assertIn("loopctl.py tick", run.stderr)
+        self.assertNotIn("clear --state-dir", run.stderr)
+
+    def test_the_gate_cost_does_not_grow_with_answered_requests(self):
+        """D: answered requests are skipped by one listing, never opened."""
+        self.imported()
+        self.tick()
+        spool = Path(os.environ["BVH_PATH_SPOOL"])
+        started = time.monotonic()
+        empty = loopctl.advancement_for_session(self.root, "session-store")
+        empty_s = time.monotonic() - started
+        bulk = spool / "bulk"
+        bulk.mkdir(parents=True)
+        for index in range(1000):
+            (bulk / ("req-%d.json" % index)).write_text("{}", encoding="utf-8")
+            (bulk / ("ans-%d.json" % index)).write_text("{}", encoding="utf-8")
+        started = time.monotonic()
+        busy = loopctl.advancement_for_session(self.root, "session-store")
+        busy_s = time.monotonic() - started
+        self.assertEqual(busy[0], empty[0], (empty, busy))
+        print("gate seconds: empty %.4f, 1000 answered %.4f"
+              % (empty_s, busy_s))
 
 
 class Import(_Case):

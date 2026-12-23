@@ -138,9 +138,15 @@ function Get-PathsValue {
 }
 
 function Block-Spawn {
-    param([string]$Why)
+    param([string]$Why, [string]$Hint)
     [Console]::Error.WriteLine("[proctor-advancement-gate] BLOCKED: $Why")
-    [Console]::Error.WriteLine('Advancement suppression (invariant I13): no new worker is spawned while a stop-severity finding is unresolved, or while this fire''s Job 0 has not landed (UNKNOWN/stale is never clear). Clear the finding with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, or fix the Job-0 run, then retry. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
+    if (-not [string]::IsNullOrWhiteSpace($Hint)) {
+        # every refusal names its own way out: a snapshot nobody ticks is not a
+        # stop to clear, and a broken spool file is not a finding either
+        [Console]::Error.WriteLine($Hint)
+    } else {
+        [Console]::Error.WriteLine('Advancement suppression (invariant I13): no new worker is spawned while a stop-severity finding is unresolved, or while this fire''s Job 0 has not landed (UNKNOWN/stale is never clear). Clear the finding with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, or fix the Job-0 run, then retry. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
+    }
     exit 2
 }
 
@@ -223,7 +229,9 @@ try {
             Block-Spawn ("the advancement decision from '" + $root + "' was unreadable (expected JSON with an 'allowed' field). Fail closed at the gate.")
         }
         if ($decision.allowed -ne $true) {
-            Block-Spawn ("advancement is suppressed in '" + $root + "': " + [string]$decision.reason)
+            $hint = $null
+            if ($null -ne $decision.hint) { $hint = [string]$decision.hint }
+            Block-Spawn ("advancement is suppressed in '" + $root + "': " + [string]$decision.reason) -Hint $hint
         }
         exit 0
     }
@@ -262,7 +270,9 @@ try {
             Block-Spawn ("the advancement decision from '" + $candidate.Dir + "' was unreadable (expected JSON with an 'allowed' field). Fail closed at the gate.")
         }
         if ($decision.allowed -ne $true) {
-            Block-Spawn ("advancement is suppressed in '" + $candidate.Dir + "': " + [string]$decision.reason)
+            $hint = $null
+            if ($null -ne $decision.hint) { $hint = [string]$decision.hint }
+            Block-Spawn ("advancement is suppressed in '" + $candidate.Dir + "': " + [string]$decision.reason) -Hint $hint
         }
     }
 

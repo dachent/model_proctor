@@ -264,7 +264,8 @@ class Job0AndGateTest(_Base):
         self.assertEqual(row["job0_verdict"], "ESCALATED")
         self.assertEqual(row["job0_stops"], 1)
         self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
-        self.assertEqual(row["revision"], 2)
+        # a fact does not move the register bind and clear compare with
+        self.assertEqual(row["revision"], 1)
         gate = self.rows(commands, "SELECT * FROM advancement_gate")[0]
         self.assertEqual(gate["allowed"], 0)
         self.assertEqual(gate["stop_unresolved"], 1)
@@ -277,7 +278,7 @@ class Job0AndGateTest(_Base):
         self.job0(commands)
         first = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
-            "reason": "owner reviewed", "at": NOW_AT, "expected_revision": 2,
+            "reason": "owner reviewed", "at": NOW_AT, "expected_revision": 1,
             "actor_role": "owner"}, rid="c1"))
         self.assertTrue(first.payload["cleared"], first.payload)
         self.assertEqual(first.payload["clear_count"], 1)
@@ -286,7 +287,7 @@ class Job0AndGateTest(_Base):
                          (1, "ok:stops_cleared=1"))
         second = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
-            "reason": "again", "at": NOW_AT + 1, "expected_revision": 3,
+            "reason": "again", "at": NOW_AT + 1, "expected_revision": 2,
             "actor_role": "owner"}, rid="c2"))
         self.assertEqual(second.payload["clear_count"], 2)
         self.assertEqual(len(self.rows(
@@ -299,7 +300,7 @@ class Job0AndGateTest(_Base):
         for role in ("worker", "governor"):
             answer = commands.apply(self.request("loop_clear", {
                 "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
-                "reason": "mine", "expected_revision": 2,
+                "reason": "mine", "expected_revision": 1,
                 "actor_role": role}, rid="c-" + role))
             self.assertFalse(answer.ok, role)
             self.assertEqual(answer.code, ifc.POLICY_REFUSED)
@@ -314,7 +315,7 @@ class Job0AndGateTest(_Base):
         answer = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir),
             "key": "deadbeefcafe", "reason": "made up",
-            "expected_revision": 2, "actor_role": "owner"}, rid="c1"))
+            "expected_revision": 1, "actor_role": "owner"}, rid="c1"))
         self.assertTrue(answer.ok)
         self.assertFalse(answer.payload["cleared"])
         self.assertEqual(self.rows(commands, "SELECT id FROM loop_findings"), [])
@@ -333,7 +334,7 @@ class Job0AndGateTest(_Base):
         self.job0(commands)
         answer = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
-            "reason": "x", "expected_revision": 1, "actor_role": "owner"},
+            "reason": "x", "expected_revision": 0, "actor_role": "owner"},
             rid="c1"))
         self.assertFalse(answer.ok)
         self.assertEqual(answer.code, ifc.STALE_REVISION)
@@ -345,8 +346,10 @@ class FactsNotEdits(_Base):
     def test_two_job0_between_one_tick_both_apply(self):
         commands = self.commands()
         self.bind(commands)
-        first = self.job0(commands, rid="j-a", wire_benign=True)
-        second = self.job0(commands, rid="j-b")
+        first = self.job0(commands, rid="j-a", wire_benign=True,
+                           finished_at=now_ms())
+        second = self.job0(commands, rid="j-b",
+                           finished_at=now_ms() + 5)
         self.assertTrue(first.ok, first.payload)
         self.assertTrue(second.ok, second.payload)
         row = self.rows(commands, "SELECT job0_verdict, revision FROM loop_state"
@@ -363,9 +366,104 @@ class FactsNotEdits(_Base):
         self.job0(commands)
         answer = commands.apply(self.request("loop_clear", {
             "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
-            "reason": "owner", "expected_revision": 2,
+            "reason": "owner", "expected_revision": 1,
             "actor_role": "owner"}, rid="c1"))
         self.assertTrue(answer.payload["cleared"], answer.payload)
+
+    def test_a_fact_does_not_move_the_register_a_bind_compares_with(self):
+        """Review R7: a job0 between a bind and its tick leaves the bind fresh."""
+        commands = self.commands()
+        self.bind(commands)                       # revision 1
+        self.job0(commands)                       # a fact, read on the same unit
+        answer = commands.apply(self.request("loop_bind", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "installed": installed(self.state_dir), "expected_revision": 1,
+            "actor_role": "owner"}, rid="b2"))
+        self.assertTrue(answer.ok, answer.payload)
+        self.assertEqual(answer.payload["revision"], 2)
+
+
+class Job0Order(_Base):
+    """Review R5: a run lands by its finished_at, never by arrival order."""
+
+    def apply(self, commands, rid, finished, verdict="NOMINAL", keys=()):
+        return commands.apply(self.request("loop_job0", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "actor_role": "owner",
+            "run": {"finished_at": finished, "verdict": verdict,
+                    "reason": None, "stops": len(keys),
+                    "stop_keys": list(keys), "job0_max_age_ms": 600_000}},
+            rid=rid))
+
+    def row(self, commands):
+        return self.rows(commands, "SELECT job0_verdict, stop_keys, finished_at "
+                                   "FROM loop_state")[0]
+
+    def test_newer_then_older_in_one_tick_keeps_the_newer(self):
+        commands = self.commands()
+        self.bind(commands)
+        at = now_ms()
+        newer = self.apply(commands, "a", at, "ESCALATED", ["k1"])
+        older = self.apply(commands, "b", at - 5_000, "NOMINAL", [])
+        self.assertTrue(newer.ok, newer.payload)
+        self.assertTrue(older.ok, older.payload)      # journalled
+        self.assertFalse(older.payload.get("applied", True))
+        row = self.row(commands)
+        self.assertEqual(row["job0_verdict"], "ESCALATED")
+        self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
+        payloads = [json.loads(row["payload"]) for row in self.rows(
+            commands, "SELECT payload FROM events WHERE entity_type='loop' AND "
+                      "kind='decision'")]
+        applied = [one.get("applied") for one in payloads
+                   if one.get("verb") == "loop_job0"]
+        self.assertEqual(applied, [True, False])      # both are facts on record
+
+    def test_older_over_two_ticks_never_overwrites(self):
+        commands = self.commands()
+        self.bind(commands)
+        at = now_ms()
+        self.apply(commands, "a", at, "ESCALATED", ["k1"])
+        commands.take()
+        # a late older line arrives on a later tick and is applied then
+        self.apply(commands, "b", at - 9_000, "NOMINAL", [])
+        commands.take()
+        row = self.row(commands)
+        self.assertEqual(row["job0_verdict"], "ESCALATED")
+        self.assertEqual(json.loads(row["stop_keys"]), ["k1"])
+
+    def test_an_equal_finished_at_from_another_run_changes_nothing(self):
+        commands = self.commands()
+        self.bind(commands)
+        at = now_ms()
+        self.apply(commands, "a", at, "ESCALATED", ["k1"])
+        equal = self.apply(commands, "b", at, "NOMINAL", [])
+        self.assertFalse(equal.payload.get("applied", True))
+        self.assertEqual(self.row(commands)["job0_verdict"], "ESCALATED")
+
+    def test_after_a_lock_error_on_the_older_one(self):
+        store = self.create()
+        handlers = loop_state.LoopHandlers().mapping()
+        real = handlers["loop_job0"]
+        state = {"failed": False}
+
+        def flaky(conn, ledger, request):
+            if request.request_id == "b" and not state["failed"]:
+                state["failed"] = True
+                raise __import__("sqlite3").OperationalError(
+                    "database is locked")
+            return real(conn, ledger, request)
+
+        handlers["loop_job0"] = flaky
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root, handlers=handlers)
+        self.addCleanup(commands.close)
+        self.bind(commands)
+        at = now_ms()
+        self.apply(commands, "a", at, "ESCALATED", ["k1"])
+        with self.assertRaises(Exception):
+            self.apply(commands, "b", at - 5_000, "NOMINAL", [])
+        self.apply(commands, "b", at - 5_000, "NOMINAL", [])
+        self.assertEqual(self.row(commands)["job0_verdict"], "ESCALATED")
 
 
 class HandlerErrors(_Base):
@@ -430,6 +528,63 @@ class HandlerErrors(_Base):
         self.assertIn("ValueError", answers[0].payload["detail"])
         self.assertEqual(self.rows(commands, "SELECT id FROM "
                                              "journal_entries"), [])
+
+    def test_a_wrong_typed_value_is_final_and_names_itself(self):
+        """Review R10: a binding error is answered, not retried for ever."""
+        commands = self.commands()
+        self.bind(commands)
+        answer = commands.apply(self.request("loop_job0", {
+            "loop_id": loop_state.loop_id_of(self.state_dir),
+            "actor_role": "owner",
+            "run": {"finished_at": now_ms(), "verdict": "NOMINAL",
+                    "stop_keys": [], "journal": {"not": "text"}}}, rid="q1"))
+        self.assertFalse(answer.ok)
+        self.assertIn("bind", (answer.payload.get("detail") or "").lower(),
+                      answer.payload)
+        # settled: the next tick has nothing to repeat for it
+        answers, named = commands.take()
+        self.assertEqual((answers, named), ([], []))
+        state = self.rows(commands, "SELECT state FROM spool_requests "
+                                    "WHERE request_id='q1'")[0]["state"]
+        self.assertEqual(state, "refused")
+
+    def test_a_failing_request_does_not_starve_the_one_behind_it(self):
+        """Review R10: repeated ones wait behind the new ones in a tick."""
+        store = self.create()
+        handlers = loop_state.LoopHandlers().mapping()
+        real = handlers["journal_append"]
+
+        def flaky(conn, ledger, request):
+            if request.payload.get("journal_id") == "bad":
+                raise __import__("sqlite3").OperationalError(
+                    "database is locked")
+            return real(conn, ledger, request)
+
+        handlers["journal_append"] = flaky
+        commands = state_commands.StateCommands(
+            store.db, store.spool, store.state_root, handlers=handlers)
+        self.addCleanup(commands.close)
+
+        def put(rid, journal):
+            state_service.write_request(commands.spool_root, ifc.StateRequest(
+                request_id=rid, sid="s1", verb="journal_append",
+                register_revision=0,
+                payload={"source": "runner", "journal_id": journal,
+                         "record": {"event": "e"},
+                         "actor_role": "governor"},
+                requested_at="2026-12-23T00:00:00"))
+
+        for index in range(3):
+            put("bad%d" % index, "bad")
+        answers, _named = commands.take()
+        self.assertEqual(answers, [])            # all three were retried
+        # a good one written now is new, and a tick serves the new ones first
+        put("good", "good")
+        answers, _named = commands.take()
+        self.assertEqual([one.request_id for one in answers if one.ok],
+                         ["good"])
+        rows = self.rows(commands, "SELECT journal_id FROM journal_entries")
+        self.assertEqual([row["journal_id"] for row in rows], ["good"])
 
 
 class Ordering(_Base):
@@ -924,9 +1079,16 @@ class ImportRules(ImportTest):
         names = sorted(one.name for one in again.parent.iterdir())
         self.assertEqual(names, ["journal.jsonl.imported",
                                  "journal.jsonl.imported.2"])
-        # the row's identity is (journal, seq): the new life is the same line
-        self.assertEqual(self.conn().execute(
-            "SELECT COUNT(*) FROM journal_entries").fetchone()[0], 1)
+        # Review R8: a line's identity is path + position + the line's hash, so
+        # a different line at the same position gets the next seq and both
+        # lives are on record (the old one is never overwritten)
+        rows = self.conn().execute(
+            "SELECT seq, event, payload FROM journal_entries ORDER BY seq"
+        ).fetchall()
+        self.assertEqual([row["seq"] for row in rows], [0, 1])
+        self.assertEqual(rows[0]["event"], "note")
+        self.assertEqual(rows[1]["event"], "note")
+        self.assertIn("new life", json.dumps(rows[1]["payload"]))
 
     def test_an_unknown_finding_field_rides_the_import_event(self):
         self.write_sources()
@@ -957,6 +1119,176 @@ class ImportRules(ImportTest):
         keys = [row["key"] for row in self.conn().execute(
             "SELECT key FROM loop_findings WHERE kind='delivered'")]
         self.assertIn("k2", keys)
+
+
+    def test_a_kill_during_the_renames_is_finished_by_a_repeat(self):
+        """Review C: nothing is renamed before its rows are in; a repeat ends it."""
+        self.write_sources()
+        real = loop_state._rename_imported
+        calls = {"n": 0}
+
+        def dying(path):
+            calls["n"] += 1
+            if calls["n"] == 2:          # installed.json got renamed, then die
+                raise OSError("killed during the renames")
+            return real(path)
+
+        loop_state._rename_imported = dying
+        try:
+            with self.assertRaises(OSError):
+                loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db")
+        finally:
+            loop_state._rename_imported = real
+        self.assertEqual(calls["n"], 2)
+        self.assertTrue((self.loop_root / "store.json").is_file())
+        before = self.conn().execute(
+            "SELECT COUNT(*) FROM loop_findings").fetchone()[0]
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        names = sorted(one.name for one in self.state_dir.rglob("*")
+                       if one.is_file())
+        for expected in ("installed.json.imported", "delivered.jsonl.imported",
+                         "owner-inbox.jsonl.imported",
+                         "last_run.json.imported"):
+            self.assertIn(expected, names)
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM loop_findings").fetchone()[0], before)
+
+    def test_an_import_into_another_store_is_refused(self):
+        """Review R6: a moved root has one store; the marker names it."""
+        self.write_sources()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        other = self.loop_root / "other.db"
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir], db=other)
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("names the store", str(caught.exception))
+        self.assertFalse(other.exists())
+
+    def test_a_journal_only_import_never_rewrites_the_marker(self):
+        """Review R6: `import --journal` writes no marker, not even the same bytes."""
+        self.write_sources()
+        report = loop_state.import_files(self.loop_root,
+                                         state_dirs=[self.state_dir],
+                                         db=self.state / "control.db")
+        marker = self.loop_root / "store.json"
+        before = json.loads(marker.read_text("utf-8"))
+        self.assertEqual(before["import_id"], report["import_id"])
+        stat_before = marker.stat()
+        path = self.journal([json.dumps({"event": "note", "journal_seq": 0})])
+        loop_state.import_files(self.loop_root, journals=[path],
+                                db=self.state / "control.db")
+        after = json.loads(marker.read_text("utf-8"))
+        self.assertEqual(after, before)
+        stat_after = marker.stat()
+        # the atomic writer replaces the file, so even identical bytes show a new
+        # mtime; "never writes the marker" is a fact about the write, not the text
+        self.assertEqual((stat_after.st_ino, stat_after.st_mtime_ns),
+                         (stat_before.st_ino, stat_before.st_mtime_ns))
+
+    def test_an_unknown_finding_kind_keeps_its_kind_and_key(self):
+        """Review C: a kind this store does not know is kept, whole."""
+        self.write_sources()
+        with open(self.state_dir / "delivered.jsonl", "a", encoding="utf-8") as raw:
+            raw.write(json.dumps({"kind": "weirdKIND", "key": "weirdKEY"}) + "\n")
+            raw.write(json.dumps({"kind": "pending", "key": "k3",
+                                  "at": "WRONGAT"}) + "\n")
+        self.import_dir()
+        dump = "\n".join(str(dict(row)) for table in ("events", "loop_findings")
+                         for row in self.conn().execute(
+                             "SELECT * FROM " + table))
+        self.assertIn("weirdKIND", dump)
+        self.assertIn("weirdKEY", dump)
+        self.assertIn("WRONGAT", dump)
+        keys = [row["key"] for row in self.conn().execute(
+            "SELECT key FROM loop_findings")]
+        self.assertIn("weirdKEY", keys)
+
+    def test_a_wrong_typed_job0_value_is_kept_whole(self):
+        self.write_sources()
+        run_path = self.state_dir / "job0" / "last_run.json"
+        run = json.loads(run_path.read_text("utf-8"))
+        run["reason"] = ["WRONGREASON"]
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+        self.import_dir()
+        payloads = [row["payload"] for row in self.conn().execute(
+            "SELECT payload FROM events WHERE kind='import'")]
+        self.assertTrue(any("WRONGREASON" in (one or "") for one in payloads),
+                        payloads)
+        row = self.conn().execute("SELECT job0_reason FROM loop_state"
+                                  ).fetchone()
+        self.assertIsNone(row["job0_reason"])
+
+    def test_a_line_own_source_and_journal_id_ride_its_payload(self):
+        path = self.journal([json.dumps({"event": "note", "journal_seq": 0,
+                                         "source": "SRCV",
+                                         "journal_id": "JIDV"})])
+        loop_state.import_files(self.loop_root, journals=[path],
+                                db=self.state / "control.db")
+        payload = self.conn().execute(
+            "SELECT payload FROM journal_entries").fetchone()["payload"]
+        self.assertIn("SRCV", payload)
+        self.assertIn("JIDV", payload)
+
+    def test_a_wrong_typed_installed_field_names_file_and_field(self):
+        self.write_sources()
+        target = self.state_dir / "installed.json"
+        document = json.loads(target.read_text("utf-8"))
+        document["toast_delivery"] = {"x": 1}
+        target.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        message = str(caught.exception)
+        self.assertIn("installed.json", message)
+        self.assertIn("toast_delivery", message)
+        self.assertFalse((self.loop_root / "store.json").exists())
+        self.assertTrue(target.is_file())
+
+
+    def test_an_import_into_a_store_with_an_unaccepted_restore_refuses(self):
+        """PR 178: the import runs after `accept_restored`, not through it."""
+        self.write_sources()
+        original = loop_state.restore_block
+        loop_state.restore_block = lambda conn=None, snapshot=None: (
+            "a restore is not accepted: accept_restored (drill-1)")
+        try:
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db")
+        finally:
+            loop_state.restore_block = original
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("accept_restored", str(caught.exception))
+        self.assertFalse((self.loop_root / "store.json").exists())
+
+
+class RestoreAfterPR178(_Base):
+    """Review E: one seam for PR 178's restore, answered None today."""
+
+    def test_restore_block_answers_none_today_and_names_the_way_out(self):
+        self.assertIsNone(loop_state.restore_block())
+        self.assertIsNone(loop_state.restore_block(snapshot={"loops": {}}))
+        self.assertEqual(
+            loop_state.restore_block(snapshot={"unaccepted_restore": "drill-1"}),
+            "a restore is not accepted: accept_restored (drill-1)")
+
+    def test_gate_blocks_when_the_board_names_an_unaccepted_restore(self):
+        commands = self.commands()
+        commands.publish()
+        path = state_service.snapshot_path(self.state)
+        body = json.loads(path.read_text("utf-8"))
+        body["payload"]["parts"]["loop"]["unaccepted_restore"] = "drill-1"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        allowed, reason = loop_state.gate(store=self.state / "control.db")
+        self.assertFalse(allowed)
+        self.assertIn("accept_restored", reason)
 
 
 
