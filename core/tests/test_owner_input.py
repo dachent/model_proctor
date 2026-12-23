@@ -75,6 +75,14 @@ def ended(turn=0, reason="completed", at=2500, steps=3):
             "reason": reason, "time": at, "steps": steps}
 
 
+def injected(msg_id="m-host-1", at=900):
+    """A host injection: user role, host origin, never a person's message."""
+    return {"type": "context.append_message", "agentId": "main",
+            "message": {"role": "user", "id": msg_id,
+                        "content": [{"type": "text", "text": "<reminder/>"}],
+                        "origin": {"kind": "injection"}}, "time": at}
+
+
 def write_log(path, records, encoding="utf-8", newline="\n"):
     path.write_text("".join(json.dumps(record) + newline for record in records),
                     encoding=encoding)
@@ -309,6 +317,13 @@ class Attribution(_Base):
                                   "go and read the file", "prompt")
         self.capture([prompt("p-gov-1", "go and read the file")])
         self.assertEqual(self.rows()["p-gov-1"]["attribution"], "unattributed")
+
+    def test_an_unknown_origin_is_kept_never_dropped(self):
+        """R21: a user message nobody can place is listed, not skipped."""
+        self.capture([prompt("m-1", origin="mystery"), injected()])
+        stored = self.rows()
+        self.assertEqual(sorted(stored), ["m-1"])
+        self.assertEqual(stored["m-1"]["attribution"], "unattributed")
 
     def test_a_recorded_prompt_is_idempotent_then_refused_with_other_text(self):
         first = owner_input.record_prompt(self.conn, "p-1", SESSION, "same", "prompt")

@@ -113,13 +113,13 @@ def _reparse_component(path):
     return None
 
 
-def _stat_of(path):
+def _stat_of(path, call="read_log"):
     try:
         info = Path(path).stat()
     except PermissionError:
-        raise CountRefused("log_locked", "read_log", str(path)) from None
+        raise CountRefused("log_locked", call, str(path)) from None
     except OSError as exc:
-        raise CountRefused("log_unreadable", "read_log",
+        raise CountRefused("log_unreadable", call,
                            f"{path}: {type(exc).__name__}") from None
     return (info.st_size, info.st_mtime_ns)
 
@@ -145,7 +145,7 @@ def _user_messages(record):
     kind = record.get("type")
     if kind == "turn.prompt":
         origin = (record.get("origin") or {}).get("kind")
-        if origin is not None and origin != "user":
+        if origin in HOST_ORIGINS:
             return []
         return [(record.get("promptId"), _text_of(record.get("input")))]
     if kind == "prompt.steered":
@@ -161,7 +161,7 @@ def _user_messages(record):
         origin = (message.get("origin") or {}).get("kind")
         if message.get("role") != "user":
             return []
-        if origin is not None and origin != "user":
+        if origin in HOST_ORIGINS:
             return []
         return [(message.get("id"), _text_of(message.get("content")))]
     return []
@@ -268,7 +268,7 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
             ifc.REQUEST_NOT_BOUND, "copy_to_custody",
             f"session {session} is not in the register; a copy of its log has "
             f"no session to hang from (S2-P01 imports it)")
-    before = _stat_of(source)
+    before = _stat_of(source, "copy_to_custody")
     if before[0] == 0:
         raise CountRefused("log_empty", "copy_to_custody", str(source))
     read = reader or (lambda path: Path(path).read_bytes())
@@ -281,7 +281,7 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     except OSError as exc:
         raise CountRefused("log_unreadable", "copy_to_custody",
                            f"{source}: {type(exc).__name__}") from None
-    after = _stat_of(source)
+    after = _stat_of(source, "copy_to_custody")
     if after != before or len(raw) != before[0]:
         raise CountRefused(
             "log_changed_during_copy", "copy_to_custody",
@@ -435,7 +435,7 @@ def _open_trace(handle):
     return state_schema.open_trace(Path(handle)), True
 
 
-def evidence_pass(control_conn, sessions, lane_inputs=(), *, at=None):
+def evidence_pass(control_conn, sessions, lane_inputs=()):
     """The pass over every session: coverage complete and the count matched."""
     covered = {}
     for item in lane_inputs or ():
@@ -525,4 +525,4 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), *, at=None):
     return {"complete": complete,
             "sessions": [report.as_dict() for report in result["sessions"]],
             "unmatched_sessions": result["unmatched_sessions"],
-            "counts": counts, "reasons": reasons, "at": at or None}
+            "counts": counts, "reasons": reasons}

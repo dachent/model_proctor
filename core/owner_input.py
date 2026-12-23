@@ -206,7 +206,7 @@ def _message_records(records):
             if value is not None:
                 turn = value
             origin = (record.get("origin") or {}).get("kind")
-            if origin is not None and origin != "user":
+            if origin in HOST_ORIGINS:
                 continue
             msg_id = record.get("promptId")
             text = text_of(record.get("input"))
@@ -224,8 +224,8 @@ def _message_records(records):
             origin = (message.get("origin") or {}).get("kind")
             if message.get("role") != "user":
                 continue
-            if origin is not None and origin != "user":
-                continue
+            if origin in HOST_ORIGINS:
+                continue          # the host's own text is not a person's
             msg_id = message.get("id")
             text = text_of(message.get("content"))
         else:
