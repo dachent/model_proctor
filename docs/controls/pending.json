@@ -2864,17 +2864,6 @@
       ]
     },
     {
-      "id": "ctl-owner-count-record-invalid",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_an_append_without_a_message_object_still_refuses",
-      "reason": "The one record the counter cannot scan at all — an append_message with no message object — is record_invalid; every other bad record is named and the count goes on.",
-      "codes": [
-        "record_invalid"
-      ]
-    },
-    {
       "id": "ctl-host-log-log-missing",
       "requirement": "LED-6",
       "module": "core/host_log.py",

@@ -9,9 +9,17 @@ entry or a `messageId`? If it does, it must be one of the shapes this module
 knows — a `turn.prompt`, a `prompt.steered` or a `context.append_message`, and in
 the latter two the message object must carry a role — or it is `unknown_shape`,
 named with its position and type and making the comparison a mismatch. The types
-that legitimately carry such a field and are no message are listed in
-`NOT_MESSAGE_TYPES`, read from the replay corpus and the projection adapter, and
-`test_owner_count.py` proves the corpus adds none.
+that legitimately carry such a field and are no message are exactly the fields
+F5 names (`EXEMPT_FIELDS`): a promptId on `prompt.completed`, a messageId on
+`context.append_loop_event`, and nothing else in the same record.
+
+**One record never stops the count.** The work on one record — its shape, its
+ids, its place among the notices — runs inside one guard: an exception becomes a
+problem of that record (position, type as text, reason, the hash of its line;
+never its text) and the walk goes on. An id the store cannot hold (a lone
+surrogate) and an integer outside SQLite's 64-bit range are named, never stored.
+Only the **file** refuses (missing, locked, not UTF-8, a middle line that is no
+JSON, a half last line, empty).
 
 The count is by id, never by total: every entry of `promptIds` counts, an id in
 the log and not in the store, an id in the store and not in the log, an id the
@@ -77,7 +85,7 @@ MAX_TIME_MS = 4102444800000
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
             "log_locked", "log_refused", "log_changed_during_copy",
             "log_rewritten", "custody_copy_exists", "custody_unwritable",
-            "copy_changed", "record_invalid")
+            "copy_changed")
 
 
 class CountRefused(RuntimeError):
@@ -167,6 +175,10 @@ def _origin(record, position):
 def _id(value, field, position):
     if not isinstance(value, str) or not value.strip():
         raise _Bad("malformed-id", f"{field} is not a non-empty string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _Bad("id-not-storable", f"{field} cannot be stored") from None
     return value
 
 
@@ -294,7 +306,8 @@ def looks_like_message(record):
 
 def _exempt(record):
     """True only when **every** message field is one the facts allow (F5)."""
-    allowed = EXEMPT_FIELDS.get(record.get("type"))
+    kind = record.get("type")
+    allowed = EXEMPT_FIELDS.get(kind) if isinstance(kind, str) else None
     if not allowed:
         return False
     fields = message_fields(record)
@@ -323,33 +336,49 @@ def _ids_of(record, position):
         if message is None:
             return []             # a bare record: named as a problem, no id
         if not isinstance(message, dict):
-            raise CountRefused("record_invalid", "read_log",
-                               f"an append_message whose message is not an "
-                               f"object at record {position}")
+            raise _Bad("no-message-object",
+                       "an append_message whose message is not an object")
         if message.get("id") is not None:
             ids.append(_id(message.get("id"), "message.id", position))
     return ids
 
 
-def _notice_keys(records):
-    """`{(id, hash)}` of the host's own notice records (F2)."""
+def _notice_keys(records, named=None):
+    """`{(id, hash)}` of the host's own notice records (F2); one bad record is named."""
     out = set()
-    for position, record, _ in records:
-        if record.get("type") not in (PROMPT_TYPES + (APPEND_TYPE,)):
+    for position, record, line_hash in records:
+        kind = record.get("type")
+        if kind not in (PROMPT_TYPES + (APPEND_TYPE,)):
             continue
         try:
-            origin = _origin(record if record.get("type") == "turn.prompt"
-                             else record.get("message") or {}, position)
+            message = record.get("message")
+            scope = record if kind == "turn.prompt" else message
+            if not isinstance(scope, dict):
+                continue          # the main walk names this record
+            origin = _origin(scope, position)
             if origin != "task":
                 continue
             ids = _ids_of(record, position)
-            text, extra = _body(record, record.get("type"), position)
-        except (_Bad, CountRefused):
+            text, extra = _body(record, kind, position)
+        except _Bad as exc:
+            if named is not None:
+                named(position, record, exc.reason, line_hash)
+            continue
+        except Exception as exc:
+            if named is not None:
+                named(position, record, _reason_of(exc), line_hash)
             continue
         digest = message_hash(text, extra)
         for one in ids:
             out.add((one, digest))
     return out
+
+
+def _reason_of(exc):
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, str) and reason:
+        return reason
+    return "unreadable-" + type(exc).__name__.lower()
 
 
 def _body(record, kind, position):
@@ -371,29 +400,29 @@ def _classify(position, record, notices, final):
             return None
         text, extra = _body(record, kind, position)
         return (kind, _ids_of(record, position), text, extra,
-                _time_ms(record.get("time"), position))
+                _time_ms(record.get("time"), position), ())
     if kind == "prompt.steered":
         ids = _ids_of(record, position)
         text, extra = _body(record, kind, position)
         digest = message_hash(text, extra)
+        known = {notice for notice, _ in notices}
         pending = [one for one in ids if one.startswith("task:")
-                   and one not in {notice for notice, _ in notices}]
+                   and one not in known]
         kept = [one for one in ids if (one, digest) not in notices]
         if pending and not final:
             kept = [one for one in kept if one not in pending]
-            return ("pending", tuple(pending), None, None, None, ())
+            return ("pending", kept, text, extra, None, tuple(pending))
         if not kept:
             return None
         return (kind, kept, text, extra,
-                _time_ms(record.get("time"), position))
+                _time_ms(record.get("time"), position), ())
     if kind == "context.append_message":
         message = record.get("message")
         if message is None:
             raise _Bad("no-message-object", "an append_message with no message")
         if not isinstance(message, dict):
-            raise CountRefused("record_invalid", "read_log",
-                               f"an append_message whose message is not an "
-                               f"object at record {position}")
+            raise _Bad("no-message-object",
+                       "an append_message whose message is not an object")
         role = message.get("role")
         if not isinstance(role, str) or not role.strip():
             raise _Bad("missing-role", "an append_message whose message has no role")
@@ -403,13 +432,21 @@ def _classify(position, record, notices, final):
             return None
         text, extra = _body(record, kind, position)
         return (kind, _ids_of(record, position), text, extra,
-                _time_ms(record.get("time"), position))
+                _time_ms(record.get("time"), position), ())
     if kind == "turn.steer":
         origin = _origin(record, position)
         if origin in HOST_ORIGINS:
             return None
         text, extra = _body(record, kind, position)
-        return (kind, [], text, extra, _time_ms(record.get("time"), position))
+        return (kind, _ids_of(record, position), text, extra,
+                _time_ms(record.get("time"), position), ())
+    if kind == "turn.steer":
+        origin = _origin(record, position)
+        if origin in HOST_ORIGINS:
+            return None
+        text, extra = _body(record, kind, position)
+        return (kind, [], text, extra,
+                _time_ms(record.get("time"), position), ())
     if looks_like_message(record) and not _exempt(record):
         raise _Bad("unknown-shape", "a record this counter does not know")
     return None
@@ -421,39 +458,51 @@ def read_log(path, final=False):
     A problem of one record is named in `problems` (position, type, reason, the
     hash of its line — never its text) and the walk goes on; the comparison is
     then a mismatch. A `task:` steer whose notice is not in the log yet is a
-    problem while the log grows and a message when it is final. The file itself
-    is the only thing that refuses.
+    problem while the log grows and a message when it is final; its other ids
+    are counted either way. The file itself is the only thing that refuses.
     """
     path = _checked_path(path)
     raw = _read_bytes(path)
     if not raw:
         raise CountRefused("log_empty", "read_log", str(path))
     records = _records_of(raw, path)
-    notices = _notice_keys(records)
     ids = {}
     without_id = []
-    problems = []
+    problems = {}
     pending = []
     user_records = 0
     activations = 0
+
+    def named(position, record, reason, line_hash):
+        problems.setdefault(position, {"position": position,
+                                       "type": str(record.get("type")),
+                                       "reason": reason,
+                                       "line_hash": line_hash})
+
+    notices = _notice_keys(records, named)
     for position, record, line_hash in records:
         try:
             shape = _classify(position, record, notices, final)
         except _Bad as exc:
-            problems.append({"position": position,
-                             "type": str(record.get("type")),
-                             "reason": exc.reason, "line_hash": line_hash})
+            named(position, record, exc.reason, line_hash)
+            continue
+        except Exception as exc:
+            named(position, record, _reason_of(exc), line_hash)
             continue
         if shape is None:
-            if record.get("type") == "turn.prompt" and _is_activation(record):
-                activations += 1
+            try:
+                if record.get("type") == "turn.prompt" and _is_activation(record):
+                    activations += 1
+            except Exception as exc:
+                named(position, record, _reason_of(exc), line_hash)
             continue
-        if shape[0] == "pending":
+        kind, message_ids, text, extra, at_ms, waiting = shape
+        if kind == "pending":
             pending.append({"position": position,
                             "type": str(record.get("type")),
                             "reason": "pending-notice", "line_hash": line_hash})
-            continue
-        kind, message_ids, text, extra, at_ms = shape
+            if not message_ids:
+                continue
         digest = message_hash(text, extra)
         user_records += 1
         if not message_ids:
@@ -468,7 +517,9 @@ def read_log(path, final=False):
             "ids": {key: sorted(value) for key, value in ids.items()},
             "doubles": sorted(key for key, value in ids.items()
                               if len(value) > 1),
-            "without_id": without_id, "problems": problems, "pending": pending,
+            "without_id": without_id,
+            "problems": [problems[key] for key in sorted(problems)],
+            "pending": pending, "notices": sorted(notices),
             "host_activation": activations}
 
 
@@ -506,14 +557,6 @@ def compare(log, stored):
             "log_count": log["count"], "store_count": len(counted),
             "match": not (missing_in_store or missing_in_log or text_changed
                           or double or problems or without_id)}
-
-
-def _parse_at(value):
-    try:
-        parsed = datetime.strptime(str(value), STAMP_FORMAT)
-    except (TypeError, ValueError):
-        return None
-    return parsed.replace(tzinfo=timezone.utc).strftime(STAMP_FORMAT)
 
 
 def _destination(custody_dir, session, source, digest):

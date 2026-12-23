@@ -50,9 +50,9 @@ EXEMPT_FIELDS = {
     "prompt.completed": (((None,), "promptId"),),
     "context.append_loop_event": ((("event",), "messageId"),),
 }
-#: Never inspected below these names (F5).
-UNSEEN = ("args", "display", "result", "arguments")
 MAX_TIME_MS = 4102444800000
+#: The range of a SQLite INTEGER: a value outside it is named, never stored.
+INT64_MIN, INT64_MAX = -2 ** 63, 2 ** 63 - 1
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
             "log_locked", "log_refused")
 
@@ -94,6 +94,7 @@ class Log:
     problems: List[Dict[str, Any]] = field(default_factory=list)
     activations: int = 0
     turns: List[Dict[str, Any]] = field(default_factory=list)
+    notices: set = field(default_factory=set)
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +248,30 @@ def _ids(record):
 def _id(value):
     if not isinstance(value, str) or not value.strip():
         raise _Bad("malformed-id")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _Bad("id-not-storable") from None
     return value
+
+
+def storable_text(value):
+    """Can a store hold this string as TEXT exactly as it is?"""
+    return isinstance(value, str) and _storable_text(value)
+
+
+def _storable_text(value):
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def storable_int(value):
+    """Can a store hold this value as a SQLite INTEGER exactly as it is?"""
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and INT64_MIN <= value <= INT64_MAX)
 
 
 def _time(record):
@@ -306,35 +330,43 @@ def looks_like_message(record):
 
 def _exempt(record):
     """True only when **every** message field is one the facts allow (F5)."""
-    allowed = EXEMPT_FIELDS.get(record.get("type"))
+    kind = record.get("type")
+    allowed = EXEMPT_FIELDS.get(kind) if isinstance(kind, str) else None
     if not allowed:
         return False
     fields = message_fields(record)
     return bool(fields) and all(field in allowed for field in fields)
 
 
-def _notices(records):
-    """`{(id, hash)}` of the host's own notice records (F2)."""
-    out = set()
-    for position, record, _ in records:
-        if record.get("type") not in ("turn.prompt", "context.append_message"):
-            continue
-        try:
-            origin = _origin(record if record.get("type") == "turn.prompt"
-                             else record.get("message") or {})
-        except _Bad:
-            continue
-        if origin != "task":
-            continue
-        try:
-            ids = _ids(record)
-        except _Bad:
-            continue
-        text, extra = _content(record, record.get("type"))
-        digest = identity(text, extra)
-        for one in ids:
-            out.add((one, digest))
-    return out
+def _notices_of(record):
+    """`((id, hash), ...)` of one cross-session notice record (F2)."""
+    kind = record.get("type")
+    if kind == "turn.prompt":
+        scope = record
+    elif kind == "context.append_message":
+        message = record.get("message")
+        if not isinstance(message, dict):
+            return ()            # the message pass names this record
+        scope = message
+    else:
+        return ()
+    if _origin(scope) != "task":
+        return ()
+    ids = _ids(record)
+    text, extra = _content(record, kind)
+    digest = identity(text, extra)
+    return tuple((one, digest) for one in ids)
+
+
+def _reason_of(exc):
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, str) and reason:
+        return reason
+    return "unreadable-" + type(exc).__name__.lower()
+
+
+def _type_text(value):
+    return str(value)
 
 
 def _content(record, kind):
@@ -351,7 +383,7 @@ def _content(record, kind):
 
 
 def _one_message(record, position, notices, final, line_hash, turn=None,
-                 problems=None):
+                 named=None):
     """`Message` or None; raises `_Bad` for a record it cannot read."""
     kind = record.get("type")
     trigger = record.get("trigger")
@@ -373,10 +405,8 @@ def _one_message(record, position, notices, final, line_hash, turn=None,
         kept = [one for one in ids if (one, digest) not in notices]
         if pending and not final:
             kept = [one for one in kept if one not in pending]
-            if problems is not None:
-                problems.append({"position": position, "type": kind,
-                                 "reason": "pending-notice",
-                                 "line_hash": line_hash})
+            if named is not None:
+                named(position, record, "pending-notice", line_hash)
         if not kept:
             return None
         return Message(position, tuple(kept), kind, "user", trigger, text, extra,
@@ -407,40 +437,79 @@ def _one_message(record, position, notices, final, line_hash, turn=None,
     return None
 
 
-def _turns(records):
-    """One row per turn: when it opened, how it ended, its steps (F6)."""
+def _turns(records, named=None):
+    """One row per turn: when it opened, how it ended, its steps (F6).
+
+    One record's bad value never stops the walk: it is named and that record's
+    part is left out; a turn with no end is `open` (an honest log says so).
+    """
     turns: Dict[str, Dict[str, Any]] = {}
     order = []
-    for position, record, _ in records:
-        kind = record.get("type")
-        if kind not in ("turn.prompt", "turn.ended"):
-            continue
-        turn_id = record.get("turnId")
-        if isinstance(turn_id, bool) or not isinstance(turn_id, int):
-            continue
-        key = str(turn_id)
-        if key not in turns:
-            turns[key] = {"turn_id": key, "agent_id": record.get("agentId"),
-                          "opened_at": None, "closed_at": None,
-                          "outcome": None, "steps": None}
-            order.append(key)
-        row = turns[key]
+    for position, record, line_hash in records:
         try:
-            at = _time(record)
-        except _Bad:
-            at = None
-        if kind == "turn.prompt":
-            row["opened_at"] = at
-        else:
-            row["closed_at"] = at
-            row["outcome"] = {"completed": "completed",
-                              "cancelled": "cancelled",
-                              "failed": "failed"}.get(record.get("reason"),
-                                                      "unknown")
-            steps = record.get("steps")
-            row["steps"] = steps if isinstance(steps, int) \
-                and not isinstance(steps, bool) else None
+            row = _one_turn(turns, order, record, position, line_hash)
+        except _Bad as exc:
+            if named is not None:
+                named(position, record, exc.reason, line_hash)
+            continue
+        except Exception as exc:
+            if named is not None:
+                named(position, record, _reason_of(exc), line_hash)
+            continue
+        if row is not None and row["closed_at"] is None:
+            row["outcome"] = "open"
     return [turns[key] for key in order]
+
+
+def _one_turn(turns, order, record, position, line_hash):
+    kind = record.get("type")
+    if kind not in ("turn.prompt", "turn.ended"):
+        return None
+    turn_id = record.get("turnId")
+    if isinstance(turn_id, bool) or not isinstance(turn_id, int):
+        return None
+    if not storable_int(turn_id):
+        raise _Bad("turn-not-storable")
+    agent = record.get("agentId")
+    if agent is not None and not isinstance(agent, str):
+        raise _Bad("malformed-agent")
+    if agent is not None and not _storable_text(agent):
+        raise _Bad("agent-not-storable")
+    key = str(turn_id)
+    if key not in turns:
+        turns[key] = {"turn_id": key, "agent_id": agent,
+                      "opened_at": None, "closed_at": None,
+                      "outcome": None, "steps": None}
+        order.append(key)
+    row = turns[key]
+    row["position"] = position
+    row["line_hash"] = line_hash
+    row["type"] = kind
+
+    try:
+        at = _time(record)
+    except _Bad:
+        at = None
+    if kind == "turn.prompt":
+        row["opened_at"] = at
+        return row
+    row["closed_at"] = at
+    reason = record.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        raise _Bad("malformed-reason")
+    row["outcome"] = {"completed": "completed",
+                      "cancelled": "cancelled",
+                      "failed": "failed"}.get(reason, "unknown")
+    steps = record.get("steps")
+    if steps is not None:
+        if isinstance(steps, bool) or not isinstance(steps, int):
+            raise _Bad("malformed-steps")
+        if steps < 0:
+            raise _Bad("malformed-steps")
+        if not storable_int(steps):
+            raise _Bad("steps-not-storable")
+        row["steps"] = steps
+    return row
 
 
 def _activation(record):
@@ -460,33 +529,55 @@ def read(path, *, final=False):
     path = Path(path)
     raw = read_bytes(path)
     records = _records(raw, path)
-    notices = _notices(records)
     log = Log(path=str(path), sha256=hashlib.sha256(raw).hexdigest(),
-              bytes=len(raw), records=records, turns=_turns(records))
+              bytes=len(raw), records=records)
+    problems: Dict[int, Dict[str, Any]] = {}
+
+    def named(position, record, reason, line_hash):
+        problems.setdefault(position, {"position": position,
+                                       "type": _type_text(record.get("type")),
+                                       "reason": reason,
+                                       "line_hash": line_hash})
+
+    notices = set()
+    for position, record, line_hash in records:
+        try:
+            notices.update(_notices_of(record))
+        except _Bad as exc:
+            named(position, record, exc.reason, line_hash)
+        except Exception as exc:
+            named(position, record, _reason_of(exc), line_hash)
+
     turn = None
     for position, record, line_hash in records:
-        kind = record.get("type")
-        if kind == "turn.prompt":
-            value = record.get("turnId")
-            if isinstance(value, int) and not isinstance(value, bool):
-                turn = value
-        if _activation(record):
-            log.activations += 1
         try:
+            kind = record.get("type")
+            if kind == "turn.prompt":
+                value = record.get("turnId")
+                if storable_int(value):
+                    turn = value
+            if _activation(record):
+                log.activations += 1
             message = _one_message(record, position, notices, final, line_hash,
-                                   turn, log.problems)
+                                   turn, named)
         except _Bad as exc:
-            log.problems.append({"position": position, "type": str(kind),
-                                 "reason": exc.reason, "line_hash": line_hash})
+            named(position, record, exc.reason, line_hash)
+            continue
+        except Exception as exc:
+            named(position, record, _reason_of(exc), line_hash)
             continue
         if message is not None:
             log.messages.append(message)
             continue
-        if kind not in MESSAGE_TYPES and looks_like_message(record) \
-                and not _exempt(record):
-            log.problems.append({"position": position, "type": str(kind),
-                                 "reason": "unknown-shape",
-                                 "line_hash": line_hash})
+        try:
+            if kind not in MESSAGE_TYPES and looks_like_message(record) \
+                    and not _exempt(record):
+                named(position, record, "unknown-shape", line_hash)
+        except Exception as exc:
+            named(position, record, _reason_of(exc), line_hash)
+    log.turns = _turns(records, named)
+    log.notices = notices
+    log.problems = [problems[position] for position in sorted(problems)]
     return log
 
 

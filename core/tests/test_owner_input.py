@@ -32,6 +32,7 @@ import interfaces as ifc  # noqa: E402
 import host_log  # noqa: E402
 import owner_count  # noqa: E402
 import owner_input  # noqa: E402
+import session_import  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 SESSION = "00000000-1111-2222-3333-444444444444"
@@ -110,12 +111,15 @@ def _make_junction(link, target):
     return result.returncode == 0
 
 
-def _hold(case, path, seconds=0.4):
-    """Hold `path` open with share mode 0, the way Windows locks a file."""
+def _hold(case, path):
+    """Hold `path` open with share mode 0, the way Windows locks a file.
+
+    The caller releases it after its assertion; a failed assertion is covered by
+    the cleanup, so no timer decides when the lock ends.
+    """
     if os.name != "nt":
         case.skipTest("sharing on Windows")
     import ctypes
-    import threading
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32,
                                      ctypes.c_uint32, ctypes.c_void_p,
@@ -131,9 +135,6 @@ def _hold(case, path, seconds=0.4):
         if not state["closed"]:
             state["closed"] = True
             kernel32.CloseHandle(handle)
-    timer = threading.Timer(seconds, release)
-    timer.start()
-    case.addCleanup(timer.join, 5)
     case.addCleanup(release)
     return release
 
@@ -223,12 +224,10 @@ class Capture(_Base):
     def test_a_locked_log_is_lock_held(self):
         self.log([prompt("m-1")])
         hold = _hold(self, self.log_path)
-        try:
-            with self.assertRaises(owner_input.CaptureRefused) as caught:
-                owner_input.capture(self.conn, SESSION, self.log_path)
-        finally:
-            hold()
+        with self.assertRaises(owner_input.CaptureRefused) as caught:
+            owner_input.capture(self.conn, SESSION, self.log_path)
         self.assertEqual(caught.exception.code, "log_locked")
+        hold()
 
     def test_a_message_with_no_id_is_named_and_the_others_are_stored(self):
         """Q3 (lead): reported, never skipped; the session is not lost."""
@@ -339,6 +338,108 @@ class Capture(_Base):
         self.capture([prompt("m-1", "bad \ud83d end")])
         self.assertEqual(self.rows()["m-1"]["text_hash"], sha("bad \ud83d end"))
         self.assertEqual(owner_count.read_log(self.log_path)["count"], 1)
+
+
+class _Host:
+    def __call__(self, host_session_id):
+        return {"session_id": host_session_id, "name": ">> s1/lane"}
+
+
+class SectionFive(_Base):
+    """S5: one record never stops the session — through capture **and** close.
+
+    Every row of the review's section 5 (out_rv_c1.txt) is a test here: a bad
+    record is a problem of that record (position, type, reason, line hash; never
+    its text), the good messages on both sides are stored, and neither the
+    capture nor the close raises. Only a file that cannot be trusted refuses.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.control = schema.open_control(self.tmp / "state" / "control.db",
+                                           create=True)
+        self.addCleanup(self.control.close)
+        session_import.import_bootstrap(
+            self.control, [{"name": ">> s1/lane", "host_session_id": SESSION,
+                            "bootstrap_line": 1}], _Host())
+        self.custody = self.tmp / "custody"
+
+    def bad_rows(self):
+        """(label, record, expected reason or None, ids expected in the store)."""
+        return [
+            ("notice with input 5",
+             {**prompt("task:z", origin="task", at=1000), "input": 5},
+             "malformed-content", ["m-1", "m-2"]),
+            ("append message list",
+             {"type": "context.append_message", "message": [1]},
+             "no-message-object", ["m-1", "m-2"]),
+            ("append message string",
+             {"type": "context.append_message", "message": "x"},
+             "no-message-object", ["m-1", "m-2"]),
+            ("type is a list", {"type": ["x"], "promptId": "q"},
+             "unknown-shape", ["m-1", "m-2"]),
+            ("turn.ended reason dict", {**ended(3), "reason": {"a": 1}},
+             "malformed-reason", ["m-1", "m-2"]),
+            ("agentId dict", {**prompt("m-9", at=1000), "agentId": {"a": 1}},
+             "malformed-agent", ["m-1", "m-2", "m-9"]),
+            ("id lone surrogate", prompt("m-\ud800", at=1000),
+             "id-not-storable", ["m-1", "m-2"]),
+            ("turnId 1e30 int", {**prompt("m-9", at=1000), "turnId": 10 ** 30},
+             "turn-not-storable", ["m-1", "m-2", "m-9"]),
+            ("steps huge", {**ended(3), "steps": 10 ** 30},
+             "steps-not-storable", ["m-1", "m-2"]),
+            ("steps negative", ended(3) | {"steps": -1},
+             "malformed-steps", ["m-1", "m-2"]),
+            ("event is a string",
+             {"type": "context.append_loop_event", "event": "x"}, None,
+             ["m-1", "m-2"]),
+            ("origin kind list", {**prompt("m-9", at=1000),
+                                  "origin": {"kind": ["user"]}}, None,
+             ["m-1", "m-2", "m-9"]),
+        ]
+
+    def test_every_section_five_record_is_named_and_the_session_goes_on(self):
+        for label, record, reason, stored in self.bad_rows():
+            with self.subTest(label):
+                self.conn.execute("DELETE FROM owner_messages")
+                self.conn.execute("DELETE FROM host_events")
+                self.conn.execute("DELETE FROM turns")
+                self.control.execute("DELETE FROM host_log_copies")
+                self.control.execute("DELETE FROM session_counts")
+                shutil.rmtree(self.custody, ignore_errors=True)
+                records = [prompt("m-1", at=1000), record,
+                           prompt("m-2", at=3000)]
+                result = self.capture(records)
+                self.assertEqual(sorted(self.rows()), stored)
+                if reason is None:
+                    self.assertEqual(result["problems"], [])
+                else:
+                    reasons = [item["reason"] for item in result["problems"]]
+                    self.assertIn(reason, reasons)
+                    for problem in result["problems"]:
+                        self.assertEqual(set(problem),
+                                         {"position", "type", "reason",
+                                          "line_hash"})
+                # the counter walks the same log without raising
+                counted = owner_count.read_log(self.log_path)
+                self.assertIsInstance(counted["count"], int)
+                # and the close never stops on that record either
+                closed = owner_input.capture(self.conn, SESSION,
+                                             self.log_path)
+                self.assertEqual(sorted(self.rows()), stored)
+                owner_count.close_session(
+                    self.control, self.conn, SESSION, self.log_path,
+                    self.custody)
+                self.assertEqual(sorted(self.rows()), stored,
+                                 "the close stored nothing and lost nothing")
+                self.assertEqual(closed["session"], SESSION)
+
+    def test_a_huge_turn_id_is_named_and_the_message_is_still_stored(self):
+        self.capture([{**prompt("m-9", at=1000), "turnId": 10 ** 30}])
+        self.assertEqual([item["reason"] for item in
+                          host_log.read(self.log_path).problems],
+                         ["turn-not-storable"])
+        self.assertEqual(sorted(self.rows()), ["m-9"])
 
 
 class Count(_Base):

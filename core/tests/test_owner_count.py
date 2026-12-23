@@ -92,7 +92,8 @@ def _make_junction(link, target):
     return result.returncode == 0
 
 
-def _hold(case, path, seconds=0.4):
+def _hold(case, path):
+    """Hold `path` open with share mode 0, released by the caller after its assertion."""
     if os.name != "nt":
         case.skipTest("sharing on Windows")
     import ctypes
@@ -111,9 +112,6 @@ def _hold(case, path, seconds=0.4):
         if not state["closed"]:
             state["closed"] = True
             kernel32.CloseHandle(handle)
-    timer = threading.Timer(seconds, release)
-    timer.start()
-    case.addCleanup(timer.join, 5)
     case.addCleanup(release)
     return release
 
@@ -239,12 +237,10 @@ class Inputs(_Registered):
     def test_a_locked_log_is_lock_held(self):
         self.log([prompt("m-1")])
         hold = _hold(self, self.log_path)
-        try:
-            with self.assertRaises(owner_count.CountRefused) as caught:
-                owner_count.read_log(self.log_path)
-        finally:
-            hold()
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.read_log(self.log_path)
         self.assertEqual(caught.exception.code, "log_locked")
+        hold()
 
     def test_every_entry_of_prompt_ids_counts(self):
         """B1/R3: a steer delivered under two ids is two ids, not one."""
@@ -345,12 +341,51 @@ class Inputs(_Registered):
         self.assertEqual(info["problems"][0]["position"], 1)
         self.assertEqual(info["problems"][0]["reason"], "missing-role")
 
-    def test_an_append_without_a_message_object_still_refuses(self):
-        """The one record the counter cannot even scan is a refusal."""
-        with self.assertRaises(owner_count.CountRefused) as caught:
-            owner_count.read_log(self.log([{"type": "context.append_message",
-                                            "message": [], "time": 1}]))
-        self.assertEqual(caught.exception.code, "record_invalid")
+    def test_an_append_without_a_message_object_is_named_not_refused(self):
+        """S5: only the file refuses; a record is a named problem."""
+        info = owner_count.read_log(self.log([{"type": "context.append_message",
+                                               "message": [], "time": 1}]))
+        self.assertEqual(info["problems"][0]["reason"], "no-message-object")
+        self.assertEqual(info["count"], 0)
+
+    def test_each_bad_record_is_named_and_the_count_goes_on(self):
+        """S5: every row of the review's section 5, in the counter's own walk."""
+        bad = [
+            {**prompt("task:z", origin="task"), "input": 5},
+            {"type": "context.append_message", "message": [1]},
+            {"type": "context.append_message", "message": "x"},
+            {"type": ["x"], "promptId": "q"},
+            {**ended(3, at=2500), "reason": {"a": 1}},
+            {**prompt("m-9"), "agentId": {"a": 1}},
+            prompt("m-\ud800"),
+            {**prompt("m-9"), "turnId": 10 ** 30},
+            {**ended(3, at=2500), "steps": 10 ** 30},
+            {"type": "context.append_loop_event", "event": "x"},
+            {**prompt("m-9"), "origin": {"kind": ["user"]}},
+        ]
+        for record in bad:
+            with self.subTest(str(record.get("type"))):
+                info = owner_count.read_log(
+                    self.log([prompt("m-1", at=1000), record,
+                              prompt("m-2", at=3000)]))
+                self.assertIn("m-1", info["ids"])
+                self.assertIn("m-2", info["ids"])
+                for problem in info["problems"]:
+                    self.assertEqual(set(problem),
+                                     {"position", "type", "reason",
+                                      "line_hash"})
+
+    def test_a_pending_id_does_not_hide_the_other_ids_of_the_steer(self):
+        """S2: a task id waiting for its notice never hides its siblings."""
+        mixed = {"type": "prompt.steered", "messageId": "task:a",
+                 "promptIds": ["task:a", "m-2"],
+                 "content": [{"type": "text", "text": "both"}], "time": 1100}
+        info = owner_count.read_log(self.log([mixed]))
+        self.assertEqual([item["reason"] for item in info["pending"]],
+                         ["pending-notice"])
+        self.assertEqual(sorted(info["ids"]), ["m-2"], "m-2 is still counted")
+        final = owner_count.read_log(self.log([mixed]), final=True)
+        self.assertEqual(sorted(final["ids"]), ["m-2", "task:a"])
 
     def test_the_replay_corpus_adds_no_unknown_shape(self):
         """B1/F1-F7: every shape the corpus holds is one the counter knows."""
@@ -559,6 +594,14 @@ class Facts(_Registered):
         done = self.pass_over(["m-1", "m-2", "m-4"])
         self.assertTrue(done["complete"], done["reasons"])
 
+    def test_an_open_turn_is_open(self):
+        """S5: a turn with no end says so; the outcome is `open`, not None."""
+        self.capture([prompt("m-1", turn=0, at=1000)])
+        turn = dict(self.tconn.execute(
+            "SELECT * FROM turns WHERE turn_id='0'").fetchone())
+        self.assertEqual(turn["outcome"], "open")
+        self.assertIsNone(turn["closed_at"])
+
     def test_a_turn_known_only_from_its_end_keeps_its_outcome(self):
         self.capture([{**ended(2, "cancelled", at=2000, steps=4)}])
         turn = dict(self.tconn.execute(
@@ -760,13 +803,11 @@ class Custody(_Registered):
     def test_a_locked_log_is_lock_held(self):
         self.log([prompt("m-1")])
         hold = _hold(self, self.log_path)
-        try:
-            with self.assertRaises(owner_count.CountRefused) as caught:
-                owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                            self.custody)
-        finally:
-            hold()
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                        self.custody)
         self.assertEqual(caught.exception.code, "log_locked")
+        hold()
 
     def test_the_same_bytes_under_another_custody_root_are_refused(self):
         """One copy of one byte string has one row."""

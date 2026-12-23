@@ -165,31 +165,44 @@ def _move(stored, computed):
     return stored
 
 
-def _write_turns(conn, session, turns, stamp):
+def _write_turns(conn, session, turns, stamp, problems):
     changed = 0
     known = {row[0] for row in conn.execute("SELECT turn_id FROM turns")}
     for turn in turns:
-        turn_id = turn["turn_id"]
-        opened = None if turn["opened_at"] is None \
-            else _iso(turn["opened_at"], stamp)
-        closed = None if turn["closed_at"] is None \
-            else _iso(turn["closed_at"], stamp)
-        if turn_id not in known:
-            conn.execute(
-                "INSERT INTO turns(turn_id, session_id, agent_id, opened_at, "
-                "closed_at, outcome, steps) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (turn_id, session, turn["agent_id"], opened, closed,
-                 turn["outcome"], turn["steps"]))
-            known.add(turn_id)
-            changed += 1
-            continue
-        if closed is None and turn["outcome"] is None:
-            continue
-        changed += conn.execute(
-            "UPDATE turns SET closed_at=?, outcome=?, steps=? "
-            "WHERE turn_id=? AND closed_at IS NULL",
-            (closed, turn["outcome"], turn["steps"], turn_id)).rowcount
+        try:
+            turn_id = turn["turn_id"]
+            opened = None if turn["opened_at"] is None \
+                else _iso(turn["opened_at"], stamp)
+            closed = None if turn["closed_at"] is None \
+                else _iso(turn["closed_at"], stamp)
+            if turn_id not in known:
+                conn.execute(
+                    "INSERT INTO turns(turn_id, session_id, agent_id, opened_at, "
+                    "closed_at, outcome, steps) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (turn_id, session, turn["agent_id"], opened, closed,
+                     turn["outcome"], turn["steps"]))
+                known.add(turn_id)
+                changed += 1
+                continue
+            if closed is None and turn["outcome"] is None:
+                continue
+            changed += conn.execute(
+                "UPDATE turns SET closed_at=?, outcome=?, steps=? "
+                "WHERE turn_id=? AND closed_at IS NULL",
+                (closed, turn["outcome"], turn["steps"], turn_id)).rowcount
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            problems.append(_problem(turn, exc))
     return changed
+
+
+def _problem(item, exc):
+    """One record's problem: position, type, reason, the hash of its line."""
+    return {"position": item.get("position"), "type": str(item.get("type")),
+            "reason": getattr(exc, "reason", None)
+            or "unreadable-" + type(exc).__name__.lower(),
+            "line_hash": item.get("line_hash", "")}
 
 
 def _event_key(kind, message_id, payload, ref):
@@ -217,18 +230,30 @@ def _write_event(conn, known, seq, record, kind, message_id, ref, stamp):
     return seq
 
 
-def _write_events(conn, records, stamp, known, seq):
+def _write_events(conn, records, stamp, known, seq, problems):
     kinds = {"turn.prompt": "message", "prompt.steered": "steer",
              "context.append_message": "message", "turn.steer": "steer",
              "turn.ended": "turn", "turn.cancel": "cancel"}
-    for position, record, _ in records:
-        kind = kinds.get(record.get("type"))
-        if kind is None:
-            continue
-        ids = host_log.ids_of(record)
-        ref = None if record.get("turnId") is None else str(record.get("turnId"))
-        seq = _write_event(conn, known, seq, record, kind,
-                           ids[0] if ids else None, ref, stamp)
+    for position, record, line_hash in records:
+        item = {"position": position, "type": record.get("type"),
+                "line_hash": line_hash}
+        try:
+            kind = kinds.get(record.get("type")) \
+                if isinstance(record.get("type"), str) else None
+            if kind is None:
+                continue
+            ids = host_log.ids_of(record)
+            message_id = ids[0] if ids else None
+            if message_id is not None and not host_log.storable_text(message_id):
+                raise ValueError("an id the store cannot hold")
+            ref = None if record.get("turnId") is None \
+                else str(record.get("turnId"))
+            seq = _write_event(conn, known, seq, record, kind, message_id, ref,
+                               stamp)
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            problems.append(_problem(item, exc))
     return seq
 
 
@@ -346,56 +371,83 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
                     msg_id, item.hash, entry["hashes"], entry["kinds"],
                     msg_id not in stored, recorded, second_source,
                     _seconds(item.at_ms))
-                row = stored.get(msg_id)
-                if row is not None:
-                    if row["session_id"] != session:
-                        raise CaptureRefused(
-                            ifc.REQUEST_ID_REUSED, "capture",
-                            f"{msg_id} is stored for another session "
-                            f"({row['session_id']}); an id belongs to one session")
-                    if row["text_hash"] != item.hash:
-                        problems.append({"position": item.position,
-                                         "type": item.kind,
-                                         "reason": "text-changed",
-                                         "line_hash": item.line_hash})
-                    moved_from = row["attribution"]
-                    final_who = _move(moved_from, who)
-                    if final_who != moved_from:
-                        conn.execute(
-                            "UPDATE owner_messages SET attribution=? "
-                            "WHERE message_id=?", (final_who, msg_id))
-                        moved.append({"message_id": msg_id, "from": moved_from,
-                                      "to": final_who, "reason": reason})
-                        seq = _write_event(
-                            conn, known_events, seq,
-                            {"type": "attribution", "time": item.at_ms},
-                            "message", msg_id,
-                            "attribution:%s->%s:%s" % (moved_from, final_who,
-                                                       reason or "second-source"),
-                            stamp)
-                        row["attribution"] = final_who
-                    if item.at_ms is not None and row["at"] != _iso(
-                            item.at_ms, stamp):
-                        conn.execute(
-                            "UPDATE owner_messages SET at=? WHERE message_id=?",
-                            (_iso(item.at_ms, stamp), msg_id))
-                    skipped.append(msg_id)
-                    continue
-                conn.execute(
-                    "INSERT INTO owner_messages(message_id, session_id, at, "
-                    "turn_position, text_hash, prompt_id, attribution, lane, "
-                    "source, unread_reason) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, ?, "
-                    "NULL)",
-                    (msg_id, session, _iso(item.at_ms, stamp), item.turn,
-                     item.hash, prompt_id, who, SOURCE))
-                stored[msg_id] = {"message_id": msg_id, "session_id": session,
-                                  "at": _iso(item.at_ms, stamp),
-                                  "text_hash": item.hash,
-                                  "prompt_id": prompt_id,
-                                  "attribution": who}
-                added.append(msg_id)
-            turns = _write_turns(conn, session, log.turns, stamp)
-            _write_events(conn, log.records, stamp, known_events, seq)
+                try:
+                    if not host_log.storable_text(msg_id):
+                        raise ValueError("an id the store cannot hold")
+                    row = stored.get(msg_id)
+                    if row is not None:
+                        if row["session_id"] != session:
+                            raise CaptureRefused(
+                                ifc.REQUEST_ID_REUSED, "capture",
+                                f"{msg_id} is stored for another session "
+                                f"({row['session_id']}); an id belongs to one "
+                                f"session")
+                        if row["text_hash"] != item.hash:
+                            problems.append({"position": item.position,
+                                             "type": item.kind,
+                                             "reason": "text-changed",
+                                             "line_hash": item.line_hash})
+                        moved_from = row["attribution"]
+                        final_who = _move(moved_from, who)
+                        if final_who != moved_from:
+                            conn.execute(
+                                "UPDATE owner_messages SET attribution=? "
+                                "WHERE message_id=?", (final_who, msg_id))
+                            moved.append({"message_id": msg_id,
+                                          "from": moved_from, "to": final_who,
+                                          "reason": reason})
+                            seq = _write_event(
+                                conn, known_events, seq,
+                                {"type": "attribution", "time": item.at_ms},
+                                "message", msg_id,
+                                "attribution:%s->%s:%s"
+                                % (moved_from, final_who,
+                                   reason or "second-source"), stamp)
+                            row["attribution"] = final_who
+                        if item.at_ms is not None and row["at"] != _iso(
+                                item.at_ms, stamp):
+                            conn.execute(
+                                "UPDATE owner_messages SET at=? "
+                                "WHERE message_id=?",
+                                (_iso(item.at_ms, stamp), msg_id))
+                        skipped.append(msg_id)
+                        continue
+                    conn.execute(
+                        "INSERT INTO owner_messages(message_id, session_id, at, "
+                        "turn_position, text_hash, prompt_id, attribution, lane, "
+                        "source, unread_reason) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, "
+                        "?, NULL)",
+                        (msg_id, session, _iso(item.at_ms, stamp), item.turn,
+                         item.hash, prompt_id, who, SOURCE))
+                    stored[msg_id] = {"message_id": msg_id,
+                                      "session_id": session,
+                                      "at": _iso(item.at_ms, stamp),
+                                      "text_hash": item.hash,
+                                      "prompt_id": prompt_id,
+                                      "attribution": who}
+                    added.append(msg_id)
+                except sqlite3.Error:
+                    raise
+                except CaptureRefused:
+                    raise
+                except Exception as exc:
+                    problems.append({"position": item.position,
+                                     "type": str(item.kind),
+                                     "reason": getattr(exc, "reason", None)
+                                     or "unreadable-"
+                                     + type(exc).__name__.lower(),
+                                     "line_hash": item.line_hash})
+            late = [msg_id for msg_id, row in sorted(stored.items())
+                    if msg_id not in grouped
+                    and (msg_id, row["text_hash"]) in log.notices]
+            for msg_id in late:
+                seq = _write_event(
+                    conn, known_events, seq,
+                    {"type": "late_notice", "message_id": msg_id,
+                     "text_hash": stored[msg_id]["text_hash"]},
+                    "message", msg_id, "notice-after-close", stamp)
+            turns = _write_turns(conn, session, log.turns, stamp, problems)
+            _write_events(conn, log.records, stamp, known_events, seq, problems)
             conn.execute("COMMIT")
         except BaseException:
             _rollback(conn)
@@ -410,7 +462,7 @@ def capture(conn, session_id, log_path, *, owners=(), at=None, final=False):
     return {"session": session, "added": added, "skipped": skipped,
             "moved": moved, "messages": len(order), "turns": turns,
             "without_id": anonymous, "host_activation": log.activations,
-            "problems": problems,
+            "problems": problems, "late_notices": late,
             "events": conn.execute("SELECT COUNT(*) FROM host_events"
                                    ).fetchone()[0],
             "governor": attribution.get("governor", 0),
