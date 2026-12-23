@@ -151,6 +151,20 @@ class SprintAb(Base):
         one.lost_files = ["7001-1.json"]
         self.fact(one, ("attempt_data_missing", lambda data: None))
 
+    def test_attempt_disagrees_a_saved_attempt_that_is_not_the_list(self):
+        one = self.quiet()
+
+        def change(data):
+            path = Path(data["host"]["attempts"]) / "7001-1-jobs.json"
+            path.write_text(json.dumps({"total_count": 0, "jobs": []}),
+                            encoding="utf-8")
+            saved = Path(data["host"]["attempts"]) / "7001-1.json"
+            payload = json.loads(saved.read_text(encoding="utf-8"))
+            payload["head_sha"] = "d" * 40
+            saved.write_text(json.dumps(payload), encoding="utf-8")
+
+        self.fact(one, ("attempt_disagrees", change))
+
     def test_pinned_summary_missing_no_saved_summary(self):
         one = self.quiet()
         one.pinned = None

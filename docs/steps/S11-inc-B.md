@@ -4,8 +4,9 @@
 runs — the test run on the sprint's base (A), a repeat of A, and the run on the
 sprint's frozen head (B) — and answers PASS, NO OUTPUT CHANGE, FAIL,
 NOT_MEASURED or INCOMPLETE. `core/ab_git.py` is its only reader of the
-repository, `core/ab_store.py` writes the verdict, `core/ab_cli.py` is the
-command line.
+repository, `core/ab_table.py` is the one table that judges each item,
+`core/ab_files.py` reads JSON evidence and runs the planted check,
+`core/ab_store.py` writes the verdict, `core/ab_cli.py` is the command line.
 
 ```
 python core/sprint_ab.py collect <spec> --out <record>      # read the evidence
@@ -21,64 +22,88 @@ python core/sprint_ab.py store <record> --state <db> --verdict-id <id>
 | 2 | refused: the last line of stderr is `{"refused": code, "detail": …}` |
 | 3 | NOT_MEASURED or INCOMPLETE |
 
-The design and the six rules are `S11-inc-B-design.md`; this page is what the
-code does, the files a person has to save, and what it does not do.
+## The seven rules
 
-## The six rules, in one line each
+Each rule sits in one place in the code: say it there, not twice.
 
-1. **Compare rebuilds, it does not believe.** The record holds the spec, every
-   input file's path and sha256, and what was derived. `compare` calls the same
-   `collect` on that spec and refuses (`record_disagrees`) at the first key that
-   differs, `collected_at` apart. A record edited in an editor, a report
-   exchanged after its hash was taken, a replaced git object: all refused by
-   that one check.
-2. **Evidence comes from the run.** Each arm has a report file; every field is
-   required and none is defaulted. `collect` compares its `tree_sha` with the
-   tree git has (`run_elsewhere`) and its `manifest_sha256` with the manifest at
-   that revision (`run_manifest_differs`). The pinned check comes from its saved
-   step summary, and our own `git diff` is compared **with** it.
-3. **The host's runs are the attempts.** The manifest names the counted
-   workflows; every `run_attempt` of every one of them on the frozen head is one
-   attempt, and each workflow is judged on its own. success / failed / lost /
-   unfinished decide; more than three lost attempts is `attempts_exhausted`.
-4. **One function compares two arms.** `compare_arms(x, y)` over test ids, every
-   file under a tests folder, and the manifest's output paths (relative to the
-   arm's `outputs` folder). It serves A against its repeat, A against B, and the
-   planted check: one real copy of A's outputs, each path changed in turn, the
-   same function required to name exactly that path.
-5. **One table judges each item** (below), written once here and once in the
-   code as `R5_TABLE` in `core/ab_table.py`.
-6. **Store is a command.** `store` runs the compare itself and writes, in one
-   transaction: every attempt as a B run row, A and its repeat, the items of
-   both arms, the waivers, and a `reason:<code>` item for a verdict that is not
-   good. The same verdict id with the same content is "already"; other content
-   is `verdict_differs`. A ledger refusal is the command's answer and nothing
-   stays written.
+1. **Counts per arm (G1).** What a run must hold comes from that arm's own tree:
+   the suites are the manifest's plus that arm's baseline's, and a suite the
+   arm's baseline does not have is expected with 0. Every `test_*.py` under any
+   tests folder of the arm that holds a test needs a result in it. An id that
+   came or went still needs a declaration.
+2. **A tree entry is (mode, id), everywhere (G2).** A `chmod` is a change of that
+   file, in the item and in the pinned check's own list.
+3. **One table, one function for declarations (G3).** `R5_TABLE` is what
+   `judge_item` reads. Every declaration row is matched with what really happened
+   to exactly that id or file; a row that matches nothing, or something other
+   than its kind says, is `declared_change_missing`; every happening needs a row
+   of its kind; a row is used once. `renamed` has one `from` per `to`, both sides
+   unique, and covers only the move: a pass turned into a skip across it still
+   needs `newly_skipped`, a changed content still needs `changed`. `declare`
+   writes no row this rule would refuse, and it reads test ids the way unittest
+   collects them (a test defined in a mixin is a test of every case below it). A
+   declaration file is late if anything touched it after its PR's merge, whether
+   or not it existed at the base.
+4. **Who ran what (G4).** A, its repeat and B are three different
+   `(run_id, attempt)`. B is a counted workflow's run in the host list, on the
+   frozen head, and its report's `sha` is that head. A's tree must be the base's
+   tree (its `sha` may be the previous frozen head). Every saved attempt file
+   agrees with its name and with the list — id, attempt, `head_sha`, workflow
+   name, and for the newest attempt also status and conclusion. All jobs are
+   read: the test step may be in any job, and a red test step in any job is red.
+   The pinned summary's name is `Pinned check`, its run is that run, its
+   conclusion the host's. Attempts are written `<run_id>#<attempt>` everywhere,
+   for A as well.
+5. **The range (G5).** The base must be an ancestor of the head, otherwise
+   NOT_MEASURED `base_not_contained` (AB-1 R17 ii). A commit belongs to a PR only
+   if that PR was merged inside the range; an open PR (the admission PR is one)
+   attributes nothing. A squash merge keeps its commits out of the range, so its
+   commit is `unattributed`.
+6. **Store stores what compare said (G6).** Every verdict compare can give is
+   storable in full: every item (the manifest's outputs too, missing and waived),
+   the runs, the declarations, the waivers with their source ids. "already" only
+   if all of that is equal, otherwise a named refusal. A run row may go from
+   `incomplete` to its end, never back or sideways. The planted check gives every
+   output path A has a planted difference; a path added by declaration or missing
+   under a waiver counts as handled and is named so; a manifest without outputs,
+   or a path neither planted nor handled, is NOT_MEASURED — and compare says so
+   before PASS or NO OUTPUT CHANGE.
+7. **The alias is tied to A (G7).** `alias_of` is A's `<run_id>#<attempt>`, and
+   the stored row it names is arm B of another sprint on the same tree and
+   manifest; anything else is refused by compare (`alias_mismatch`) and store
+   (`alias_run_missing`) alike.
+
+Two habits from the same review: **waive first, then store** — a waiver is an
+input of the compare, so it must be in the spec before the record is collected;
+and **a squash merge is unattributed** — see rule 5.
 
 ## R5 — (what happened, what was declared) → item, and what it does
 
-| what happened | declaration that covers it | item | verdict |
+`R5_TABLE` in `core/ab_table.py` is these rows, and `judge_item` reads only them.
+"Needs" means every group must be met by one of its alternatives.
+
+| what happened | needs | item | verdict |
 |---|---|---|---|
-| a file or a test moved (rename) | `{"from", "to", "kind": "renamed"}` | `changed` on both sides | ok |
-| a file or a test changed | `changed`, by file or by id | `changed` | ok |
-| a file or a test is gone | `dropped` | `changed` | ok |
-| a test went skipped → pass | `changed` | `changed` | ok |
+| a file or a test moved (rename) | `renamed` | `changed` | ok |
+| a file or a test is gone | `dropped` or `renamed` | `changed` | ok |
+| a file or a test changed | `changed` or `renamed` | `changed` | ok |
 | a test went pass → skipped | `newly_skipped` for that id | `changed` | ok; `changed` never covers a skip |
-| a test or file is new | `added` | `added` | ok only if its tests pass in B |
-| a new test that is skipped | `added` + `newly_skipped` for that id | `added` | ok |
+| a test went skipped → pass | `changed` or `renamed` | `changed` | ok |
+| a file or a test is new | `added` or `renamed` | `added` | ok |
+| a new test that is skipped | `added` (or `renamed`) and `newly_skipped` for that id | `added` | ok |
 | an output changed | `changed` | `changed` | ok |
 | an output appeared | `added` | `added` | ok |
 | an output went | `dropped` | `changed` | ok |
 | an output missing in both arms | — | `missing` | NOT_MEASURED, waivable |
-| a declared item is not there | — | — | **FAIL** `declared_change_missing` |
+| a declared item is not there, or not as declared | — | — | **FAIL** `declared_change_missing` |
 | an item moved and nothing declares it | — | as the file | **FAIL** `undeclared_change`, waivable |
 | a test fails or errors in B | — | `changed` | **FAIL** `item_failed`, nothing covers it |
 | an item differs between A and its repeat | — | `not_measured` | **NOT_MEASURED**, read before every declaration row |
 | a declaration came after its PR's merge | — | `not_measured` | **NOT_MEASURED**, and the brief says what to waive |
 
 `declare` writes the file-level rows git can see — added, changed, dropped, and
-renamed when the content is identical — plus the test ids that went away or
-appeared inside a changed file. It cannot see skips and says so.
+renamed when the content and mode are identical — plus the test ids that went
+away or appeared inside a changed file. It cannot see skips and says so.
 
 ## The run report, one per arm
 
@@ -92,21 +117,20 @@ appeared inside a changed file. It cannot see skips and says so.
 All eight fields are required; a file missing one is refused by name. `status`
 is `complete`, `incomplete` or `failed`; a candidate that is not `complete`
 gives no verdict. `tests` holds every test id the arm ran with `pass`, `fail`,
-`skipped` or `error`, and its count per suite must equal the `ran` of
-`docs/baseline/baseline.json` at that arm's revision. `outputs` is the folder
-holding the manifest's output paths, hashed again on every compare.
+`skipped` or `error`, and its count per suite must equal what that arm's own
+tree expects (rule 1). `outputs` is the folder holding the manifest's output
+paths, hashed again on every compare.
 
 ## The manifest — `docs/ab/manifest.json`
 
 Read at the base; a manifest the sprint itself brings is read at the head, and
-the brief says so. It names `suites` (every suite of the baseline), `workflows`
-(the counted workflows), `test_steps` (the name of each workflow's test step),
-`commands`, and `outputs` (one path per replay fixture, relative to an arm's
-outputs folder). A base manifest written before `test_steps` existed is
-completed by the head's step names, never by a guess: a wrong name only turns
-every attempt into a lost one, so no sprint gains by it. S10 writes the four
-output files; until it does, every one is `missing` in both arms and the verdict
-is NOT_MEASURED.
+the brief says so. It names `suites`, `workflows` (the counted ones),
+`test_steps` (the name of each workflow's test step), `commands`, and `outputs`
+(one path per replay fixture, relative to an arm's outputs folder). A base
+manifest written before `test_steps` existed is completed by the head's step
+names, never by a guess: a wrong name only turns every attempt into a lost one,
+so no sprint gains by it. S10 writes the four output files; until it does, every
+one is `missing` in both arms and the verdict is NOT_MEASURED.
 
 ## Collecting one sprint's input files, step by step (sprint 1)
 
@@ -115,8 +139,9 @@ Sprint 1 has no predecessor tree, so its compare is the candidate's own code
 repository:
 
 1. **Pin the two commits.** `base` is `integration/s1`'s head at the moment the
-   sprint started; `head` is the sprint's frozen head (the last merge, no commit
-   after it). `git rev-parse <base>^{tree} <head>^{tree}` gives the trees.
+   sprint started; `head` is the sprint's frozen head. It must be an ancestor of
+   the head (rule 5), and `git rev-parse <base>^{tree} <head>^{tree}` gives the
+   trees.
 2. **Save the host's runs.** `GET /repos/{owner}/{repo}/actions/runs?head_sha=<head>`
    and write the answer, as sent, to `runs.json`. For every run of a counted
    workflow, for each attempt `n` from 1 to its `run_attempt`, save
@@ -126,19 +151,17 @@ repository:
    you saved them.
 3. **Save the pull requests.** `GET /repos/{owner}/{repo}/pulls?state=all`, as
    sent, to `pulls.json`. Every PR carried in one merge has the same
-   `merge_commit_sha`.
+   `merge_commit_sha`; an open PR has none and attributes nothing.
 4. **Save the pinned check's summary.** Open the "Pinned check" run on the head,
-   copy the two lists its step summary holds (the step "List base tests this PR
+   copy the two lists its step summary holds (the steps "List base tests this PR
    changes or deletes" and "Changes to this check itself") verbatim, and write
    `{"run_id", "run_attempt", "head_sha", "conclusion", "summary"}` to
-   `pinned.json`. Nothing proves this text is the real one — see Limits.
-5. **Run the three arms.** On the base tree, run every suite of the manifest
-   twice (A and its repeat) — two separate runs, not the same run id — and on
-   the head tree once. Each run writes one report file in the format above, with
-   its own run id, attempt, `sha`, `tree_sha`, manifest hash, status, results
-   and outputs folder. A and its repeat must both be `complete` and must be two
-   runs; a test red in A or its repeat and green in B is `reference_not_green`.
-6. **Write the spec** and run `collect`:
+   `pinned.json`.
+5. **Run the three arms.** On the base tree, run every suite twice (A and its
+   repeat — two different runs) and on the head tree once. Each run writes one
+   report file in the format above.
+6. **Write the spec, with the owner's waivers already in it** (waive first, then
+   store), and run `collect`:
 
 ```json
 {"sprint": "s1",
@@ -154,41 +177,41 @@ repository:
 ```
 
 `admission.main_ref` is the question "is A still main's tree?"; its tree must be
-the base tree (`stale_a`). `shared_state.ok` is the restore check: B is only
-measured on a tree A did not leave behind (`restore_failed`). `waivers` is a
-list of `{"item", "source_id"}`; a source id is one of the owner's comment
-forms (`github:comment:<n>`, `github:review_comment:<n>`, `github:review:<n>`,
-`bitbucket:comment:<n>`, `jira:comment:<n>`).
-
-From sprint 2 on, `runs.reference.alias_of` names the stored B run of the
-previous sprint (`"<run id>#<attempt>"`), and `store` writes the alias row
-`<sprint>:A=<run id>#<attempt>` with arm A.
+the base tree (`stale_a`). `shared_state.ok` is the restore check
+(`restore_failed`). `waivers` is a list of `{"item", "source_id"}`; a source id
+is one of the owner's comment forms (`github:comment:<n>`,
+`github:review_comment:<n>`, `github:review:<n>`, `bitbucket:comment:<n>`,
+`jira:comment:<n>`). From sprint 2 on, `runs.reference.alias_of` names the
+stored B run of the previous sprint (`"<run id>#<attempt>"`), and `store` writes
+the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
 
 ## The order of the checks
 
-Unusable input first: the record's own collect (`record_disagrees`), the
-admission tree (`stale_a`), the restore check (`restore_failed`), the manifest
-(`manifest_incomplete`), the reports' counts (`results_short`). Then A and its
-repeat (`reference_not_complete`, `repeat_is_reference`, `reference_not_green`),
-the candidate (`candidate_not_complete`), and who pushed to the branch
+Unusable input first: the record's own collect (`record_disagrees`), the range
+(`base_not_contained`), the admission tree (`stale_a`), the restore check
+(`restore_failed`), the manifest (`manifest_incomplete`), the reports' counts
+(`results_short`). Then A and its repeat (`reference_not_complete`,
+`repeat_is_reference`), the three runs (`runs_not_distinct`), the candidate
+(`run_elsewhere`, `candidate_not_complete`, `alias_mismatch`), the branch
 (`unattributed_commit`). Then what the host says: `workflow_not_run`,
 `b_failed` / `same_tree_flip`, `run_not_finished`, `attempts_exhausted`,
-`runner_lost`, `candidate_not_first`. Then the pinned summary
-(`pinned_summary_foreign`, `pinned_disagreement`, `pinned_failed`). Then the
-items: a red test in B (`item_failed`), the declarations
+`runner_lost`, `candidate_not_listed`, `candidate_not_first`. Then the pinned
+summary (`pinned_summary_foreign`, `pinned_disagreement`, `pinned_failed`). Then
+the items: a red test in B (`item_failed`), the declarations
 (`declared_change_missing`, `undeclared_change`), the waivers
-(`invalid_waiver`), and the noise and late rows (`noise_floor`, `not_measured`).
-A sprint that moves nothing the compare looks at is NO OUTPUT CHANGE; one whose
-changes are all declared and measured is PASS.
+(`invalid_waiver`), the noise and late rows (`noise_floor`, `not_measured`), and
+the planted check (`no_outputs`, `planted_not_tried`). A sprint that moves
+nothing the compare looks at is NO OUTPUT CHANGE; one whose changes are all
+declared and measured is PASS.
 
 ## Codes and reasons
 
 Refusal codes, each answered with exit 2 and `{"refused": code}`:
 
-- `core/sprint_ab.py`: `attempt_data_missing`, `host_incomplete`, `host_invalid`,
-  `pinned_summary_invalid`, `pinned_summary_missing`, `run_elsewhere`,
-  `run_incomplete`, `run_invalid`, `run_manifest_differs`, `spec_invalid`,
-  `waiver_invalid`.
+- `core/sprint_ab.py`: `attempt_data_missing`, `attempt_disagrees`,
+  `host_incomplete`, `host_invalid`, `pinned_summary_invalid`,
+  `pinned_summary_missing`, `run_elsewhere`, `run_incomplete`, `run_invalid`,
+  `run_manifest_differs`, `spec_invalid`, `waiver_invalid`.
 - `core/ab_git.py`: `baseline_invalid`, `baseline_missing`,
   `declaration_invalid`, `derived_invalid`, `empty_range`, `git_failed`,
   `manifest_invalid`, `manifest_missing`, `pinned_summary_invalid`,
@@ -198,15 +221,18 @@ Refusal codes, each answered with exit 2 and `{"refused": code}`:
   refusals pass through with their own codes.
 - `core/ab_cli.py`: `store_missing`, `waiver_invalid`.
 
-Verdict reasons, in the result and the brief: `attempts_exhausted`, `b_failed`,
-`candidate_not_complete`, `candidate_not_first`, `declared_change_missing`,
+Verdict reasons, in the result and the brief: `alias_mismatch`,
+`attempts_exhausted`, `b_failed`, `base_not_contained`, `candidate_not_complete`,
+`candidate_not_first`, `candidate_not_listed`, `declared_change_missing`,
 `declared_changes_present`, `invalid_waiver`, `item_failed`,
-`manifest_incomplete`, `no_output_change_or_none_declared`, `noise_floor`,
-`not_measured`, `pinned_failed`, `pinned_disagreement`,
-`pinned_summary_foreign`, `record_disagrees`, `reference_not_complete`,
-`reference_not_green`, `repeat_is_reference`, `restore_failed`,
-`results_short`, `runner_lost`, `run_not_finished`, `same_tree_flip`,
-`stale_a`, `unattributed_commit`, `undeclared_change`, `workflow_not_run`.
+`manifest_incomplete`, `no_output_change_or_none_declared`, `no_outputs`,
+`noise_floor`, `not_measured`, `pinned_failed`, `pinned_disagreement`,
+`pinned_summary_foreign`, `planted_not_tried`, `record_disagrees`,
+`reference_not_complete`, `reference_not_green`, `repeat_is_reference`,
+`restore_failed`, `results_short`, `runner_lost`, `run_elsewhere`,
+`run_not_finished`,
+`runs_not_distinct`, `same_tree_flip`, `stale_a`, `unattributed_commit`,
+`undeclared_change`, `workflow_not_run`.
 
 `core/tests/test_ab_codes.py` compares both lists with the source in both
 directions, and compares the module's verdict vocabulary with
@@ -224,8 +250,10 @@ here and a stale one cannot linger.
   the text, and nothing proves it is the real one. Its lists hold only `M` and
   `D` under `tests/*`, `*/tests/*` and `docs/baseline/*`; added files cannot be
   compared with it, and it is made against the base of the PR it ran on.
-- `declare` cannot see skips, and a move is recognised only when the content is
-  identical; a moved-and-edited test file is a drop plus an add.
-- This verdict gates admission: once S10 wires the compare into the launch path
-  it is a control. Until then its refusal codes are rows of
-  `docs/controls/pending.json`, not a registered seed with a twin.
+- `declare` cannot see skips, and a move is recognised only when the content and
+  the mode are identical; a moved-and-edited test file is a drop plus an add.
+- This verdict gates admission, and its refusal codes are rows of
+  `docs/controls/pending.json`, with one test per code in
+  `core/tests/test_ab_refusals.py`. No seed can carry a repository, the host's
+  saved files and three runs, so the rows stay pending by design; the trusted
+  part is the pinned check on main and the owner's own look.

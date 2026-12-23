@@ -26,6 +26,7 @@ sys.path.insert(0, str(_HERE))
 
 import ab_acceptance_lib as lib  # noqa: E402
 import ab_cli  # noqa: E402
+import ab_files  # noqa: E402
 import ab_table  # noqa: E402
 import sprint_ab  # noqa: E402
 
@@ -51,8 +52,8 @@ class PlantedCheck(unittest.TestCase):
     def test_an_honest_arm_is_planted_and_named(self):
         arm = {"folder": str(self.folder),
                "outputs": {"replay/r1.json": digest(self.data)}}
-        found, untried = sprint_ab.plant(arm, ["replay/r1.json"],
-                                         self.work / "a")
+        found, untried = ab_files.plant(arm, ["replay/r1.json"],
+                                     self.work / "a", sprint_ab.compare_arms)
         self.assertTrue(found)
         self.assertEqual(untried, [])
 
@@ -61,8 +62,8 @@ class PlantedCheck(unittest.TestCase):
         blind = self.data + b"\nplanted\n"
         arm = {"folder": str(self.folder),
                "outputs": {"replay/r1.json": digest(blind)}}
-        found, untried = sprint_ab.plant(arm, ["replay/r1.json"],
-                                         self.work / "b")
+        found, untried = ab_files.plant(arm, ["replay/r1.json"],
+                                     self.work / "b", sprint_ab.compare_arms)
         self.assertFalse(found)
         self.assertEqual(untried, ["replay/r1.json"])
 
@@ -70,11 +71,11 @@ class PlantedCheck(unittest.TestCase):
 class Rows(unittest.TestCase):
     def test_every_row_of_the_table_is_data_the_code_reads(self):
         """Red: the table and the code drift apart and nobody notices."""
-        effects = {row[3] for row in ab_table.R5_TABLE}
-        self.assertEqual(effects, {"ok", "FAIL", "FAIL, waivable",
-                                   "FAIL, nothing covers it", "NOT_MEASURED"})
+        effects = {row[3] for row in ab_table.R5_TABLE} | \
+                  {row[4] for row in ab_table.R5_TABLE}
+        self.assertEqual(effects, {"ok", "fail", "not_measured", "FAIL"})
         for row in ab_table.R5_TABLE:
-            self.assertEqual(len(row), 4, row)
+            self.assertEqual(len(row), 5, row)
 
 
 class DeclareWrites(unittest.TestCase):

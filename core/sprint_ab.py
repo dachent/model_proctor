@@ -34,6 +34,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import ab_git  # noqa: E402
+from ab_files import _load, files_under, plant, sha256_file  # noqa: E402
 import ab_table  # noqa: E402
 from ab_git import AbRefused  # noqa: E402
 from ab_table import (ADDED, CHANGED, GONE, ITEM_RESULTS, MISSING,
@@ -69,35 +70,6 @@ TRUSTED = (
 # small readers
 
 
-def _load(path, code: str, what: str) -> Any:
-    file = Path(path)
-    if not file.is_file():
-        raise AbRefused(code, "%s: %s does not exist" % (what, file))
-    try:
-        return json.loads(file.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise AbRefused(code, "%s: %s: %s" % (what, file, type(exc).__name__)) from None
-
-
-def _sha256_file(path) -> str:
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
-        return ""
-
-
-def files_under(folder) -> Dict[str, str]:
-    """Every file under a folder, by relative path, with its sha256."""
-    out: Dict[str, str] = {}
-    base = Path(folder)
-    if not base.is_dir():
-        return out
-    for path in sorted(base.rglob("*")):
-        if path.is_file():
-            out[path.relative_to(base).as_posix()] = _sha256_file(path)
-    return out
-
-
 def _is_sha(value) -> bool:
     return isinstance(value, str) and bool(ab_git.SHA40.match(value))
 
@@ -108,10 +80,6 @@ def _suite_of(path: str) -> str:
     if path.startswith("tests/"):
         return "tests"
     return ""
-
-
-def _in_tests(path: str) -> bool:
-    return path.startswith("tests/") or "/tests/" in path
 
 
 def _waivers(spec) -> Dict[str, str]:
@@ -254,7 +222,7 @@ def collect(spec_source) -> Dict[str, Any]:
         if not isinstance(path, str) or not path:
             raise AbRefused(code, "%s is not named" % label)
         data = _load(path, code, label)
-        inputs[label] = {"path": str(path), "sha256": _sha256_file(path)}
+        inputs[label] = {"path": str(path), "sha256": sha256_file(path)}
         return data
 
     host_spec = spec.get("host")
@@ -277,7 +245,7 @@ def collect(spec_source) -> Dict[str, Any]:
         path = arm_spec["report"]
         report = load_report(path, arm)
         inputs["runs.%s.report" % arm] = {"path": str(path),
-                                          "sha256": _sha256_file(path)}
+                                          "sha256": sha256_file(path)}
         wanted = facts["base_tree_sha"] if side == "base" else facts["head_tree_sha"]
         if report["tree_sha"] != wanted:
             raise AbRefused("run_elsewhere",
@@ -427,38 +395,7 @@ def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
 
 
 # ---------------------------------------------------------------------------
-# (R5, the table as data, is core/ab_table.py)
-
-
-# ---------------------------------------------------------------------------
-# the planted check and the brief
-
-
-def plant(arm: Dict[str, Any], outputs: Sequence[str],
-          work: Path) -> Tuple[bool, List[str]]:
-    """One real copy of A's outputs; each path changed in turn must be named."""
-    folder = Path(arm.get("folder") or "")
-    paths = sorted(outputs)
-    if not folder.is_dir() or not paths:
-        return True, paths
-    copy = work / "planted"
-    shutil.copytree(folder, copy)
-    untried: List[str] = []
-    for rel in paths:
-        target = copy / rel
-        if not target.is_file():
-            untried.append(rel)
-            continue
-        original = target.read_bytes()
-        try:
-            target.write_bytes(original + b"\nplanted\n")
-            seen = compare_arms({"outputs": arm.get("outputs") or {}},
-                                {"outputs": files_under(copy)}, paths)
-            if set(seen) != {rel}:
-                untried.append(rel)
-        finally:
-            target.write_bytes(original)
-    return (not untried), untried
+# the verdict object (R5, the table as data, is core/ab_table.py)
 
 
 @dataclass
@@ -909,7 +846,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                and (path in result.waived or _declared_added(path, declared))]
     work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
     try:
-        planted, untried = plant(a, in_a, work)
+        planted, untried = plant(a, in_a, work, compare_arms)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     tried = [path for path in in_a if path not in untried]
