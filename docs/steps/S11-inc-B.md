@@ -47,7 +47,7 @@ code does, the files a person has to save, and what it does not do.
    planted check: one real copy of A's outputs, each path changed in turn, the
    same function required to name exactly that path.
 5. **One table judges each item** (below), written once here and once in the
-   code as `R5_TABLE`.
+   code as `R5_TABLE` in `core/ab_table.py`.
 6. **Store is a command.** `store` runs the compare itself and writes, in one
    transaction: every attempt as a B run row, A and its repeat, the items of
    both arms, the waivers, and a `reason:<code>` item for a verdict that is not
