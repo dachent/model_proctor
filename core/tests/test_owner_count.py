@@ -795,6 +795,18 @@ class Om1(_Registered):
 
 
 class Pass(_Registered):
+    def test_a_steer_of_two_ids_is_two_messages_in_the_pass(self):
+        """R3: only m-2 covered leaves m-3 uncovered."""
+        record = {"type": "prompt.steered", "promptIds": ["m-2", "m-3"],
+                  "messageId": "m-2",
+                  "content": [{"type": "text", "text": "both"}], "time": 1100}
+        self.capture([record])
+        self.close()
+        result = self.pass_over(["m-2"])
+        self.assertFalse(result["complete"])
+        self.assertEqual([item["id"] for item in
+                          result["sessions"][0]["uncovered"]], ["m-3"])
+
     def test_a_message_captured_after_the_count_is_stale_by_name(self):
         """B6: the pass compares now, and names the message the copy lacks."""
         self.capture([prompt("m-1", at=1000)])
