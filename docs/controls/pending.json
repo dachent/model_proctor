@@ -2061,6 +2061,17 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses request_invalid through core/session_import.py; the module is a library and its refusal is the code the row names"
     },
     {
+      "id": "ctl-state-commands-adapter-unknown",
+      "requirement": "LED-2",
+      "module": "core/state_commands.py",
+      "owner_step": "S7a",
+      "codes": [
+        "adapter_unknown"
+      ],
+      "acceptance_test": "core/tests/test_state_commands.py::TrackerUnreadable::test_an_unreadable_writer_is_named_and_not_settled",
+      "reason": "plan 4.3 S2 R11 / S7a: a writer whose reconcile raises without a code is named in the intents part as adapter_unknown with settled false, and the board does not claim complete; the test proves the code is carried where the reader can see it, never dropped"
+    },
+    {
       "id": "ctl-state-commands-plumbing",
       "requirement": "LED-2",
       "module": "core/state_commands.py",

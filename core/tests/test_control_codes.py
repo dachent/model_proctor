@@ -35,10 +35,6 @@ UNREACHABLE = {
     ("core/state_schema.py", "migration_incomplete"):
         "guards a migration that half-applies; `apply_migrations` writes the "
         "version marker with its statements, so no fixture can leave it behind",
-    ("core/state_commands.py", "adapter_unknown"):
-        "line 661: the code is a status in a payload (`_part(unreadable=...)`) "
-        "when the adapter throws, never raised; the reader is told what could "
-        "not be read, so no caller can make this a refusal",
     ("core/state_commands.py", "incidents_unmigrated"):
         "line 852: a fallback selected in an expression (`getattr(exc, 'code', "
         "None) or ...`) when the incidents reader throws without a code, never "
