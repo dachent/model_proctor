@@ -138,6 +138,8 @@ class StateCommands:
         #: what this process held for the restore's sake, each named once
         self.held = []
         self._held_named = set()
+        #: received rows whose request file is away, named once per process
+        self._gone_named = set()
         # `incidents_dir` is accepted for callers of the earlier shape; the
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
@@ -218,8 +220,10 @@ class StateCommands:
             unaccepted = False
         # one already named stays where it is until the act: the tick's cap is
         # spent on the ones not yet named, and the order is the claim's
-        # (r8, point 4)
-        waiting = set(self._held_named) if unaccepted else set()
+        # (r8, point 4). A row whose file is away is never "waiting": it has to
+        # be seen, so that its one naming happens (r10, g1)
+        waiting = {one for one in self._held_named if one in self._paths} \
+            if unaccepted else set()
         held = [one for one in self._held_todo() if one not in waiting]
         # at least NEW_PLACES of the tick belong to the new files, so rows that
         # wait tick after tick cannot shut a new request out (r9, e1)
@@ -279,6 +283,10 @@ class StateCommands:
         out = []
         for row in rows:
             out.append((row["sid"], row["request_id"]))
+        # a row whose file is away (a folder not mounted, a synced one caught
+        # mid-sync) keeps its place in the claim's order but takes none from a
+        # row that is there: the sort is stable, so rowid still decides (r10)
+        out.sort(key=lambda one: one not in self._paths)
         return out
 
     def _scan(self, named):
@@ -494,8 +502,18 @@ class StateCommands:
                         f"{request.request_id} was used by another request")
                 if stored["state"] != "received":
                     return None
-            marker = self._restore(conn)
             handler = request.verb in self._handlers
+            try:
+                marker = self._restore(conn)
+            except CommandsRefused:
+                if not handler:
+                    raise           # a built-in verb is refused by name, as now
+                # a fact is never refused for an unreadable marker: it is held
+                # and runs once the marker can be read and its restore, if any,
+                # is accepted (r10, h1)
+                if stored is None:
+                    self._claim_row(conn, request, digest)
+                return _HELD
             if marker["state"] == "unaccepted":
                 if request.verb not in ALLOWED_UNACCEPTED:
                     if handler:
@@ -830,14 +848,16 @@ class StateCommands:
                                  / ("req-%s.json" % request_id)).is_file()
                 if row is not None and row["state"] == "received" \
                         and file_gone:
-                    named.append({"sid": sid, "request_id": request_id,
-                                  "why": "claimed, but the request file is "
-                                         "gone"})
+                    # the file may be away for a tick (a drive not mounted, a
+                    # synced folder caught mid-sync): the row stays received
+                    # and runs when it is back, and it is named once (r10, g1)
                     self.unsettled.discard((sid, request_id))
-                    self._record_refusal(
-                        sid, request_id, ifc.REQUEST_INVALID, "",
-                        "claimed, but the request file is gone: nothing can be "
-                        "answered, so the row is closed as refused")
+                    if (sid, request_id) not in self._gone_named:
+                        self._gone_named.add((sid, request_id))
+                        named.append({"sid": sid, "request_id": request_id,
+                                      "why": "claimed, but the request file is "
+                                             "gone: it stays received and runs "
+                                             "when the file is back"})
                     continue
                 if (sid, request_id) in self.unsettled:   # to the back
                     self.unsettled.discard((sid, request_id))

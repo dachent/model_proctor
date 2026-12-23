@@ -1353,7 +1353,131 @@ class Restore(_Helpers):
         commands.take()
         self.assertEqual(did, ["H3", "H2", "H1"])
 
-    # -- round 9, point 1: the answer file of a held request that has run -----
+    # -- round 10, point 1: a folder away for a tick loses nothing ------------
+    def test_a_folder_away_for_a_tick_keeps_its_facts(self):
+        # g1: the spool folder is gone for a tick, before and after the act
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        for index in range(3):
+            self.put(rid="H%d" % index, verb="loop_step")
+        commands.take()
+        folder = self.spool / "S-1"
+        away = self.tmp / "away"
+        folder.rename(away)
+        named = []
+        for _tick in range(2):        # two ticks away: named once each
+            named.extend(commands.take()[1])
+        gone = [one for one in named if "file is gone" in str(one.get("why"))]
+        self.assertEqual([one["request_id"] for one in gone],
+                         ["H0", "H1", "H2"], named)
+        self.assertEqual(len(gone), 3, "each gone row is named once")
+        rows = [tuple(one) for one in self.conn.execute(
+            "SELECT request_id, state FROM spool_requests ORDER BY rowid")]
+        self.assertEqual([one[1] for one in rows], ["received"] * 3, rows)
+        away.rename(folder)
+        self.accept()
+        for _tick in range(3):
+            commands.take()
+        self.assertEqual(did, ["H0", "H1", "H2"])
+        for index in range(3):
+            self.assertTrue(
+                (folder / ("ans-H%d.json" % index)).is_file(), index)
+
+    def test_a_file_put_back_after_the_act_runs(self):
+        # g2: the session folder is away after the act, then back
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        self.put(rid="H1", verb="loop_step")
+        commands.take()
+        self.accept()
+        folder = self.spool / "S-1"
+        away = self.tmp / "away"
+        folder.rename(away)
+        order = [one[1] for one in commands._held_todo()]
+        self.assertEqual(order, ["H1"], order)
+        self.assertTrue(any("file is gone" in str(one.get("why"))
+                            for one in commands.take()[1]))
+        self.assertEqual(did, [])
+        away.rename(folder)
+        for _tick in range(2):
+            commands.take()
+        self.assertEqual(did, ["H1"])
+        self.assertTrue((folder / "ans-H1.json").is_file())
+
+    def test_an_away_row_keeps_no_place_from_a_row_that_is_there(self):
+        self.post(AT)
+        self.drill()
+        self.restore()
+
+        def loop_step(conn, store, request):
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        for rid in ("A000", "A001", "A002"):
+            self.put(rid=rid, verb="loop_step")
+        commands.take()
+        folder = self.spool / "S-1"
+        (folder / "req-A000.json").unlink()
+        commands.take()          # the scan drops the path; the sort puts it last
+        order = [one[1] for one in commands._held_todo()]
+        self.assertEqual(order, ["A001", "A002", "A000"], order)
+        self.accept()
+        commands.take()
+        self.assertTrue((folder / "ans-A001.json").is_file())
+        self.assertTrue((folder / "ans-A002.json").is_file())
+        self.assertFalse((folder / "ans-A000.json").is_file())
+        rows = self.conn.execute(
+            "SELECT state FROM spool_requests WHERE request_id='A000'"
+        ).fetchone()
+        self.assertEqual(rows[0], "received")
+
+    # -- round 10, point 2: an unreadable marker holds a fact -----------------
+    def test_a_marker_unreadable_and_repaired_runs_the_held_fact(self):
+        import state_service
+        self.post(AT)
+        self.drill()
+        self.restore()
+        did = []
+
+        def loop_step(conn, store, request):
+            did.append(request.request_id)
+            return {"applied": True}
+        commands = self.commands(handlers={"loop_step": loop_step})
+        self.conn.execute(
+            "INSERT INTO restore_drills(id, at, backup_id, outcome, notes) "
+            "VALUES('drill-rowless', '2026-12-22T15:00:00', NULL, 'passed', "
+            "'x')")
+        self.conn.commit()
+        self.put(rid="H1", verb="loop_step")
+        self.put(rid="N1", verb="next")
+        answers, named = commands.take()
+        self.assertEqual([(one.request_id, one.code) for one in answers],
+                         [("N1", ifc.SCHEMA_REFUSED)], answers)
+        self.assertIn(("S-1", "H1"), commands.held)
+        self.assertEqual(did, [])
+        # the marker is readable again, and the restore accepted
+        self.conn.execute("DELETE FROM restore_drills WHERE id='drill-rowless'")
+        self.conn.commit()
+        self.accept()
+        for _tick in range(2):
+            commands.take()
+        self.assertEqual(did, ["H1"])
+        self.assertTrue((self.spool / "S-1" / "ans-H1.json").is_file())
+
+
     def test_a_held_request_that_runs_gets_its_answer_file(self):
         # a1: the sender waits for the answer file, not for a restart
         import state_service
@@ -1398,7 +1522,8 @@ class Restore(_Helpers):
         (self.spool / "S-1" / "req-H1.json").unlink()
         self.put(rid="I1", verb="init")
         self.accept()
-        # a restart: only the rows can say that H1 waits
+        # a restart: only the rows can say that H1 waits, and it waits as
+        # received — a file that is away is no reason to lose the fact
         self.assertIn(("S-1", "H1"), commands.held)
         commands.close()
         commands = self.commands(handlers={"loop_step": loop_step})
@@ -1410,7 +1535,7 @@ class Restore(_Helpers):
         self.assertNotIn("H1", did)
         rows = [tuple(one) for one in self.conn.execute(
             "SELECT state FROM spool_requests WHERE request_id='H1'")]
-        self.assertEqual([one[0] for one in rows], ["refused"], rows)
+        self.assertEqual([one[0] for one in rows], ["received"], rows)
         self.assertEqual(list(commands.unsettled), [])
 
     # -- round 9, point 2: an unreadable marker stops nothing -----------------
