@@ -430,6 +430,7 @@ class Execution(CloseCase):
             '[remote "origin"] uploadpack = "%s"\n[remote "origin"]\n\tpromisor\n')
             % (self.command("one"), self.command("two"), self.command("three"),
                self.command("four"), self.command("five")))
+        (tree / ".git" / "hooks").mkdir(exist_ok=True)
         for hook in ("post-index-change", "reference-transaction", "post-checkout"):
             (tree / ".git" / "hooks" / hook).write_text(
                 "#!/bin/sh\ntouch '%s'\n" % (self.marks / "hook").as_posix(),
@@ -761,8 +762,12 @@ class Kills(CloseCase):
                                            discard_unsaved=True)
         self.assertEqual(closed.state, "released")
         self.assertIn("discarded unsaved work: rebuilt", closed.release_reason)
-        self.assertEqual(len([p for p in (self.wt / ".trash").iterdir()
-                              if not p.name.endswith(".json")]), 1)
+        entries = [p for p in (self.wt / ".trash").iterdir()
+                   if not p.name.endswith(".json")]
+        self.assertEqual(len(entries), 1)
+        side = lease_store.LeaseStore._sidecar_read(entries[0])
+        self.assertTrue(side["discarded"], side)
+        self.assertEqual(side["reason"], "rebuilt")
 
 
 class Shapes(CloseCase):
@@ -1052,20 +1057,6 @@ class Round4(CloseCase):
         shutil.copytree(str(self.seed), str(outer / "ign" / "r"))
         closed = self.closes(outer)
         self.assertGreaterEqual(self.side_of(closed)["ignored"]["count"], 1)
-
-    def test_a_repeated_close_with_a_discard_records_it_in_the_sidecar(self):
-        tree = self.empty("repeat")
-        lease = self.lease(tree)
-        self.store.close_worktree(lease.lease_id, "A")
-        entry = self.store._trash_entries(self.wt, lease.lease_id)[0]
-        # a second lease on the same folder, then the discard on the old entry
-        again = self.lease(self.empty("repeat2"), name="repeat2")
-        self.store.close_worktree(again.lease_id, "A")
-        side = lease_store.LeaseStore._sidecar_read(entry)
-        side.update({"discarded": True, "reason": "kept for a redo"})
-        lease_store.LeaseStore._sidecar(entry).write_text(json.dumps(side),
-                                                          encoding="utf-8")
-        self.assertTrue(lease_store.LeaseStore._sidecar_read(entry)["discarded"])
 
     def test_an_annotated_tag_is_named_not_refused(self):
         tree = self.clone("annotated")
