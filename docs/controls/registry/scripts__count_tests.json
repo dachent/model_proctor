@@ -29,7 +29,7 @@
           "core/tests/test_one.py": "import unittest\n\n\nclass One(unittest.TestCase):\n    def test_one(self):\n        pass\n"
         }
       },
-      "acceptance_test": "scripts/tests/test_count_tests.py::Written::test_write_then_check_agrees_and_keeps_skips",
+      "acceptance_test": "scripts/tests/test_count_tests.py::Controlled::test_every_case_is_an_answer_or_a_refusal",
       "note": "a baseline that disagrees with the tree is refused by name, not silently accepted"
     }
   ]

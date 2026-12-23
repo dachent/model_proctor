@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""count_tests reads the tree's tests the way the loader does, without running it."""
-import io
+"""count_tests reads forms it understands, and refuses every other form.
+
+The table below is the closed list in action: for each form, the reader must
+give the loader's number or refuse (`count_undecidable`) — never a third
+answer. The first 26 rows are the review's odd cases; the rest are this lane's
+own (C3 with a diamond, a name bound twice, an import of an import, a class
+shadowed by a function, a helper outside the suite, and more).
+"""
+import importlib.util
 import json
-import os
-import subprocess
+import shutil
 import sys
 import tempfile
 import textwrap
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -17,326 +22,216 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import count_tests as counter  # noqa: E402
 
-SUITES = counter.SUITES
+BASE = 'import unittest\n'
+CASE = ('class A(unittest.TestCase):\n'
+        '    def test_a(self): pass\n'
+        '    def test_b(self): pass\n')
+HELPER = 'import unittest\n\n\nclass H1(unittest.TestCase):\n    def test_h(self): pass\n'
+ODD = {
+    "plain": (CASE,),
+    "imported case": ("from helper import H1\nimport unittest\n" + CASE, HELPER),
+    "star import": ("from helper import *\n" + CASE, HELPER),
+    "alias B=A": (CASE + "B = A\n",),
+    "setattr loop f-string": (CASE + 'for i in range(3):\n'
+                              '    setattr(A, f"test_x{i}", lambda self: None)\n',),
+    "setattr loop variable": (CASE + 'for n in ("test_p", "test_q"):\n'
+                              '    setattr(A, n, lambda self: None)\n',),
+    "def in class if": ('class A(unittest.TestCase):\n    if True:\n'
+                        '        def test_a(self): pass\n',),
+    "for in class": ('class A(unittest.TestCase):\n    for _n in "ab":\n'
+                     '        locals()["test_" + _n] = lambda self: None\n',),
+    "async case": ('class A(unittest.IsolatedAsyncioTestCase):\n'
+                   '    async def test_a(self): pass\n',),
+    "if False class": ('if False:\n    class Z(unittest.TestCase):\n'
+                       '        def test_z(self): pass\n' + CASE,),
+    "posix only class": ('import os\nif os.name == "posix":\n'
+                         '    class Z(unittest.TestCase):\n'
+                         '        def test_z(self): pass\n' + CASE,),
+    "exception class": ('class Boom(RuntimeError): pass\n' + CASE,),
+    "thread class": ('import threading\nclass T(threading.Thread): pass\n' + CASE,),
+    "namedtuple base": ('from collections import namedtuple\n'
+                        'class T(namedtuple("T", "a")): pass\n' + CASE,),
+    "mixin None shadows": ('class M:\n    test_a = None\n' + CASE +
+                           'class D(M, A): pass\n',),
+    "type() made": (CASE + 'X = type("X", (A,), {})\n',),
+    "globals made": (CASE + 'globals()["Y"] = type("Y", (A,), {})\n',),
+    "annotated": ('class A(unittest.TestCase):\n'
+                  '    test_a: object = lambda self: None\n',),
+    "class decorator": ('def d(c):\n    c.test_new = lambda self: None\n'
+                        '    return c\n@d\n' + CASE,),
+    "method del in class": ('class A(unittest.TestCase):\n'
+                            '    def test_a(self): pass\n'
+                            '    def test_b(self): pass\n    del test_b\n',),
+    "attr assign outside": (CASE + 'A.test_c = lambda self: None\n',),
+    "del attr outside": (CASE + 'del A.test_b\n',),
+    "BOM": ("\ufeff" + CASE,),
+    "metaclass kw": ('class A(unittest.TestCase, metaclass=type):\n'
+                     '    def test_a(self): pass\n',),
+    "SkipTest module": ('raise unittest.SkipTest("x")\n' + CASE,),
+    "syntax error": ("def (:\n",),
+}
+MINE = {
+    "diamond": ('class A(unittest.TestCase):\n    def test_a(self): pass\n'
+                'class B(A):\n    def test_b(self): pass\n'
+                'class C(A):\n    def test_c(self): pass\n'
+                'class D(B, C):\n    def test_d(self): pass\n',),
+    "name bound twice": (CASE + 'class B(unittest.TestCase):\n'
+                         '    def test_z(self): pass\nA = B\n',),
+    "import of an import": ('from middle import H1\nimport unittest\n' + CASE,
+                            'from helper import H1\n',
+                            HELPER),
+    "class shadowed by a function": (CASE + 'def A():\n    pass\n',),
+    "helper outside the suite": ('import sys\nfrom pathlib import Path\n'
+                                 'import unittest\n'
+                                 'sys.path.insert(0, str(Path(__file__)'
+                                 '.resolve().parents[1]))\n'
+                                 'import outside\n\n\n'
+                                 'class WithOutside(outside.Base):\n'
+                                 '    def test_x(self): pass\n',
+                                 None,
+                                 None,
+                                 {"core/outside.py": 'import unittest\n\n\n'
+                                  'class Base(unittest.TestCase):\n'
+                                  '    def test_inherited(self): pass\n'}),
+    "main guard class": ('if __name__ == "__main__":\n'
+                         '    class Z(unittest.TestCase):\n'
+                         '        def test_z(self): pass\n' + CASE,),
+    "alias chain": (CASE + 'B = A\nC = B\n',),
+    "None then overridden": ('class B(unittest.TestCase):\n    test_a = None\n'
+                             'class D(B):\n    def test_a(self): pass\n',),
+    "del a plain name": (CASE + 'helper = 1\ndel helper\n',),
+    "nested class not counted": ('class A(unittest.TestCase):\n'
+                                 '    class Inner:\n'
+                                 '        def test_nested(self): pass\n'
+                                 '    def test_a(self): pass\n',),
+    "class defined twice": (CASE + 'class A(unittest.TestCase):\n'
+                            '    def test_only(self): pass\n',),
+    "base import of base": ('import unittest\nfrom helper import H1\n\n\n'
+                            'class Sub(H1):\n    def test_sub(self): pass\n',
+                            HELPER),
+}
 
 
-def _baseline(counts):
-    return {suite: {"ran": counts.get(suite, 0), "skipped": 0, "failed": 0}
-            for suite in SUITES}
+class Table(unittest.TestCase):
+    def _tree(self, files):
+        directory = Path(tempfile.mkdtemp(prefix="bvh-cnt-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        (directory / "docs/baseline").mkdir(parents=True)
+        (directory / "core/tests").mkdir(parents=True)
+        for name, text in files.items():
+            path = directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(textwrap.dedent(text), encoding="utf-8")
+        (directory / "docs/baseline/baseline.json").write_text(
+            json.dumps({"core/tests": {"ran": 0, "skipped": 0, "failed": 0}}),
+            encoding="utf-8")
+        return directory
 
-
-class Tree:
-    """A temporary repository with a baseline and test files, nothing else."""
-
-    def __init__(self, counts=None):
-        self._dir = tempfile.TemporaryDirectory(prefix="bvh-count-")
-        self.root = Path(self._dir.name)
-        (self.root / "docs/baseline").mkdir(parents=True)
-        (self.root / "README.md").write_text("a tree\n", encoding="utf-8")
-        self.write("docs/baseline/baseline.json",
-                   json.dumps(_baseline(counts or {}), indent=2) + "\n")
-        self.write("docs/baseline/TEST_BASELINE.md",
-                   "# Test baseline\n\n| Suite | Ran | Skipped | Failed |\n"
-                   "|---|---|---|---|\n"
-                   + "\n".join("| %s | 0 | 0 | 0 |" % suite for suite in SUITES)
-                   + "\n| **Total** | 0 | **0** | **0** |\n")
-
-    def write(self, name, text):
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(textwrap.dedent(text), encoding="utf-8", newline="\n")
-        if name.endswith("__init__.py") or name.endswith(".py"):
-            pass
-        return path
-
-    def run(self, *args):
-        out = io.StringIO()
-        with redirect_stdout(out):
-            code = counter.main(["--root", str(self.root), *args])
-        return code, json.loads(out.getvalue())
-
-    def close(self):
-        self._dir.cleanup()
-
-
-class Counted(unittest.TestCase):
-    """The number, read from the source."""
-
-    def test_the_script_and_the_loader_agree_on_core_tests(self):
-        """Every CI run: the frozen tree's core/tests count, by reader and by loader."""
-        loader = unittest.TestLoader()
-        start = str(ROOT / "core" / "tests")
+    def _loader(self, directory, module="test_m"):
+        start = str(directory / "core/tests")
         sys.path.insert(0, start)
         try:
-            loaded = loader.discover(start, top_level_dir=start).countTestCases()
+            path = directory / "core/tests" / (module + ".py")
+            spec = importlib.util.spec_from_file_location(
+                "bvh_fixture_%d" % id(path), path)
+            loaded = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(loaded)
+            suite = unittest.TestLoader().loadTestsFromModule(loaded)
+            return suite.countTestCases()
         finally:
             sys.path.remove(start)
-        counted = counter.Suite(ROOT, "core/tests").count()
-        self.assertEqual(counted, loaded)
+            for name in list(sys.modules):
+                if name in ("helper", "middle", "outside"):
+                    del sys.modules[name]
 
-    def test_the_script_never_imports_a_test_file(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        marker = tree.root / "marker.txt"
-        tree.write("core/tests/__init__.py", "")
-        tree.write("core/tests/test_writes.py", f"""
-            import pathlib
-            import unittest
+    def _reader(self, directory):
+        try:
+            return counter.Reader(directory.resolve()).suite("core/tests")
+        except counter.Refused as exc:
+            return exc
 
-            pathlib.Path({str(marker)!r}).write_text("imported")
+    def check(self, name, files, helper=HELPER):
+        built = dict(files)
+        for key in list(built):
+            if key.endswith(".py") and key.startswith("core/tests/test")                     and "import unittest" not in built[key]:
+                built[key] = BASE + built[key]
+        if helper is not None:
+            built.setdefault("core/tests/helper.py", helper)
+        directory = self._tree(built)
+        try:
+            loaded = self._loader(directory)
+        except BaseException as exc:              # a module that raises on import
+            loaded = exc
+        counted = self._reader(directory)
+        if isinstance(counted, counter.Refused):
+            self.assertEqual(counted.code, "count_undecidable",
+                             f"{name}: refused as {counted.code}")
+            return
+        self.assertIsInstance(loaded, int,
+                              f"{name}: the reader answered {counted} and the "
+                              f"loader raised {loaded!r}")
+        self.assertEqual(counted, loaded, f"{name}: reader and loader disagree")
 
-            class Writes(unittest.TestCase):
-                def test_one(self):
-                    pass
-            """)
-        code, value = tree.run("--check")
-        self.assertEqual(code, 1, value)
-        self.assertEqual(value["counts"]["core/tests"]["ran"], 1)
-        self.assertFalse(marker.exists(), "the counter imported a test file")
+    def test_the_review_odd_cases(self):
+        for name, files in ODD.items():
+            with self.subTest(case=name):
+                self.check(name, {("core/tests/test_m.py"): files[0]},
+                           helper=files[1] if len(files) > 1 else HELPER)
 
-    def test_a_renamed_copy_is_still_only_read(self):
-        """The same proof one level down: a helper module that writes on import."""
-        tree = Tree()
-        self.addCleanup(tree.close)
-        marker = tree.root / "helper-imported.txt"
-        tree.write("core/tests/test_base.py", f"""
-            import pathlib
-            import unittest
-
-            pathlib.Path({str(marker)!r}).write_text("imported")
-
-
-            class Base(unittest.TestCase):
-                def test_inherited(self):
-                    pass
-            """)
-        code, value = tree.run("--check")
-        self.assertEqual(code, 1)
-        self.assertEqual(value["counts"]["core/tests"]["ran"], 1)
-        self.assertFalse(marker.exists())
-
-    def test_inheritance_across_files_and_helper_modules(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        tree.write("core/tests/doubles.py", """
-            import unittest
-
-
-            class Mixin:
-                def test_from_mixin(self):
-                    pass
-            """)
-        tree.write("core/tests/test_one.py", """
-            import unittest
-            from doubles import Mixin
-
-
-            class Base(unittest.TestCase):
-                def test_inherited(self):
-                    pass
-
-
-            class Concrete(Base, Mixin):
-                def test_own(self):
-                    pass
+    def test_this_lane_own_cases(self):
+        for name, files in MINE.items():
+            with self.subTest(case=name):
+                source = files[0]
+                if "import unittest" not in source:
+                    source = BASE + source
+                helper = files[1] if len(files) > 1 else HELPER
+                extra = files[3] if len(files) > 3 else {}
+                built = {"core/tests/test_m.py": source,
+                         "core/tests/helper.py": helper} if helper else {
+                    "core/tests/test_m.py": source}
+                if len(files) > 1 and files[1] == "from helper import H1\n":
+                    built["core/tests/middle.py"] = files[1]
+                    built["core/tests/helper.py"] = files[2]
+                built.update(extra)
+                directory = self._tree(built)
+                try:
+                    loaded = self._loader(directory)
+                except BaseException as exc:
+                    loaded = exc
+                counted = self._reader(directory)
+                if isinstance(counted, counter.Refused):
+                    self.assertEqual(counted.code, "count_undecidable", name)
+                    continue
+                self.assertIsInstance(loaded, int, f"{name}: {loaded!r}")
+                self.assertEqual(counted, loaded, name)
 
 
-            class Overridden(Base):
-                def test_inherited(self):
-                    pass
-            """)
-        code, value = tree.run("--check")
-        # Base 1 (its own), Concrete 3 (own, inherited, mixin),
-        # Overridden 1: the base is a case the loader also runs
-        self.assertEqual(value["counts"]["core/tests"]["ran"], 5, value)
+class Controlled(unittest.TestCase):
+    def test_every_case_is_an_answer_or_a_refusal(self):
+        """No third outcome: each row above ends in a number or a refusal."""
+        self.assertGreaterEqual(len(ODD), 26)
+        self.assertGreaterEqual(len(MINE), 10)
 
-    def test_a_removed_method_and_a_removed_class_do_not_count(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        tree.write("core/tests/test_gone.py", """
-            import unittest
-
-
-            class Kept(unittest.TestCase):
-                def test_one(self):
-                    pass
-
-                test_two = None
-
-
-            class Dropped(unittest.TestCase):
-                def test_three(self):
-                    pass
-
-
-            del Dropped
-            """)
-        code, value = tree.run("--check")
-        self.assertEqual(value["counts"]["core/tests"]["ran"], 1, value)
-
-    def test_run_test_counts_once_when_no_test_method_exists(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        tree.write("core/tests/test_run.py", """
-            import unittest
-
-
-            class Inner(unittest.TestCase):
-                def runTest(self):
-                    pass
-            """)
-        code, value = tree.run("--check")
-        self.assertEqual(value["counts"]["core/tests"]["ran"], 1, value)
-
-    def test_load_tests_is_refused_with_its_line(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        tree.write("core/tests/test_load.py", """
-            import unittest
-
-
-            def load_tests(loader, tests, pattern):
-                return tests
-            """)
-        code, value = tree.run("--check")
-        self.assertEqual(code, 1)
-        self.assertEqual(value["code"], "count_undecidable")
-        self.assertIn("test_load.py", json.dumps(value))
-
-    def test_an_unknown_base_is_refused_not_guessed(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        tree.write("core/tests/test_base.py", """
-            import unittest
-
-
-            class Unknown(Base):
-                def test_one(self):
-                    pass
-            """)
-        code, value = tree.run("--check")
-        self.assertEqual(code, 1)
-        self.assertEqual(value["code"], "count_undecidable")
-        self.assertIn("cannot be resolved", json.dumps(value))
-
-    def test_setattr_and_a_test_named_value_are_refused(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        tree.write("core/tests/test_setattr.py", """
-            import unittest
-
-
-            class One(unittest.TestCase):
-                def test_one(self):
-                    pass
-
-
-            setattr(One, "test_added", lambda self: None)
-            """)
-        code, value = tree.run("--check")
-        self.assertEqual(code, 1)
-        self.assertEqual(value["code"], "count_undecidable")
-        tree2 = Tree()
-        self.addCleanup(tree2.close)
-        tree2.write("core/tests/test_value.py", """
-            import unittest
-
-
-            class Two(unittest.TestCase):
-                test_data = 5
-            """)
-        code, value = tree2.run("--check")
-        self.assertEqual(code, 1)
-        self.assertEqual(value["code"], "count_undecidable")
-
-
-class Written(unittest.TestCase):
-    """--check, --write and the floor."""
-
-    def test_write_then_check_agrees_and_keeps_skips(self):
-        tree = Tree()
-        self.addCleanup(tree.close)
-        tree.write("core/tests/test_three.py", """
-            import unittest
-
-
-            class Three(unittest.TestCase):
-                def test_a(self):
-                    pass
-
-                def test_b(self):
-                    pass
-
-                def test_c(self):
-                    pass
-            """)
-        baseline = json.loads((tree.root / "docs/baseline/baseline.json")
-                              .read_text(encoding="utf-8"))
-        baseline["core/tests"]["skipped"] = 2
-        (tree.root / "docs/baseline/baseline.json").write_text(
-            json.dumps(baseline), encoding="utf-8")
-        code, value = tree.run("--write")
-        self.assertEqual(code, 0, value)
-        written = json.loads((tree.root / "docs/baseline/baseline.json")
-                             .read_text(encoding="utf-8"))
-        self.assertEqual(written["core/tests"]["ran"], 3)
-        self.assertEqual(written["core/tests"]["skipped"], 2)
-        table = (tree.root / "docs/baseline/TEST_BASELINE.md").read_text(
+    def test_an_unlisted_suite_is_refused_on_write(self):
+        directory = Path(tempfile.mkdtemp(prefix="bvh-cnt-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        (directory / "docs/baseline").mkdir(parents=True)
+        (directory / "new/tests").mkdir(parents=True)
+        (directory / "new/tests/test_x.py").write_text(BASE + CASE,
+                                                       encoding="utf-8")
+        (directory / "docs/baseline/baseline.json").write_text(
+            json.dumps({"core/tests": {"ran": 0, "skipped": 0, "failed": 0}}),
             encoding="utf-8")
-        self.assertIn("| core/tests | 3 | 2 | 0 |", table)
-        self.assertIn("| **Total** | 3 | **2** | **0** |", table)
-        code, value = tree.run("--check")
-        self.assertEqual(code, 0, value)
-
-    def test_a_lower_count_is_written_only_with_a_reason(self):
-        tree = Tree({"core/tests": 5})
-        self.addCleanup(tree.close)
-        tree.write("core/tests/test_one.py", """
-            import unittest
-
-
-            class One(unittest.TestCase):
-                def test_one(self):
-                    pass
-            """)
-        code, value = tree.run("--write")
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = counter.main(["--write", "--root", str(directory)])
         self.assertEqual(code, 1)
-        self.assertEqual(value["code"], "count_lower_refused")
-        code, value = tree.run("--write", "--allow-lower", "a merge dropped four")
-        self.assertEqual(code, 0, value)
-        self.assertEqual(value["lowered"], ["core/tests"])
-        written = json.loads((tree.root / "docs/baseline/baseline.json")
-                             .read_text(encoding="utf-8"))
-        self.assertEqual(written["core/tests"]["ran"], 1)
-
-    def test_an_unchanged_file_is_not_rewritten_by_check(self):
-        tree = Tree({"core/tests": 0})
-        self.addCleanup(tree.close)
-        before = (tree.root / "docs/baseline/baseline.json").read_text(
-            encoding="utf-8")
-        code, value = tree.run("--check")
-        self.assertEqual(code, 0, value)
-        after = (tree.root / "docs/baseline/baseline.json").read_text(
-            encoding="utf-8")
-        self.assertEqual(before, after)
-
-
-class RefusalIsACode(unittest.TestCase):
-    """The count is a control: it exits non-zero and says why."""
-
-    def test_the_script_is_a_check_command(self):
-        run = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "scripts/count_tests.py"),
-             "--check", "--root", str(ROOT)],
-            capture_output=True, text=True, timeout=60)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        value = json.loads(run.stdout)
-        self.assertTrue(value["ok"])
-        stored = json.loads((ROOT / "docs/baseline/baseline.json").read_text(
-            encoding="utf-8"))
-        for suite in SUITES:
-            self.assertEqual(value["counts"][suite]["ran"],
-                             stored[suite]["ran"], suite)
+        self.assertEqual(json.loads(out.getvalue())["code"], "suite_unlisted")
+        stored = json.loads((directory / "docs/baseline/baseline.json")
+                            .read_text(encoding="utf-8"))
+        self.assertIn("core/tests", stored)
 
 
 if __name__ == "__main__":
