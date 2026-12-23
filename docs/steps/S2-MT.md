@@ -175,7 +175,7 @@ one, with two seams named at the end.
 
 | This module | Frozen `CodeHost` (`core/interfaces.py`) | Notes |
 |---|---|---|
-| `host.read_head(ref)` | `read_head(ref) -> str` | unreadable refuses (`ADAPTER_UNKNOWN`/`HostUnreadable`) |
+| `host.read_head(ref)` | `read_head(ref) -> str` | a 404 (`HostGone`) leaves that entry out by name; anything unreadable refuses (`ADAPTER_UNKNOWN`/`HostUnreadable`) |
 | `host.tree_of(rev)` | `tree_of(rev) -> str` | the read-back comparison |
 | `repo.read(rev, path)` | `read_blob(rev, path) -> bytes` | `derived.json` and the file comparisons |
 | `host.open_pr_state(n)` | `pr_state(n) -> PrView` | `head_sha`, `base_ref`, `state` are what the train reads |
