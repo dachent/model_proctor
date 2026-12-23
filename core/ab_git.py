@@ -334,11 +334,11 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
         by_merge: Dict[str, Any] = {}
         branches: List[Tuple[Any, set]] = []
         for pr in prs or []:
-            if not isinstance(pr, dict) or not pr.get("merged_at"):
-                continue                       # an open PR attributes nothing
+            if not isinstance(pr, dict):
+                continue
             merge = pr.get("merge_commit_sha") or pr.get("merge_sha")
             if not (isinstance(merge, str) and merge in in_range):
-                continue                       # merged outside the range
+                continue                       # not merged inside the range
             by_merge[merge] = pr.get("number")
             head_sha = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) \
                 else pr.get("head_sha")

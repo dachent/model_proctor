@@ -760,7 +760,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     for row in declared.names():
         if row.get("kind") == "renamed":
             old, new = row["from"], row["to"]
-            if new in renames_to or old in renames_to.values():
+            if old in renames_to or new in renames_to.values():
                 missing_declared.append(old)
                 continue
             if not _moved_name(old, moved) or not _moved_name(new, moved):

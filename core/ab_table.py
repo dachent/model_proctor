@@ -105,13 +105,19 @@ class Declared:
             if row.get("kind") != "renamed":
                 continue
             old, new = row["from"], row["to"]
-            if not is_id and name == old:
-                return new
-            if not is_id and name == new:
-                return old
-            if is_id and path == old:
+            if not is_id:
+                if name == old:
+                    return new
+                if name == new:
+                    return old
+                continue
+            if name == old:
+                return new if "::" in new else "%s::%s" % (new, method)
+            if name == new:
+                return old if "::" in old else "%s::%s" % (old, method)
+            if "::" not in old and path == old:
                 return "%s::%s" % (new, method)
-            if is_id and path == new:
+            if "::" not in new and path == new:
                 return "%s::%s" % (old, method)
         return ""
 
