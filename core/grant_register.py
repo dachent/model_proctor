@@ -1266,7 +1266,9 @@ class AuthorityRegister:
                         f"{source!r} is the approval {row['source_id']!r} in "
                         f"another case; one comment is one approval")
             if row["state"] == "OUTCOME_UNKNOWN":
-                _refuse(call, ifc.POLICY_REFUSED,
+                # a held row could already be spent; the code callers handle,
+                # and the text says which question only decide_grant answers
+                _refuse(call, ifc.GRANT_CONSUMED,
                         f"{scope!r} from {source!r} is held ({row['id']}) since a "
                         f"restore: decide_grant({row['id']!r}, "
                         f"'active'|'revoked', actor, reason) settles it, a second "
@@ -1298,14 +1300,14 @@ class AuthorityRegister:
         if _source_after(conn, source, seq, at):
             return
         if source_kind == "g0_manifest":
-            _refuse(call, ifc.POLICY_REFUSED,
+            _refuse(call, ifc.GRANT_CONSUMED,
                     f"the store was restored ({drill}) and the pin "
                     f"{source!r} cannot approve this scope again: it approves "
                     f"scopes, never an act after a restore. The way out is an "
                     f"owner comment for this scope, recorded as a ruling with "
                     f"the comment's own created_at, then a grant from that "
                     f"comment")
-        _refuse(call, ifc.POLICY_REFUSED,
+        _refuse(call, ifc.GRANT_CONSUMED,
                 f"the store was restored ({drill}) and the source act "
                 f"{source!r} is not an owner ruling later than it: a grant from "
                 f"it could be one the restore already spent. Two ways out: "
@@ -1358,7 +1360,9 @@ class AuthorityRegister:
         conn = self.connection()
         held = _restored(conn, "require_grant")
         if held is not None:
-            _refuse("require_grant", ifc.POLICY_REFUSED,
+            # no usable grant until the act; the frozen interface names
+            # grant_missing here, and the text keeps the two apart
+            _refuse("require_grant", ifc.GRANT_MISSING,
                     f"the store holds a restore that has not been accepted "
                     f"({held.get('drill')}): every grant it holds reads "
                     f"OUTCOME_UNKNOWN until accept_restored records the act")
@@ -1557,7 +1561,9 @@ class AuthorityRegister:
         with _Unit(conn, "consume_grant"):
             held = _restored(conn, "consume_grant")
             if held is not None:
-                _refuse("consume_grant", ifc.POLICY_REFUSED,
+                # no grant can be spent before the act; grant_missing, as the
+                # frozen interface names it, with the text saying which
+                _refuse("consume_grant", ifc.GRANT_MISSING,
                         f"the store holds a restore that has not been accepted "
                         f"({held.get('drill')}): no grant it holds can be spent "
                         f"until accept_restored records the act")

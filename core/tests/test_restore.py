@@ -393,12 +393,15 @@ class Restore(_Helpers):
         self.assertEqual(self.register.grants("merge"), [])
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.register.consume_grant("G-24H", "act-drill", "grant-use:x:1")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        # no usable grant until the act: grant_missing, and the text says which
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
         self.assertIn(marker["drill"], str(caught.exception))
+        self.assertIn("not been accepted", str(caught.exception))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.register.require_grant("merge")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
         self.assertIn(marker["drill"], str(caught.exception))
+        self.assertIn("not been accepted", str(caught.exception))
         # the one act applies to a held grant, never to a live one
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.register.decide_grant("G-24H", "active", "the-owner", "r")
@@ -572,7 +575,7 @@ class Restore(_Helpers):
         self.accept()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.register.activate_grant("G-P")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("not an owner ruling later than it", str(caught.exception))
         self.assertEqual(self.register.grant("G-P").state, "pending")
 
@@ -586,7 +589,7 @@ class Restore(_Helpers):
         self.assertEqual(self.register.grant("G-24H").state, "OUTCOME_UNKNOWN")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.grant(grant_id="G-OTHER", expires_at="2099-01-01T00:00:00")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("decide_grant", str(caught.exception))
         self.assertEqual(self.register.decide_grant(
             "G-24H", "active", "the-owner", "it was not spent").state, "active")
@@ -691,13 +694,13 @@ class Restore(_Helpers):
         self.accept()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.mk("G7")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         # recording the old ruling again stores it (as before) — it is its time
         # that decides, and this one is not later than the restore
         self.register.record_ruling(self.ruling(created_at=AT))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.mk("G7")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("new comment of the owner", str(caught.exception))
         self.assertEqual(self.register.grants("merge"), [])
         with self.assertRaises(ifc.InterfaceRefused):
@@ -734,7 +737,7 @@ class Restore(_Helpers):
         # neither is an approval: another scope from it is still refused
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.mk("G-SCOPE", scope="review")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("new comment of the owner", str(caught.exception))
 
     def test_a_second_scope_from_the_same_old_source_is_refused(self):
@@ -744,7 +747,7 @@ class Restore(_Helpers):
         self.accept()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.mk("G-OTHER", scope="review")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
 
     def test_a_reconcile_before_the_restore_does_not_count(self):
         # mutant 2: a reconcile that ran before the backup is in the copy, and
@@ -849,7 +852,7 @@ class Restore(_Helpers):
         self.register.record_ruling(self.ruling("R-A1", created_at=half))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.mk("G-A1-again")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("not an owner ruling later than it",
                       str(caught.exception))
         self.assertEqual(self.register.grants("merge"), [])
@@ -865,7 +868,7 @@ class Restore(_Helpers):
         self.accept()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.mk("G-A2")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("not an owner ruling later than it",
                       str(caught.exception))
         self.assertEqual(self.register.grants("merge"), [])
@@ -1034,7 +1037,7 @@ class Restore(_Helpers):
                 grant_id="G-RELAY", scope="merge", state="active",
                 source_id="github:comment:88", source_kind="owner_comment",
                 expires_at="2099-01-01T00:00:00"))
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("not an owner ruling later than it",
                       str(caught.exception))
         self.assertEqual(self.register.grants("merge"), [])
@@ -1252,7 +1255,7 @@ class Restore(_Helpers):
             "R-FRESH-24", created_at="2027-01-01T00:00:00"))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.mk("G-HELD-AGAIN")
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(caught.exception.code, ifc.GRANT_CONSUMED)
         self.assertIn("decide_grant", str(caught.exception))
 
     # -- round 8, point 1: the evidence is what claim wrote -------------------

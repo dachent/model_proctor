@@ -588,11 +588,12 @@
       "owner_step": "S7a",
       "requirement": "AUT-1",
       "codes": [
-        "policy_refused",
+        "grant_missing",
+        "grant_consumed",
         "request_invalid"
       ],
       "acceptance_test": "core/tests/test_restore.py::Restore::test_the_whole_way_after_a_restore",
-      "reason": "plan 4.3 S2 R11 / S7a: while a restore is unaccepted the register hands out no usable grant and refuses consume_grant and require_grant by name (policy_refused); decide_grant refuses anything but active|revoked (request_invalid). The governor path that calls them is S7a's"
+      "reason": "plan 4.3 S2 R11 / S7a: while a restore is unaccepted the register hands out no usable grant, and consume_grant and require_grant are refused grant_missing (the code the frozen interface names for them; the text still says which restore); a record from a held source, from a source that is no owner ruling after the restore, or from a pin after a restore is refused grant_consumed (it could already be spent; the texts keep the ways out); decide_grant refuses anything but active|revoked (request_invalid). The governor path that calls them is S7a's"
     },
     {
       "id": "ctl-remote-writes-adopt",
