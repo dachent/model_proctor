@@ -96,6 +96,7 @@ class BackupRecord(NamedTuple):
     integrity_ok: int
     events: int = 0
     head: str = ledger.EMPTY_HEAD
+    source: str = ""            # the store this backup was taken from (S3)
 
 
 class RestoreRecord(NamedTuple):
@@ -143,6 +144,7 @@ def _guarded(call):
 
     wrapper.__name__ = call.__name__
     wrapper.__doc__ = call.__doc__
+    wrapper.__wrapped__ = call
     return wrapper
 
 
@@ -242,6 +244,16 @@ def _read_record(backup_path):
     return raw
 
 
+#: Anything beside the store that means "a store is here": a record, a WAL, a
+#: shared-memory file or a rollback journal.
+_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def _occupied(dest):
+    return any(Path(str(dest) + suffix).exists()
+               for suffix in ("",) + _SIDECARS)
+
+
 def _describe(dest):
     """What lies at a path a take was pointed at, in words, without changing it."""
     dest = Path(dest)
@@ -254,14 +266,21 @@ def _describe(dest):
         return "a recorded backup (its record is beside it)"
     if record.exists():
         return "a record without the store it names"
-    if not dest.exists():
+    members = [Path(str(dest) + suffix) for suffix in ("",) + _SIDECARS
+               if Path(str(dest) + suffix).exists()]
+    if not members:
         return "nothing"
-    try:
-        probe = schema.open_control(dest, create=False)
-    except schema.SchemaRefused:
-        return "a file that is neither a backup nor this schema"
-    probe.close()
-    return "a store without a record (the leftover of a killed take)"
+    stated = []
+    for member in members:
+        try:
+            info = member.stat()
+            stated.append("%s (%d bytes, %s)"
+                          % (member.name, info.st_size,
+                             time.strftime("%Y-%m-%dT%H:%M:%S",
+                                           time.localtime(info.st_mtime))))
+        except OSError:
+            stated.append(member.name)
+    return "a file without a record: " + ", ".join(stated)
 
 
 _OUR_TEMP = re.compile(r"^\.tmp-[0-9a-f]{12}-")
@@ -388,7 +407,7 @@ def take(store, dest, at=None, backup_id=None):
                 "a store cannot be backed up onto itself")
     except OSError:
         pass
-    if dest.exists() or _record_path(dest).exists():
+    if _occupied(dest) or _record_path(dest).exists():
         raise schema.SchemaRefused(
             "store_exists", dest,
             "the backup path already holds %s; nothing at it was touched"
@@ -430,11 +449,37 @@ def take(store, dest, at=None, backup_id=None):
     digest = _sha256_file(temporary)
     size = temporary.stat().st_size
     backup_id = backup_id or "backup-" + uuid.uuid4().hex[:12]
-    record = BackupRecord(backup_id, str(dest), digest, size, 1, events, head)
+    record = BackupRecord(backup_id, str(dest), digest, size, 1, events, head,
+                          str(_database_path(source) or ""))
+    placed = []
     try:
         _write_record(record, record_name)
-        os.replace(str(temporary), str(dest))
-        os.replace(str(record_name), str(_record_path(dest)))
+    except BaseException:
+        _drop(temporary)
+        _drop(record_name)
+        raise
+    try:
+        # `os.rename`, never `os.replace`: if anything appeared at the
+        # destination after the check, this refuses instead of replacing it
+        os.rename(str(temporary), str(dest))
+        placed.append(dest)
+        os.rename(str(record_name), str(_record_path(dest)))
+        placed.append(_record_path(dest))
+    except OSError as exc:
+        for path in placed:
+            try:
+                Path(path).unlink()
+            except OSError:
+                pass
+        _drop(temporary)
+        _drop(record_name)
+        if isinstance(exc, FileExistsError):
+            raise schema.SchemaRefused(
+                "store_exists", dest,
+                "something appeared at the backup path between the check and "
+                "the rename; it was left alone and nothing of this take was "
+                "kept") from None
+        raise ledger._store_refusal("take", exc) from None
     except BaseException:
         _drop(temporary)
         _drop(record_name)
@@ -494,30 +539,23 @@ def _move_back(moved):
     the caller's refusal names every file that is still out of place and where
     it lies, so a person can put the store back by hand.
     """
+    stuck = []
     stopped = False
     for source, destination in moved:
         # the main file may be occupied by the copy that was just put there, so
-        # every moved file is moved back unconditionally: `moved` names exactly
-        # the ones that are out of place.
+        # every moved file is moved back unconditionally (and `os.replace`
+        # overwrites that copy). A move that fails stops the undo, and the ones
+        # not tried are reported with it: the caller must never say "left as it
+        # was" while a file is still away.
         if stopped:
+            stuck.append((source, destination))
             continue
         try:
             os.replace(str(destination), str(source))
         except OSError:
             stopped = True
-    return [(source, destination) for source, destination in moved
-            if not Path(source).exists()]
-
-
-def _same_as_recorded(path, recorded):
-    """Integrity, chain, count and head against the backup's record."""
-    seq, head = _inspect(path)
-    if int(seq) != int(recorded["events"]) or head != recorded["head"]:
-        raise schema.SchemaRefused(
-            "backup_altered", path,
-            f"the store holds {seq} events at head {head[:12]}; the record "
-            f"names {recorded['events']} at {str(recorded['head'])[:12]}")
-    return int(seq), head
+            stuck.append((source, destination))
+    return stuck
 
 
 @_guarded
@@ -683,6 +721,32 @@ def _write_drill(path, drill_id, at, backup_id):
 # prepare and change_schema
 # ---------------------------------------------------------------------------
 
+def _check_prepared(path, prepared):
+    """The record must be this store's, its file must be there and match (S3)."""
+    if not isinstance(prepared, BackupRecord):
+        raise schema.SchemaRefused(
+            "upgrade_required", path,
+            "`prepared` is not a backup record; it must be what `prepare` "
+            "returned for this store")
+    if not prepared.source or Path(prepared.source).resolve() != Path(path).resolve():
+        raise schema.SchemaRefused(
+            "upgrade_required", path,
+            "the record was taken from %r, not from this store"
+            % (prepared.source or "another store"))
+    backup_path = Path(prepared.path)
+    if not backup_path.exists():
+        raise schema.SchemaRefused(
+            "upgrade_required", path,
+            "the record's file %s is gone; prepare again on the old release"
+            % backup_path)
+    digest = _sha256_file(backup_path)
+    if digest != prepared.sha256:
+        raise schema.SchemaRefused(
+            "upgrade_required", path,
+            "the record's file hashes to %s, not the %s it recorded"
+            % (digest, prepared.sha256))
+
+
 @_guarded
 def prepare(path, at=None, backups_dir=None, backup_id=None):
     """Back the store up and settle its WAL; returns the backup record."""
@@ -718,8 +782,12 @@ def change_schema(path, migrations=None, at=None, backups_dir=None,
             "release, not by this one: run `prepare` there, keep the record it "
             "returns, stop that release, and pass the record here as "
             "`prepared`" % (current, wanted))
-    record = prepared or prepare(path, at=at, backups_dir=backups_dir,
-                                 backup_id=backup_id)
+    if prepared is not None:
+        _check_prepared(path, prepared)
+        record = prepared
+    else:
+        record = prepare(path, at=at, backups_dir=backups_dir,
+                         backup_id=backup_id)
     # read after the settle: opening a store writes its WAL header once
     version_from = schema.version_of(path)
     before = _sha256_file(path)

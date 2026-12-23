@@ -282,10 +282,15 @@ class Take(Base):
         os.utime(stale, (old, old))
         fresh = destination.parent / (backup.TEMP_PREFIX + "cafebabef00d-b0.db")
         fresh.write_bytes(b"a live take")
+        foreign = destination.parent / (backup.TEMP_PREFIX + "notours.db")
+        foreign.write_bytes(b"somebody else's file")
+        os.utime(foreign, (old, old))
         backup.take(store, destination, at=NOW)
         self.assertFalse(stale.exists(), "a stale temporary copy was left")
         self.assertTrue(fresh.exists(),
                         "a temporary copy somebody may still be writing was swept")
+        self.assertTrue(foreign.exists(),
+                        "a `.tmp-` file that is not ours was swept")
 
     def test_a_store_cannot_be_backed_up_onto_itself(self):
         store = self.store()
@@ -293,6 +298,86 @@ class Take(Base):
             backup.take(store, self.db, at=NOW)
         self.assertEqual(len(self.ids()), 3, "the live store was disturbed")
 
+
+    def test_a_store_that_appears_before_the_rename_stays_whole(self):
+        """B3: nothing that was there is replaced."""
+        store = self.store()
+        destination = self.tmp / "backups" / "b1.db"
+        other = ledger.Ledger.create(self.tmp / "other.db", at=NOW)
+        for number in range(1, 4):
+            other.append(other.connection(), ifc.Event(
+                event_id="O-%d" % number, kind="note", entity_type="ticket",
+                entity_id="PROJ-1", at=NOW), number - 1)
+        other.close()
+        real = backup.os.rename
+
+        def appears(first, second):
+            if str(second) == str(destination):
+                backup.os.rename = real
+                os.replace(str(self.tmp / "other.db"), str(destination))
+            return real(first, second)
+
+        backup.os.rename = appears
+        try:
+            with self.assertRaises((schema.SchemaRefused, ifc.InterfaceRefused)):
+                backup.take(store, destination, at=NOW)
+        finally:
+            backup.os.rename = real
+        self.assertEqual(ledger.Ledger.open(destination).events("ticket",
+                                                                "PROJ-1")[0]
+                         .event_id, "O-1",
+                         "the store that appeared was replaced or spoiled")
+
+    def test_two_takes_at_one_destination_leave_one_whole_backup(self):
+        """B3: the first keeps its file and its row; the second is refused."""
+        store = self.store()
+        destination = self.tmp / "backups" / "b1.db"
+        first = backup.take(store, destination, at=NOW, backup_id="one")
+        digest = sha256(destination)
+        with self.assertRaises(schema.SchemaRefused) as caught:
+            backup.take(store, destination, at=NOW, backup_id="two")
+        self.assertIn("store_exists", str(caught.exception))
+        self.assertEqual(sha256(destination), digest, "the first backup moved")
+        rows = [tuple(one) for one in store.connection().execute(
+            "SELECT id FROM backups ORDER BY id")]
+        self.assertEqual(rows, [("one",)], "the refused take registered a row")
+        self.assertEqual(first.events, 3)
+
+    def test_describing_what_is_at_the_destination_opens_nothing(self):
+        """S5: name, size and time only — a foreign file is never opened."""
+        store = self.store()
+        destination = self.tmp / "backups" / "b1.db"
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(b"junk" * 100)
+        real = schema.open_control
+        opened = []
+
+        def watching(path, *args, **kwargs):
+            opened.append(str(path))
+            return real(path, *args, **kwargs)
+
+        schema.open_control = watching
+        try:
+            with self.assertRaises(schema.SchemaRefused) as caught:
+                backup.take(store, destination, at=NOW)
+        finally:
+            schema.open_control = real
+        self.assertIn("store_exists", str(caught.exception))
+        self.assertIn("400 bytes", str(caught.exception))
+        self.assertNotIn(str(destination), opened,
+                         "_describe opened the file it was describing")
+
+    def test_a_lone_wal_at_the_destination_refuses(self):
+        """B3: a `-wal` beside the path is a store too."""
+        store = self.store()
+        destination = self.tmp / "backups" / "b1.db"
+        destination.parent.mkdir(parents=True)
+        Path(str(destination) + "-wal").write_bytes(b"a store was here")
+        with self.assertRaises(schema.SchemaRefused) as caught:
+            backup.take(store, destination, at=NOW)
+        self.assertIn("store_exists", str(caught.exception))
+        self.assertTrue(Path(str(destination) + "-wal").exists(),
+                        "a refused take touched the file that was there")
 
 class TakeAtomic(Base):
     def test_a_take_killed_before_it_writes_its_record_leaves_no_store(self):
@@ -601,6 +686,46 @@ class Restore(Base):
         self.assertFalse(self.db.exists(),
                          "a failed restore left a store where there was none")
         self.assertEqual(sorted(self.trio_bytes()), before)
+
+    def test_a_failed_undo_names_every_file_and_leaves_no_old_wal(self):
+        """B2: order, stop and list — all three named, and where they lie."""
+        before = self.trio_bytes()
+        self.assertIn("control.db-wal", before, "the case needs the old WAL")
+        real_replace = backup.os.replace
+        real_inspect = backup._inspect
+        held = {}
+
+        def replace(first, second):
+            real_replace(first, second)
+            if str(second) == str(self.db) and ".tmp-" in str(first):
+                # a reader of the *new* main file: the undo cannot put the old
+                # one back, and must say so about every file
+                held["handle"] = open(self.db, "rb")
+                backup.os.replace = real_replace
+
+        def inspect(path):
+            if Path(path) == self.db:
+                raise schema.SchemaRefused("integrity_failed", path, "forced")
+            return real_inspect(path)
+
+        backup.os.replace = replace
+        backup._inspect = inspect
+        try:
+            with self.assertRaises(schema.SchemaRefused) as caught:
+                backup.restore(self.record_path, self.db, at=NOW, replace=True)
+        finally:
+            backup.os.replace = real_replace
+            backup._inspect = real_inspect
+            held["handle"].close()
+        detail = str(caught.exception)
+        for name in ("control.db", "control.db-wal", "control.db-shm"):
+            self.assertIn("lies at", detail)
+            self.assertIn(name, detail)
+        self.assertFalse(
+            Path(str(self.db) + "-wal").exists()
+            and Path(str(self.db) + "-wal").stat().st_size
+            and not Path(str(self.db) + ".replaced").exists(),
+            "an old WAL was left beside the new store")
 
     def test_a_restore_killed_between_the_moves_is_retried_into_the_right_store(self):
         killer = self.tmp / "killer.py"

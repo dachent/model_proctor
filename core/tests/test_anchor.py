@@ -368,7 +368,7 @@ class Kill(Base):
         tracker = FakeTracker()
         tracker.down = True
         first = self.post(store, tracker)
-        self.assertEqual(first.state, "failed")
+        self.assertEqual(first.state, "posted")
         tracker.down = False
         second = self.post(store, tracker, at=LATER)
         self.assertEqual(second.state, "confirmed", second)
@@ -508,7 +508,7 @@ class Late(Base):
         self.add(store)
         tracker.mode = "late"
         failed = self.post(store, tracker, at=LATER)
-        self.assertEqual(failed.state, "failed")
+        self.assertEqual(failed.state, "posted")
         self.assertEqual(self.post(store, tracker, at=LATER).state, "confirmed")
         # the comment of the timed-out attempt lands afterwards, at the head it
         # stated, and every tick still agrees with the chain
@@ -523,7 +523,7 @@ class Late(Base):
         self.assertEqual(self.post(store, tracker).state, "confirmed")
         self.add(store)
         tracker.mode = "late"
-        self.assertEqual(self.post(store, tracker, at=LATER).state, "failed")
+        self.assertEqual(self.post(store, tracker, at=LATER).state, "posted")
         self.assertEqual(self.post(store, tracker, at=LATER).state, "confirmed")
         parsed = anchor.parse_body(tracker.pending.body)
         pending = dataclasses.replace(
@@ -609,7 +609,7 @@ class Confirm(Base):
         self.assertEqual(result.state, "withheld", result)
         self.assertEqual(self.pages(store), 1)
 
-    def test_a_write_that_is_not_readable_is_failed_not_confirmed(self):
+    def test_a_write_that_is_not_readable_is_posted_and_settled_later(self):
         store = self.store()
         self.history(store)
 
@@ -619,10 +619,11 @@ class Confirm(Base):
                 return ifc.Delivery("written", remote_id="c-lost", key=intent_key)
 
         result = self.post(store, Blind())
-        self.assertEqual(result.state, "failed", result)
+        self.assertEqual(result.state, "posted", result)
         row = store.connection().execute(
             "SELECT state FROM anchors WHERE id=?", (result.anchor_id,)).fetchone()
-        self.assertEqual(row[0], "failed")
+        self.assertEqual(row[0], "posted",
+                         "not visible yet must stay posted for the next tick")
         # ... and the next tick settles it as not posted and posts again
         tracker = FakeTracker()
         again = self.post(store, tracker, at=LATER)

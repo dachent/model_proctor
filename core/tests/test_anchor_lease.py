@@ -309,6 +309,146 @@ class Adapters(Base):
                       "a raw adapter error confirmed or left no row")
 
 
+class Release(Base):
+    """B1: a release that was refused is taken again by the next tick."""
+
+    def test_a_refused_release_does_not_hold_the_lease_for_ever(self):
+        store = self.store()
+        self.history(store)
+        real = lease_store.LeaseStore.release
+        calls = []
+
+        def busy_once(self_, *args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise ifc.InterfaceRefused("LeaseStore", "release",
+                                           ifc.LOCK_HELD, "the store is busy")
+            return real(self_, *args, **kwargs)
+
+        tracker = FakeTracker()
+        lease_store.LeaseStore.release = busy_once
+        try:
+            first = self.post(store, tracker)
+        finally:
+            lease_store.LeaseStore.release = real
+        self.assertEqual(first.state, "confirmed", first)
+        self.assertEqual(len(anchor._PENDING_RELEASES), 1,
+                         "a refused release was forgotten")
+        second = self.post(store, tracker)
+        self.assertEqual(second.state, "confirmed", second)
+        self.assertEqual(anchor._PENDING_RELEASES, [],
+                         "the next tick did not take the lease back")
+
+
+class Junk(Base):
+    """B4: what the ledger cannot store must not stop the tick."""
+
+    def test_a_foreign_comment_of_any_shape_is_reported_and_the_tick_goes_on(self):
+        shapes = [ifc.Comment("f1", "mal", NOW, "x", "bvh:anchor-\ud83d"),
+                  ifc.Comment("f1", "m\ud83d", NOW, "x", "bvh:anchor-1"),
+                  ifc.Comment("f\0", "m\0", NOW, "x", "bvh:anchor-\0"),
+                  ifc.Comment("f1", None, NOW, None, "bvh:anchor-1"),
+                  ifc.Comment("", "m", NOW, None, "bvh:anchor-1"),
+                  ifc.Comment("\ud83d", "m", NOW, None, "bvh:anchor-1")]
+        for comment in shapes:
+            with self.subTest(comment=repr(comment.comment_id)):
+                store = self.store("junk-%d.db" % shapes.index(comment))
+                self.history(store, count=2)
+                tracker = FakeTracker()
+                self.assertEqual(self.post(store, tracker).state, "confirmed")
+                tracker.comments.append(comment)
+                result = self.post(store, tracker)
+                self.assertEqual(result.state, "confirmed", result)
+                self.post(store, tracker)
+                self.assertEqual(self.pages(store), 1,
+                                 "the foreign comment was not reported once")
+
+    def test_an_own_seq_that_is_not_one_to_eighteen_digits_is_unparsable(self):
+        store = self.store()
+        self.history(store)
+        tracker = FakeTracker()
+        first = self.post(store, tracker)
+        self.assertEqual(first.state, "confirmed")
+        comment = tracker.comments[0]
+        tracker.comments[0] = dataclasses.replace(
+            comment, body=comment.body.replace("seq 3", "seq " + "9" * 19))
+        result = self.post(store, tracker)
+        self.assertEqual(result.state, "withheld", result)
+        self.assertIn("four lines", result.detail)
+        self.assertEqual(self.pages(store), 1)
+
+
+class OtherAuthor(Base):
+    """S2: our id under another name is a refusal, not a second post."""
+
+    def test_three_ticks_post_one_comment_and_the_right_author_confirms_it(self):
+        """S2: each later tick refuses on the same key, and posts nothing."""
+        store = self.store()
+        self.history(store)
+
+        class Renaming(FakeTracker):
+            def comment(self, key, body, intent_key):
+                delivery = FakeTracker.comment(self, key, body, intent_key)
+                self.comments[-1] = dataclasses.replace(
+                    self.comments[-1], author_id="somebody-else")
+                return delivery
+
+        tracker = Renaming()
+        for tick in range(3):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                self.post(store, tracker)
+            self.assertIn("somebody-else", str(caught.exception))
+            self.assertIn(OWN, str(caught.exception))
+        self.assertEqual(len(tracker.comments), 1,
+                         f"a tick posted again: {len(tracker.comments)} comments")
+        # the author is configured right: the next tick confirms that comment
+        tracker.__class__ = FakeTracker
+        tracker.author = "somebody-else"
+        result = self.post(store, tracker, author="somebody-else")
+        self.assertEqual(result.state, "confirmed", result)
+        rows = [tuple(one) for one in store.connection().execute(
+            "SELECT state, posted_readback FROM anchors ORDER BY rowid")]
+        self.assertEqual(rows[0], ("confirmed", tracker.comments[0].comment_id),
+                         "the comment that was refused is not confirmed")
+        self.assertEqual(len(tracker.comments), 2,
+                         "the corrected tick posted the next head")
+
+    def test_a_copy_of_a_confirmed_key_does_not_stop_the_anchor(self):
+        """The other half of S2: a confirmed row is not a block."""
+        store = self.store()
+        self.history(store)
+        tracker = FakeTracker()
+        first = self.post(store, tracker)
+        self.assertEqual(first.state, "confirmed")
+        tracker.add(anchor.body_for(first.anchor_id, first.seq, first.head),
+                    "bvh:" + first.anchor_id, author=OTHER)
+        written = tracker.writes
+        result = self.post(store, tracker)
+        self.assertEqual(result.state, "confirmed", result)
+        self.assertEqual(tracker.writes, written + 1, "the anchor stopped")
+
+    def test_our_comment_id_under_another_author_refuses_and_posts_nothing(self):
+        store = self.store()
+        self.history(store)
+
+        class Renaming(FakeTracker):
+            def comment(self, key, body, intent_key):
+                delivery = FakeTracker.comment(self, key, body, intent_key)
+                self.comments[-1] = dataclasses.replace(
+                    self.comments[-1], author_id="somebody-else")
+                return delivery
+
+        tracker = Renaming()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.post(store, tracker)
+        detail = str(caught.exception)
+        self.assertIn("somebody-else", detail)
+        self.assertIn(OWN, detail)
+        self.assertEqual(len(tracker.comments), 1, "the head was posted twice")
+        row = store.connection().execute("SELECT state FROM anchors").fetchall()
+        self.assertEqual([tuple(one) for one in row], [("failed",)])
+
+
 class Subset(Base):
     """Point 4: the act covers what it named, and nothing else."""
 

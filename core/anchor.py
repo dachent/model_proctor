@@ -79,7 +79,7 @@ ADAPTER_CALL_TIMEOUT_SECONDS = 30
 ANCHOR_LEASE_SECONDS = 3 * ADAPTER_CALL_TIMEOUT_SECONDS + 15
 _BODY = re.compile(
     r"^anchor (?P<id>[A-Za-z0-9._:-]+)\n"
-    r"seq (?P<seq>\d+)\n"
+    r"seq (?P<seq>[0-9]{1,18})\n"
     r"head (?P<head>[0-9a-f]{64})\n"
     r"(?:acceptance (?P<acceptance>[^\n]+)\n)?"
     r"bvh:(?P<key>[A-Za-z0-9._:-]+)$")
@@ -163,12 +163,26 @@ def _guarded(call):
 
     wrapper.__name__ = call.__name__
     wrapper.__doc__ = call.__doc__
+    wrapper.__wrapped__ = call
     return wrapper
 
 
 # ---------------------------------------------------------------------------
 # Reading the tracker and the store
 # ---------------------------------------------------------------------------
+
+def _same_author(candidate, author):
+    """Our own account: as configured, or as the adapter spells it (S2).
+
+    Names are compared case-insensitively because the adapters' are; a comment
+    under any other name is not ours, whatever key it carries.
+    """
+    if candidate == author:
+        return True
+    if isinstance(candidate, str) and isinstance(author, str):
+        return candidate.lower() == author.lower()
+    return False
+
 
 def _anchors_from(comments, author):
     """(ours, foreign, unparsable): key first, then author, then the body."""
@@ -179,7 +193,7 @@ def _anchors_from(comments, author):
         key = getattr(comment, "key", None)
         if not isinstance(key, str) or not key.startswith(ANCHOR_KEY_PREFIX):
             continue
-        if getattr(comment, "author_id", None) != author:
+        if not _same_author(getattr(comment, "author_id", None), author):
             # another account's comment: reported, never parsed and never
             # trusted, whatever its body says
             foreign.append(comment)
@@ -192,12 +206,18 @@ def _anchors_from(comments, author):
     return ours, foreign, unparsable
 
 
-def _chain(conn):
-    """Every seq's head, recomputed once from the rows; None when one is off."""
-    heads = {}
-    previous = ledger.EMPTY_HEAD
+def _chain(conn, after=0, heads=None):
+    """Every seq's head, recomputed from the rows; None when one is off.
+
+    The first call walks the whole log **with no transaction open**; inside the
+    write transaction only the events added since are appended to the result, so
+    the lock is held for as few statements as the tick really needs.
+    """
+    heads = {} if heads is None else heads
+    previous = heads[max(heads)] if heads else ledger.EMPTY_HEAD
     try:
-        rows = conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
+        rows = conn.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq",
+                            (int(after),)).fetchall()
     except sqlite3.Error:
         return None
     for row in rows:
@@ -324,21 +344,43 @@ def _withhold(store, seq, head, at, deviations, poster, tracker=None,
         deviations=tuple(deviations))
 
 
+def _ascii(value):
+    """The text the ledger can store, whatever the adapter handed us.
+
+    A lone surrogate, a NUL or anything else that is not text is written as its
+    `ascii()` rendering: the page is about a comment, and a comment that cannot
+    be stored must not stop the tick (round 4, B4).
+    """
+    return ascii(value)
+
+
+def _page_id(comment):
+    """A page id from the comment's own bytes, when its id cannot be used."""
+    material = ("%s|%s|%s|%s" % (_ascii(getattr(comment, "author_id", None)),
+                                 _ascii(getattr(comment, "key", None)),
+                                 _ascii(getattr(comment, "at", None)),
+                                 _ascii(getattr(comment, "body", None)))
+                ).encode("utf-8", "backslashreplace")
+    return hashlib.sha256(material).hexdigest()[:32]
+
+
 def _report_foreign(store, foreign, at):
     """Page once per foreign comment; a repeat reports nothing and posts on."""
     conn = store.connection()
     for comment in foreign:
-        event_id = "page:foreign:%s:1" % comment.comment_id
+        raw = getattr(comment, "comment_id", None)
+        label = _ascii(raw) if isinstance(raw, str) and raw else _page_id(comment)
+        event_id = "page:foreign:%s:1" % label
         if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)
                         ).fetchone() is not None:
             continue
         store.append(conn, ifc.Event(
             event_id=event_id, kind="page", entity_type=ANCHOR_ENTITY,
-            entity_id=str(comment.comment_id), at=ledger._clock(at),
+            entity_id=label, at=ledger._clock(at),
             payload={"reason": "a comment carries our anchor key but another "
                                "author wrote it; reported, not trusted",
-                     "author": str(comment.author_id),
-                     "key": str(comment.key)}), 0)
+                     "author": _ascii(getattr(comment, "author_id", None)),
+                     "key": _ascii(getattr(comment, "key", None))}), 0)
 
 
 def _settle(store, anchor_id, at, state, note):
@@ -488,7 +530,7 @@ def accept_restored(store, withheld, actor, reason, at=None):
 # The lease: one tick at a time, and no network call under the write lock
 # ---------------------------------------------------------------------------
 
-def _store_path(conn):
+def _database_path(conn):
     """The file behind `main`, or None for a store that is not on disk."""
     try:
         rows = conn.execute("PRAGMA database_list").fetchall()
@@ -505,8 +547,10 @@ def _identities():
     return (ifc.ProcessIdentity(pid, ifc.process_creation_time(pid)),)
 
 
-def _claim(leases, me, identities, seconds):
+def _claim(leases, me, identities, seconds, path=None):
     """The one tick: the existing remote-write lease, or `lock_held`."""
+    if path is not None:
+        _drain_pending(leases, path)
     try:
         return leases.acquire_remote_write(ANCHOR_LEASE_SCOPE, me, identities,
                                            seconds)
@@ -536,16 +580,44 @@ def _claim(leases, me, identities, seconds):
                                            seconds)
 
 
-def _release(leases, lease, me):
-    """Release, whatever happened: an expired lease is the fallback, not a block."""
+#: Releases that were refused, kept as (store path, lease id, owner). A
+#: governor is long-lived: a store that was busy at the end of one tick would
+#: otherwise keep its lease for ever, and every later tick would be `lock_held`.
+_PENDING_RELEASES = []
+
+
+def _release(leases, lease, me, path):
+    """Release, whatever happened — and remember a release that was refused.
+
+    The next `_claim` for that store tries the remembered ones first, so one busy
+    moment cannot leave a living governor holding its own lease for ever.
+    """
     if lease is None:
         return
     try:
         leases.release(lease.lease_id, me)
-    except ifc.InterfaceRefused:
-        pass
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.LEASE_NOT_HELD:
+            _PENDING_RELEASES.append((str(path), lease.lease_id, me))
     except (OSError, sqlite3.Error):
-        pass
+        _PENDING_RELEASES.append((str(path), lease.lease_id, me))
+
+
+def _drain_pending(leases, path):
+    """Try the releases that were refused before; keep the ones still refused."""
+    keep = []
+    for store, lease_id, owner in list(_PENDING_RELEASES):
+        if str(store) != str(path):
+            keep.append((store, lease_id, owner))
+            continue
+        try:
+            leases.release(lease_id, owner)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.LEASE_NOT_HELD:
+                keep.append((store, lease_id, owner))
+        except (OSError, sqlite3.Error):
+            keep.append((store, lease_id, owner))
+    _PENDING_RELEASES[:] = keep
 
 
 # ---------------------------------------------------------------------------
@@ -574,7 +646,7 @@ def post(store, adapter, issue_key, at=None, poster="governor", author=None,
             "anchor", "post", ifc.LOCK_HELD,
             "the post runs its own short transactions; a caller's transaction "
             "would hold the write lock across the tracker calls")
-    path = _store_path(conn)
+    path = _database_path(conn)
     if path is None:
         raise ifc.InterfaceRefused(
             "anchor", "post", ifc.ARGUMENT_MISSING,
@@ -586,27 +658,39 @@ def post(store, adapter, issue_key, at=None, poster="governor", author=None,
         leases = lease_store.LeaseStore(path)
     lease = None
     try:
-        lease = _claim(leases, me, identities, lease_seconds)
+        lease = _claim(leases, me, identities, lease_seconds, path)
         return _tick(store, adapter, issue_key, at, poster, author)
     finally:
-        _release(leases, lease, me)
+        _release(leases, lease, me, path)
         if owns:
             leases.close()
 
 
 def _tick(store, adapter, issue_key, at, poster, author):
     conn = store.connection()
-    # the tracker is read with **no transaction open** (rule: no network under
-    # the write lock), and only after the lease has made this the one tick
-    comments = adapter.read_comments(issue_key)
+    # the tracker is read with **no transaction open**, and only after the lease
+    # has made this the one tick (round 3, point 1)
+    try:
+        comments = adapter.read_comments(issue_key)
+    except ifc.InterfaceRefused:
+        raise
+    except Exception as exc:            # S6: any other failure is a refusal too
+        raise ifc.InterfaceRefused(
+            "anchor", "post", ifc.ADAPTER_UNKNOWN,
+            "the tracker could not be read: %s: %s"
+            % (type(exc).__name__, exc)) from None
     ours, foreign, unparsable = _anchors_from(comments, author)
+    heads = _chain(conn)                # S4: outside the write transaction
     naming = None
     acceptance_id = None
     with store.unit(conn):                                   # short: the record
         _report_foreign(store, foreign, at)
         seq, head = store.chain_head(conn)
         rows = conn.execute("SELECT * FROM anchors ORDER BY rowid").fetchall()
-        deviations = _deviations(rows, ours, unparsable, _chain(conn))
+        if heads is not None:
+            # only the events added since are appended to what was computed
+            heads = _chain(conn, max(heads) if heads else 0, heads)
+        deviations = _deviations(rows, ours, unparsable, heads)
         accepted = _accepted(conn)
         if deviations and not _covers(accepted, deviations):
             return _withhold(store, seq, head, at, deviations, poster,
@@ -615,6 +699,17 @@ def _tick(store, adapter, issue_key, at, poster, author):
             return AnchorPost("empty", "", 0, ledger.EMPTY_HEAD,
                               "nothing to anchor: the log is empty and the "
                               "tracker holds no anchor", None)
+        foreign_row = _foreign_key_holder(rows, comments, author)
+        if foreign_row is not None:
+            # one of our own rows' keys is held by another author: refuse, name
+            # both, and post nothing until it is gone or the configured author
+            # fits (round 4, S2)
+            raise ifc.InterfaceRefused(
+                "anchor", "post", ifc.ARGUMENT_MISSING,
+                "the tracker holds %s under %r, not %r; the anchor posts nothing "
+                "while that is so"
+                % (ledger.KEY_PREFIX + foreign_row[0]["id"],
+                   _ascii(getattr(foreign_row[1], "author_id", None)), author))
         _settle_rows(store, rows, ours, at)
         anchor_id = _next_id(conn, seq)
         _record(conn, anchor_id, seq, head, at, poster, "posted")
@@ -627,19 +722,29 @@ def _tick(store, adapter, issue_key, at, poster, author):
             acceptance_id = accepted.get("acceptance_id")
 
     key = ledger.KEY_PREFIX + anchor_id
-    note = ""
     try:
-        delivery = adapter.comment(issue_key,
-                                   body_for(anchor_id, seq, head, naming), key)
-    except Exception as exc:          # any adapter failure: look, never guess
-        delivery = None
-        note = str(getattr(exc, "detail", None) or exc)
+        adapter.comment(issue_key, body_for(anchor_id, seq, head, naming), key)
+    except Exception:                 # any adapter failure: look, never guess
+        pass
     try:
-        back = _find(_anchors_from(adapter.read_comments(issue_key), author)[0],
-                     anchor_id)
+        again = adapter.read_comments(issue_key)
+        back = _find(_anchors_from(again, author)[0], anchor_id)
     except Exception as exc:          # the read-back failed: posted, not a guess
         return _unknown(anchor_id, seq, head,
                         "the read-back failed: %s" % (exc,))
+    if back is None:
+        other = _same_id_other_author(again, anchor_id, author)
+        if other is not None:
+            # our id came back under another name: refuse, name both, and do not
+            # post the head again (S2). The row is settled in its own unit, so
+            # the refusal does not roll that away.
+            detail = ("the comment for %s came back as %r, not %r; the anchor "
+                      "did not post again"
+                      % (anchor_id, getattr(other, "author_id", None), author))
+            with store.unit(conn):
+                _settle(store, anchor_id, at, "failed", detail)
+            raise ifc.InterfaceRefused("anchor", "post",
+                                       ifc.ARGUMENT_MISSING, detail)
     with store.unit(conn):                                  # short: the result
         if back is not None and back[1][1] == int(seq) and back[1][2] == head:
             _confirm(store, anchor_id, back[0].comment_id, at,
@@ -651,18 +756,51 @@ def _tick(store, adapter, issue_key, at, poster, author):
                 store, seq, head, at,
                 [("mismatch", anchor_id, back[1][1], back[1][2])], poster,
                 tracker=(back[0], back[1]), local=(seq, head))
-        _settle(store, anchor_id, at, "failed",
-                "the comment is not visible after the write: not posted")
-        return AnchorPost("failed", anchor_id, seq, head,
-                          note or "the comment is not visible after the write",
-                          getattr(delivery, "remote_id", None))
+        # not visible yet: the row stays `posted`, and the next tick looks again
+        # before it settles it (S1)
+        return AnchorPost("posted", anchor_id, seq, head,
+                          "the comment is not visible after the write yet", None)
 
 
-def _unknown(anchor_id, seq, head, exc, detail=None):
+def _foreign_key_holder(rows, comments, author):
+    """(row, comment) when our own row's key is held by another author.
+
+    Only rows that **our own account has not confirmed** are looked at: a
+    stranger who copies the key of an anchor we already confirmed cannot stop
+    the anchor, and a key nobody of ours ever wrote stays a report. A row of
+    ours that our account has not confirmed, with its key in a stranger's hands,
+    is the case S2 refuses on.
+    """
+    by_id = {row["id"]: row for row in rows if row["state"] != "confirmed"}
+    if not by_id:
+        return None
+    for comment in comments:
+        key = getattr(comment, "key", None)
+        if not isinstance(key, str) or not key.startswith(ANCHOR_KEY_PREFIX):
+            continue
+        if _same_author(getattr(comment, "author_id", None), author):
+            continue
+        row = by_id.get(key[len(ledger.KEY_PREFIX):])
+        if row is not None:
+            return row, comment
+    return None
+
+
+def _same_id_other_author(comments, anchor_id, author):
+    """A comment carrying our anchor id that our account did not write, or None."""
+    wanted = ledger.KEY_PREFIX + anchor_id
+    for comment in comments:
+        if getattr(comment, "key", None) == wanted and not _same_author(
+                getattr(comment, "author_id", None), author):
+            return comment
+    return None
+
+
+def _unknown(anchor_id, seq, head, exc):
     """The write's fate is unknown: the row stays `posted` for the next tick."""
     return AnchorPost("posted", anchor_id, seq, head,
                       "the write is unknown and the next tick settles it: %s"
-                      % (detail or exc,), None)
+                      % (exc,), None)
 
 
 def _settle_rows(store, rows, ours, at):

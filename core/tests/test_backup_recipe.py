@@ -11,11 +11,46 @@ Run: python -m unittest discover -s core/tests -v
 from backup_kit import *  # noqa: F401,F403
 
 
+class Guarded(Base):
+    """Every public call of the module answers with a refusal, never a raw error."""
+
+    def test_every_public_call_is_guarded(self):
+        for name in ("take", "restore", "prepare", "change_schema",
+                     "rebuild_table"):
+            with self.subTest(call=name):
+                call = getattr(backup, name)
+                self.assertTrue(hasattr(call, "__wrapped__"),
+                                f"{name} lost its guard")
+
+    def test_a_sqlite_error_inside_prepare_is_a_refusal(self):
+        store = self.store()
+        store.close()
+        real = ledger.Ledger.open
+
+        def dying(path):
+            raise sqlite3.OperationalError("database is locked")
+
+        ledger.Ledger.open = dying
+        try:
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                backup.prepare(self.db, at=NOW, backups_dir=self.tmp / "b")
+        finally:
+            ledger.Ledger.open = real
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+
+
 class SchemaChange(Base):
+    """The versions come from the migrations, so the next one does not break this."""
+
+    CURRENT = max(one.version for one in schema.CONTROL_MIGRATIONS)
+    NEXT = CURRENT + 1
+    OLD = tuple(one for one in schema.CONTROL_MIGRATIONS
+                if one.version < max(two.version
+                                     for two in schema.CONTROL_MIGRATIONS))
     BROKEN = tuple(schema.CONTROL_MIGRATIONS) + (
-        schema.Migration(2, "broken", ("CREATE TABLE events (x)",)),)
+        schema.Migration(NEXT, "broken", ("CREATE TABLE events (x)",)),)
     GOOD = tuple(schema.CONTROL_MIGRATIONS) + (
-        schema.Migration(2, "add a table",
+        schema.Migration(NEXT, "add a table",
                          ("CREATE TABLE moved (a TEXT)",)),)
 
     def test_the_old_file_stays_after_a_failed_migration(self):
@@ -53,7 +88,8 @@ class SchemaChange(Base):
         record = backup.change_schema(self.db, self.GOOD, at=NOW,
                                       prepared=prepared)
         self.assertTrue(record.ok, record.error)
-        self.assertEqual((record.version_from, record.version_to), (1, 2))
+        self.assertEqual((record.version_from, record.version_to),
+                         (self.CURRENT, self.NEXT))
         self.assertNotEqual(record.new_path, str(self.db))
         self.assertEqual(sha256(self.db), before,
                          "the old file was written during the change")
@@ -74,6 +110,64 @@ class SchemaChange(Base):
         self.assertIn("upgrade_required", str(caught.exception))
         self.assertIn("prepare", str(caught.exception))
         self.assertEqual(len(self.ids()), 3, "the store was touched anyway")
+
+    def test_a_real_old_store_upgrades_and_keeps_its_rows(self):
+        """One real upgrade: the store as the previous version left it."""
+        if not self.OLD:
+            self.skipTest("there is no older version to upgrade from")
+        path = self.db
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = schema.open_control(path, create=True, migrations=self.OLD)
+        store = ledger.Ledger(conn=conn)
+        try:
+            for number in range(1, 4):
+                store.append(conn, ifc.Event(
+                    event_id="EV-%d" % number, kind="note",
+                    entity_type="ticket", entity_id="PROJ-1", at=NOW),
+                    number - 1)
+        finally:
+            conn.close()
+        self.assertEqual(schema.version_of(path), self.CURRENT - 1)
+        # `prepare` is the OLD release's job: it knows the old schema
+        real = schema.CONTROL_MIGRATIONS
+        schema.CONTROL_MIGRATIONS = self.OLD
+        try:
+            prepared = backup.prepare(path, at=NOW,
+                                      backups_dir=self.tmp / "backups")
+        finally:
+            schema.CONTROL_MIGRATIONS = real
+        result = backup.change_schema(path, schema.CONTROL_MIGRATIONS, at=NOW,
+                                      prepared=prepared)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual((result.version_from, result.version_to),
+                         (self.CURRENT - 1, self.CURRENT))
+        upgraded = schema.open_control(result.new_path, create=False)
+        try:
+            self.assertEqual([row[0] for row in upgraded.execute(
+                "SELECT id FROM events WHERE entity_id='PROJ-1' ORDER BY seq")],
+                ["EV-1", "EV-2", "EV-3"], "the rows did not come across")
+        finally:
+            upgraded.close()
+
+    def test_a_record_of_another_store_is_refused(self):
+        """S3: the record must be this store's, its file there, its hash right."""
+        store = self.store()
+        store.close()
+        other = ledger.Ledger.create(self.tmp / "state" / "other.db", at=NOW)
+        other.append(other.connection(), ifc.Event(
+            event_id="O-1", kind="note", entity_type="ticket",
+            entity_id="PROJ-1", at=NOW), 0)
+        other.close()
+        stranger = backup.prepare(self.tmp / "state" / "other.db", at=NOW)
+        with self.assertRaises(schema.SchemaRefused) as caught:
+            backup.change_schema(self.db, self.GOOD, at=NOW, prepared=stranger)
+        self.assertIn("upgrade_required", str(caught.exception))
+        mine = backup.prepare(self.db, at=NOW)
+        Path(mine.path).unlink()
+        with self.assertRaises(schema.SchemaRefused) as gone:
+            backup.change_schema(self.db, self.GOOD, at=NOW, prepared=mine)
+        self.assertIn("upgrade_required", str(gone.exception))
+        self.assertIn("gone", str(gone.exception))
 
     def test_the_original_is_byte_identical_with_no_other_connection_open(self):
         store = self.store()
