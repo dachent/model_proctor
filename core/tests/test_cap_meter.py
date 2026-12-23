@@ -51,6 +51,7 @@ CHILD = '''
 import json, sys, time
 sys.path.insert(0, sys.argv[1])
 import cap_meter
+import interfaces as ifc
 import lease_store
 db, index, start = sys.argv[2], sys.argv[3], float(sys.argv[4])
 config, now = json.loads(sys.argv[5]), sys.argv[6]
@@ -63,7 +64,7 @@ try:
         slot = meter.request_slot("lane-a", "sess-" + index, "agent", 600,
                                   now=now)
         print(json.dumps({"outcome": "granted", "slot": slot.slot_id}))
-    except cap_meter.CapRefused as exc:
+    except ifc.InterfaceRefused as exc:
         print(json.dumps({"outcome": "refused", "code": exc.code}))
 finally:
     meter.close()
@@ -217,9 +218,9 @@ class Readings(MeterCase):
         self.assertEqual(tick.decision.cap, 0)
         self.assertTrue(tick.decision.paused)
         self._assert_reason(tick.decision, "reading_missing")
-        with self.assertRaises(cap_meter.CapRefused) as caught:
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
             meter.request_slot("lane-a", "sess-a", "agent", 30)
-        self.assertEqual(caught.exception.code, "cap_exceeded")
+        self.assertEqual(caught.exception.code, ifc.CAP_EXCEEDED)
 
     def test_a_stale_reading_never_raises_the_cap(self):
         meter = self.meter()
@@ -322,7 +323,7 @@ class Readings(MeterCase):
         self.assertEqual(decision.new_starts, 0)
         self.assertGreater(decision.terms["capacity_left"], 0)
         self._assert_reason(decision, "class_quota")
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "sess-a", "agent", 30)
 
     def test_an_exhausted_provider_credit_is_zero_slots(self):
@@ -451,7 +452,7 @@ class Terms(MeterCase):
         self.assertFalse(decision.paused)
         for index in range(4):
             meter.request_slot("lane-a", "new-%d" % index, "agent", 600)
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "new-4", "agent", 600)
         self.assertEqual(len(self.leases.held_slots()), 8)
 
@@ -465,7 +466,7 @@ class Terms(MeterCase):
         self.assertEqual(decision.cap, 4)
         for index in range(2):
             meter.request_slot("lane-a", "new-%d" % index, "agent", 600)
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "new-2", "agent", 600)
 
     def test_a_freed_slot_gives_nothing_back_until_the_next_reading(self):
@@ -473,9 +474,9 @@ class Terms(MeterCase):
         self._reading(1)
         first = meter.request_slot("lane-a", "sess-a", "agent", 600)
         self.leases.release_slot(first.slot_id, "sess-a")
-        with self.assertRaises(cap_meter.CapRefused) as caught:
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
             meter.request_slot("lane-a", "sess-b", "agent", 600)
-        self.assertEqual(caught.exception.code, "cap_exceeded")
+        self.assertEqual(caught.exception.code, ifc.CAP_EXCEEDED)
         self._reading(1)
         meter.request_slot("lane-a", "sess-b", "agent", 600)
 
@@ -484,7 +485,7 @@ class Terms(MeterCase):
         self._reading(9)
         for index in range(4):
             meter.request_slot("lane-a", "sess-%d" % index, "agent", 600)
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "sess-4", "agent", 600)
         self.clock.advance(seconds=301)
         meter.record_reading(
@@ -496,7 +497,7 @@ class Terms(MeterCase):
         self.assertEqual(decision.new_starts, 0)
         self.assertFalse(decision.paused)
         self.assertEqual(decision.cap, 4)
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "sess-5", "agent", 600)
 
     def test_ended_slots_from_the_future_do_not_count(self):
@@ -509,7 +510,7 @@ class Terms(MeterCase):
         self.clock.advance(hours=-6)
         self._reading(1)
         meter.request_slot("lane-a", "now-1", "agent", 600)
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "now-2", "agent", 600)
 
     def test_old_ended_rows_do_not_count(self):
@@ -523,7 +524,7 @@ class Terms(MeterCase):
         self._reading(2)
         meter.request_slot("lane-a", "new-a", "agent", 600)
         meter.request_slot("lane-a", "new-b", "agent", 600)
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "new-c", "agent", 600)
 
     def test_a_slot_with_an_unreadable_or_future_taken_at_is_pending(self):
@@ -542,7 +543,7 @@ class Terms(MeterCase):
         decision = meter.decide()
         self.assertEqual(decision.terms["slots"]["pending"], 2)
         self.assertEqual(decision.terms["slots"]["held_not_pending"], 0)
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "sess-z", "agent", 600)
 
 
@@ -728,9 +729,9 @@ class Slots(MeterCase):
         meter = self.meter()
         self._cap(meter, 1)
         held = meter.request_slot("lane-a", "sess-a", "agent", 600)
-        with self.assertRaises(cap_meter.CapRefused) as caught:
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
             meter.request_slot("lane-a", "sess-b", "agent", 600)
-        self.assertEqual(caught.exception.code, "cap_exceeded")
+        self.assertEqual(caught.exception.code, ifc.CAP_EXCEEDED)
         self.assertEqual([slot.slot_id for slot in self.leases.held_slots()],
                          [held.slot_id])
 
@@ -754,7 +755,7 @@ class Slots(MeterCase):
         self.assertEqual(sorted(answer["outcome"] for answer in answers),
                          ["granted", "refused"])
         self.assertEqual([answer["code"] for answer in answers
-                          if answer["outcome"] == "refused"], ["cap_exceeded"])
+                          if answer["outcome"] == "refused"], [ifc.CAP_EXCEEDED])
         held = self.leases.held_slots()
         self.assertEqual(len(held), 1)
         granted = [answer for answer in answers
@@ -776,9 +777,9 @@ class Slots(MeterCase):
                 return real.acquire_slot(lane, session, agent, ttl)
 
         meter._leases = Racing()
-        with self.assertRaises(cap_meter.CapRefused) as caught:
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
             meter.request_slot("lane-a", "sess-a", "agent", 600)
-        self.assertEqual(caught.exception.code, "cap_exceeded")
+        self.assertEqual(caught.exception.code, ifc.CAP_EXCEEDED)
         self.assertEqual([slot.session_id for slot in real.held_slots()],
                          ["sess-other"])
 
@@ -807,7 +808,7 @@ class Slots(MeterCase):
                 return real.release_slot(slot_id, session_id)
 
         meter._leases = Racing()
-        with self.assertRaises(cap_meter.CapRefused) as caught:
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
             meter.request_slot("lane-a", "sess-a", "agent", 600)
         detail = caught.exception.detail or ""
         self.assertIn("still held", detail)
@@ -903,7 +904,7 @@ class Slots(MeterCase):
                          [ifc.LEASE_INVALID])
         self.assertEqual([one.slot_id for one in self.leases.held_slots()],
                          [slot.slot_id])
-        with self.assertRaises(cap_meter.CapRefused):
+        with self.assertRaises(ifc.InterfaceRefused):
             meter.request_slot("lane-a", "sess-other", "agent", 30)
 
     def test_a_reclaimed_session_releases_its_slot(self):

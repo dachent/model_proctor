@@ -73,8 +73,9 @@ cannot be parsed (`"nan"` included) closes the provider term; an unreported
 credit (NULL) holds nothing.
 
 Times are UTC with `Z` (the lease store's), so one clock drives the meter and
-the slots it takes. `cap_exceeded` is this module's own refusal code:
-`interfaces.CODES` is frozen and has no cap code.
+the slots it takes. A refusal is the interface's `InterfaceRefused` with
+`cap_exceeded` (`interfaces.CAP_EXCEEDED`), the lane and session named in the
+detail.
 
 Stdlib only, Python 3.10.
 """
@@ -103,8 +104,6 @@ INTERFACE = "CapMeter"
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 TIME_EXAMPLE = "2030-01-01T00:00:00Z"
 
-CAP_EXCEEDED = "cap_exceeded"
-
 REQUIRED_CONFIG = ("lane_peak_bytes", "provider_max_in_flight",
                    "provider_max_input_tokens", "tokens_per_lane")
 OPTIONAL_CONFIG = ("max_reading_age_seconds", "settle_seconds",
@@ -132,18 +131,6 @@ _SLOT_ROWS = ("SELECT id, lane, session_id, taken_at, state FROM slot_leases "
               "WHERE state='held' OR taken_at >= ?")
 _SESSION_LEASES = ("SELECT id, state, granted_at FROM leases WHERE "
                    "kind='session' AND lower(scope)=lower(?)")
-
-
-class CapRefused(RuntimeError):
-    """The meter refused a slot request: `code` is `cap_exceeded`."""
-
-    def __init__(self, code, detail=None):
-        if code != CAP_EXCEEDED:
-            raise ValueError(f"{code!r} is not a CapMeter refusal code")
-        self.code = code
-        self.detail = detail
-        super().__init__(f"{INTERFACE} refused: {code}"
-                         + (f": {detail}" if detail else ""))
 
 
 class Decision(NamedTuple):
@@ -903,9 +890,10 @@ class CapMeter:
             except ifc.InterfaceRefused as exc:
                 last = exc
                 time.sleep(0.05)
-        raise CapRefused(
-            CAP_EXCEEDED,
-            f"the slot {slot.slot_id} is still held: release_slot refused "
+        raise ifc.InterfaceRefused(
+            INTERFACE, "request_slot", ifc.CAP_EXCEEDED,
+            f"lane {slot.lane}, session {session_id}: the slot "
+            f"{slot.slot_id} is still held: release_slot refused "
             f"({getattr(last, 'code', type(last).__name__)}); the next tick "
             f"reports it and the governor frees it")
 
@@ -928,24 +916,27 @@ class CapMeter:
         with self._exclusive("request_slot"):
             decision = self.decide(now)
             if decision.paused or decision.new_starts <= 0:
-                raise CapRefused(
-                    CAP_EXCEEDED,
-                    "the reading allows no new start: "
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "request_slot", ifc.CAP_EXCEEDED,
+                    f"lane {lane}, session {session_id}: the reading allows no "
+                    f"new start (0 of 0): "
                     + json.dumps(list(decision.reasons), sort_keys=True))
             counts = self._slot_counts(decision.reading_at, decision.at)
             if counts["used"] >= decision.new_starts:
-                raise CapRefused(
-                    CAP_EXCEEDED,
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "request_slot", ifc.CAP_EXCEEDED,
+                    f"lane {lane}, session {session_id}: "
                     f"{counts['used']} start(s) of {decision.new_starts} are "
                     f"already used by this reading")
             slot = self._leases.acquire_slot(lane, session_id, agent, ttl)
             fresh = self._slot_counts(decision.reading_at, decision.at)
             if fresh["used"] > decision.new_starts:
                 self._back_out(slot, session_id)
-                raise CapRefused(
-                    CAP_EXCEEDED,
-                    f"{fresh['used']} starts of {decision.new_starts} after "
-                    f"the insert; this request released its own slot again")
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "request_slot", ifc.CAP_EXCEEDED,
+                    f"lane {lane}, session {session_id}: {fresh['used']} starts "
+                    f"of {decision.new_starts} after the insert; this request "
+                    f"released its own slot {slot.slot_id} again")
             return slot
 
 
