@@ -355,6 +355,20 @@ class TestLaunchBudget(unittest.TestCase):
         self.assertEqual(pid, 4242, "the pid comes from the claim")
         self.assertEqual(len(runner.timeouts), 1, "no second launch")
 
+    def test_the_scratch_folder_is_gone_after_a_timeout(self):
+        """PR #170's PowerShell scratch folder: dropped on a timeout too."""
+        appdata = tempfile.mkdtemp(prefix="mp-wmi-appdata-")
+        self.addCleanup(shutil.rmtree, appdata, ignore_errors=True)
+        runner = FakeRun(self.clock, lambda: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired("powershell", 100)), cost=10.0)
+        with unittest.mock.patch.object(delegate.tempfile, "mkdtemp",
+                                        lambda **kw: appdata):
+            with self.assertRaises(delegate.CustodyError):
+                self.spawn(runner)
+        self.assertFalse(os.path.exists(appdata),
+                         "the PowerShell scratch folder must not outlive the "
+                         "launch, a timed-out call included")
+
     def test_a_junk_line_after_a_valid_one_is_settled_by_the_claim(self):
         """A valid answer followed by junk is no answer: the claim decides."""
         def junk_after_a_valid_line():

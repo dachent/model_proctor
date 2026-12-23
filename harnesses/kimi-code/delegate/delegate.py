@@ -1346,9 +1346,19 @@ def wmi_spawn_detached(command_line, working_dir, deadline=None,
     if not _IS_WINDOWS:
         raise CustodyError("WMI detached launch is Windows-only")
     env = dict(_MINIMAL_TOOL_ENV)
+    # A minimal environment has no LOCALAPPDATA, and PowerShell with none writes
+    # its module cache to `Microsoft\Windows\PowerShell` beside its working
+    # directory — which is the checkout. Give it a scratch one, removed after.
+    appdata = tempfile.mkdtemp(prefix="mp-wmi-appdata-")
+    env["LOCALAPPDATA"] = appdata
+    env["APPDATA"] = appdata
     env["MP_DETACH_CL"] = command_line
     env["MP_DETACH_CWD"] = working_dir
-    return _launch_through_wmi(env, deadline, command_line, claim_prefix)
+    try:
+        return _launch_through_wmi(env, deadline, command_line, claim_prefix)
+    finally:
+        # Every path out, a refusal or Ctrl-C included, drops the scratch folder.
+        shutil.rmtree(appdata, ignore_errors=True)
 
 
 def _launch_through_wmi(env, deadline, command_line, claim_prefix=None):
