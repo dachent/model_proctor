@@ -694,6 +694,20 @@ class Rollback(Base):
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM ab_verdicts").fetchone()[0], 0)
 
 
+class Mutants(Base):
+    """The rules the mutant sweep found unpinned, written after it found them."""
+
+    def test_a_waiver_for_an_item_that_did_not_move_says_invalid_waiver(self):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        result = sprint_ab.compare(sprint_ab.collect(repo.spec()), waivers={
+            "core/tests/test_b.py::B.test_1": "github:comment:9"})
+        self.assertEqual(result.reason, "invalid_waiver", result.brief())
+        self.assertIn("not a not-measured, missing or undeclared item",
+                      " ".join(result.problems))
+
+
 class Rows(Base):
     """One per row of R5: the table is the one that judges."""
 
