@@ -1074,6 +1074,20 @@ class Round4(CloseCase):
         noted = lease_store.LeaseStore._sidecar_read(self.entry_of(closed))["noted"]
         self.assertTrue(any("lfs" in one for one in noted), noted)
 
+    def test_an_unreadable_packed_refs_refuses(self):
+        tree = self.clone("packedrefs")
+        git("pack-refs", "--all", cwd=tree)
+        packed = tree / ".git" / "packed-refs"
+        subprocess.run(["icacls", str(packed), "/deny",
+                        os.environ.get("USERNAME", "nobody") + ":(R)"],
+                       capture_output=True)
+        self.addCleanup(subprocess.run,
+                        ["icacls", str(packed), "/remove:d",
+                         os.environ.get("USERNAME", "nobody")],
+                        capture_output=True)
+        error = self.refuses(tree)
+        self.assertIn("cannot be read", error.detail)
+
     def test_a_deeply_nested_sidecar_is_kept_and_the_sweep_goes_on(self):
         tree = self.empty("nested")
         closed = self.closes(tree)

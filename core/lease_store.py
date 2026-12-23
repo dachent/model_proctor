@@ -427,7 +427,10 @@ def _ruling(folder, exe=None):
                 return no(f"{path} belongs to no repository; a close without a "
                           f"discard does not move it")
         for repo in repos:
-            shape, gitdir = _shape_of(repo, folder)
+            try:
+                shape, gitdir = _shape_of(repo, folder)
+            except _Unlisted as exc:
+                return no(str(exc))
             if shape is None:
                 return no(f"shape not known: {gitdir}")
             for name in IN_PROGRESS:
@@ -444,7 +447,10 @@ def _ruling(folder, exe=None):
                     return no(f"shape not known: {repo} holds {name}/ with content")
             if (Path(repo) / ".gitmodules").is_file():
                 return no(f"shape not known: {repo} holds .gitmodules")
-            view = _view(gitdir, base)
+            try:
+                view = _view(gitdir, base)
+            except _Unlisted as exc:
+                return no(str(exc))
             env = _view_env(view, repo)
             links = _g(exe, view, env, "ls-tree", "-r", "HEAD")
             if not _ok(links):
