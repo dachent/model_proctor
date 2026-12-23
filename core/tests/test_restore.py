@@ -1255,6 +1255,43 @@ class Restore(_Helpers):
         self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
         self.assertIn("decide_grant", str(caught.exception))
 
+    # -- round 8, point 1: the evidence is what claim wrote -------------------
+    def test_a_hashless_attempt_killed_after_the_call_is_still_an_attempt(self):
+        # a1: claim marked, the call ran, the process died before the return
+        # mark: the marks are the row and the lease, not written_at
+        import remote_writes
+        writer = self.writer()
+        real_after = writer._after
+
+        def die(*args, **kwargs):
+            raise SystemExit()
+        real_lookup = self.tracker.lookup_by_key
+        self.tracker.lookup_by_key = lambda key: ifc.Found(
+            key, real_lookup(key).remote_id, real_lookup(key).kind, None)
+        writer._after = die
+        try:
+            with self.assertRaises(SystemExit):
+                writer.send(self.adapter(), lambda gated, key: gated.comment(
+                    ISSUE, remote_writes.body_with_key("x", key), key),
+                    kind="comment", target=ISSUE, body="x", key="bvh:rw-k",
+                    ticket_key=ISSUE)
+        finally:
+            writer._after = real_after
+        row = self.conn.execute(
+            "SELECT i.body_ref, r.written_at FROM remote_write_intents i "
+            "LEFT JOIN remote_write_results r USING(intent_id) "
+            "WHERE i.key='bvh:rw-k'").fetchone()
+        self.assertEqual(row["written_at"], None, dict(row))
+        self.assertTrue(str(row["body_ref"] or "").startswith("lease:"))
+        outcomes = [one for one in writer.reconcile(self.adapter())
+                    if one.intent.key == "bvh:rw-k"]
+        self.assertEqual([one.intent.state for one in outcomes], ["CONFIRMED"],
+                         [(one.intent.state, one.why) for one in outcomes])
+        self.assertIn(remote_writes.NOT_COMPARED, outcomes[0].result.read_back)
+        self.assertNotIn("did not attempt", outcomes[0].why)
+
+    # -- round 8, point 4: held requests run first, in arrival order ----------
+
 
 _TEMPLATE = []
 _TEMPLATE_COMMENTS = []
@@ -2194,6 +2231,30 @@ class Shared(_Helpers):
         with self.assertRaises(resume.ResumeRefused) as caught:
             resume.restore_state(self.conn)
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+
+
+    # -- round 8, point 2: a restored store always demands the target ---------
+    def test_a_restored_store_demands_the_target_even_with_an_attempt(self):
+        # b1: a failed call on another ticket while the lookup lagged
+        self.tracker.comment(ISSUE, "x\nbvh:rw-drill", "bvh:rw-drill")
+        real = self.tracker.lookup_by_key
+
+        def missing(key):
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, key)
+        self.tracker.lookup_by_key = missing
+        writer = self.writer()
+
+        def call(gated, key):
+            self.tracker.lookup_by_key = real     # the lag lifts inside the call
+            raise OSError("500")                  # ... and the call fails
+        outcome = writer.send(self.adapter(), call, kind="comment", target="P-7",
+                              body="x", key="bvh:rw-drill", ticket_key="P-7")
+        self.assertNotEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertIn("another ticket", outcome.why)
+        self.assertEqual(self.tracker.count("P-7"), 0)
+
+    # -- round 8, point 3: one check for a listing ----------------------------
 
 
 def _raising(key):

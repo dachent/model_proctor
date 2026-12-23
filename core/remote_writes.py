@@ -779,18 +779,33 @@ class RemoteWriter:
     def _attempted(self, stored):
         """Did this store's own send path mark an attempt for this intent?
 
-        `claim` writes the attempt before the remote call — the result row and
-        `body_ref=lease:<id>` — and `_returned` writes the return mark
-        (`written_at`). Nothing else in the frozen schema says "this store tried
-        this write": an intent the store never claimed carries neither, and then
-        a settle has nothing to loosen, so it reads the tracker exactly as
-        `send` does. A row the restore brought back carries the marks of the
-        attempt it records — an attempt that did happen.
+        `claim` writes the marks **before** the remote call: the result row (an
+        outcome, no return mark yet) and `body_ref=lease:<id>`. The return mark
+        (`written_at`) is written after the call and is no part of the evidence —
+        a process killed inside the call, or one whose honest write had no hash
+        to compare, still attempted the write (r8, a1). Nothing else in the
+        frozen schema says "this store tried".
         """
         if not str(stored.body_ref or "").startswith("lease:"):
             return False
-        result = self.result(stored.intent_id)
-        return result is not None and result.written_at is not None
+        return self.result(stored.intent_id) is not None
+
+    def _holds_restore(self, call):
+        """Does this store hold a restore at all, accepted or not?
+
+        In such a store a lookup by key cannot say which ticket an object stands
+        on, so `settle` demands the target even when the attempt is proven
+        (r8, b1/b2).
+        """
+        import resume
+        try:
+            marker = resume.restore_state(self._conn)
+        except Exception as exc:
+            raise RemoteWriteRefused(
+                call, getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}"
+            ) from None
+        return marker.get("state") not in (None, "none")
 
     def settle(self, adapter, intent, lease):
         """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt."""
@@ -803,7 +818,7 @@ class RemoteWriter:
             return WriteOutcome(stored, self.result(stored.intent_id), False,
                                 "already confirmed")
         current = self.result(stored.intent_id)
-        strict = not self._attempted(stored)
+        strict = self._holds_restore("settle") or not self._attempted(stored)
         reading = self.look_at(adapter, stored, demand_target=strict)
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
@@ -815,8 +830,8 @@ class RemoteWriter:
         if strict and not reading.compared:
             return self._doubt(
                 stored, "the object is there but its content hash was not read, "
-                        "and this store did not attempt this write: in doubt, "
-                        "never confirmed", current)
+                        "and only a hash tells this write from another: in "
+                        "doubt, never confirmed", current)
         return self._land(stored, reading.found, current,
                           None if reading.compared else NOT_COMPARED)
 
