@@ -743,8 +743,8 @@ def _journal_store(root):
             raise SystemExit(_emit({
                 "error": "journal_imported_without_store",
                 "detail": f"{moved[0]} is here, so this journal was imported; "
-                          f"name the store in MODEL_PROCTOR_CONTROL_DB (or pass "
-                          f"--control-db) instead of writing to the file again",
+                          f"name the store in MODEL_PROCTOR_CONTROL_DB instead "
+                          f"of writing to the file again",
                 "imported": str(moved[0])}, 1))
         return None
     module = _loop_state()
@@ -1429,7 +1429,13 @@ def _sweep_scratch(sroot, state, dispatch_id):
         if d.get("child_home"):
             keep.append(d["child_home"])
     finished = set()
-    for e in _journal_entries(sroot):
+    try:
+        entries = _journal_entries(sroot)
+    except JournalUnreadable as exc:
+        # an open set nobody can read is not an empty one: sweep nothing
+        return {"root": str(scratch_root()), "removed": [], "kept": [],
+                "errors": ["swept_nothing: journal_%s" % exc.state]}
+    for e in entries:
         if (e.get("event") == "dispatch_finished" and e.get("dispatch_id")
                 and e.get("task_id") != state.get("task_id")):
             finished.add(e["dispatch_id"])
@@ -1621,6 +1627,15 @@ def cmd_dispatch(args):
     except JournalUnreadable as exc:
         journal_open = {}          # advisory only; the state is named below
         journal_state = exc.state
+    if journal_state in ("stale", "unreadable"):
+        # R9: an open set nobody can read blocks the spawn, by name, as JSON;
+        # nothing is swept and nothing is spawned on an unknown journal
+        _refuse(sroot, "dispatch", {
+            "error": "journal_unreadable",
+            "journal_state": journal_state,
+            "detail": "the store's board cannot be read, so the open set is "
+                      "unknown; no worker is spawned until a governor ticks",
+            "requires": "a fresh snapshot (run `loopctl tick`)"})
     for did, e in sorted(journal_open.items()):
         started = _ts_to_epoch(e.get("at"))
         if started is not None and time.time() - started > journal_ceiling:
@@ -1897,6 +1912,13 @@ def _cmd_verify_impl(args):
     sroot = _state_root(ws, args.state_dir)
     state = _load_state(sroot)
     check_state_identity(state, task, ws, sroot)
+    # R9: a store whose board cannot be read is refused by name as JSON,
+    # before any measurement is spent on a tree nobody can vouch for
+    journal_state, journal_view = _journal_view(sroot)
+    if journal_state in ("stale", "unreadable"):
+        _refuse(sroot, "verify", {"error": "journal_unreadable",
+                                  "journal_state": journal_state,
+                                  "detail": journal_view})
     # TOOL-033: the verifier runs on its own budget. Pre-split states carry
     # no verify_timeout_s; they keep the legacy behavior exactly (timeout_s).
     verify_timeout_s = state["budget"].get("verify_timeout_s",
@@ -2561,7 +2583,9 @@ def cmd_status(args):
                                 if progress_degraded else []),
         **state,
     }
-    return _emit(out)
+    # R9: a board nobody can read is a named refusal (the JSON states it), so
+    # a reader cannot mistake an empty listing for an empty open set
+    return _emit(out, 1 if journal_state in ("stale", "unreadable") else 0)
 
 
 def cmd_timeouts(args):

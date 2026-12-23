@@ -574,6 +574,43 @@ class ControlDbJournalTest(unittest.TestCase):
                                   {"error": "journal_unreadable",
                                    "journal_state": "stale"})
 
+    def test_a_board_nobody_can_read_refuses_each_command_by_name(self):
+        """Review R9: dispatch/status/verify/accept name it as JSON; no sweep."""
+        path = self.state / "snapshot.json"
+        path.write_text(json.dumps({"schema": "bvh.snapshot/v1", "tick": 1,
+                                    "tick_at": "2020-01-01T00:00:00",
+                                    "payload": {"parts": {"loop": {}}}}),
+                        encoding="utf-8")
+        env = self._env()
+        rc, out = run_runner("dispatch", "--workspace", self.ws, "--task",
+                             self.task, "--delegate", str(FAKE_WORKER),
+                             env_extra=env)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["error"], "journal_unreadable")
+        self.assertEqual(out["journal_state"], "stale")
+        self.assertFalse((self.sdir / "journal.jsonl").exists())
+        self.assertEqual(json.loads((self.sdir / "state.json")
+                                    .read_text("utf-8"))["dispatches"], [])
+        rc, out = run_runner("status", "--workspace", self.ws, env_extra=env)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["journal_state"], "stale")
+        rc, out = run_runner("verify", "--workspace", self.ws, "--task",
+                             self.task, env_extra=env)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["error"], "journal_unreadable")
+        rc, out = run_runner("accept", "--workspace", self.ws, "--task",
+                             self.task, env_extra=env)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["error"], "journal_unreadable")
+        # the housekeeping call sweeps nothing on an unknown open set
+        sys.path.insert(0, str(ROOT / "runner"))
+        import runner as runner_module
+        sweep = runner_module._sweep_scratch(
+            self.sdir, {"task_id": "t1", "dispatches": []}, "nope")
+        self.assertEqual(sweep["removed"], [])
+        self.assertTrue(str(sweep["errors"][0]).startswith("swept_nothing"),
+                        sweep)
+
     def test_a_named_store_that_is_not_there_refuses_by_name(self):
         env = dict(self._env(),
                    MODEL_PROCTOR_CONTROL_DB=str(self.state / "absent.db"))
