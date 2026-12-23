@@ -31,51 +31,18 @@ ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / "core"
 SKIP = {"interfaces.py", "contract_suite.py"}
 
-# Codes the walk sees and no test can drive, with the reason. Each entry is
-# checked: a test that names the code turns this file red until the row exists.
-# Codes a test could drive but none does: no row is written for them (a row
-# names a test), so they are listed here and in the report. Each entry is
-# checked the other way: when a test names the code, this file goes red and the
-# row is owed.
-UNTESTED = {
-    ("core/backup.py", "backup_failed"):
-        "no test in #167 names it; the take path returns a failed result instead "
-        "of raising here in every case a fixture can build",
-    ("core/backup.py", "duplicate_event"):
-        "no test in #167 names it",
-    ("core/backup.py", "rebuild_failed"):
-        "no test in #167 names it",
-    ("core/backup.py", "record_missing"):
-        "no test in #167 names it",
-    ("core/backup.py", "record_unreadable"):
-        "no test in #167 names it",
-    ("core/backup.py", "schema_incomplete"):
-        "no test in #167 names it",
-    ("core/backup.py", "store_missing"):
-        "no test in #167 names it",
-    ("core/backup.py", "upgrade_required"):
-        "no test in #167 names it",
-    ("core/definitional.py", "illegal_transition"):
-        "no test in #169 names it",
-    ("core/definitional.py", "lease_invalid"):
-        "no test in #169 names it",
-    ("core/resume.py", "argument_missing"):
-        "no test in #168 names it",
-    ("core/session_import.py", "argument_missing"):
-        "no test in #168 names it",
-    ("core/session_import.py", "request_invalid"):
-        "no test in #168 names it",
-    ("core/state_commands.py", "adapter_unknown"):
-        "no test in #168 names it",
-    ("core/state_commands.py", "incidents_unmigrated"):
-        "no test in #168 names it",
-}
-
-
 UNREACHABLE = {
     ("core/state_schema.py", "migration_incomplete"):
         "guards a migration that half-applies; `apply_migrations` writes the "
         "version marker with its statements, so no fixture can leave it behind",
+    ("core/state_commands.py", "adapter_unknown"):
+        "line 661: the code is a status in a payload (`_part(unreadable=...)`) "
+        "when the adapter throws, never raised; the reader is told what could "
+        "not be read, so no caller can make this a refusal",
+    ("core/state_commands.py", "incidents_unmigrated"):
+        "line 852: a fallback selected in an expression (`getattr(exc, 'code', "
+        "None) or ...`) when the incidents reader throws without a code, never "
+        "raised; the part carries it, the call returns",
 }
 
 
@@ -170,25 +137,73 @@ def rows_by_module():
     return out
 
 
-def test_methods_naming(path, code):
+def _direct_imports(tree):
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.add((node.module or "").split(".")[0])
+            names.update(alias.name for alias in node.names)
+    return names
+
+
+def _imports_module(tree, stem):
+    """Does this test file reach the module — directly or through its kit?
+
+    `test_backup_recipe.py` imports `backup_kit`, and the kit imports `backup`;
+    a test that drives the module through its kit proves its code just the same.
+    """
+    imported = _direct_imports(tree)
+    if stem in imported:
+        return True
+    for name in imported:
+        helper = CORE / "tests" / (name + ".py")
+        if not helper.is_file():
+            continue
+        try:
+            if stem in _direct_imports(parse(helper)):
+                return True
+        except SyntaxError:
+            continue
+    return False
+
+
+def test_methods_naming(module, code):
+    """Every test that names the code, across core/tests, for this module only.
+
+    Files are searched by import, not by name: `test_backup_recipe.py` proves a
+    backup code as well as `test_backup.py` does. A code name shared by several
+    modules (argument_missing, request_invalid, lease_invalid) counts only in a
+    test file that imports the module, so a mention in another module's suite is
+    not evidence for this one.
+    """
     names, values = code_names_and_values()
     const = next((k for k in names if values.get(k) == code), None)
-    tree = parse(path)
+    stem = Path(module).stem
     out = []
-    for cls in ast.walk(tree):
-        if not isinstance(cls, ast.ClassDef):
+    for test_file in sorted((CORE / "tests").glob("test_*.py")):
+        try:
+            tree = parse(test_file)
+        except SyntaxError:
             continue
-        for inner in cls.body:
-            if not isinstance(inner, ast.FunctionDef) or \
-                    not inner.name.startswith("test_"):
+        if not _imports_module(tree, stem):
+            continue
+        for cls in ast.walk(tree):
+            if not isinstance(cls, ast.ClassDef):
                 continue
-            for sub in ast.walk(inner):
-                hit = (isinstance(sub, ast.Attribute) and sub.attr == const) or \
-                      (isinstance(sub, ast.Name) and sub.id == const) or \
-                      (isinstance(sub, ast.Constant) and sub.value == code)
-                if hit:
-                    out.append("%s::%s" % (cls.name, inner.name))
-                    break
+            for inner in cls.body:
+                if not isinstance(inner, ast.FunctionDef) or \
+                        not inner.name.startswith("test_"):
+                    continue
+                for sub in ast.walk(inner):
+                    hit = (isinstance(sub, ast.Attribute) and sub.attr == const) or \
+                          (isinstance(sub, ast.Name) and sub.id == const) or \
+                          (isinstance(sub, ast.Constant) and sub.value == code)
+                    if hit:
+                        out.append("%s::%s::%s" % (test_file.name, cls.name,
+                                                   inner.name))
+                        break
     return sorted(set(out))
 
 
@@ -208,7 +223,7 @@ class Derived(unittest.TestCase):
                 named |= codes
             for code, line in sorted(derived_codes(path, self.names,
                                                    self.values).items()):
-                if code in named or (module, code) in UNREACHABLE or                         (module, code) in UNTESTED:
+                if code in named or (module, code) in UNREACHABLE:
                     continue
                 missing.append("%s:%d %s" % (module, line, code))
         self.assertEqual(missing, [], "a refusal no row names")
@@ -230,19 +245,9 @@ class Derived(unittest.TestCase):
                                      % (row_id, code, module))
         self.assertEqual(stale, [])
 
-    def test_an_untested_entry_is_still_unnamed_by_a_test(self):
-        for (module, code), reason in sorted(UNTESTED.items()):
-            test_file = CORE / "tests" / ("test_" + Path(module).stem + ".py")
-            self.assertTrue(test_file.is_file(), module)
-            self.assertEqual(test_methods_naming(test_file, code), [],
-                             "%s is tested now; write its row and drop the entry "
-                             "(%s)" % (code, reason))
-
     def test_an_unreachable_entry_is_still_unnamed_by_a_test(self):
         for (module, code), reason in sorted(UNREACHABLE.items()):
-            test_file = CORE / "tests" / ("test_" + Path(module).stem + ".py")
-            self.assertTrue(test_file.is_file(), module)
-            self.assertEqual(test_methods_naming(test_file, code), [],
+            self.assertEqual(test_methods_naming(module, code), [],
                              "%s is tested now; write its row and drop the entry "
                              "(%s)" % (code, reason))
 

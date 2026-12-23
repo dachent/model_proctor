@@ -583,6 +583,7 @@ class Pending(Base):
         "owner_step": "S4",
         "acceptance_test": "core/tests/test_stub.py::Stub::test_ok",
         "codes": [],
+        "raises": "exit status",
         "reason": "the step that ships the command this control refuses through "
                   "has not been built yet, which is why the row exists",
     }
@@ -720,7 +721,8 @@ class Pending(Base):
         self.assertEqual(report["code"], "pending_shape")
 
     def test_a_row_with_no_codes_names_what_it_raises(self):
-        self.write_pending([self.ROW])
+        self.write_pending([{key: value for key, value in self.ROW.items()
+                             if key != "raises"}])
         report = self.check()
         self.assertEqual(report["code"], "pending_shape")
         self.assertTrue(any("raises" in problem.get("detail", "")
