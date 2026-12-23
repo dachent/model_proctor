@@ -378,7 +378,8 @@ if __name__ == "__main__":
     total = [0, 0, 0]
     bad = []
     keep = bool(os.environ.get("TWIN_KEEP"))
-    for seed in range(SEQUENCES):
+    base = int(os.environ.get("TWIN_SEED_BASE", "0"))
+    for seed in range(base, base + SEQUENCES):
         out = run_sequence(seed)
         total[0] += out[0]
         total[1] += out[1]
