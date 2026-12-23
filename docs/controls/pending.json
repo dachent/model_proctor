@@ -2671,7 +2671,7 @@
         "verdict_invalid",
         "waiver_invalid"
       ],
-      "acceptance_test": "core/tests/test_ab_codes.py::Codes::test_every_code_raised_is_documented",
+      "acceptance_test": "core/tests/test_ab_refusals.py",
       "reason": "plan 4.3 S11-inc (AB-1): the compare refuses its own inputs by code and gates admission; S10 wires it into the launch path, so no seed can reach these refusals from a shipped entry point yet"
     },
     {
@@ -2691,7 +2691,7 @@
         "manifest_missing",
         "test_file_missing"
       ],
-      "acceptance_test": "core/tests/test_ab_codes.py::Codes::test_every_code_raised_is_documented",
+      "acceptance_test": "core/tests/test_ab_refusals.py",
       "reason": "plan 4.3 S11-inc (AB-1): the git half is a library the compare and declare use; its refusals are named here and reached through the compare's own entry point once S10 wires it"
     },
     {
@@ -2705,7 +2705,7 @@
         "sprint_missing",
         "verdict_differs"
       ],
-      "acceptance_test": "core/tests/test_ab_codes.py::Codes::test_every_code_raised_is_documented",
+      "acceptance_test": "core/tests/test_ab_refusals.py",
       "reason": "plan 4.3 S11-inc (AB-1): storage refuses a reused verdict id, a differing run row and an alias whose run is not complete; the ledger's own refusals pass through untouched"
     }
   ]

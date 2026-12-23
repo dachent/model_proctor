@@ -16,13 +16,13 @@ _ROOT = _HERE.parents[1]
 sys.path.insert(0, str(_ROOT / "core"))
 
 CODES = (
-    "ab_run_differs", "alias_run_missing", "attempt_data_missing",
+    "alias_run_missing", "attempt_data_missing",
     "baseline_invalid", "baseline_missing", "declaration_invalid",
     "derived_invalid", "empty_range", "git_failed", "host_invalid",
     "json_invalid", "manifest_invalid", "manifest_missing", "run_differs",
     "run_elsewhere", "run_incomplete", "run_invalid", "run_manifest_differs",
     "spec_invalid", "sprint_missing", "test_file_missing", "verdict_differs",
-    "verdict_invalid", "waiver_invalid",
+    "waiver_invalid",
 )
 
 REASONS = (
