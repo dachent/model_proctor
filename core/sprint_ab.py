@@ -940,6 +940,13 @@ def main(argv=None) -> int:
     judge.add_argument("--brief-out")
     judge.add_argument("--json-out")
     judge.add_argument("--waiver", action="append", default=[], metavar="ITEM=SOURCE")
+    put = sub.add_parser("store", help="compare a record and store the verdict")
+    put.add_argument("record")
+    put.add_argument("--state", required=True)
+    put.add_argument("--verdict-id", required=True)
+    put.add_argument("--sprint")
+    put.add_argument("--waiver", action="append", default=[],
+                     metavar="ITEM=SOURCE")
     write = sub.add_parser("declare", help="a step's declaration file, from its diff")
     write.add_argument("--repo", default=".")
     write.add_argument("--base", required=True)
@@ -983,6 +990,25 @@ def main(argv=None) -> int:
             if result.verdict in (PASS, NO_OUTPUT_CHANGE):
                 return 0
             return 3
+        if args.command == "store":
+            import ab_store
+            import ledger as ledger_module
+            waivers = {}
+            for item in args.waiver:
+                key, sep, source = item.partition("=")
+                if not sep or not key.strip() or not source.strip():
+                    raise AbRefused("waiver_invalid", "--waiver needs ITEM=SOURCE")
+                waivers[key.strip()] = source.strip()
+            record = _load(args.record, "record")
+            store_obj = ledger_module.Ledger.open(args.state)
+            try:
+                done = ab_store.store(record, store_obj, store_obj.connection(),
+                                      args.verdict_id, sprint=args.sprint,
+                                      waivers=waivers)
+            finally:
+                store_obj.close()
+            print(json.dumps(done))
+            return 0
         declared = ab_git.declare(args.repo, args.base, args.head, args.pr,
                                   write=args.write)
         print(json.dumps(declared, indent=2))

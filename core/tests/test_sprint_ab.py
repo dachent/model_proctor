@@ -516,6 +516,69 @@ class Point13(Base):
         self.assertEqual(result.verdict, sprint_ab.PASS, result.brief())
 
 
+class Store(Base):
+    """R6: the command runs compare and writes everything, or nothing."""
+
+    def setUp(self):
+        import ledger
+        self.ledger = ledger
+        work = Path(tempfile.mkdtemp(prefix="s11-store-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        self.db = work / "state" / "control.db"
+        self.store = ledger.Ledger.create(self.db, at="2026-12-23T00:00:00Z")
+        self.addCleanup(self.store.close)
+        self.conn = self.store.connection()
+        self.work = work
+
+    def counted(self, table):
+        return self.conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0]
+
+    def record(self, **kwargs):
+        repo = Repo()
+        repo.step(1, {"core/tests/test_a.py": cls("A", "test_1")},
+                  declarations=[{"test": "core/tests/test_a.py", "kind": "changed"}])
+        record = sprint_ab.collect(repo.spec(**kwargs))
+        path = self.work / "record.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return record, path
+
+    def test_the_command_stores_every_attempt_and_one_verdict_twice(self):
+        import ab_store
+        record, _ = self.record()
+        first = ab_store.store(record, self.store, self.conn, "V-1", sprint="s1")
+        runs = self.counted("ab_runs")
+        second = ab_store.store(record, self.store, self.conn, "V-1", sprint="s1")
+        self.assertTrue(first["stored"])
+        self.assertEqual(second["reason"], "already")
+        self.assertEqual(self.counted("ab_verdicts"), 1)
+        self.assertEqual(self.counted("ab_runs"), runs)
+        self.assertGreaterEqual(runs, 3)          # the attempts, A and its repeat
+
+    def test_the_reason_is_read_back_from_the_ledger(self):
+        import ab_store
+        files = dict(BASE_FILES)
+        files["core/tests/fixtures/gold.json"] = "1"
+        repo = Repo(files=files)
+        repo.step(1, {"core/tests/fixtures/gold.json": "2"})   # undeclared
+        record = sprint_ab.collect(repo.spec())
+        ab_store.store(record, self.store, self.conn, "V-2", sprint="s1")
+        rows = [row[0] for row in self.conn.execute(
+            "SELECT path FROM ab_items WHERE verdict_id='V-2'").fetchall()]
+        self.assertTrue(any(one.startswith("reason:") for one in rows), rows)
+
+    def test_other_content_under_a_used_id_is_refused(self):
+        import ab_store
+        record, _ = self.record()
+        ab_store.store(record, self.store, self.conn, "V-3", sprint="s1")
+        before = self.counted("ab_verdicts")
+        record["runs"]["candidate"]["tests"] = {"core/tests/x.py::X.test_1": "pass"}
+        record["spec"]["runs"]["candidate"]["report"] = record["spec"]["runs"]["candidate"]["report"]
+        with self.assertRaises(sprint_ab.AbRefused) as caught:
+            ab_store.store(record, self.store, self.conn, "V-3", sprint="s1")
+        self.assertIn(caught.exception.code, ("verdict_differs", "record_disagrees"))
+        self.assertEqual(self.counted("ab_verdicts"), before)
+
+
 class Rows(Base):
     """One per row of R5: the table is the one that judges."""
 
