@@ -81,7 +81,7 @@ class _Double:
         return expected
 
 
-class Restore(_Base):
+class _Helpers(_Base):
     """4.3 S2 R11: a backup older than a remote write, restored and resumed.
 
     The restore puts a marker in the store it produces (`restore_drills` plus a
@@ -167,6 +167,63 @@ class Restore(_Base):
             "SELECT resume_issued_hash FROM sessions WHERE sid='S-1'"
         ).fetchone()
         return row["resume_issued_hash"]
+
+    def post(self, at=LATER):
+        import anchor
+        return anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=at,
+                           author="governor-bot")
+
+    def accept(self, at=LATER):
+        import anchor
+        post = self.post(at)
+        anchor.accept_restored(self.ledger, post, "the-owner",
+                               "the drill restored an older copy")
+        return post
+
+    def ruling(self, rid="R7", source="github:comment:24", created_at=None,
+               kind="grant", author="owner"):
+        return ifc.Ruling(rid, kind, "merge it", "", source, author,
+                          created_at="" if created_at is None else created_at)
+
+    def mk(self, gid, scope="merge", state="active",
+           source="github:comment:24"):
+        """A grant from the fixture's owner comment, live today."""
+        return self.register.record_grant(ifc.Grant(
+            grant_id=gid, scope=scope, state=state, source_id=source,
+            source_kind="owner_comment", expires_at="2099-01-01T00:00:00"))
+
+    def write_comment(self, key="bvh:rw-drill"):
+        """One comment on ISSUE through the writer, which is closed afterwards."""
+        import remote_writes
+        writer = self.writer()
+        try:
+            return writer.send(
+                self.adapter(), lambda gated, intent: gated.comment(
+                    ISSUE, remote_writes.body_with_key("x", intent), intent),
+                kind="comment", target=ISSUE, body="x", key=key,
+                ticket_key=ISSUE)
+        finally:
+            writer.close()
+
+    def writer(self):
+        import remote_writes
+        # the writer's own lease store would keep the file open; the store this
+        # test already holds is the one it uses, and the restore closes it
+        made = remote_writes.RemoteWriter(self.db, lane="s1/a", policy=POLICY,
+                                          repo="example/repo",
+                                          lease_store=self.leases)
+        self.addCleanup(made.close)
+        return made
+
+    def adapter(self):
+        import outbound_gate
+        gate = outbound_gate.OutboundGate(conn=self.conn, lane="s1/a",
+                                          policy=POLICY)
+        return gate.gated_tracker(self.tracker)
+
+
+class Restore(_Helpers):
+    """The drill: a backup taken, work done, a restore, a resume, an act."""
 
     def test_a_backup_restores_and_resumes(self):
         import anchor
@@ -371,18 +428,6 @@ class Restore(_Base):
         self.assertEqual(self.tracker.count(ISSUE), 1)
 
     # -- A to D of the round-2 review, and the way out ----------------------
-    def post(self, at=LATER):
-        import anchor
-        return anchor.post(self.ledger, self.tracker, ANCHOR_ISSUE, at=at,
-                           author="governor-bot")
-
-    def accept(self, at=LATER):
-        import anchor
-        post = self.post(at)
-        anchor.accept_restored(self.ledger, post, "the-owner",
-                               "the drill restored an older copy")
-        return post
-
     def test_A_a_restore_after_the_last_anchor_is_accepted(self):
         # the most ordinary restore: the backup is newer than the last anchor,
         # so nothing outside is longer, the post answers confirmed and there is
@@ -627,18 +672,6 @@ class Restore(_Base):
         self.assertTrue(answer.ok, answer.code)
 
     # -- round 4: an approval through its ruling, and one aggregation ---------
-    def ruling(self, rid="R7", source="github:comment:24", created_at=None,
-               kind="grant", author="owner"):
-        return ifc.Ruling(rid, kind, "merge it", "", source, author,
-                          created_at="" if created_at is None else created_at)
-
-    def mk(self, gid, scope="merge", state="active",
-           source="github:comment:24"):
-        """A grant from the fixture's owner comment, live today."""
-        return self.register.record_grant(ifc.Grant(
-            grant_id=gid, scope=scope, state=state, source_id=source,
-            source_kind="owner_comment", expires_at="2099-01-01T00:00:00"))
-
     def test_g7_an_old_comment_rerecorded_as_a_ruling_is_not_a_new_approval(self):
         self.post(AT)
         self.drill()
@@ -785,36 +818,6 @@ class Restore(_Base):
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn(ISSUE, refused.payload["detail"])
 
-    def write_comment(self, key="bvh:rw-drill"):
-        """One comment on ISSUE through the writer, which is closed afterwards."""
-        import remote_writes
-        writer = self.writer()
-        try:
-            return writer.send(
-                self.adapter(), lambda gated, intent: gated.comment(
-                    ISSUE, remote_writes.body_with_key("x", intent), intent),
-                kind="comment", target=ISSUE, body="x", key=key,
-                ticket_key=ISSUE)
-        finally:
-            writer.close()
-
-    def writer(self):
-        import remote_writes
-        # the writer's own lease store would keep the file open; the store this
-        # test already holds is the one it uses, and the restore closes it
-        made = remote_writes.RemoteWriter(self.db, lane="s1/a", policy=POLICY,
-                                          repo="example/repo",
-                                          lease_store=self.leases)
-        self.addCleanup(made.close)
-        return made
-
-    def adapter(self):
-        import outbound_gate
-        gate = outbound_gate.OutboundGate(conn=self.conn, lane="s1/a",
-                                          policy=POLICY)
-        return gate.gated_tracker(self.tracker)
-
-
 _TEMPLATE = []
 _TEMPLATE_COMMENTS = []
 
@@ -890,7 +893,7 @@ def restored_store():
     return root
 
 
-class Shared(Restore):
+class Shared(_Helpers):
     """The restored, accepted store, copied per test; nothing is built twice.
 
     It carries `Restore`'s helpers and none of its tests: the situations here
@@ -1165,10 +1168,6 @@ class Shared(Restore):
 
 def _raising(key):
     raise OSError("the tracker is down")
-
-
-for _name in [one for one in dir(Restore) if one.startswith("test_")]:
-    setattr(Shared, _name, None)
 
 
 if __name__ == "__main__":
