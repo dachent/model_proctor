@@ -27,12 +27,18 @@ the `Ran N tests in ...` line.
 A row is `<path>::<Class>.<method>` — the path relative to the tree that ran, the
 concrete class (an inherited test names the class that ran, and its file), and
 the method — with `result` one of `pass`, `fail`, `error`, `skipped` and its
-`seconds`. A failing subTest makes its test fail and an error in a subTest makes
-it an error; an expected failure passes and an unexpected success fails. A
-module that will not load keeps a row `path::<module>`; a failing `setUpModule`
-or `setUpClass` keeps `path::<module>.<hook>` or `path::<Class>.<hook>`; an
-error in a tearDown keeps the test's own row. A test that fails and then passes
-in a subtest keeps the worse answer.
+`seconds`. A failing subTest makes its test fail, an error in a subTest makes it
+an error and a skip in a subTest skips the test that ran it: every answer names
+the test case, never unittest's `_SubTest` wrapper. An expected failure passes
+and an unexpected success fails. A module that will not load keeps a row
+`path::<module>`; a failing `setUpModule` or `setUpClass` keeps
+`path::<module>.<hook>` or `path::<Class>.<hook>`; an error in a tearDown keeps
+the test's own row. A test that fails and then passes in a subtest keeps the
+worse answer. Every test `startTest` saw has a row at the end; one that none of
+the answers named is written `error`, so a result class that loses an answer
+still leaves the test in the file. A test whose file lies outside the tree has
+no honest id: it is not a row, `run` names it and refuses (`test_outside_root`,
+exit 2, the report `failed`).
 
 The report is `incomplete` from the first row on, rewritten through `<file>.tmp`
 and renamed, and `complete` with the exit code of the run only when the run
@@ -94,17 +100,18 @@ may cost more.
 
 ## Checks it carries
 
-`scripts/tests/test_run_report.py` (19 tests, about 18 s on a busy runner): every
+`scripts/tests/test_run_report.py` (21 tests, about 19 s on a busy runner): every
 kind of result against unittest's own totals, text and exit code; a module that
-will not load; a
-`setUpModule` error; a run killed in the middle; an inherited test's concrete
-class; a tree run from outside with nothing of the script's tree imported; two
-suites with one class name keeping their own ids through `join`; a non-ASCII test
-on a `cp1252` console; the eight fields and the computed hashes; every refusal;
-one real suite whose ids equal the number `scripts/count_tests.py` reads; and the
-CI step. The control `s-rep-join-refuses-an-absent-manifest` (registry file
-`docs/controls/registry/scripts__run_report.json`) proves the refusal through the
-shipped entry point, with a clean twin.
+will not load; a `setUpModule` error; a skip inside a subTest keeping the test's
+own row; a started test no answer named written `error`; a test whose file is
+outside the tree refused by name; a run killed in the middle; an inherited test's
+concrete class; a tree run from outside with nothing of the script's tree
+imported; two suites with one class name keeping their own ids through `join`; a
+non-ASCII test on a `cp1252` console; the eight fields and the computed hashes;
+every refusal; one real suite whose ids equal the number `scripts/count_tests.py`
+reads; and the CI step. The control `s-rep-join-refuses-an-absent-manifest`
+(registry file `docs/controls/registry/scripts__run_report.json`) proves the
+refusal through the shipped entry point, with a clean twin.
 
 ## Limits
 

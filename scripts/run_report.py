@@ -64,10 +64,10 @@ def _refuse(code, detail=""):
 
 
 class _Paths:
-    """The file of a dotted module name, relative to the tree root."""
+    """The id of a test is `<path>::<Class>.<method>`; a file outside the root is named."""
 
     def __init__(self, root, suite):
-        self.root, self.suite = root, suite.rstrip("/")
+        self.root, self.suite, self.outside = root, suite.rstrip("/"), []
 
     def module(self, name):
         module = sys.modules.get(name)
@@ -77,9 +77,22 @@ class _Paths:
         if file.endswith((".pyc", ".pyo")):
             file = file[:-1]
         try:
-            return os.path.relpath(file, self.root).replace(os.sep, "/")
+            rel = os.path.relpath(file, self.root).replace(os.sep, "/")
         except ValueError:
-            return file.replace(os.sep, "/")
+            rel = file.replace(os.sep, "/")
+        if (rel == ".." or rel.startswith("../") or os.path.isabs(rel)
+                or ":" in rel.split("/")[0]) and rel not in self.outside:
+            self.outside.append(rel)
+        return rel
+
+    def foreign(self, key):
+        return key.split("::", 1)[0] in self.outside
+
+
+def _case_of(test):
+    """The test case behind a subTest: a result names the case that ran, never `_SubTest`."""
+    case = getattr(test, "test_case", None)
+    return case if isinstance(case, unittest.TestCase) else test
 
 
 def _holder_id(description, paths):
@@ -96,6 +109,7 @@ def _holder_id(description, paths):
 
 
 def _test_id(test, paths):
+    test = _case_of(test)
     if getattr(test, "description", None) and not hasattr(test, "_testMethodName"):
         return _holder_id(test.description, paths)
     failed = getattr(unittest.loader, "_FailedTest", None)
@@ -113,11 +127,12 @@ class _Record(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.paths = self.rows = self.saved = None
-        self._started = {}
+        self._started, self._seen = {}, {}
 
     def startTest(self, test):
         super().startTest(test)
         self._started[id(test)] = time.perf_counter()
+        self._seen.setdefault(_test_id(test, self.paths), self._started[id(test)])
         self._save()
 
     def stopTest(self, test):
@@ -128,13 +143,23 @@ class _Record(unittest.TextTestResult):
             row["seconds"] = round(time.perf_counter() - started, 4)
         self._save()
 
+    def finish(self):
+        """Every test startTest saw has a row: one that none of the answers named is an error."""
+        now = time.perf_counter()
+        for key, started in self._seen.items():
+            if key in self.rows or self.paths.foreign(key):
+                continue
+            self.rows[key] = {"result": "error", "seconds": round(now - started, 4)}
+
     def _save(self):
         if self.saved is not None:
             self.saved()
 
     def _mark(self, test, result):
-        row = self.rows.setdefault(_test_id(test, self.paths),
-                                   {"result": "pass", "seconds": 0.0})
+        key = _test_id(test, self.paths)
+        if self.paths.foreign(key):
+            return
+        row = self.rows.setdefault(key, {"result": "pass", "seconds": 0.0})
         if RANK[result] > RANK[row["result"]]:
             row["result"] = result
 
@@ -159,7 +184,8 @@ class _Record(unittest.TextTestResult):
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
         if err is not None:
-            self._mark(test, "fail" if issubclass(err[0], test.failureException)
+            case = _case_of(test)
+            self._mark(case, "fail" if issubclass(err[0], case.failureException)
                        else "error")
 
 
@@ -223,12 +249,19 @@ def cmd_run(args):
     document = {"schema": SUITE_SCHEMA, "suite": args.suite, "status": "incomplete",
                 "exit_code": None, "tests": {}}
     sink = _Sink(out, document)
+    seen = {}
 
     class Runner(_Runner):
         def _makeResult(self):
             result = super()._makeResult()
             result.paths = _Paths(root, args.suite)
             result.rows, result.saved = document["tests"], sink.write
+            return result
+
+        def run(self, test):
+            result = super().run(test)
+            result.finish()
+            seen["result"] = result
             return result
 
     argv = [sys.argv[0] or "python", "discover", "-s", args.suite]
@@ -246,7 +279,15 @@ def cmd_run(args):
     except BaseException:
         status, code = "failed", 1
         traceback.print_exc()
+    result = seen.get("result")
+    outside = list(result.paths.outside) if result is not None else []
+    if outside:
+        status, code = "failed", 2
     sink.close(status, code)
+    if outside:
+        # A test whose file is not in this tree has no honest row: it is named.
+        print(json.dumps({"refused": "test_outside_root", "code": "test_outside_root",
+                          "detail": outside}, indent=2))
     return code
 
 
@@ -282,11 +323,12 @@ def _manifest(path):
 
 
 def _git(root, argv, code):
+    """One git call: a git that cannot run is `git_failed`, a bad revision is `code`."""
     try:
         run = subprocess.run(["git", "-C", root] + list(argv), capture_output=True,
                              text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        _refuse(code, "%s: %s" % (type(exc).__name__, exc))
+        _refuse("git_failed", "%s: %s" % (type(exc).__name__, exc))
     if run.returncode != 0:
         _refuse(code, (run.stderr or run.stdout).strip()[-300:])
     return run.stdout.strip()
@@ -331,13 +373,11 @@ def cmd_join(args):
     manifest = _manifest(manifest_path)
     with open(manifest_path, "rb") as handle:
         digest = hashlib.sha256(handle.read()).hexdigest()
-    commit = _git(root, ["rev-parse", "--verify", "%s^{commit}" % args.sha],
-                  "sha_invalid")
-    if not HEX40.match(commit):
+    resolved = _git(root, ["rev-parse", "%s^{commit}" % args.sha,
+                           "%s^{commit}^{tree}" % args.sha], "sha_invalid").split()
+    if len(resolved) != 2 or not all(HEX40.match(part) for part in resolved):
         _refuse("sha_invalid", "%r is not a commit of %s" % (args.sha, root))
-    tree = _git(root, ["rev-parse", "--verify", "%s^{tree}" % commit], "git_failed")
-    if not HEX40.match(tree):
-        _refuse("git_failed", "%s has no readable tree" % commit)
+    commit, tree = resolved
     if not os.path.isdir(args.outputs):
         _refuse("outputs_missing", args.outputs)
     tests, unfinished = {}, []

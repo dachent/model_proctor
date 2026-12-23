@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.runner
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -100,6 +101,39 @@ class Slow(unittest.TestCase):
     def test_b_slow(self):
         time.sleep(60)
 '''
+SUBTEST_SKIP = '''import unittest
+
+
+class A(unittest.TestCase):
+    def test_subskip(self):
+        with self.subTest(i=1):
+            self.skipTest("x")
+
+    def test_subskip_and_fail(self):
+        with self.subTest(i=1):
+            self.skipTest("x")
+        with self.subTest(i=2):
+            self.assertEqual(1, 2)
+'''
+OUTSIDE = '''import unittest
+
+
+class Base(unittest.TestCase):
+    def test_foreign(self):
+        pass
+'''
+FOREIGN = '''import os
+import sys
+import unittest
+
+sys.path.insert(0, os.environ["BVH_OUTSIDE"])
+from outside_helper import Base
+
+
+class Child(Base):
+    def test_own(self):
+        pass
+'''
 
 
 def tree(files):
@@ -178,31 +212,63 @@ class SameAsUnittest(unittest.TestCase):
             self.assertTrue(name.startswith("tests/test_kinds.py::Kinds."), name)
             self.assertIsInstance(row["seconds"], float)
 
-    def test_a_module_that_will_not_load_keeps_its_own_row(self):
+    def test_a_module_that_will_not_load_and_a_failing_setUpModule_keep_their_rows(self):
         base = tree({"tests/test_broken.py": "import unittest\n\ndef oops(:\n    pass\n",
-                     "tests/test_fine.py": SAME})
+                     "tests/test_fine.py": SAME,
+                     "tests/test_mod.py": SAME + "\n\ndef setUpModule():\n"
+                                                  "    raise RuntimeError('no')\n"})
         ours = program(["run", "--suite", "tests", "--out", "r.json"], base)
         theirs = plain(["-m", "unittest", "discover", "-s", "tests"], base)
         self.assertEqual(ours.returncode, theirs.returncode)
         self.assertNotEqual(ours.returncode, 0)
         document = report(base / "r.json")
         rows = {name: row["result"] for name, row in document["tests"].items()}
-        self.assertIn("tests/test_broken.py::test_broken", rows)
         self.assertEqual(rows["tests/test_broken.py::test_broken"], "error")
-        self.assertEqual(rows["tests/test_fine.py::Same.test_same"], "pass")
-
-    def test_an_error_in_setup_module_is_named_and_nothing_is_lost(self):
-        base = tree({"tests/test_after.py": SAME,
-                     "tests/test_mod.py": SAME + "\n\ndef setUpModule():\n"
-                                                  "    raise RuntimeError('no')\n"})
-        ours = program(["run", "--suite", "tests", "--out", "r.json"], base)
-        document = report(base / "r.json")
-        rows = {name: row["result"] for name, row in document["tests"].items()}
-        self.assertIn("tests/test_mod.py::test_mod.setUpModule", rows)
         self.assertEqual(rows["tests/test_mod.py::test_mod.setUpModule"], "error")
-        self.assertEqual(rows["tests/test_after.py::Same.test_same"], "pass")
-        self.assertEqual(document["exit_code"], ours.returncode)
-        self.assertNotEqual(ours.returncode, 0)
+        self.assertEqual(rows["tests/test_fine.py::Same.test_same"], "pass")
+        self.assertEqual(document["exit_code"], theirs.returncode)
+
+
+class SubTest(unittest.TestCase):
+    def test_a_skip_inside_a_subtest_keeps_the_test_s_own_row(self):
+        base = tree({"tests/test_x.py": SUBTEST_SKIP})
+        outcome = program(["run", "--suite", "tests", "--out", "r.json"], base)
+        self.assertEqual(outcome.returncode, 1, outcome.stderr)
+        rows = {name: row["result"]
+                for name, row in report(base / "r.json")["tests"].items()}
+        self.assertEqual(rows, {"tests/test_x.py::A.test_subskip": "skipped",
+                                "tests/test_x.py::A.test_subskip_and_fail": "fail"})
+        self.assertNotIn("_SubTest", " ".join(rows))
+
+
+class SafetyNet(unittest.TestCase):
+    def test_a_started_test_that_no_answer_named_is_an_error(self):
+        module = load_module()
+        result = module._Record(unittest.runner._WritelnDecorator(io.StringIO()), True, 1)
+        result.paths = module._Paths(str(ROOT), "scripts/tests")
+        result.rows = {}
+
+        class Unreported(unittest.TestCase):
+            def test_never_reported(self):
+                pass
+
+        result.startTest(Unreported("test_never_reported"))
+        self.assertEqual(result.rows, {})
+        result.finish()
+        self.assertEqual(list(result.rows),
+                         ["scripts/tests/test_run_report.py::Unreported.test_never_reported"])
+        self.assertEqual(result.rows[list(result.rows)[0]]["result"], "error")
+
+    def test_a_test_whose_file_lies_outside_the_root_is_refused_by_name(self):
+        outside = tree({"outside_helper.py": OUTSIDE})
+        base = tree({"tests/test_foreign.py": FOREIGN})
+        outcome = program(["run", "--suite", "tests", "--out", "r.json"], base, None,
+                          {"BVH_OUTSIDE": str(outside)})
+        self.assertEqual(outcome.returncode, 2, outcome.stderr)
+        self.assertEqual(json.loads(outcome.stdout)["refused"], "test_outside_root")
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "failed")
+        self.assertNotIn("outside_helper", " ".join(document["tests"]))
 
 
 class Killed(unittest.TestCase):
