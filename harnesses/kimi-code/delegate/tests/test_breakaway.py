@@ -215,7 +215,8 @@ class TestWmiSpawn(unittest.TestCase):
             "cmd.exe /c exit 0", tempfile.gettempdir(), self.claims)
         self.assertIsInstance(pid, int)
         self.assertGreater(pid, 0)
-        self.assertIsNone(ended, "a live process has no ended-report")
+        self.assertTrue(ended.endswith(".rc"), "the report path, per claim")
+        self.assertFalse(os.path.exists(ended), "not written while it runs")
         try:
             rc = None
             deadline = time.time() + 30
@@ -336,7 +337,8 @@ class TestLaunchBudget(unittest.TestCase):
         done = subprocess.run(
             [sys.executable, "-c", delegate._DETACH_BOOTSTRAP, spec_path, claim],
             capture_output=True, timeout=60, env=dict(_CHILD_ENV))
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 125,
+                         "a taken claim is a lost claim: 125, no payload")
         return os.path.exists(counter)
 
     def failing(self, cost):
@@ -414,7 +416,7 @@ class TestLaunchBudget(unittest.TestCase):
                                         lambda pid: ("handle", pid)):
             pid, handle, ended = self.spawn(runner)
         self.assertEqual(pid, 4242, "the pid comes from the claim")
-        self.assertIsNone(ended, "a child in custody has no ended-report")
+        self.assertTrue(ended.endswith(".rc"), "the report path, per claim")
         self.assertEqual(len(runner.timeouts), 1, "no second launch")
 
     def test_the_launch_hands_powershell_its_own_appdata(self):
@@ -759,21 +761,25 @@ class TestDetachCustodyRetry(DelegateTestBase):
         """
         run_dir, acl_warning = delegate.create_run_dir()
         calls = []
-        claim = delegate._claim_file(os.path.join(run_dir, "claim"), 1)
+        prefix = os.path.join(run_dir, "claim")
+        claim = delegate._claim_file(prefix, 1)
         try:
             def one_wmi_call(env, command_line, remaining):
                 calls.append(remaining)
                 if interrupt:
                     raise KeyboardInterrupt()
-                return answers[min(len(calls) - 1, len(answers) - 1)]
+                answer = answers[min(len(calls) - 1, len(answers) - 1)]
+                if payload_rc is not None and answer[0] is not None:
+                    # the bootstrap writes its report before it exits
+                    mine = delegate._claim_file(prefix, len(calls))
+                    with open(delegate._payload_rc_path(mine), "w",
+                              encoding="utf-8") as handle:
+                        handle.write(str(payload_rc))
+                return answer
 
             if child_claim is not None:
                 with open(claim, "w", encoding="utf-8") as handle:
                     handle.write(str(child_claim))
-            if payload_rc is not None:
-                with open(delegate._payload_rc_path(claim), "w",
-                          encoding="utf-8") as handle:
-                    handle.write(str(payload_rc))
             if stale_rc is not None:
                 with open(os.path.join(run_dir, "payload.rc"), "w",
                           encoding="utf-8") as handle:
@@ -806,7 +812,7 @@ class TestDetachCustodyRetry(DelegateTestBase):
         """The claim was the launcher's: that attempt started nothing."""
         result, code, calls = self._dispatch(
             [(4321, None), (4322, None)],
-            [self._gone(), ("handle", 4322)])
+            [self._gone(), ("handle", 4322)], payload_rc=0)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(code, delegate.EXIT_OK)
         self.assertEqual(len(calls), 2,
@@ -875,6 +881,34 @@ class TestDetachCustodyRetry(DelegateTestBase):
         self.assertIn("ran and ended before custody", result["error"])
         self.assertEqual(len(calls), 1, "no second launch")
 
+    def test_an_exit_without_a_report_is_never_a_success(self):
+        """The bootstrap exited 0 and no payload ran: no report, no success."""
+        result, code, calls = self._dispatch(
+            [(4321, None)], [("handle", 4321)])
+        self.assertEqual(result["status"], "failed",
+                         "a process that ended without a report proves nothing")
+        self.assertEqual(code, delegate.EXIT_OK)
+        self.assertEqual(result["child_exit_code"], 125,
+                         "and the envelope never carries a 0 for it")
+        self.assertIn("left no report", result["error"])
+
+    def test_an_old_claim_of_the_same_name_is_never_a_success(self):
+        """An old claim of the same name makes the bootstrap lose: no success."""
+        result, code, calls = self._dispatch(
+            [(4321, None)], [("handle", 4321)], child_claim=4343)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["child_exit_code"], 125)
+        self.assertIn("left no report", result["error"])
+
+    def test_a_report_that_differs_from_the_exit_code_wins(self):
+        """The report counts, and the difference is named."""
+        result, code, calls = self._dispatch(
+            [(4321, None)], [("handle", 4321)], payload_rc=3)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["child_exit_code"], 3)
+        self.assertIn("report says 3", result["error"])
+        self.assertIn("exited 0", result["error"])
+
     def test_a_ctrl_c_with_no_payload_is_an_interrupt(self):
         """Ctrl-C before the claim is won: status interrupted, 130."""
         self.addCleanup(delegate._interrupted.clear)
@@ -894,7 +928,8 @@ class TestDetachCustodyRetry(DelegateTestBase):
 
     def test_the_dispatch_gives_the_launch_one_budget(self):
         """The launch is handed `time.monotonic() + budget`, never more."""
-        result, code, calls = self._dispatch([(4321, None)], [("handle", 4321)])
+        result, code, calls = self._dispatch(
+            [(4321, None)], [("handle", 4321)], payload_rc=0)
         self.assertEqual(result["status"], "completed")
         self.assertTrue(0 < calls[0] <= delegate._WMI_TOTAL_BUDGET_S,
                         "the dispatch must hand the launch one budget, "
@@ -1032,8 +1067,8 @@ class TestClaimRealProcesses(DelegateTestBase):
             env=dict(_CHILD_ENV), timeout=60)
         self.assertNotEqual(done.returncode, 0,
                             "a payload that could not start is a failure")
-        claim_pid = int(open(delegate._claim_file(prefix, 1),
-                             encoding="utf-8").read().strip())
+        with open(delegate._claim_file(prefix, 1), encoding="utf-8") as stream:
+            claim_pid = int(stream.read().strip())
         with unittest.mock.patch.object(
                 delegate, "_one_wmi_call", lambda *a: (claim_pid, None)):
             pid, handle, ended = delegate._spawn_detached_payload(
@@ -1047,7 +1082,7 @@ class TestClaimRealProcesses(DelegateTestBase):
         self.assertIn("no\\such\\payload-mp-zzz.exe", text)
 
     def test_the_bootstrap_starts_nothing_when_the_claim_exists(self):
-        """A claim already created is the child's: the bootstrap exits at once."""
+        """A claim already created is the child's: the bootstrap exits 125."""
         run_dir = tempfile.mkdtemp(prefix="claim-taken-")
         self.addCleanup(shutil.rmtree, run_dir, ignore_errors=True)
         counter = os.path.join(run_dir, "started.txt")
@@ -1059,14 +1094,73 @@ class TestClaimRealProcesses(DelegateTestBase):
         done = subprocess.run(
             [sys.executable, "-c", delegate._DETACH_BOOTSTRAP, spec_path, claim],
             capture_output=True, timeout=60, env=dict(_CHILD_ENV))
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 125,
+                         "a lost claim is exit 125, never 0 without a payload")
+        self.assertIn(b"claim lost", done.stderr)
         # The bootstrap runs its payload synchronously (`subprocess.call`), so
         # a payload that wrongly started has already written its line here.
         self.assertFalse(os.path.exists(counter),
                          "the bootstrap must start nothing when its claim exists")
+        self.assertFalse(os.path.exists(delegate._payload_rc_path(claim)),
+                         "and it leaves no report that could read as success")
         with open(claim, "r", encoding="utf-8") as stream:
             self.assertEqual(stream.read(), "999999",
                              "the existing claim keeps its writer")
+
+    def _bootstrap_with_a_reader(self, hold_seconds):
+        """Run the real bootstrap while a plain reader holds its temp file.
+
+        Python's open() takes no delete sharing, so `os.rename` of that file
+        fails the way a real reader makes it fail.
+        """
+        run_dir = tempfile.mkdtemp(prefix="claim-reader-")
+        self.addCleanup(shutil.rmtree, run_dir, ignore_errors=True)
+        counter = os.path.join(run_dir, "started.txt")
+        spec_path = os.path.join(run_dir, "detach_spec.json")
+        delegate.write_detach_spec(spec_path, self._spec(run_dir, counter))
+        claim = os.path.join(run_dir, "claim-1.json")
+        token = claim + "~"
+        with open(token, "w", encoding="utf-8") as seed:
+            seed.write("1")
+        reader = open(token, "rb")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", delegate._DETACH_BOOTSTRAP, spec_path, claim],
+            env=dict(_CHILD_ENV), stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
+        try:
+            time.sleep(hold_seconds)
+            reader.close()
+        finally:
+            try:
+                out, err = proc.communicate(timeout=60)
+            finally:
+                reader.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        return proc.returncode, err, counter, claim
+
+    @unittest.skipUnless(_IS_WINDOWS, "the sharing rule is Windows-only")
+    def test_a_rename_refused_for_one_second_still_runs_one_payload(self):
+        rc, err, counter, claim = self._bootstrap_with_a_reader(1.0)
+        self.assertEqual(rc, 0, err)
+        deadline = time.monotonic() + 20
+        while not os.path.exists(counter) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with open(counter, encoding="utf-8") as stream:
+            self.assertEqual(stream.read().split(), ["started"],
+                             "the retry made the claim: one payload")
+        self.assertEqual(delegate._read_payload_rc(
+            delegate._payload_rc_path(claim)), 0)
+
+    @unittest.skipUnless(_IS_WINDOWS, "the sharing rule is Windows-only")
+    def test_a_rename_refused_past_the_limit_gives_no_success(self):
+        rc, err, counter, claim = self._bootstrap_with_a_reader(4.5)
+        self.assertEqual(rc, 125, "no payload and no report: never 0")
+        self.assertIn(b"could not be renamed into place", err)
+        self.assertFalse(os.path.exists(counter), "no payload started")
+        self.assertFalse(os.path.exists(delegate._payload_rc_path(claim)),
+                         "and no report that could read as success")
 
     @unittest.skipUnless(_IS_WINDOWS, "custody needs OpenProcess (Windows-only)")
     def test_a_bootstrap_that_arrives_late_starts_nothing(self):
@@ -1086,7 +1180,7 @@ class TestClaimRealProcesses(DelegateTestBase):
             [sys.executable, "-c",
              "import time; time.sleep(9)\n" + delegate._DETACH_BOOTSTRAP,
              spec_path, delegate._claim_file(prefix, 1)],
-            env=dict(_CHILD_ENV))
+            env=dict(_CHILD_ENV), stderr=subprocess.DEVNULL)
         try:
             with unittest.mock.patch.object(
                     delegate, "_WMI_SPAWN_RETRY_BACKOFF_S", 0.0), \

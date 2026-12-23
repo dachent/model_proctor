@@ -1335,7 +1335,8 @@ def _settle_interrupt(claim):
             "interrupted: the payload's claim holds no pid, so it is not "
             "launched again") from None
     try:
-        return claim_pid, open_waitable_process(claim_pid), None
+        return (claim_pid, open_waitable_process(claim_pid),
+                _payload_rc_path(claim))
     except CustodyError as error:
         raise _ran_and_ended(error, claim_pid) from None
 
@@ -1372,11 +1373,12 @@ def wmi_spawn_detached(command_line, working_dir, claim_prefix, deadline=None):
     descendants a payload spawned before the delegate could take custody (they
     are outside the tree the kill authority walks — docs/kill-authority.md).
 
-    Returns `(pid, handle, ended_rc)`. A payload that is already over when
-    custody would be taken has no handle to wait on: the bootstrap writes the
-    payload's own exit code to `<claim>.rc` before it exits, `handle` is None
-    and `ended_rc` is that file — an honest run reported from its own code,
-    never a second launch. `ended_rc` is None on every other path.
+    Returns `(pid, handle, report)`: `report` is `<claim>.rc`, the file the
+    bootstrap writes with the payload's own exit code before it exits. The
+    dispatch reports a run as completed ONLY from that file; a payload that
+    is already over when custody would be taken has `handle` None and the
+    same report — an honest run reported from its own code, never a second
+    launch. No report, no success.
     """
     if not _IS_WINDOWS:
         raise CustodyError("WMI detached launch is Windows-only")
@@ -1428,7 +1430,7 @@ def _launch_through_wmi(env, deadline, command_line, claim_prefix):
                 raise _ran_and_ended(detail)
             pid = claim_pid
         try:
-            return pid, open_waitable_process(pid), None
+            return pid, open_waitable_process(pid), _payload_rc_path(claim)
         except CustodyError as error:
             if getattr(error, "winerror", None) != 87:
                 raise
@@ -1511,8 +1513,8 @@ def _one_wmi_call(env, command_line, remaining):
 def _spawn_detached_payload(spec_path, workspace, deadline):
     """Spawn the bootstrap and open its handle inside the launch's one budget.
 
-    Returns `(pid, handle, ended_rc)`; `ended_rc` is the payload's own exit
-    code file when it was over before custody could be taken.
+    Returns `(pid, handle, report)`; `report` is the payload's own exit-code
+    file, named after the claim of the attempt that produced this pid.
     """
     run_dir = os.path.dirname(spec_path)
     command_line = subprocess.list2cmdline(
@@ -1523,33 +1525,60 @@ def _spawn_detached_payload(spec_path, workspace, deadline):
 
 
 _DETACH_BOOTSTRAP = (
-    "import json, os, subprocess, sys\n"
+    "import json, os, subprocess, sys, time\n"
     "claim = sys.argv[2] if len(sys.argv) > 2 else None\n"
+    "\n"
+    "def report(rc):\n"
+    "    if claim:\n"
+    "        with open(claim + '.rc', 'w') as done:\n"
+    "            done.write(str(rc))\n"
+    "\n"
     "if claim:\n"
-    "    token = claim + '.tmp-%d' % os.getpid()\n"
+    "    token = claim + '~'\n"
     "    with open(token, 'w') as mine:\n"
     "        mine.write(str(os.getpid()))\n"
-    "    try:\n"
-    "        os.rename(token, claim)\n"
-    "    except OSError:\n"
+    "    limit = time.monotonic() + 3.0\n"
+    "    while True:\n"
     "        try:\n"
-    "            os.remove(token)\n"
-    "        except OSError:\n"
-    "            pass\n"
-    "        sys.exit(0)\n"
-    "spec = json.load(open(sys.argv[1], 'r', encoding='utf-8'))\n"
-    "rc = 127\n"
-    "with open(spec['stdout_log'], 'wb') as out, open(spec['stderr_log'], 'wb') as err:\n"
-    "    try:\n"
-    "        rc = subprocess.call(spec['argv'], cwd=spec['cwd'], env=spec['env'],"
-    " stdin=subprocess.DEVNULL, stdout=out, stderr=err)\n"
-    "    except OSError as error:\n"
-    "        err.write(('payload could not start: %s: %s (%s)\\n'"
+    "            os.rename(token, claim)\n"
+    "            break\n"
+    "        except FileExistsError:\n"
+    "            try:\n"
+    "                os.remove(token)\n"
+    "            except OSError:\n"
+    "                pass\n"
+    "            sys.stderr.write('claim lost: %s already exists\\n' % claim)\n"
+    "            sys.exit(125)\n"
+    "        except OSError as error:\n"
+    "            if time.monotonic() >= limit:\n"
+    "                try:\n"
+    "                    os.remove(token)\n"
+    "                except OSError:\n"
+    "                    pass\n"
+    "                sys.stderr.write("
+    "'claim could not be renamed into place: %s\\n' % error)\n"
+    "                sys.exit(125)\n"
+    "            time.sleep(0.05)\n"
+    "\n"
+    "try:\n"
+    "    spec = json.load(open(sys.argv[1], 'r', encoding='utf-8'))\n"
+    "    with open(spec['stdout_log'], 'wb') as out, "
+    "open(spec['stderr_log'], 'wb') as err:\n"
+    "        try:\n"
+    "            rc = subprocess.call(spec['argv'], cwd=spec['cwd'], "
+    "env=spec['env'], stdin=subprocess.DEVNULL, stdout=out, stderr=err)\n"
+    "        except OSError as error:\n"
+    "            err.write(('payload could not start: %s: %s (%s)\\n'"
     " % (type(error).__name__, error, spec['argv'][0])).encode('utf-8'))\n"
-    "        err.flush()\n"
-    "if claim:\n"
-    "    with open(claim + '.rc', 'w') as done:\n"
-    "        done.write(str(rc))\n"
+    "            err.flush()\n"
+    "            rc = 127\n"
+    "except BaseException as error:\n"
+    "    sys.stderr.write('bootstrap failed: %s: %s\\n'"
+    " % (type(error).__name__, error))\n"
+    "    report(127)\n"
+    "    sys.exit(127)\n"
+    "\n"
+    "report(rc)\n"
     "sys.exit(rc)\n"
 )
 
@@ -1679,10 +1708,9 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
         return _make_result("invalid", agent=agent_name, run_dir=run_dir,
                             child_home=child_home, error=str(exc)), EXIT_INVALID
     write_detach_spec(spec_path, spec)
-    pid = handle = None
-    ended_rc = None
+    pid = handle = report = None
     try:
-        pid, handle, ended_rc = _spawn_detached_payload(
+        pid, handle, report = _spawn_detached_payload(
             spec_path, workspace, time.monotonic() + _WMI_TOTAL_BUDGET_S)
     except LaunchInterrupted as e:
         return _make_result("interrupted", agent=agent_name, run_dir=run_dir,
@@ -1697,7 +1725,7 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
         # The payload ended before custody could be taken; the bootstrap wrote
         # its own exit code before it exited, so this is an honest run reported
         # from that code — never a second launch and never a refusal.
-        rc = _read_payload_rc(ended_rc) if ended_rc else None
+        rc = _read_payload_rc(report) if report else None
         if rc is None:
             return _make_result(
                 "internal_error", agent=agent_name, run_dir=run_dir,
@@ -1825,14 +1853,32 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
             spec["stdout_log"], cfg["max_stdout_bytes"])
         stderr_text, stderr_trunc = _read_log_capped(
             spec["stderr_log"], cfg["max_stderr_bytes"])
-        status = "completed" if rc == 0 else "failed"
+        # The rule: only the bootstrap's own report proves the payload ran.
+        # A process that ended without one never gives a success, whatever its
+        # exit code (a lost claim exits 125 and starts nothing); when the
+        # report and the exit code differ, the report counts and the
+        # difference is named.
+        reported = _read_payload_rc(report) if report else None
+        error = None
+        if reported is None:
+            status = "failed"
+            child_code = rc if rc not in (0, None) else 125
+            error = (f"the payload left no report ({report}): nothing proves "
+                     f"it ran; the detached launcher exited {rc}")
+        else:
+            status = "completed" if reported == 0 else "failed"
+            child_code = reported
+            if rc is not None and rc != reported:
+                error = (f"the payload's own report says {reported}; the "
+                         f"detached launcher exited {rc}")
         result = _make_result(
-            status, agent=agent_name, child_exit_code=rc, duration=duration,
+            status, agent=agent_name, child_exit_code=child_code,
+            duration=duration,
             stdout_text=stdout_text, stderr_text=stderr_text,
             stdout_trunc=stdout_trunc, stderr_trunc=stderr_trunc,
             run_dir=run_dir, acl_warning=acl_warning,
             child_session_id=extract_child_session_id(stdout_text, stderr_text),
-            child_home=child_home,
+            child_home=child_home, error=error,
         )
         authority.release()
         return result, EXIT_OK
