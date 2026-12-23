@@ -232,6 +232,133 @@ class TestWmiSpawn(unittest.TestCase):
                 delegate.wmi_spawn_detached("cmd.exe /c exit 0", tempfile.gettempdir())
 
 
+class FakeClock:
+    """A monotonic clock that only moves when the test says so."""
+
+    def __init__(self, start=0.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+class FakeRunner:
+    """Stands in for subprocess.run: records the timeouts, then behaves."""
+
+    def __init__(self, clock, behave, cost=0.0):
+        self.clock = clock
+        self.behave = behave
+        self.cost = cost
+        self.timeouts = []
+
+    def __call__(self, argv, **kwargs):
+        self.timeouts.append(kwargs.get("timeout"))
+        self.clock.advance(self.cost)
+
+        class Done:
+            stdout = ""
+            stderr = ""
+        return self.behave()
+
+
+class TestLaunchBudget(unittest.TestCase):
+    """One wall budget for the whole detached launch (S-FAST round 2 ruling).
+
+    Injected call and clock: nothing here waits.
+    """
+
+    def kwargs(self):
+        return dict(capture_output=True, timeout=None, env=None, text=True)
+
+    def spawn(self, runner, clock, deadline=None):
+        return delegate.wmi_spawn_detached("cmd.exe /c exit 0", ".",
+                                           runner=runner, clock=clock,
+                                           sleep=clock.advance,
+                                           deadline=deadline)
+
+    def test_the_budget_covers_every_attempt(self):
+        clock = FakeClock()
+        runner = FakeRunner(clock, lambda: (_ for _ in ()).throw(
+            OSError("launcher missing")), cost=40.0)
+        with self.assertRaises(delegate.CustodyError) as caught:
+            self.spawn(runner, clock)
+        # 40 s a call + 5 s of backoff: the fourth call starts at 135 s with
+        # 15 s left and overruns, and no fifth attempt may start
+        self.assertEqual(len(runner.timeouts), 4)
+        self.assertGreater(clock.now, delegate._WMI_TOTAL_BUDGET_S)
+        message = str(caught.exception)
+        self.assertIn("budget of 150s", message)
+        self.assertIn("4 attempt(s)", message)
+
+    def test_the_last_call_is_shortened_to_what_is_left(self):
+        clock = FakeClock()
+        runner = FakeRunner(clock, lambda: (_ for _ in ()).throw(
+            OSError("launcher missing")), cost=60.0)
+        with self.assertRaises(delegate.CustodyError):
+            self.spawn(runner, clock)
+        self.assertEqual(runner.timeouts[0], 30.0)      # the full call
+        # 60 + 5, 125 + 5: 20 s left, so the third call gets 20, not 30
+        self.assertAlmostEqual(runner.timeouts[2], 20.0, places=1)
+        self.assertTrue(all(t <= 30.0 for t in runner.timeouts))
+
+    def test_no_attempt_starts_with_less_than_five_seconds_left(self):
+        clock = FakeClock(delegate._WMI_TOTAL_BUDGET_S - 3.0)
+        runner = FakeRunner(clock, lambda: None)
+        with self.assertRaises(delegate.CustodyError) as caught:
+            self.spawn(runner, clock,
+                       deadline=delegate._WMI_TOTAL_BUDGET_S)
+        self.assertEqual(runner.timeouts, [])
+        self.assertIn("budget of 150s", str(caught.exception))
+
+    def test_a_timed_out_call_is_never_retried(self):
+        clock = FakeClock()
+        runner = FakeRunner(clock, lambda: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired("powershell", 30)), cost=30.0)
+        with self.assertRaises(delegate.CustodyError) as caught:
+            self.spawn(runner, clock)
+        self.assertEqual(len(runner.timeouts), 1,
+                         "a second call could create a second payload")
+        message = str(caught.exception)
+        self.assertIn("may have been created", message)
+        self.assertIn("not retried", message)
+
+    def test_a_successful_call_returns_the_pid(self):
+        clock = FakeClock()
+
+        class Done:
+            stdout = json.dumps({"ProcessId": 4242, "ReturnValue": 0})
+            stderr = ""
+        runner = FakeRunner(clock, lambda: Done())
+        self.assertEqual(self.spawn(runner, clock), 4242)
+
+    def test_the_custody_retries_share_the_one_budget(self):
+        clock = FakeClock()
+        calls = []
+        deadlines = []
+
+        def spawn(command_line, workspace, deadline=None):
+            calls.append(1)
+            deadlines.append(deadline)
+            clock.advance(40.0)
+            error = delegate.CustodyError("process already gone")
+            error.winerror = 87
+            raise error
+
+        with self.assertRaises(delegate.CustodyError) as caught:
+            delegate._spawn_detached_payload(
+                "spec.json", ".", delegate._WMI_TOTAL_BUDGET_S,
+                spawn=spawn, open_handle=lambda pid: None, clock=clock,
+                sleep=clock.advance)
+        self.assertEqual(len(calls), delegate._DETACH_CUSTODY_ATTEMPTS)
+        self.assertEqual(deadlines, [delegate._WMI_TOTAL_BUDGET_S] * len(calls),
+                         "every custody retry is handed the one deadline: a "
+                         "fresh budget per attempt is what the ruling ends")
+        self.assertIn("budget of 150s", str(caught.exception))
+
+
 class TestWmiSpawnRetry(unittest.TestCase):
     """Cold-start resilience for wmi_spawn_detached.
 
@@ -260,12 +387,17 @@ class TestWmiSpawnRetry(unittest.TestCase):
                 "cmd.exe /c exit 0", tempfile.gettempdir())
 
     def test_transient_invocation_failure_is_retried(self):
+        """An invocation error is transient: retried inside the budget.
+
+        (A *timeout* is not: it may have created its payload, and the launch
+        budget tests hold that rule — TestLaunchBudget.)
+        """
         calls = []
 
         def fake_run(*a, **kw):
             calls.append(1)
             if len(calls) == 1:
-                raise subprocess.TimeoutExpired(cmd="powershell", timeout=30)
+                raise OSError("cold start: the launcher could not be started")
             return self._completed()
 
         self.assertEqual(self._spawn(fake_run), 1234)
@@ -559,7 +691,11 @@ class TestDetachedCustodyRegression(DelegateTestBase):
         cfg = self._config({"test-agent": a})
         proc = self._popen_delegate("test-agent", cfg, pid_file)
         try:
-            deadline = time.time() + 90  # WMI + PowerShell cold start can be slow
+            # the launch budget is 150 s (delegate._WMI_TOTAL_BUDGET_S), so
+            # this window is only a ceiling above it: a healthy launch ends
+            # it in seconds, and a launcher that ended with an error ends it
+            # at once (the proc.poll() branch below).
+            deadline = time.time() + 180
             payload_pid = None
             while payload_pid is None:
                 if proc.poll() is not None:

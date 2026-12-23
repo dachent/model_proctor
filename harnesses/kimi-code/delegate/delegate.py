@@ -1218,6 +1218,27 @@ _WMI_CREATE_PS = (
 _WMI_SPAWN_ATTEMPTS = 5
 _WMI_SPAWN_RETRY_BACKOFF_S = 5.0
 
+# RULING (S-FAST round 2, 2026-12-23): one total wall budget for the **whole**
+# detached launch — every WMI attempt, every backoff and every custody retry
+# together, measured with `time.monotonic`. 150 s is the two minutes the note
+# above measures a cold runner against (WMI stayed cold until ~75 s into the
+# job), so the budget covers what five attempts were chosen for while bounding
+# what they may spend; the old shape (5 x 30 s + 4 x 5 s per custody attempt,
+# and the custody loop repeats it) could spend ~8 minutes. A call that timed out
+# may still have created its payload: a second payload is worse than none, so a
+# timed-out call is not retried.
+_WMI_TOTAL_BUDGET_S = 150.0
+_WMI_ATTEMPT_TIMEOUT_S = 30.0
+_WMI_MIN_ATTEMPT_S = 5.0
+
+
+def _budget_spent(attempts, budget_s, last_err):
+    """The one refusal a spent launch budget produces, naming both numbers."""
+    detail = f": {last_err}" if last_err else ""
+    return CustodyError(
+        f"detached launch budget of {budget_s:.0f}s is spent after {attempts} "
+        f"attempt(s){detail}")
+
 # A spawn whose process is already gone at OpenProcess (winerror 87) launched
 # nothing that still runs, so respawning it abandons no payload. Observed on
 # cold windows-latest CI runners, where the job's FIRST WMI-spawned bootstrap
@@ -1228,7 +1249,9 @@ _WMI_SPAWN_RETRY_BACKOFF_S = 5.0
 _DETACH_CUSTODY_ATTEMPTS = 3
 
 
-def wmi_spawn_detached(command_line, working_dir, timeout_s=30):
+def wmi_spawn_detached(command_line, working_dir,
+                       timeout_s=_WMI_ATTEMPT_TIMEOUT_S, deadline=None, *,
+                       runner=None, clock=None, sleep=None):
     """Spawn a process via WMI Win32_Process.Create. Returns the new PID.
 
     The new process is parented to the WMI provider service, so it never
@@ -1238,43 +1261,105 @@ def wmi_spawn_detached(command_line, working_dir, timeout_s=30):
     the MP_DETACH_CL / MP_DETACH_CWD environment variables to avoid nested
     PowerShell quoting; the launcher runs under _MINIMAL_TOOL_ENV like
     taskkill/icacls. Raises CustodyError on any failure: there is no
-    contained fallback for a caller that asked for detachment. Launcher-level
-    failures (invocation error, timeout, unparseable output) are retried up
-    to _WMI_SPAWN_ATTEMPTS times for cold-start tolerance; a definitive
-    nonzero ReturnValue raises immediately.
+    contained fallback for a caller that asked for detachment.
+
+    **One wall budget** (`_WMI_TOTAL_BUDGET_S`, or the `deadline` the caller
+    already began) covers every attempt and every backoff: each PowerShell call
+    gets `min(timeout_s, what is left)`, no attempt starts with less than
+    `_WMI_MIN_ATTEMPT_S` left, and the refusal names the budget and the attempts.
+
+    **A call that timed out is never retried.** WMI may have created the payload
+    before the call was killed, and the payload is not something this process can
+    enumerate to be sure (it is parented to the WMI provider, outside our job),
+    so a retry could leave two payloads; the refusal says that. An invocation
+    error or an unparseable answer is transient and is retried inside the
+    budget; a nonzero ReturnValue is WMI's definitive answer and is not.
     """
     if not _IS_WINDOWS:
         raise CustodyError("WMI detached launch is Windows-only")
+    # the call and the clock are seams a test injects; patching
+    # `delegate.subprocess.run` or `delegate.time` still reaches them
+    runner = runner or subprocess.run
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
     env = dict(_MINIMAL_TOOL_ENV)
     env["MP_DETACH_CL"] = command_line
     env["MP_DETACH_CWD"] = working_dir
+    if deadline is None:
+        deadline = clock() + _WMI_TOTAL_BUDGET_S
+    attempts = 0
     last_err = None
-    for attempt in range(_WMI_SPAWN_ATTEMPTS):
-        if attempt:
-            time.sleep(_WMI_SPAWN_RETRY_BACKOFF_S)
+    while attempts < _WMI_SPAWN_ATTEMPTS:
+        remaining = deadline - clock()
+        if remaining < _WMI_MIN_ATTEMPT_S:
+            raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
+        attempts += 1
+        call_timeout = min(timeout_s, remaining)
         try:
-            out = subprocess.run(
+            out = runner(
                 [_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command", _WMI_CREATE_PS],
-                capture_output=True, timeout=timeout_s, env=env, text=True,
+                capture_output=True, timeout=call_timeout, env=env, text=True,
             )
-        except (OSError, subprocess.TimeoutExpired) as e:
+        except subprocess.TimeoutExpired as e:
+            raise CustodyError(
+                f"WMI launcher call timed out after {call_timeout:.0f}s; the payload "
+                f"may have been created, so it is not retried (a second payload is "
+                f"worse than none): {e}") from None
+        except OSError as e:
             last_err = CustodyError(
                 f"WMI launcher invocation failed: {type(e).__name__}: {e}")
-            continue
-        lines = (out.stdout or "").strip().splitlines()
+        else:
+            lines = (out.stdout or "").strip().splitlines()
+            try:
+                payload = json.loads(lines[-1])
+                pid = int(payload["ProcessId"])
+                rv = int(payload["ReturnValue"])
+            except (ValueError, KeyError, TypeError, IndexError):
+                last_err = CustodyError(
+                    "WMI launcher returned unparseable output: "
+                    f"stdout={(out.stdout or '')[-200:]!r} stderr={(out.stderr or '')[-200:]!r}")
+            else:
+                if rv != 0 or pid <= 0:
+                    raise CustodyError(f"Win32_Process.Create failed: ReturnValue={rv}")
+                return pid
+        pause = min(_WMI_SPAWN_RETRY_BACKOFF_S, max(0.0, deadline - clock()))
+        if pause:
+            sleep(pause)
+    raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
+
+
+def _spawn_detached_payload(spec_path, workspace, deadline, *,
+                            spawn=None, open_handle=None,
+                            clock=None, sleep=None):
+    """Spawn the bootstrap and open its handle inside the launch's one budget.
+
+    The custody retries (a spawn whose process is already gone at OpenProcess,
+    winerror 87) share the deadline the WMI attempts use, so the whole launch —
+    every attempt and every backoff — stays inside `_WMI_TOTAL_BUDGET_S`.
+    """
+    spawn = spawn or wmi_spawn_detached
+    open_handle = open_handle or open_waitable_process
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    command_line = subprocess.list2cmdline(
+        [sys.executable, "-c", _DETACH_BOOTSTRAP, spec_path])
+    attempts = 0
+    last_err = None
+    while attempts < _DETACH_CUSTODY_ATTEMPTS:
+        if deadline - clock() < _WMI_MIN_ATTEMPT_S:
+            raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
+        attempts += 1
         try:
-            payload = json.loads(lines[-1])
-            pid = int(payload["ProcessId"])
-            rv = int(payload["ReturnValue"])
-        except (ValueError, KeyError, TypeError, IndexError):
-            last_err = CustodyError(
-                "WMI launcher returned unparseable output: "
-                f"stdout={(out.stdout or '')[-200:]!r} stderr={(out.stderr or '')[-200:]!r}")
-            continue
-        if rv != 0 or pid <= 0:
-            raise CustodyError(f"Win32_Process.Create failed: ReturnValue={rv}")
-        return pid
-    raise last_err
+            pid = spawn(command_line, workspace, deadline=deadline)
+            return pid, open_handle(pid)
+        except CustodyError as e:
+            last_err = e
+            if getattr(e, "winerror", None) != 87:
+                raise
+            pause = min(1.0, max(0.0, deadline - clock()))
+            if pause:
+                sleep(pause)
+    raise _budget_spent(attempts, _WMI_TOTAL_BUDGET_S, last_err)
 
 
 _DETACH_BOOTSTRAP = (
@@ -1413,21 +1498,13 @@ def _run_detached_dispatch(agent_name, agent, cfg, argv, workspace, child_env,
                             child_home=child_home, error=str(exc)), EXIT_INVALID
     write_detach_spec(spec_path, spec)
     pid = handle = None
-    for attempt in range(_DETACH_CUSTODY_ATTEMPTS):
-        try:
-            pid = wmi_spawn_detached(
-                subprocess.list2cmdline([sys.executable, "-c", _DETACH_BOOTSTRAP, spec_path]),
-                workspace)
-            handle = open_waitable_process(pid)
-        except CustodyError as e:
-            if (getattr(e, "winerror", None) == 87
-                    and attempt + 1 < _DETACH_CUSTODY_ATTEMPTS):
-                time.sleep(1.0)
-                continue
-            return _make_result("internal_error", agent=agent_name, run_dir=run_dir,
-                                acl_warning=acl_warning, child_home=child_home,
-                                error=f"detached custody unavailable: {e}"), EXIT_INTERNAL
-        break
+    try:
+        pid, handle = _spawn_detached_payload(
+            spec_path, workspace, time.monotonic() + _WMI_TOTAL_BUDGET_S)
+    except CustodyError as e:
+        return _make_result("internal_error", agent=agent_name, run_dir=run_dir,
+                            acl_warning=acl_warning, child_home=child_home,
+                            error=f"detached custody unavailable: {e}"), EXIT_INTERNAL
 
     # TOOL-036: the delegate is the sole kill authority for the detached tree
     # too. The authority owns the bootstrap pid only — the waitable handle
