@@ -19,6 +19,12 @@ Rules this module holds, each with a case that fails when it is broken:
     interrupted take: the next take names it (in its event payload), removes it
     and works. Temporary copies older than a day are swept by the next take. A
     take inside an open write transaction refuses at once.
+  * **a restore needs the governor stopped.** The restore replaces the store a
+    running governor is writing to: a writer that commits between the copy and
+    the replace would lose that commit, and a reader holding the file keeps the
+    trio from moving (the restore then refuses and puts everything back). Stop
+    the governor, take the drill, start it again — that is the only sequence in
+    which "the restored store is the store" is a fact.
   * **`restore` verifies before it writes, and verifies again after.** A backup
     with a non-empty `-wal` or `-shm` beside it is refused (the file and its
     sidecar would disagree with the record). The record's sha256, the chain, and
@@ -36,7 +42,10 @@ Rules this module holds, each with a case that fails when it is broken:
     the backup and its record and settles the store's WAL — the last write the
     old release sees — and the change then measures the file, migrates a copy
     and measures it again. Success and failure are reported as they are
-    (`ChangeRecord.ok`), never as "unchanged" when the bytes moved.
+    (`ChangeRecord.ok`), never as "unchanged" when the bytes moved. **An upgrade
+    is prepared by the OLD release**: `prepare` there, then `change_schema` here
+    with that record; without it a change that moves the version refuses
+    `upgrade_required`.
   * **`rebuild_table` is the recipe from `docs/steps/S2-P02.md`.** It works on
     every guarded table, with rows and child rows in it, from a store opened by
     the shipped function: the guards are lifted, the table is recreated from its
@@ -56,6 +65,7 @@ Stdlib only, Python 3.10.
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -232,25 +242,58 @@ def _read_record(backup_path):
     return raw
 
 
-def _sweep(directory, dest):
-    """Old temporary copies go; a store at `dest` without a record is named.
+def _describe(dest):
+    """What lies at a path a take was pointed at, in words, without changing it."""
+    dest = Path(dest)
+    record = _record_path(dest)
+    try:
+        recorded = _read_record(dest) if record.exists() else None
+    except schema.SchemaRefused:
+        return "a record that cannot be read"
+    if recorded is not None:
+        return "a recorded backup (its record is beside it)"
+    if record.exists():
+        return "a record without the store it names"
+    if not dest.exists():
+        return "nothing"
+    try:
+        probe = schema.open_control(dest, create=False)
+    except schema.SchemaRefused:
+        return "a file that is neither a backup nor this schema"
+    probe.close()
+    return "a store without a record (the leftover of a killed take)"
 
-    A `.tmp-...` file older than a day cannot belong to a live take (a take
-    holds its copy for seconds), so it is removed. A store at the destination
-    with no record beside it is the leftover of a take that was killed between
-    the two renames: it is this schema and nothing records it, so it is named
-    and removed and the take goes on. A file that is neither is refused, never
-    deleted.
+
+_OUR_TEMP = re.compile(r"^\.tmp-[0-9a-f]{12}-")
+
+
+def _is_ours(name):
+    """Our own temporary name and nothing else: `.tmp-<12 hex>-...`."""
+    return bool(_OUR_TEMP.match(name))
+
+
+def _sweep(*directories):
+    """Remove our own temporary files older than a day, and nothing else.
+
+    A `.tmp-<12 hex>-...` file older than a day cannot belong to a live take (a
+    take holds its copy for seconds), so it is removed -- in the destination's
+    folder and in the store's own folder. **Nothing at a destination is ever
+    deleted**: a store or a record there is the caller's, and a take that finds
+    one refuses and says what it is.
     """
     swept = []
-    try:
-        entries = list(Path(directory).iterdir())
-    except OSError:
-        return swept
+    entries = []
+    for directory in directories:
+        if directory is None:
+            continue
+        try:
+            entries.extend(Path(directory).iterdir())
+        except OSError:
+            continue
     deadline = time.time() - TEMPORARY_MAX_AGE_S
     for entry in entries:
         name = entry.name
-        if not name.startswith(TEMP_PREFIX):
+        if not _is_ours(name):
             continue
         try:
             if entry.stat().st_mtime > deadline:
@@ -259,18 +302,6 @@ def _sweep(directory, dest):
             continue
         _drop(entry)
         swept.append(name)
-    dest = Path(dest)
-    if dest.exists() and _read_record(dest) is None:
-        try:
-            unfinished = schema.open_control(dest, create=False)
-        except schema.SchemaRefused:
-            raise schema.SchemaRefused(
-                "store_exists", dest,
-                "the backup path holds a file that is not a backup (it has no "
-                "record) and not this schema; nothing was deleted") from None
-        unfinished.close()
-        swept.append(dest.name)
-        _drop(dest)
     return swept
 
 
@@ -349,10 +380,6 @@ def take(store, dest, at=None, backup_id=None):
                 "either block or take an uncommitted image")
     except sqlite3.Error as exc:
         raise ledger._store_refusal("take", exc) from None
-    if dest.exists() and _read_record(dest) is not None:
-        raise schema.SchemaRefused("store_exists", dest,
-                                   "the backup path already holds a recorded "
-                                   "backup")
     live = _database_path(source)
     try:
         if live is not None and dest.resolve() == Path(live).resolve():
@@ -361,12 +388,18 @@ def take(store, dest, at=None, backup_id=None):
                 "a store cannot be backed up onto itself")
     except OSError:
         pass
+    if dest.exists() or _record_path(dest).exists():
+        raise schema.SchemaRefused(
+            "store_exists", dest,
+            "the backup path already holds %s; nothing at it was touched"
+            % _describe(dest))
     if backup_id is not None and source.execute(
             "SELECT 1 FROM backups WHERE id=?", (backup_id,)).fetchone():
         raise ifc.InterfaceRefused("backup", "take", ifc.DUPLICATE_EVENT,
                                    f"backup {backup_id!r} is already recorded")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    swept = _sweep(dest.parent, dest)
+    swept = _sweep(dest.parent,
+                   Path(_database_path(source) or dest).parent)
     temporary = dest.with_name("%s%s-%s" % (TEMP_PREFIX, uuid.uuid4().hex[:12],
                                             dest.name))
     record_name = _record_path(dest).with_name(
@@ -406,6 +439,14 @@ def take(store, dest, at=None, backup_id=None):
         _drop(temporary)
         _drop(record_name)
         raise
+    recorded = _read_record(dest)
+    if recorded is None or recorded.get("sha256") != digest:
+        # two takes met at one destination: this one's copy is not the one the
+        # record names, so it says so rather than reporting success
+        raise schema.SchemaRefused(
+            "store_exists", dest,
+            "two takes met at this destination; the record beside it does not "
+            "name this copy, so nothing is registered for it")
     try:
         with store.unit(source):
             source.execute(
@@ -447,14 +488,22 @@ def _move_aside(target, aside, moved):
 
 
 def _move_back(moved):
-    """Put every moved file back; returns the ones that would not go."""
-    stuck = []
-    for source, destination in reversed(moved):
+    """Put every moved file back, **the main file first**; return what lies where.
+
+    A move that fails stops the undo (the next file may depend on this one), and
+    the caller's refusal names every file that is still out of place and where
+    it lies, so a person can put the store back by hand.
+    """
+    stopped = False
+    for source, destination in moved:
+        if Path(source).exists() or stopped:
+            continue
         try:
             os.replace(str(destination), str(source))
         except OSError:
-            stuck.append((source, destination))
-    return stuck
+            stopped = True
+    return [(source, destination) for source, destination in moved
+            if not Path(source).exists()]
 
 
 def _same_as_recorded(path, recorded):
@@ -494,8 +543,9 @@ def restore(backup_path, target, at=None, replace=False, backup_id=None,
         backup_id, "restore", "the backup id")
     # A `-wal` beside the backup holds committed pages the record's hash does not
     # cover, so the file cannot be vouched for: refused. A `-shm` carries no
-    # page data (it is the readers' index into the WAL) and is left alone: a
-    # backup somebody has merely *read* would otherwise be refused.
+    # page data, and a killed or a read-only reader leaves one behind (a normal
+    # close removes it), so refusing a `-shm` would refuse a backup that a
+    # crashed reader merely touched.
     wal = Path(str(backup_path) + "-wal")
     try:
         wal_size = wal.stat().st_size
@@ -534,6 +584,7 @@ def restore(backup_path, target, at=None, replace=False, backup_id=None,
                                               target.name))
     moved = []
     kept = None
+    existed = target.exists()
     try:
         source = schema.open_control(backup_path, create=False)
         try:
@@ -570,6 +621,14 @@ def restore(backup_path, target, at=None, replace=False, backup_id=None,
                     f"the copy held {final_events} at {final_head[:12]}")
         except BaseException as error:
             stuck = _move_back(moved)
+            if not existed:
+                # there was no target before: the new file must not be left as
+                # one now. Only the main file: the sidecars of the *old* store
+                # were just moved back and are not this copy's.
+                try:
+                    Path(target).unlink()
+                except OSError:
+                    pass
             error_detail = _lying_where(error, stuck)
             raise schema.SchemaRefused("restore_failed", target,
                                        error_detail) from None
@@ -627,8 +686,10 @@ def prepare(path, at=None, backups_dir=None, backup_id=None):
     path = Path(path)
     store = ledger.Ledger.open(path)
     try:
+        # a uuid part: two takes never meet, and a leftover never blocks the
+        # next one (S5)
         dest = Path(backups_dir or path.parent / "backups") / (
-            path.stem + "-" + _stamp(at) + ".db")
+            "%s-%s-%s.db" % (path.stem, _stamp(at), uuid.uuid4().hex[:6]))
         record = take(store, dest, at=at, backup_id=backup_id)
         store.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
@@ -644,6 +705,16 @@ def change_schema(path, migrations=None, at=None, backups_dir=None,
     if not path.exists():
         raise schema.SchemaRefused("store_missing", path,
                                    "there is no store to change")
+    migrations = tuple(migrations or schema.CONTROL_MIGRATIONS)
+    wanted = max(one.version for one in migrations)
+    current = schema.version_of(path)
+    if prepared is None and current is not None and wanted > current:
+        raise schema.SchemaRefused(
+            "upgrade_required", path,
+            "a change from schema version %d to %d is prepared by the OLD "
+            "release, not by this one: run `prepare` there, keep the record it "
+            "returns, stop that release, and pass the record here as "
+            "`prepared`" % (current, wanted))
     record = prepared or prepare(path, at=at, backups_dir=backups_dir,
                                  backup_id=backup_id)
     # read after the settle: opening a store writes its WAL header once

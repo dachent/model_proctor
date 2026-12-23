@@ -1,162 +1,16 @@
 #!/usr/bin/env python3
-"""test_anchor — P02 acceptance item `led-1-anchor-prefix-rewrite-caught`.
+"""test_anchor -- the anchor's tick: the rewritten prefix and the tracker's truth.
 
 LED-1 R22: the anchor is the part of the chain that lives outside this machine,
-so before each post the governor reads **every** anchor comment of the
-configured own account back from the tracker, recomputes the local chain once,
-and requires each comment to agree with it at the sequence number the comment
-states. A comment that does not, a comment no local row records, a confirmed row
-whose stored head is not the chain's, and a confirmed row whose comment is gone
-are each a deviation: the post is withheld and pages, and only a recorded act
-(`accept_restored`, who and why) sets exactly those deviations aside.
+so before each post the governor reads every anchor comment of the configured own
+account back from the tracker, recomputes the local chain once, and requires each
+comment to agree with it at the sequence number the comment states.
 
-Each class below holds one of those rules, plus the round-2/round-3 cases the
-lanes before this one were sent back for: a rewritten prefix (the acceptance
-item), a missing or dropped local row, a foreign comment, an outage, a kill, a
-restored history, an emptied log, and the two ticks at once.
+The lease, the kill points and the acceptance act are in `test_anchor_lease.py`.
 
 Run: python -m unittest discover -s core/tests -v
 """
-import dataclasses
-import json
-import os
-import shutil
-import sqlite3
-import subprocess
-import sys
-import tempfile
-import time
-import unittest
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "core"))
-
-import anchor  # noqa: E402
-import backup  # noqa: E402
-import interfaces as ifc  # noqa: E402
-import ledger  # noqa: E402
-
-NOW = "2026-12-21T00:00:00"
-LATER = "2026-12-21T12:00:00"
-ISSUE = "ISSUE-1"
-OWN = "governor-bot"
-OTHER = "some-agent"
-
-
-class FakeTracker:
-    """A recorded tracker: comments by key, and every failure the cases need."""
-
-    def __init__(self):
-        self.comments = []
-        self.writes = 0
-        self.down = False
-        self.lose_reply = False
-        self.reverse = False
-        self.mode = None
-        self.pending = None
-        self.author = OWN
-        self._clock = 0
-
-    def comment(self, key, body, intent_key):
-        mode, self.mode = self.mode, None
-        if mode == "down" or self.down:
-            raise ifc.InterfaceRefused("TrackerAdapter", "comment",
-                                       ifc.ADAPTER_UNKNOWN,
-                                       "down; nothing was written")
-        self._clock += 1
-        comment = ifc.Comment("c%d" % (len(self.comments) + 1), self.author,
-                              "2026-12-21T00:%02d:00" % self._clock, body,
-                              intent_key)
-        if mode == "late":
-            self.pending = comment
-            raise ifc.InterfaceRefused("TrackerAdapter", "comment",
-                                       ifc.ADAPTER_UNKNOWN, "timeout")
-        self.comments.append(comment)
-        self.writes += 1
-        if mode == "kill":
-            raise KeyboardInterrupt
-        if mode == "lose" or self.lose_reply:
-            self.lose_reply = False
-            raise ifc.InterfaceRefused("TrackerAdapter", "comment",
-                                       ifc.ADAPTER_UNKNOWN,
-                                       "the reply was lost after the write")
-        return ifc.Delivery("written", remote_id=comment.comment_id, key=intent_key)
-
-    def add(self, body, key, author=OWN):
-        self._clock += 1
-        self.comments.append(ifc.Comment(
-            "c%d" % (len(self.comments) + 1), author,
-            "2026-12-21T00:%02d:00" % self._clock, body, key))
-        self.writes += 1
-        return self.comments[-1]
-
-    def read_comments(self, key):
-        return list(reversed(self.comments)) if self.reverse else list(self.comments)
-
-
-class Base(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-anchor-"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-
-    def store(self, name="control.db"):
-        path = self.tmp / "state" / name
-        made = ledger.Ledger.create(path, at=NOW)
-        self.addCleanup(made.close)
-        made.p = path
-        return made
-
-    def history(self, store, rewritten=False, count=3, payload=None):
-        conn = store.connection()
-        for number in range(1, count + 1):
-            body = dict(payload or {})
-            if rewritten and number == 2:
-                body = {"rewritten": True}
-            store.append(conn, ifc.Event(
-                event_id="EV-%d" % number, kind="state", entity_type="ticket",
-                entity_id="PROJ-1", at=NOW, payload=body), number - 1)
-        return store.chain_head(conn)
-
-    def add(self, store, count=1):
-        conn = store.connection()
-        self._n = getattr(self, "_n", 0)
-        for _ in range(count):
-            self._n += 1
-            revision = store.current_revision(conn, "note", "N-%d" % self._n)
-            store.append(conn, ifc.Event(
-                event_id="NOTE-%d" % self._n, kind="note", entity_type="note",
-                entity_id="N-%d" % self._n, at=NOW), revision)
-
-    def post(self, store, tracker, at=NOW, author=OWN):
-        return anchor.post(store, tracker, ISSUE, at=at, author=author)
-
-    def pages(self, store):
-        return store.connection().execute(
-            "SELECT COUNT(*) FROM events WHERE kind='page'").fetchone()[0]
-
-    def patch(self, store, record, state="confirmed"):
-        """Put one anchor row into a store, as a restore carries it."""
-        store.connection().execute(
-            "INSERT INTO anchors(id, at, events_seq, chain_head, posted_readback, "
-            "poster, confirmed_at, state) VALUES(?, ?, ?, ?, ?, 'governor', ?, "
-            "?)", (record.anchor_id, NOW, record.seq, record.head,
-                   record.posted_readback, NOW, state))
-
-    def restored_pair(self):
-        """A tracker one anchor ahead of the store the backup was restored from."""
-        live = self.store("live.db")
-        self.history(live)
-        tracker = FakeTracker()
-        first = self.post(live, tracker)
-        self.assertEqual(first.state, "confirmed")
-        self.add(live)
-        second = self.post(live, tracker, at=LATER)
-        self.assertEqual(second.state, "confirmed")
-        restored = self.store("restored.db")
-        self.history(restored)
-        self.patch(restored, first)
-        return restored, tracker
+from anchor_kit import *  # noqa: F401,F403
 
 
 class Rewrite(Base):
@@ -277,21 +131,21 @@ class Head(Base):
 class TrackerTruth(Base):
     """B1: the tracker is the truth; a missing or older local row withholds."""
 
-    def test_a_store_with_no_local_anchor_row_withholds(self):
+    def test_a_store_with_no_local_anchor_row_needs_no_person(self):
         original = self.store("original.db")
         self.history(original)
         tracker = FakeTracker()
         first = self.post(original, tracker)
         self.assertEqual(first.state, "confirmed")
-        # the same log in a store whose anchors table was emptied
+        # the same log in a store whose anchors table was emptied: the tracker's
+        # comment matches the chain at its seq, so the history is confirmed and
+        # the next head is posted — a crash needs no person (round 3, point 2)
         bare = self.store("bare.db")
         seq, head = self.history(bare)
         self.assertEqual(head, first.head)
-        withheld = self.post(bare, tracker, at=LATER)
-        self.assertEqual(withheld.state, "withheld")
-        self.assertEqual(tracker.writes, 1,
-                         "an anchor was posted for a log the store cannot vouch for")
-        self.assertEqual(self.pages(bare), 1, "a withheld post pages")
+        again = self.post(bare, tracker, at=LATER)
+        self.assertEqual(again.state, "confirmed", again)
+        self.assertEqual(self.pages(bare), 0, "a matching comment is no deviation")
 
     def test_a_dropped_newest_row_is_withheld(self):
         original = self.store("original.db")
@@ -307,7 +161,7 @@ class TrackerTruth(Base):
             "'governor', ?, 'confirmed')", (NOW, "f" * 64, NOW))
         withheld = self.post(older, tracker, at=LATER)
         self.assertEqual(withheld.state, "withheld")
-        self.assertIn("tracker", withheld.detail.lower())
+        self.assertIn("names head", withheld.detail)
         self.assertEqual(self.pages(older), 1)
 
     def test_a_foreign_comment_with_our_key_is_reported_not_trusted(self):
@@ -340,10 +194,8 @@ class Doctored(Base):
         self.history(store)
         tracker = FakeTracker()
         self.assertEqual(self.post(store, tracker).state, "confirmed")
-        conn = store.connection()
-        conn.execute("DROP TRIGGER events_no_update")
-        conn.execute("DROP TRIGGER events_guard_upd")
-        conn.execute("UPDATE events SET payload='{\"x\":1}' WHERE id='EV-2'")
+        self.tamper(store, "UPDATE events SET payload='{\"x\":1}' "
+                           "WHERE id='EV-2'")
         result = self.post(store, tracker, at=LATER)
         self.assertEqual(result.state, "withheld",
                          "a store that does not recompute was posted over")
@@ -355,10 +207,7 @@ class Doctored(Base):
         self.history(store)
         tracker = FakeTracker()
         self.assertEqual(self.post(store, tracker).state, "confirmed")
-        conn = store.connection()
-        for name in ("events_no_delete", "events_guard_del"):
-            conn.execute("DROP TRIGGER " + name)
-        conn.execute("DELETE FROM events")
+        self.tamper(store, "DELETE FROM events")
         result = self.post(store, tracker, at=LATER)
         self.assertEqual(result.state, "withheld")
         self.assertEqual(self.pages(store), 1)
@@ -378,9 +227,9 @@ class Doctored(Base):
         first = self.post(store, tracker)
         self.assertEqual(first.state, "confirmed")
         conn = store.connection()
-        for name in ("events_no_update", "events_guard_upd"):
-            conn.execute("DROP TRIGGER " + name)
-        conn.execute("UPDATE events SET actor='evil' WHERE seq=2")
+        self.tamper(store, "UPDATE events SET actor='evil' WHERE seq=2")
+        guards = self.guard_sql(store, "events_no_update", "events_guard_upd")
+        self.lift(store, "events_no_update", "events_guard_upd")
         previous = None
         for row in conn.execute("SELECT * FROM events ORDER BY seq").fetchall():
             values = {name: row[name] for name in ledger.INSERT_COLUMNS}
@@ -389,6 +238,7 @@ class Doctored(Base):
             conn.execute("UPDATE events SET prev_hash=?, chain_hash=? WHERE seq=?",
                          (link, head, row["seq"]))
             previous = head
+        self.restore(store, guards)
         self.assertTrue(store.verify_chain(conn))
         row = conn.execute("SELECT events_seq, chain_head FROM anchors "
                            "WHERE id=?", (first.anchor_id,)).fetchone()
@@ -571,110 +421,6 @@ class Kill(Base):
         self.assertEqual(settled.state, "confirmed", settled)
 
 
-class Restored(Base):
-    """A restored history is withheld until an explicit act accepts it."""
-
-    def test_a_restored_history_is_withheld_until_an_act_accepts_it(self):
-        restored, tracker = self.restored_pair()
-        withheld = self.post(restored, tracker, at=LATER)
-        self.assertEqual(withheld.state, "withheld", withheld)
-        self.assertIn("restored", withheld.detail.lower())
-        self.assertEqual(withheld.tracker_seq, 5)
-        self.assertEqual(withheld.local_seq, 3)
-        # the explicit act, with who and why
-        anchor.accept_restored(restored, withheld, "the-owner",
-                               "the restore is the history we keep")
-        accepted = self.post(restored, tracker, at=LATER)
-        self.assertEqual(accepted.state, "confirmed", accepted)
-        self.assertEqual(tracker.writes, 3)
-
-    def test_the_acceptance_stops_matching_when_the_tracker_moves(self):
-        restored, tracker = self.restored_pair()
-        withheld = self.post(restored, tracker, at=LATER)
-        anchor.accept_restored(restored, withheld, "the-owner", "keep it")
-        self.assertEqual(self.post(restored, tracker, at=LATER).state,
-                         "confirmed")
-        # another process posts an anchor: the accepted heads are no longer the
-        # tracker's newest, so the acceptance does not cover it
-        tracker.add(anchor.body_for("anchor-9-9", 9, "b" * 64),
-                    "bvh:anchor-9-9", author=OWN)
-        again = self.post(restored, tracker, at=LATER)
-        self.assertEqual(again.state, "withheld",
-                         "the acceptance outlived the tracker's head")
-        self.assertIn("restored", again.detail.lower())
-
-    def test_an_acceptance_needs_who_and_why(self):
-        restored, tracker = self.restored_pair()
-        withheld = self.post(restored, tracker, at=LATER)
-        for actor, reason in (("", "why"), ("someone", ""), (" ", " ")):
-            with self.subTest(actor=actor, reason=reason):
-                with self.assertRaises(ifc.InterfaceRefused):
-                    anchor.accept_restored(restored, withheld, actor, reason)
-
-    def test_an_edited_comment_withholds_again_after_the_act(self):
-        """The act sets aside the deviations *seen now*, not the history."""
-        restored, tracker = self.restored_pair()
-        withheld = self.post(restored, tracker, at=LATER)
-        anchor.accept_restored(restored, withheld, "the-owner", "keep it")
-        self.assertEqual(self.post(restored, tracker, at=LATER).state,
-                         "confirmed")
-        # the comment that was set aside is edited: same id, another head
-        target = [item for item in withheld.deviations
-                  if item[0] == "mismatch"][0][1]
-        for index, comment in enumerate(tracker.comments):
-            parsed = anchor.parse_body(comment.body)
-            if parsed is not None and parsed[0] == target:
-                tracker.comments[index] = dataclasses.replace(
-                    comment, body=anchor.body_for(parsed[0], parsed[1],
-                                                  "c" * 64))
-        again = self.post(restored, tracker, at=LATER)
-        self.assertEqual(again.state, "withheld", again)
-        self.assertIn("another head", again.detail or "another head")
-
-    def test_the_acceptance_comment_names_who_why_and_the_heads(self):
-        """S1: the next comment on the tracker carries the act, not a code."""
-        restored, tracker = self.restored_pair()
-        withheld = self.post(restored, tracker, at=LATER)
-        anchor.accept_restored(restored, withheld, "the-owner",
-                               "the restore is the history we keep")
-        accepted = self.post(restored, tracker, at=LATER)
-        self.assertEqual(accepted.state, "confirmed")
-        body = tracker.comments[-1].body
-        self.assertIn("acceptance the-owner: the restore is the history we keep",
-                      body)
-        self.assertIn("%d set aside" % len(withheld.deviations), body)
-        self.assertIn("old ", body)
-        self.assertIn("new ", body)
-        # and the body still parses, so the next tick reads it back as ours
-        self.assertIsNotNone(anchor.parse_body(body))
-
-    def test_a_confirmed_row_whose_comment_is_gone_withholds(self):
-        store = self.store()
-        self.history(store)
-        tracker = FakeTracker()
-        self.assertEqual(self.post(store, tracker).state, "confirmed")
-        tracker.comments.pop()
-        self.add(store)
-        result = self.post(store, tracker, at=LATER)
-        self.assertEqual(result.state, "withheld", result)
-        self.assertIn("no such comment", result.detail)
-
-    def test_a_broken_log_cannot_be_accepted(self):
-        store = self.store()
-        self.history(store)
-        tracker = FakeTracker()
-        self.assertEqual(self.post(store, tracker).state, "confirmed")
-        conn = store.connection()
-        for name in ("events_no_update", "events_guard_upd"):
-            conn.execute("DROP TRIGGER " + name)
-        conn.execute("UPDATE events SET payload='{\"x\":1}' WHERE id='EV-2'")
-        withheld = self.post(store, tracker, at=LATER)
-        self.assertEqual(withheld.state, "withheld")
-        self.assertEqual(withheld.deviations, (("broken_chain", "", 0, ""),))
-        with self.assertRaises(ifc.InterfaceRefused):
-            anchor.accept_restored(store, withheld, "the-owner", "please")
-
-
 class Foreign(Base):
     def test_a_foreign_comment_is_reported_once_and_does_not_stop_the_post(self):
         store = self.store()
@@ -729,10 +475,7 @@ class Empty(Base):
         self.history(store)
         tracker = FakeTracker()
         self.assertEqual(self.post(store, tracker).state, "confirmed")
-        conn = store.connection()
-        for name in ("events_no_delete", "events_guard_del"):
-            conn.execute("DROP TRIGGER " + name)
-        conn.execute("DELETE FROM events")
+        self.tamper(store, "DELETE FROM events")
         self.assertEqual(self.post(store, tracker, at=LATER).state, "withheld")
 
 
@@ -745,12 +488,11 @@ class LocalHead(Base):
         first = self.post(store, tracker)
         self.assertEqual(first.state, "confirmed")
         conn = store.connection()
-        try:
-            conn.execute("DROP TRIGGER anchors_guard_upd")
-        except sqlite3.OperationalError:
-            pass
+        guards = self.guard_sql(store, "anchors_guard_upd")
+        self.lift(store, "anchors_guard_upd")
         conn.execute("UPDATE anchors SET chain_head=? WHERE id=?",
                      ("f" * 64, first.anchor_id))
+        self.restore(store, guards)
         result = self.post(store, tracker, at=LATER)
         self.assertEqual(result.state, "withheld")
         self.assertIn("names head", result.detail)
@@ -806,9 +548,12 @@ class Ids(Base):
             posted = self.post(store, tracker, at=LATER)
             self.assertEqual(posted.state, "confirmed", posted)
             seen.add(posted.anchor_id)
+        path = store.p
+        self.forget_leases()
         store.close()
-        backup.restore(backup_path, store.p, at=NOW, replace=True)
-        store = ledger.Ledger.open(store.p)
+        backup.restore(backup_path, path, at=NOW, replace=True)
+        store = ledger.Ledger.open(path)
+        store.p = path
         self.addCleanup(store.close)
         self.add(store)
         withheld = self.post(store, tracker, at=LATER)
@@ -864,7 +609,7 @@ class Confirm(Base):
         self.assertEqual(result.state, "withheld", result)
         self.assertEqual(self.pages(store), 1)
 
-    def test_a_write_that_is_not_readable_is_posted_not_confirmed(self):
+    def test_a_write_that_is_not_readable_is_failed_not_confirmed(self):
         store = self.store()
         self.history(store)
 
@@ -874,10 +619,10 @@ class Confirm(Base):
                 return ifc.Delivery("written", remote_id="c-lost", key=intent_key)
 
         result = self.post(store, Blind())
-        self.assertEqual(result.state, "posted", result)
+        self.assertEqual(result.state, "failed", result)
         row = store.connection().execute(
             "SELECT state FROM anchors WHERE id=?", (result.anchor_id,)).fetchone()
-        self.assertEqual(row[0], "posted")
+        self.assertEqual(row[0], "failed")
         # ... and the next tick settles it as not posted and posts again
         tracker = FakeTracker()
         again = self.post(store, tracker, at=LATER)
@@ -885,100 +630,87 @@ class Confirm(Base):
         self.assertEqual(tracker.writes, 1)
 
 
-WORKER = r'''
-import json
-import sys
-import time
+class Keys(Base):
+    """Point 3: only own anchor comments are read at all."""
 
-sys.path.insert(0, sys.argv[1])
-import anchor
-import interfaces as ifc
-import ledger
-
-db, tracker_path, before, after = (sys.argv[2], sys.argv[3],
-                                   float(sys.argv[4]), float(sys.argv[5]))
-
-
-class Tracker:
-    def comment(self, key, body, intent_key):
-        time.sleep(before)
-        cid = "c%020d" % time.time_ns()
-        with open(tracker_path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps([cid, "governor-bot", "2026-12-21T00:00:00",
-                                     body, intent_key]) + "\n")
-        time.sleep(after)
-        return ifc.Delivery("written", remote_id=cid, key=intent_key)
-
-    def read_comments(self, key):
-        try:
-            text = open(tracker_path, encoding="utf-8").read()
-        except OSError:
-            return []
-        return [ifc.Comment(*json.loads(line)) for line in text.splitlines()]
-
-
-store = ledger.Ledger.open(db)
-try:
-    result = anchor.post(store, Tracker(), "ISSUE-1",
-                         at="2026-12-21T00:00:00", author="governor-bot")
-    print(json.dumps({"state": result.state}))
-except ifc.InterfaceRefused as exc:
-    print(json.dumps({"refused": exc.code}))
-finally:
-    store.close()
-'''
-
-
-class Concurrency(Base):
-    def test_two_ticks_at_once_one_posts_and_one_refuses_lock_held(self):
-        """Rule 9: the tick is one BEGIN IMMEDIATE, and it does not queue."""
+    def test_a_foreign_anchor_key_is_reported_and_never_trusted(self):
         store = self.store()
         self.history(store)
-        worker = self.tmp / "tick.py"
-        worker.write_text(WORKER, encoding="utf-8")
-        tracker = self.tmp / "tracker.jsonl"
-        slow = subprocess.Popen(
-            [sys.executable, str(worker), str(ROOT / "core"), str(store.p),
-             str(tracker), "2.0", "0.0"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        time.sleep(0.6)
-        fast = subprocess.Popen(
-            [sys.executable, str(worker), str(ROOT / "core"), str(store.p),
-             str(tracker), "0.0", "0.0"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        out_slow, err_slow = slow.communicate(timeout=120)
-        out_fast, err_fast = fast.communicate(timeout=120)
-        self.assertEqual(slow.returncode, 0, err_slow)
-        self.assertEqual(fast.returncode, 0, err_fast)
-        results = [json.loads(out_slow.strip().splitlines()[-1]),
-                   json.loads(out_fast.strip().splitlines()[-1])]
-        states = sorted(result.get("state") or result.get("refused")
-                        for result in results)
-        self.assertEqual(states, ["confirmed", ifc.LOCK_HELD],
-                         f"two ticks at once: {results}")
-        self.assertEqual(len(tracker.read_text(encoding="utf-8").splitlines()), 1,
-                         "both ticks posted a comment")
+        tracker = FakeTracker()
+        self.assertEqual(self.post(store, tracker).state, "confirmed")
+        tracker.add(anchor.body_for("anchor-77-7", 99, "a" * 64),
+                    "bvh:anchor-77-7", author=OTHER)
+        written = tracker.writes
+        result = self.post(store, tracker)
+        self.assertEqual(result.state, "confirmed", result)
+        self.assertEqual(tracker.writes, written + 1, "the post goes on")
+        self.assertEqual(self.pages(store), 1, "reported once")
 
-
-class Guarded(Base):
-    def test_a_closed_connection_is_a_documented_refusal(self):
+    def test_an_ordinary_remote_write_comment_is_not_read(self):
         store = self.store()
-        store.close()
-        with self.assertRaises(ifc.InterfaceRefused):
-            anchor.post(store, FakeTracker(), ISSUE, at=NOW, author=OWN)
+        self.history(store)
+        tracker = FakeTracker()
+        self.assertEqual(self.post(store, tracker).state, "confirmed")
+        tracker.add("state DONE", "bvh:rw-1")
+        tracker.add("not a body at all", "bvh:other")
+        result = self.post(store, tracker)
+        self.assertEqual(result.state, "confirmed", result)
+        self.assertEqual(self.pages(store), 0, "a bvh:rw- comment is not ours")
 
-    def test_an_adapter_timeout_is_a_documented_refusal(self):
+
+class Settle(Base):
+    """The two mutants of round 3: a settled row, and a late differing comment."""
+
+    def test_a_posted_row_whose_comment_never_lands_is_settled_failed(self):
         store = self.store()
         self.history(store)
 
-        class Slow(FakeTracker):
+        class Vanishing(FakeTracker):
+            def comment(self, key, body, intent_key):
+                self.writes += 1
+                return ifc.Delivery("written", remote_id="c-lost", key=intent_key)
+
             def read_comments(self, key):
-                raise TimeoutError("the socket went away")
+                if self.writes:
+                    raise TimeoutError("the read-back went away")
+                return FakeTracker.read_comments(self, key)
 
-        with self.assertRaises(ifc.InterfaceRefused):
-            self.post(store, Slow())
-        self.assertEqual(store.connection().execute(
-            "SELECT COUNT(*) FROM anchors").fetchone()[0], 0)
+        first = self.post(store, Vanishing())
+        self.assertEqual(first.state, "posted", first)
+        tracker = FakeTracker()
+        second = self.post(store, tracker)
+        self.assertEqual(second.state, "confirmed", second)
+        row = store.connection().execute(
+            "SELECT state FROM anchors WHERE id=?", (first.anchor_id,)).fetchone()
+        self.assertEqual(row[0], "failed", "a posted row was never settled")
+
+    def test_a_comment_for_a_posted_row_with_another_head_withholds(self):
+        store = self.store()
+        self.history(store)
+
+        class Blind(FakeTracker):
+            def comment(self, key, body, intent_key):
+                self.writes += 1
+                return ifc.Delivery("written", remote_id="c-x", key=intent_key)
+
+            def read_comments(self, key):
+                if self.writes:
+                    raise TimeoutError("the read-back went away")
+                return FakeTracker.read_comments(self, key)
+
+        first = self.post(store, Blind())
+        self.assertEqual(first.state, "posted", first)
+        tracker = FakeTracker()
+        tracker.add(anchor.body_for(first.anchor_id, first.seq, "e" * 64),
+                    "bvh:" + first.anchor_id, author=OWN)
+        second = self.post(store, tracker)
+        self.assertEqual(second.state, "withheld", second)
+        self.assertIn("names head", second.detail)
+
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":

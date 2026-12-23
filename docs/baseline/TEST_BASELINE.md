@@ -7,7 +7,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
 | packages/arguspilot/tests | 34 | 0 | 0 |
-| core/tests | 1785 | 0 | 0 |
+| core/tests | 1888 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
 | harnesses/kimi-code/delegate/tests | 252 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
@@ -15,7 +15,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-| **Total** | 2602 | **4** | **0** |
+| **Total** | 2705 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
@@ -27,4 +27,5 @@ row was added by S-IMP and the total was not, which is corrected here.)
 
 ## Notes
 - No pre-existing failures at first measurement.
+- Recounted at S2-P02-B round 3 on the merged head (integration/s1 at `6c9dcbe`): the tree measures 1888 and the total 2705; this branch's four files hold 103 (`test_anchor.py`, `test_anchor_lease.py`, `test_backup.py`, `test_backup_recipe.py`).
 - Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Recounted at S2-P07 on the merged head (not repeated from either side): integration/s1's own core/tests count is 1142 and this package adds 72, so the floor is 1214.
