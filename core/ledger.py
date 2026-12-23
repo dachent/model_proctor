@@ -228,8 +228,46 @@ def _as_list(call, name, value):
 
 
 def _clock(at):
-    """The time an event carries: the caller's, or now (never an empty string)."""
-    return at if isinstance(at, str) and at.strip() else         __import__("time").strftime("%Y-%m-%dT%H:%M:%S")
+    """The time an event carries: the caller's, or now in UTC (never empty).
+
+    UTC, not local time: an event's `at` is compared with an approval's
+    `created_at`, which is UTC, so a local stamp would read a comment made half an
+    hour ago as later than the restore and let a spent approval through (r6, a1).
+    """
+    if isinstance(at, str) and at.strip():
+        return at
+    return __import__("time").strftime("%Y-%m-%dT%H:%M:%S",
+                                       __import__("time").gmtime())
+
+
+#: The one stored spelling of a moment: `YYYY-MM-DDTHH:MM:SS`, UTC, no offset.
+_UTC_TEXT = __import__("re").compile(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$",
+    __import__("re").ASCII)
+
+
+def utc_text(interface, call, name, value):
+    """One UTC spelling only, or "" — anything else refuses before the store.
+
+    A restore's own time, an acceptance's and an approval's `created_at` are read
+    against each other, so they are stored in one spelling: an offset, a word or a
+    fractional second would be read as a moment nobody named (r6, a3). The
+    interface and call are the caller's, so the refusal says whose it is.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ""
+    if not isinstance(value, str) or _UTC_TEXT.match(value) is None:
+        raise ifc.InterfaceRefused(
+            interface, call, ifc.ARGUMENT_MISSING,
+            f"{name} is {value!r}; one spelling only "
+            f"(YYYY-MM-DDTHH:MM:SS, UTC, no offset)")
+    try:
+        __import__("datetime").datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        raise ifc.InterfaceRefused(
+            interface, call, ifc.ARGUMENT_MISSING,
+            f"{name} is {value!r}, which is not a real day and time") from None
+    return value
 
 
 def _payload_text(payload):

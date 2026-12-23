@@ -583,6 +583,32 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses adjudication_open through grant_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-grant-register-restore-held",
+      "module": "core/grant_register.py",
+      "owner_step": "S7a",
+      "requirement": "AUT-1",
+      "codes": [
+        "grant_missing",
+        "grant_consumed",
+        "request_invalid"
+      ],
+      "acceptance_test": "core/tests/test_restore.py::Restore::test_the_whole_way_after_a_restore",
+      "reason": "plan 4.3 S2 R11 / S7a: while a restore is unaccepted the register hands out no usable grant, and consume_grant and require_grant are refused grant_missing (the code the frozen interface names for them; the text still says which restore); a record from a held source, from a source that is no owner ruling after the restore, or from a pin after a restore is refused grant_consumed (it could already be spent; the texts keep the ways out); decide_grant refuses anything but active|revoked (request_invalid). The governor path that calls them is S7a's"
+    },
+    {
+      "id": "ctl-remote-writes-adopt",
+      "module": "core/remote_writes.py",
+      "owner_step": "S7a",
+      "requirement": "LED-4",
+      "codes": [
+        "adapter_unknown",
+        "duplicate_event",
+        "key_lookup_missing"
+      ],
+      "acceptance_test": "core/tests/test_restore.py::Shared::test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row",
+      "reason": "plan 4.3 S2 R11 / S7a: adopt is the way out of a restore that removed an intent row. It refuses a key with no object (key_lookup_missing), two objects (duplicate_event) and an object whose hash was not read or a listing that failed (adapter_unknown). The governor path that offers it is S7a's"
+    },
+    {
       "id": "ctl-grant-register-duplicate-event",
       "module": "core/grant_register.py",
       "owner_step": "S7a",
@@ -1831,6 +1857,18 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing through core/resume.py; the module is a library and its refusal is the code the row names"
     },
     {
+      "id": "ctl-resume-restore-unreadable",
+      "requirement": "LED-1",
+      "module": "core/resume.py",
+      "owner_step": "S7a",
+      "codes": [
+        "schema_refused",
+        "spool_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_restore.py::Restore::test_a_backup_restores_and_resumes",
+      "reason": "plan 4.3 S2 R11 / S7a: a restore marker or a spool that cannot be read refuses through core/resume.py (restore_state, the pack's spool part) rather than reading as 'never restored' or empty; the governor path that sees those codes at start-up is S7a's"
+    },
+    {
       "id": "ctl-retroactive-audit-record-invalid",
       "module": "core/retroactive_audit.py",
       "owner_step": "S7a",
@@ -2033,6 +2071,17 @@
       ],
       "acceptance_test": "core/tests/test_refusal_cases.py::SessionImport::test_an_entry_that_is_not_an_object_is_request_invalid",
       "reason": "plan 4.3 S7a: the path that ships this control refuses request_invalid through core/session_import.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-state-commands-adapter-unknown",
+      "requirement": "LED-2",
+      "module": "core/state_commands.py",
+      "owner_step": "S7a",
+      "codes": [
+        "adapter_unknown"
+      ],
+      "acceptance_test": "core/tests/test_state_commands.py::TrackerUnreadable::test_an_unreadable_writer_is_named_and_not_settled",
+      "reason": "plan 4.3 S2 R11 / S7a: a writer whose reconcile raises without a code is named in the intents part as adapter_unknown with settled false, and the board does not claim complete; the test proves the code is carried where the reader can see it, never dropped"
     },
     {
       "id": "ctl-state-commands-plumbing",

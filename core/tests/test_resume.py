@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """P01: the resume pack and the one next action (LED-2, AUT-1, R3, R7, R9).
 
-The restore items (`led-1-restore-drill`, `led-1-restore-older-than-remote-write`)
-belong to `core/backup.py`, which is PR #167 and not merged; they are NOT_DONE in
-the lane report and no test stands in for them here.
+The two items that need `core/backup.py` (4.3 S2 R11) live in `test_restore.py`
+now: the drill restores a backup older than a remote write, the resume finds the
+remote object by its key, no duplicate is made, and a grant used after the backup
+is held.
 
 Run: python -m unittest discover -s core/tests -v
 """
@@ -23,6 +24,7 @@ import incidents_migrate  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import lease_store  # noqa: E402
 import ledger as ledger_module  # noqa: E402
+import remote_writes  # noqa: E402
 import resume  # noqa: E402
 
 # The 24-hour grant of plan row 5 #60, in the shape the B fixture carries: a
@@ -35,7 +37,13 @@ GRANT_FIXTURE = {
     "expires_at": "2026-12-23T10:00:00",
 }
 AT = "2026-12-22T10:00:00"
+LATER = "2026-12-22T15:00:00"
 TEN_MINUTES = 600.0
+ISSUE = "ISSUE-1"
+#: the anchor's own issue: `drift` reads intent keys per issue, and an anchor
+#: comment is not a remote write of this ticket
+ANCHOR_ISSUE = "ISSUE-99"
+POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
 
 
 class _Base(unittest.TestCase):
