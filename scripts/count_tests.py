@@ -236,11 +236,46 @@ class Module:
             if base and base[0] == "module": return ("ref", base[1], value.attr)
         return ("plain",)
 
-    def _unpack(self, target, value, where, line):
-        """`a, b = "x", "y"` binds plain names; a class on either side is refused.
+    def _plain(self, value):
+        """A value that provably cannot be a class: text built from text, nothing else."""
+        if isinstance(value, ast.Constant):
+            return True
+        if isinstance(value, ast.Name):
+            return self.bindings.get(value.id, ("plain",))[0] == "plain"
+        if isinstance(value, (ast.Tuple, ast.List)):
+            return all(self._element(one) for one in value.elts)
+        return False
 
-        A tuple of plain values cannot add a test, so the closed list understands
-        it; `B, C = A, A` can duplicate a test class, so it is still refused.
+    def _texty(self, value):
+        """An expression over names and constants: its result is text, never a class.
+
+        If a class stood in one of these operands the module would not import at
+        all, so accepting the expression cannot hide a test class.
+        """
+        if isinstance(value, (ast.Constant, ast.Name)):
+            return True
+        if isinstance(value, ast.BinOp):
+            return self._texty(value.left) and self._texty(value.right)
+        if isinstance(value, ast.JoinedStr):
+            return all(isinstance(one, ast.Constant)
+                       or (isinstance(one, ast.FormattedValue)
+                           and self._texty(one.value))
+                       for one in value.values)
+        return False
+
+    def _element(self, value):
+        """One element of a tuple target: a bare plain value or a text expression."""
+        if isinstance(value, (ast.BinOp, ast.JoinedStr)):
+            return self._texty(value)
+        return self._plain(value)
+
+    def _unpack(self, target, value, where, line):
+        """`a, b = "x", "y"` binds plain names; anything else at a tuple target is refused.
+
+        A tuple of plain values (and text built from them, `BASKET + "::x"`) cannot
+        add a test, so the closed list understands it. `B, C = A, A`,
+        `A, B = make()` and `A, B = some_module.PAIR` can bind a test class, so all
+        three are refused.
         """
         names = []
         for element in target.elts:
@@ -248,13 +283,13 @@ class Module:
                 _refuse("count_undecidable", where, line,
                         "an assignment outside a function that could add a test")
             names.append(element.id)
-        if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(names):
-            kinds = [self._value(one)[0] for one in value.elts]
-        else:
-            kinds = [self._value(value)[0]] * len(names)
-        if any(kind in ("class", "ref") for kind in kinds):
+        if not (isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(names)):
             _refuse("count_undecidable", where, line,
-                    "an assignment outside a function that could add a test")
+                    "a tuple target needs a tuple of plain values, not an expression")
+        for element in value.elts:
+            if not self._element(element):
+                _refuse("count_undecidable", where, line,
+                        "an assignment outside a function that could add a test")
         for name in names:
             if name == "__dir__":
                 _refuse("count_undecidable", where, line, "an assigned __dir__")

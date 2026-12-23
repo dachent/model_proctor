@@ -126,6 +126,22 @@ def payload(result: "Result") -> Dict[str, Any]:
             "trusted": list(result.trusted)}
 
 
+def _console() -> None:
+    """Whatever this console can encode, the command must never die printing.
+
+    A verdict names files; a name the console cannot encode (Cyrillic under
+    cp1252, a lone surrogate) must cost the verdict nothing. One place, for every
+    verb and both streams, because `main` is the only writer: the encoding stays
+    the console's own and only the error handler changes, so the characters it can
+    show are unchanged and the others are escaped rather than raised.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError, TypeError):
+            pass
+
+
 def _waivers(pairs) -> dict:
     waivers = {}
     for item in pairs:
@@ -142,6 +158,7 @@ def _load_record(path):
 
 def main(argv=None) -> int:
     """`collect`, `compare`, `declare`, `store`: one command per step of a sprint."""
+    _console()
     parser = argparse.ArgumentParser(prog="sprint_ab",
                                      description="the sprint A/B compare (AB-1)")
     sub = parser.add_subparsers(dest="command", required=True)

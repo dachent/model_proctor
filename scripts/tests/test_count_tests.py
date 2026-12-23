@@ -166,6 +166,21 @@ MINE = {
                               'class A(unittest.TestCase):\n'
                               '    def test_a(self): pass\n'
                               '    def test_b(self): pass\n',),
+    "tuple of a call": ('import unittest\n'
+                        'def make():\n    return ("a", "b")\n'
+                        'A, B = make()\n'
+                        'class T(unittest.TestCase):\n'
+                        '    def test_a(self): pass\n',),
+    "tuple of a module attribute": ('import os\nimport unittest\n'
+                                    'A, B = os.PAIR\n'
+                                    'class T(unittest.TestCase):\n'
+                                    '    def test_a(self): pass\n',),
+    "tuple of text built from a name": ('import unittest\n'
+                                        'BASE = "x"\n'
+                                        'A, B = BASE + ".a", BASE + ".b"\n'
+                                        'class T(unittest.TestCase):\n'
+                                        '    def test_a(self): pass\n'
+                                        '    def test_b(self): pass\n',),
     "chain assignment": ('import unittest\nclass A(unittest.TestCase):\n'
                          '    def test_a(self): pass\n    def test_b(self): pass\n'
                          'B = C = A\n',),

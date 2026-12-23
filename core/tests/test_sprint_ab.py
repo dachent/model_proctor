@@ -12,6 +12,8 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -102,6 +104,51 @@ class DeclareWrites(unittest.TestCase):
         self.assertEqual(json.loads(written.read_text(encoding="utf-8")),
                          answer["rows"])
         self.assertIn({"test": lib.TEXT, "kind": "changed"}, answer["rows"])
+
+
+class Console(unittest.TestCase):
+    """The verdict must not depend on what the console can encode.
+
+    A tool that answers PASS and then exits 1 on a file name is wrong. The child
+    is started with neither PYTHONUTF8 nor PYTHONIOENCODING (a normal Windows
+    pipe), and again with PYTHONIOENCODING=cp1252, which cannot hold Cyrillic.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = lib.Shop()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shop.close()
+
+    def run_tool(self, *args, extra=None):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        env.update(extra or {})
+        return subprocess.run(
+            [sys.executable, "-B", str(_CORE / "sprint_ab.py"),
+             *[str(one) for one in args]],
+            capture_output=True, env=env, timeout=300)
+
+    def test_a_name_the_console_cannot_encode_does_not_kill_the_command(self):
+        """Red: a PASS or a FAIL costs exit 1 and a traceback because of a file name."""
+        name = "pear/tests/test_\u0441\u0430\u0434.py"
+        line = self.shop.line(files={name: lib.tests("Sad", "test_a")})
+        line.pr(11, {name: lib.tests("Sad", "test_a", note="x")})
+        self.shop.flush()
+        one = lib.Evidence(line)
+        self.assertEqual(one.collect().exit, 0)
+        for label, extra in (("neither variable", {}),
+                             ("cp1252", {"PYTHONIOENCODING": "cp1252"})):
+            with self.subTest(label):
+                done = self.run_tool("compare", one.record, "--json-out",
+                                     one.dir / "verdict.json", extra=extra)
+                err = done.stderr.decode("utf-8", "replace")
+                self.assertNotIn("Traceback", err, err[-600:])
+                self.assertEqual(done.returncode, 1, err[-600:])
+                self.assertIn(b"FAIL", done.stdout)
+                json.loads((one.dir / "verdict.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
