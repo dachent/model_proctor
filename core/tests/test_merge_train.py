@@ -2014,7 +2014,9 @@ class SurvivorTest(TrainCase):
         self.assertEqual(fx.head(BASE_REF), before)
         self.assertEqual(report["landed"], [])
 
-    def test_an_unreadable_record_blocks_only_its_base(self):
+    def test_a_record_of_another_base_is_not_asked_at_all(self):
+        # point 5: another base's record is not this run's to settle; an
+        # unreadable host for it costs nothing and blocks nothing
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"inputs/p1.txt": "a" + chr(10)})
@@ -2033,10 +2035,11 @@ class SurvivorTest(TrainCase):
 
         report = self.train(fx, host=Blind(fx.remote, runs_dir=self.runs,
                                            base_ref=BASE_REF)).run(lambda: entries)
-        self.assertIn("integration/other", report["pages"][0])
+        self.assertEqual(report["pages"], [])
+        self.assertEqual(report["recovered"], [])
         self.assertTrue(report["landed"], report)
         states = [doc["state"] for doc in self.record_state(fx) if doc.get("batch") == 9]
-        self.assertEqual(states, ["unconfirmed"], "an unreadable base is not a verdict")
+        self.assertEqual(states, ["pending"], "the other base's record is left as it was")
 
     def test_a_record_whose_base_cannot_be_read_blocks_the_landing(self):
         # an unsettled record whose base could not be read blocks landings on
@@ -2069,6 +2072,8 @@ class SurvivorTest(TrainCase):
         self.assertIn("unsettled", report["refused"])
         self.assertEqual(report["landed"], [])
         self.assertEqual(fx.head(BASE_REF), base)
+        states = [doc["state"] for doc in self.record_state(fx)]
+        self.assertEqual(states, ["unconfirmed"], "an unreadable base is no verdict")
 
     def test_reconcile_against_its_own_base(self):
         fx = self.fixture()
@@ -2291,22 +2296,6 @@ class MissingCommitTest(TrainCase):
                for row in batch["prs"] if row["number"] == 2][0]
         self.assertIn("cannot be settled", row["decision"])
         self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/2.txt"))
-
-    def test_a_record_of_another_base_is_not_asked(self):
-        fx = self.fixture()
-        host, runner, repo = self.setup(fx)
-        fx.branch("pr/1", {"inputs/1.txt": "a" + NL})
-        records = self.records
-        records.mkdir(parents=True, exist_ok=True)
-        path = records / "batch-9.json"
-        path.write_text(json.dumps({
-            "batch": 9, "base_ref": "integration/other", "state": "pending",
-            "composed_sha": "ab" * 20, "would_merge": [1],
-            "record_path": str(path)}), encoding="utf-8")
-        report = self.train(fx).run(lambda: self.queue(
-            fx, [{"number": 1, "ref": "pr/1"}]))
-        self.assertEqual(report["recovered"], [])
-        self.assertEqual(report["landed"], [[1]])
 
 class ResultCheckTest(TrainCase):
     """R7/R8: the result check, on trees."""

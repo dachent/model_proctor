@@ -1996,6 +1996,22 @@ class MergeTrain:
             return "absent"
         return "lost" if self._lost_by_record(number, head) else "standing"
 
+    def _head_from_records(self, number):
+        """The last head a record names for this PR, or None.
+
+        A dependency that is not in the queue still has a head: the record of
+        the batch it landed in says which commit it was, and whether it landed
+        or was lost is the same `_stands` question.
+        """
+        for record in reversed(self.records.all_records()):
+            head = (record.get("pr_heads") or {}).get(str(number))
+            if head:
+                return head
+            for item in record.get("change_lost") or ():
+                if item.get("number") == number and item.get("head"):
+                    return item["head"]
+        return None
+
     def _order(self, eligible, heads, base_sha, record):
         """Dependency placement; anything not placed takes its dependents with it.
 
@@ -2014,10 +2030,11 @@ class MergeTrain:
                 merged[dep] = True
                 return True
             head = heads.get(dep)
-            if head:
-                answer = self._stands(dep, head, base_sha) == "standing"
-            else:
-                answer = False  # no head to ask about: the dependency is unmet
+            if head is None:
+                # a dependency merged in an earlier process: the records name
+                # the head it landed with, so the same question can be asked
+                head = self._head_from_records(dep)
+            answer = bool(head) and self._stands(dep, head, base_sha) == "standing"
             merged[dep] = answer
             return answer
 
