@@ -874,6 +874,53 @@ class Repeat(_Base):
         self.assertEqual(self.rows(), {})
 
 
+class Shared(_Base):
+    """Point 1: real host logs share message ids between sessions (forks).
+
+    A session stores what its own log holds, whatever another session's store
+    holds; nothing reads another store inside the capture's write unit.
+    """
+
+    OTHER = "00000000-1111-2222-3333-555555555555"
+
+    def other_store(self, session=OTHER):
+        path = self.tmp / "sessions" / session / "trace.db"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = schema.open_trace(path, create=True)
+        self.addCleanup(conn.close)
+        return conn
+
+    def test_a_session_stores_its_own_log_after_another_stored_it(self):
+        """A captured B's log by mistake; B still stores its own message."""
+        other = self.other_store()
+        owner_input.capture(other, self.OTHER,
+                            self.log([prompt("m-1")]), final=True)
+        result = self.capture([prompt("m-1")])
+        self.assertEqual(result["added"], ["m-1"])
+        self.assertIn("m-1", self.rows())
+
+    def test_a_fork_stores_the_shared_and_the_new_message(self):
+        other = self.other_store()
+        shared = prompt("m-1")
+        owner_input.capture(other, self.OTHER,
+                            self.log([shared, prompt("m-2", "two", at=1100)]),
+                            final=True)
+        result = self.capture([shared, prompt("m-2", "two", at=1100)])
+        self.assertEqual(sorted(result["added"]), ["m-1", "m-2"])
+        self.assertEqual(self.rows()["m-1"]["text_hash"], sha("run the tests"))
+        self.assertEqual(self.rows()["m-2"]["text_hash"], sha("two"))
+
+    def test_one_task_id_in_two_sessions_is_stored_in_both(self):
+        other = self.other_store()
+        records = [steer("task:a", "done", at=3000)]
+        owner_input.capture(other, self.OTHER, self.log(records), final=True)
+        result = self.capture(records, final=True)
+        self.assertEqual(result["added"], ["task:a"])
+        self.assertEqual(other.execute(
+            "SELECT COUNT(*) FROM owner_messages WHERE message_id='task:a'"
+        ).fetchone()[0], 1)
+
+
 class Store(_Base):
     def test_a_control_store_is_not_a_trace_store(self):
         control = schema.open_control(self.tmp / "state" / "control.db",

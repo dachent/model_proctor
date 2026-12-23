@@ -1210,36 +1210,78 @@ def _custody_folders(closed, rows):
     return folders
 
 
-def _other_ids(control_conn, trace, session):
-    """Message ids held by the other imported sessions' stores, id -> sid."""
-    if not isinstance(trace, (str, os.PathLike)):
-        return {}
-    root = Path(trace).parent.parent
-    out = {}
-    try:
-        rows = [row["sid"] for row in control_conn.execute(
-            "SELECT sid FROM sessions")]
-    except sqlite3.Error as exc:
-        raise _store_refusal("evidence_pass", exc) from None
-    for sid in rows:
-        if sid == session:
-            continue
-        other = root / sid / "trace.db"
-        if not other.is_file():
-            continue
-        conn = None
+class _OtherStores:
+    """The other sessions' stores, opened read-only and only when an id asks.
+
+    Real host logs share message ids between sessions (forks), so a custody file
+    may hold an id another session's store holds too. The index is built once
+    per pass — never once per session — and reading it is read-only by URI: it
+    is never created and never checkpoints a writer's WAL. A pass that names no
+    message opens no other store at all. A store that cannot be read is named
+    beside the hint, never skipped silently.
+    """
+
+    def __init__(self, control_conn, trace_paths):
+        self._control = control_conn
+        self._roots = []
+        for path in trace_paths:
+            if not isinstance(path, (str, os.PathLike)):
+                continue
+            root = Path(path).parent.parent
+            if os.path.normcase(str(root)) not in {
+                    os.path.normcase(str(one)) for one in self._roots}:
+                self._roots.append(root)
+        self._loaded = False
+        self._held = {}
+        self._unreadable = []
+
+    def _load(self):
+        self._loaded = True
         try:
-            conn = state_schema.open_trace(other, create=False)
-            for row in conn.execute("SELECT message_id FROM owner_messages "
-                                    "WHERE session_id=?", (sid,)):
-                out.setdefault(row["message_id"], sid)
-        except (sqlite3.Error, state_schema.SchemaRefused,
-                state_schema.StateRefused):
-            continue
-        finally:
-            if conn is not None:
-                conn.close()
-    return out
+            sids = [row["sid"] for row in self._control.execute(
+                "SELECT sid FROM sessions")]
+        except sqlite3.Error as exc:
+            raise _store_refusal("evidence_pass", exc) from None
+        for sid in sids:
+            path = None
+            for root in self._roots:
+                candidate = root / sid / "trace.db"
+                if candidate.is_file():
+                    path = candidate
+                    break
+            if path is None:
+                continue
+            conn = None
+            try:
+                conn = _open_readonly(path)
+                for row in conn.execute(
+                        "SELECT message_id FROM owner_messages WHERE session_id=?",
+                        (sid,)):
+                    self._held.setdefault(row[0], set()).add(sid)
+            except (sqlite3.Error, OSError):
+                self._unreadable.append(sid)
+            finally:
+                if conn is not None:
+                    conn.close()
+
+    def owner(self, msg_id, asking):
+        """The sid of another imported store that holds `msg_id`, or None."""
+        if not self._loaded:
+            self._load()
+        for sid in sorted(self._held.get(msg_id, ())):
+            if sid != asking:
+                return sid
+        return None
+
+    def unreadable(self):
+        if not self._loaded:
+            self._load()
+        return sorted(self._unreadable)
+
+
+def _open_readonly(path):
+    """A trace store opened by URI, read-only: never created, never checkpointed."""
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
 
 
 def _scan_custody(session, closed, rows, stored, covered, unread, others):
@@ -1249,11 +1291,13 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others):
     rule); each file is read by this module's own reader (`half_ok`: a half last
     line counts up to its last full line). A folder that cannot be listed, a
     subfolder, a link and a file that cannot be read are named, never skipped.
-    A message in a file and not in the store is named with the file to capture.
-    A file's message without an id, and a bad record, are named when the closed
-    copy does not hold them too. A stored id the closed copy does not hold is
-    excused when a file holds it with that hash — by name, and it still needs its
-    coverage or an unread reason.
+    A message in a file and not in the store is named with the file to capture;
+    when another imported store holds it, the hint says whose it is instead — as
+    text, through the one read-only index of the pass, and the pass stays
+    incomplete. A file's message without an id, and a bad record, are named when
+    the closed copy does not hold them too. A stored id the closed copy does not
+    hold is excused when a file holds it with that hash — by name, and it still
+    needs its coverage or an unread reason.
     """
     reasons, notes = [], []
     infos = {}
@@ -1309,15 +1353,20 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others):
             continue
         digest, path = next(iter(hashes.items()))
         if (msg_id, digest) not in stored_pairs:
-            owner = others.get(msg_id)
+            owner = others.owner(msg_id, session)
             if owner is not None:
                 reasons.append(
                     "session %s: %s is in %s and belongs to session %s, not "
-                    "this one; capture refuses foreign messages"
+                    "this one; that session's own log stores it"
                     % (session, msg_id, path, owner))
             else:
-                reasons.append("session %s: %s is in %s and not in the store: "
-                               "capture that file" % (session, msg_id, path))
+                hint = ("session %s: %s is in %s and not in the store: "
+                        "capture that file" % (session, msg_id, path))
+                broken = others.unreadable()
+                if broken:
+                    hint += " (no other store could be read: %s)" \
+                        % ", ".join(broken)
+                reasons.append(hint)
     closed_info = None
     closed_path = Path(closed["path"]) if closed and closed.get("path") else None
     if closed_path is not None:
@@ -1408,6 +1457,9 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
         covered.setdefault(session, set()).update(str(one) for one in ids)
 
     specs, entries, counts, governor = [], [], {}, []
+    others = _OtherStores(
+        control_conn, [item.get("trace") for item in sessions or ()
+                       if isinstance(item, dict)])
     seen, asked = set(), set()
     for item in sessions or ():
         if not isinstance(item, dict):
@@ -1455,7 +1507,6 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
         row_reasons, rows = _copy_rows(control_conn, session)
         reasons.extend(row_reasons)
         unread_ids = {str(one["id"]) for one in entry.get("unread") or []}
-        others = _other_ids(control_conn, item.get("trace"), session)
         scan_reasons, scan_notes, excused, comparison = _scan_custody(
             session, closed, rows, stored, covered.get(session, set()),
             unread_ids, others)

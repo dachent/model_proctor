@@ -1432,7 +1432,7 @@ class Invariant(_Registered):
         self.assertIn("cannot be read", " ".join(result["reasons"]))
 
     def test_a_file_with_another_sessions_messages_is_named(self):
-        """Item 3: a foreign file says whose it is, not "capture that file"."""
+        """Point 1: a foreign file says whose it is, as text, and is named."""
         other = "00000000-1111-2222-3333-777777777777"
         session_import.import_bootstrap(
             self.control, [{"name": ">> s1/other", "host_session_id": other,
@@ -1459,7 +1459,7 @@ class Invariant(_Registered):
         self.assertFalse(result["complete"])
         reasons = " ".join(result["reasons"])
         self.assertIn("belongs to session %s" % other, reasons)
-        self.assertIn("capture refuses foreign messages", reasons)
+        self.assertNotIn("capture refuses foreign messages", reasons)
 
     def test_a_no_id_message_at_another_line_is_named(self):
         """k5: a message without an id is known by its place and text, not text."""
@@ -1537,8 +1537,8 @@ class Invariant(_Registered):
         done = self.pass_over(["m-1", "m-2"])
         self.assertTrue(done["complete"], done["reasons"])
 
-    def test_capture_refuses_a_foreign_file(self):
-        """Item 3: capture does not store another session's messages here."""
+    def test_a_foreign_file_is_stored_like_any_other(self):
+        """Point 1 (withdrawn): capture now stores what its own log holds."""
         other = "00000000-1111-2222-3333-888888888888"
         session_import.import_bootstrap(
             self.control, [{"name": ">> s1/other", "host_session_id": other,
@@ -1560,10 +1560,9 @@ class Invariant(_Registered):
                 ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
-        with self.assertRaises(owner_input.CaptureRefused) as caught:
-            owner_input.capture(self.tconn, SESSION, path, final=True)
-        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
-        self.assertNotIn("y-1", self.stored())
+        result = owner_input.capture(self.tconn, SESSION, path, final=True)
+        self.assertEqual(result["added"], ["y-1"])
+        self.assertIn("y-1", self.stored())
 
     def test_the_same_id_with_two_texts_in_two_files_is_a_decision(self):
         """Small: two texts for one id across the files; a person must decide."""
@@ -1580,6 +1579,112 @@ class Invariant(_Registered):
         self.assertFalse(result["complete"])
         self.assertIn("carries more than one text across the custody files: a "
                       "person must decide", " ".join(result["reasons"]))
+
+
+class Others(_Registered):
+    """Point 1: other stores are read only when an id asks, once per pass."""
+
+    A = 1700000000000
+    OTHER = "00000000-1111-2222-3333-666666666666"
+    SECOND = "00000000-1111-2222-3333-999999999999"
+
+    def p(self):
+        return [prompt("m-1", at=self.A)]
+
+    def another(self, session, lane):
+        session_import.import_bootstrap(
+            self.control, [{"name": lane, "host_session_id": session,
+                            "bootstrap_line": 2}], Host({session: lane}))
+        trace = self.trace.parent.parent / session / "trace.db"
+        trace.parent.mkdir(parents=True, exist_ok=True)
+        return trace
+
+    def holder(self, records, session=None, lane=">> s1/holder"):
+        """An imported session that captured a log and closed it in its folder."""
+        session = session or self.OTHER
+        trace = self.another(session, lane)
+        conn = schema.open_trace(trace, create=True)
+        self.addCleanup(conn.close)
+        cust = self.tmp / ("custody-" + session)
+        log = write_log(self.tmp / "elsewhere" / (session + ".jsonl"), records)
+        owner_input.capture(conn, session, log, final=True)
+        owner_count.close_session(self.control, conn, session, log, cust)
+        ids = [record.get("promptId") for record in records]
+        return {"session": session, "trace": trace, "custody": cust,
+                "ids": [one for one in ids if one]}
+
+    def foreign_file(self, body, custody=None, session=SESSION):
+        path = ((custody or self.custody) / session /
+                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return path
+
+    def counting_open(self):
+        calls = []
+        original = owner_count._open_readonly
+
+        def counted(path):
+            calls.append(str(path))
+            return original(path)
+        owner_count._open_readonly = counted
+        self.addCleanup(setattr, owner_count, "_open_readonly", original)
+        return calls
+
+    def test_no_other_store_is_opened_when_there_is_nothing_to_name(self):
+        holder = self.holder([prompt("x-1", at=self.A)])
+        self.capture(self.p())
+        self.close(self.p())
+        calls = self.counting_open()
+        result = owner_count.evidence_pass(
+            self.control,
+            [{"session": SESSION, "trace": self.trace},
+             {"session": self.OTHER, "trace": holder["trace"]}],
+            [{"session": SESSION, "ids": ["m-1"]},
+             {"session": self.OTHER, "ids": holder["ids"]}])
+        self.assertTrue(result["complete"], result["reasons"])
+        self.assertEqual(calls, [], "nothing was unnamed, so nothing was read")
+
+    def test_a_store_that_cannot_be_read_is_named_in_the_hint(self):
+        trace = self.another(self.OTHER, ">> s1/holder")
+        trace.write_bytes(b"this is not a store" * 64)
+        self.capture(self.p())
+        self.close(self.p())
+        body = (json.dumps(prompt("x-1", "anyone", at=self.A)) + "\n").encode()
+        self.foreign_file(body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        reasons = " ".join(result["reasons"])
+        self.assertIn("capture that file", reasons)
+        self.assertIn("no other store could be read", reasons)
+        self.assertIn(self.OTHER, reasons)
+
+    def test_the_other_stores_are_opened_once_per_pass_not_per_session(self):
+        holder = self.holder([prompt("x-1", at=self.A)])
+        second = self.holder([prompt("n-1", at=self.A)], session=self.SECOND,
+                             lane=">> s1/second")
+        self.capture(self.p())
+        self.close(self.p())
+        body = (json.dumps(prompt("x-1", "other session", at=self.A))
+                + "\n").encode()
+        self.foreign_file(body)
+        self.foreign_file(body, custody=second["custody"],
+                          session=self.SECOND)
+        calls = self.counting_open()
+        result = owner_count.evidence_pass(
+            self.control,
+            [{"session": SESSION, "trace": self.trace},
+             {"session": self.SECOND, "trace": second["trace"]},
+             {"session": self.OTHER, "trace": holder["trace"]}],
+            [{"session": SESSION, "ids": ["m-1"]},
+             {"session": self.SECOND, "ids": second["ids"]},
+             {"session": self.OTHER, "ids": holder["ids"]}])
+        self.assertFalse(result["complete"])
+        reasons = " ".join(result["reasons"])
+        self.assertIn("belongs to session %s" % self.OTHER, reasons)
+        self.assertEqual(len(calls), len(set(calls)),
+                         "no store is opened twice in one pass")
+        self.assertEqual(len(calls), 3, "one open per imported store")
 
 
 class Closed(_Registered):
