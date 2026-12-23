@@ -182,7 +182,10 @@ class Fixture:
 
     def branch(self, name, files=None, remove=(), base=None, commit_derived=False,
                push=True):
-        base = base or BASE_REF
+        # a lane forks from the base as the host holds it now: the seed's own
+        # copy of the base branch goes stale as soon as a train lands
+        base = self.head(base or BASE_REF)
+        self.git_ok("fetch", "--quiet", "origin")
         self.git_ok("checkout", "--quiet", "-B", name, base)
         self.git_ok("reset", "--quiet", "--hard", base)
         self.git_ok("clean", "--quiet", "-ffd")
@@ -2264,10 +2267,9 @@ class ResultCheckTest(TrainCase):
         second = self.train(fx).run(lambda: self.queue(
             fx, [{"number": 3, "ref": "pr/3"},
                  {"number": 4, "ref": "pr/4", "depends_on": (1,)}]))
-        self.assertEqual(second["landed"], [[3], [4]] if second["landed"] and
-                         len(second["landed"]) > 1 else second["landed"])
-        self.assertIn(4, [n for batch in second["landed"] for n in batch])
-        self.assertIn(3, [n for batch in second["landed"] for n in batch])
+        self.assertEqual(second["landed"], [[3, 4]])
+        self.assertEqual(fx.show(fx.head(BASE_REF), "k.txt"), "three" + nl)
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/4.txt"))
 
     def test_a_pr_of_three_commits_counts_as_landed(self):
         nl = chr(10)
