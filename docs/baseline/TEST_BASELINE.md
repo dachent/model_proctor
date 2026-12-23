@@ -7,7 +7,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | Suite | Ran | Skipped | Failed |
 |---|---|---|---|
 | packages/arguspilot/tests | 34 | 0 | 0 |
-| core/tests | 1618 | 0 | 0 |
+| core/tests | 1806 | 0 | 0 |
 | evals/tests | 26 | 1 | 0 |
 | harnesses/kimi-code/delegate/tests | 252 | 0 | 0 |
 | harnesses/kimi-code/loop/tests | 53 | 0 | 0 |
@@ -15,7 +15,7 @@ First measured by a CI run (GitHub Actions `windows-latest`, run 44667533765) on
 | harnesses/kimi-code/runner/tests | 157 | 0 | 0 |
 | harnesses/kimi-code/wirewatch/tests | 15 | 0 | 0 |
 | scripts/tests | 135 | 2 | 0 |
-| **Total** | 2435 | **4** | **0** |
+| **Total** | 2623 | **4** | **0** |
 
 (The previous table printed a total of 770 with no `packages/arguspilot` row: the
 row was added by S-IMP and the total was not, which is corrected here.)
@@ -27,4 +27,4 @@ row was added by S-IMP and the total was not, which is corrected here.)
 
 ## Notes
 - No pre-existing failures at first measurement.
-- Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Each raise was recounted on the merged head rather than taken from either side; the latest is S4 wave 2 part A at 1544 for `core/tests` (integration/s1's 1537 plus the seven tests of `core/tests/test_control_registration.py`), read back from the committed files and from CI's own `Ran 1544 tests`.
+- Lowering a count is a deliberate, reviewed change to `baseline.json` (CODEOWNERS). Each raise was recounted on the merged head rather than taken from either side; the latest is S4 wave 2 part A round 2 at 1806 for `core/tests` on the tree that carries `integration/s1` 6c9dcbe, from discovery's own count and CI's `Ran N tests`: the pending file and its ten tests, the three coded CLIs with their seeds, and the killed-child test's pid-and-creation-time rule.
