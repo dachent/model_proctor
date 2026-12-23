@@ -1420,8 +1420,13 @@ class DerivedDesignTest(TrainCase):
         train = self.train(fx, land=False)
         real = mt.MergeTrain._derive_round
 
-        def from_composed(inner, rules_, tree_sha, base_sha, place, apply):
-            return real(inner, rules_, tree_sha, tree_sha, place, apply)
+        def from_composed(inner, rules_, tree_sha, base_sha, place, apply,
+                          tree=None):
+            # the mutant: the code tree is the composed one, not the base's
+            composed = place / "T-composed"
+            inner.repo.export(tree_sha, composed)
+            return real(inner, rules_, tree_sha, tree_sha, place, apply,
+                        tree=composed)
 
         mt.MergeTrain._derive_round = from_composed
         try:
