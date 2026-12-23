@@ -246,6 +246,19 @@ def _same_ticket(one, two):
     return str(one).strip().casefold() == str(two).strip().casefold()
 
 
+def _comments(value):
+    """A listing: a list whose every entry is a comment — anything else is None.
+
+    One check for the four readers of a listing (r8, point 3): a list with an
+    entry that is no comment, a dict, a tuple, a string or `None` is not read.
+    """
+    if not isinstance(value, list):
+        return None
+    if any(not isinstance(one, ifc.Comment) for one in value):
+        return None
+    return value
+
+
 def body_with_key(body, key, placement="comment:last-line"):
     body = body or ""
     if placement == "commit:trailer":
@@ -709,10 +722,8 @@ class RemoteWriter:
             comments = reader(intent.target)
         except Exception:
             return None
-        if not isinstance(comments, list):
-            return None
-        if any(not isinstance(comment, ifc.Comment) for comment in comments):
-            # something that is no comment is no listing: it cannot be read
+        comments = _comments(comments)
+        if comments is None:
             return None
         return [comment for comment in comments
                 if getattr(comment, "key", None) == intent.key]
@@ -1195,9 +1206,10 @@ class RemoteWriter:
         except Exception:
             return [Drift("", str(ticket_key), "listing:not-checked",
                           "the listing failed; nothing is clean")]
-        if not isinstance(comments, list):
+        if _comments(comments) is None:
             return [Drift("", str(ticket_key), "listing:not-checked",
-                          "the listing is not a list; nothing is clean")]
+                          "the listing is not a list of comments; nothing is "
+                          "clean")]
         if not comments:
             written = [one for one in self.intents()
                        if one.kind == "comment"
@@ -1304,10 +1316,11 @@ class RemoteWriter:
                 f"the tracker does not answer (the listing of {witness} raised "
                 f"{type(exc).__name__}): a failure is not an absence, so "
                 f"nothing is set aside") from None
-        if not isinstance(listing, list):
+        if _comments(listing) is None:
             raise RemoteWriteRefused(
                 "aside", ifc.ADAPTER_UNKNOWN,
-                f"the listing of {witness} is not a list; nothing is set aside")
+                f"the listing of {witness} is not a list of comments; nothing "
+                f"is set aside")
         return listing
 
     def _ticket_gone(self, adapter, what):
@@ -1504,7 +1517,7 @@ class RemoteWriter:
             listing = reader(ticket) if callable(reader) else None
         except Exception:
             listing = None
-        if not isinstance(listing, list):
+        if _comments(listing) is None:
             raise RemoteWriteRefused(
                 "adopt", ifc.ADAPTER_UNKNOWN,
                 f"{ticket} cannot be listed; without the listing an object "

@@ -2255,7 +2255,32 @@ class Shared(_Helpers):
         self.assertEqual(self.tracker.count("P-7"), 0)
 
     # -- round 8, point 3: one check for a listing ----------------------------
+    def test_one_check_for_a_listing(self):
+        import remote_writes
+        self.tracker.comment("P-1", "x\nbvh:rw-lost", "bvh:rw-lost")
+        writer = self.writer()
+        real = self.tracker.read_comments
+        for odd in ([None], [{"key": "bvh:rw-lost"}], ["x"], {"a": 1}, ()):
+            with self.subTest(repr(odd)):
+                self.tracker.read_comments = lambda key: odd
+                self.assertEqual(
+                    [one.kind for one in writer.drift(self.adapter(), "P-1")],
+                    ["listing:not-checked"])
+        # adopt and the witness listing ask the same question
+        self.tracker.read_comments = lambda key: [{"key": "bvh:rw-lost"}]
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.adopt(self.adapter(), "bvh:rw-lost", "P-1", "o", "r")
+        self.assertIn("cannot be listed", str(caught.exception))
+        # a key with a row: the ticket it stands on is asked the same question
+        self.write_comment("bvh:rw-odd")
+        self.tracker.read_comments = lambda key: [None]
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            writer.set_aside(self.adapter(), "bvh:rw-odd", "o", "r",
+                             witness=ISSUE)
+        self.assertIn("list of comments", str(caught.exception))
+        self.tracker.read_comments = real
 
+    # -- round 8, point 6: the mutants' own cases -----------------------------
 
 def _raising(key):
     raise OSError("the tracker is down")
