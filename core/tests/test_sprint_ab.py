@@ -24,6 +24,7 @@ sys.path.insert(0, str(_HERE))
 
 import ab_acceptance_lib as lib  # noqa: E402
 import ab_cli  # noqa: E402
+import ab_table  # noqa: E402
 import sprint_ab  # noqa: E402
 
 
@@ -67,10 +68,10 @@ class PlantedCheck(unittest.TestCase):
 class Rows(unittest.TestCase):
     def test_every_row_of_the_table_is_data_the_code_reads(self):
         """Red: the table and the code drift apart and nobody notices."""
-        effects = {row[3] for row in sprint_ab.R5_TABLE}
+        effects = {row[3] for row in ab_table.R5_TABLE}
         self.assertEqual(effects, {"ok", "FAIL", "FAIL, waivable",
                                    "FAIL, nothing covers it", "NOT_MEASURED"})
-        for row in sprint_ab.R5_TABLE:
+        for row in ab_table.R5_TABLE:
             self.assertEqual(len(row), 4, row)
 
 

@@ -34,7 +34,11 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import ab_git  # noqa: E402
+import ab_table  # noqa: E402
 from ab_git import AbRefused  # noqa: E402
+from ab_table import (ADDED, CHANGED, GONE, ITEM_RESULTS, MISSING,
+                      NOT_MEASURED_ITEM, SAME, Declared, judge_item,
+                      results_of)
 
 # The verdict and item vocabulary is core/state_schema.py's (frozen). It is
 # written out here because this tool is started once per collect and once per
@@ -42,9 +46,6 @@ from ab_git import AbRefused  # noqa: E402
 # core/tests/test_ab_codes.py fails if these tuples drift from the schema.
 PASS, FAIL, NOT_MEASURED, NO_OUTPUT_CHANGE, INCOMPLETE = (
     "PASS", "FAIL", "NOT_MEASURED", "NO OUTPUT CHANGE", "INCOMPLETE")
-ITEM_RESULTS = ("same", "changed", "missing", "not_measured", "added")
-SAME, CHANGED, ADDED, GONE, MISSING = "same", "changed", "added", "gone", "missing"
-NOT_MEASURED_ITEM = "not_measured"
 TEST_RESULTS = ("pass", "fail", "skipped", "error")
 RUN_STATUSES = ("complete", "incomplete", "failed")
 MAX_LOST_ATTEMPTS = 3
@@ -362,11 +363,6 @@ def collect(spec_source) -> Dict[str, Any]:
 # R4: one function compares two arms
 
 
-def _tests_of(arm) -> Dict[str, str]:
-    return {name: (value.get("result") if isinstance(value, dict) else value)
-            for name, value in (arm.get("tests") or {}).items()}
-
-
 def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
                  outputs: Sequence[str] = (),
                  absent_missing: bool = True) -> Dict[str, str]:
@@ -377,7 +373,7 @@ def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
     A and B are compared). An unchanged item is not in the answer.
     """
     out: Dict[str, str] = {}
-    left, right = _tests_of(x), _tests_of(y)
+    left, right = results_of(x), results_of(y)
     for name in set(left) | set(right):
         if name not in right:
             out[name] = GONE
@@ -409,105 +405,7 @@ def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
 
 
 # ---------------------------------------------------------------------------
-# R5: one table judges each item
-
-#: (what happened, the declaration that covers it) -> ledger item, effect.
-#: The repeat row is read before every declaration row, so it is not here.
-R5_TABLE = (
-    ("renamed either side", "renamed", "changed", "ok"),
-    ("gone", "dropped", "changed", "ok"),
-    ("changed", "changed", "changed", "ok"),
-    ("changed from pass to skipped", "newly_skipped (by id)", "changed", "ok"),
-    ("changed from skipped to pass", "changed", "changed", "ok"),
-    ("added", "added", "added", "ok"),
-    ("added and skipped", "added + newly_skipped (by id)", "added", "ok"),
-    ("output changed", "changed", "changed", "ok"),
-    ("output added", "added", "added", "ok"),
-    ("output gone", "dropped", "changed", "ok"),
-    ("declared but not there", "-", "-", "FAIL"),
-    ("not declared", "-", "as the file", "FAIL, waivable"),
-    ("a test fails or errors in B", "-", "changed", "FAIL, nothing covers it"),
-    ("differs between A and its repeat", "-", "not_measured", "NOT_MEASURED"),
-    ("a declaration came after its merge", "-", "not_measured", "NOT_MEASURED"),
-)
-FILE_KINDS = ("added", "changed", "dropped")
-
-
-class Declared:
-    """The effective declarations of one record, and what each names."""
-
-    def __init__(self, facts: Dict[str, Any]):
-        self.rows: List[Dict[str, Any]] = []
-        self.late: List[Dict[str, Any]] = []
-        for block in facts.get("declarations") or []:
-            where = block.get("registered")
-            for entry in block.get("entries") or []:
-                row = dict(entry)
-                row["registered"] = where
-                (self.rows if where == "preregistered" else self.late).append(row)
-        runs = facts.get("runs") or {}
-        self.before = set(_tests_of(runs.get("reference") or {}))
-        self.after = set(_tests_of(runs.get("candidate") or {}))
-
-    def kinds(self, name: str) -> Tuple[set, bool]:
-        """(the kinds that name this item, whether a rename moved it)."""
-        is_id = "::" in name
-        path = name.split("::", 1)[0] if is_id else name
-        kinds, rename = set(), False
-        for row in self.rows:
-            if row.get("kind") == "renamed":
-                old, new = row["from"], row["to"]
-                if is_id:
-                    method = name.split("::", 1)[1]
-                    moved_to = new if "::" in new else "%s::%s" % (new, method)
-                    moved_from = old if "::" in old else "%s::%s" % (old, method)
-                    if name == old and moved_to in self.after:
-                        rename = True
-                    elif name == new and moved_from in self.before:
-                        rename = True
-                    elif "::" not in old and path == old and moved_to in self.after:
-                        rename = True
-                    elif "::" not in new and path == new and moved_from in self.before:
-                        rename = True
-                elif name in (old, new) and "::" not in old and "::" not in new:
-                    rename = True
-                continue
-            test = row["test"]
-            if test == name:
-                kinds.add(row["kind"])
-            elif is_id and test == path:
-                if row["kind"] in FILE_KINDS:
-                    kinds.add(row["kind"])
-            elif not is_id and test.startswith(name + "::") \
-                    and row["kind"] in FILE_KINDS:
-                kinds.add(row["kind"])
-        return kinds, rename
-
-    def names(self) -> List[Dict[str, Any]]:
-        return list(self.rows)
-
-
-def judge_item(name: str, state: str, kinds: set, rename: bool,
-               was, now, is_output: bool) -> Tuple[str, str]:
-    """(ledger item, effect) for one item of the A-against-B compare."""
-    if rename:
-        return CHANGED, "ok"
-    if state == MISSING:
-        return MISSING, "not_measured"
-    if state == ADDED:
-        if not is_output and "::" in name and now == "skipped" \
-                and "newly_skipped" not in kinds:
-            return CHANGED, "fail"
-        return ADDED, ("ok" if "added" in kinds else "fail")
-    if state == GONE:
-        return CHANGED, ("ok" if ("dropped" in kinds or "renamed" in kinds) else "fail")
-    if is_output:
-        return CHANGED, ("ok" if ("changed" in kinds or "renamed" in kinds) else "fail")
-    if "::" in name:
-        if was == "pass" and now == "skipped":
-            return CHANGED, ("ok" if "newly_skipped" in kinds else "fail")
-        return CHANGED, ("ok" if ("changed" in kinds or "renamed" in kinds) else "fail")
-    return CHANGED, ("ok" if ("changed" in kinds or "renamed" in kinds) else "fail")
+# (R5, the table as data, is core/ab_table.py)
 
 
 # ---------------------------------------------------------------------------
@@ -559,101 +457,6 @@ class Result:
     suggest: Dict[str, str] = field(default_factory=dict)
     trusted: Tuple[str, ...] = TRUSTED
 
-    def brief(self) -> str:
-        facts = self.record.get("facts") or {}
-        git = facts.get("git") or {}
-        manifest = facts.get("manifest") or {}
-        runs = facts.get("runs") or {}
-        lines = ["# Sprint %s A/B brief" % self.record.get("sprint"), "",
-                 "| item | value |", "|---|---|",
-                 "| base | `%s` (tree `%s`) |"
-                 % (git.get("base_sha"), git.get("base_tree_sha")),
-                 "| frozen head | `%s` (tree `%s`) |"
-                 % (git.get("head_sha"), git.get("head_tree_sha")),
-                 "| the counted B run | `%s` attempt %s |"
-                 % ((runs.get("candidate") or {}).get("run_id"),
-                    (runs.get("candidate") or {}).get("attempt")),
-                 "| manifest | `%s`, read at the %s |"
-                 % (manifest.get("path"), manifest.get("source")),
-                 "| what decides | the pinned check on main and the owner's own "
-                 "look (AB-1 R17 iii); whoever writes the report, host or summary "
-                 "files writes the verdict |"]
-        out = {sha: row for sha, row in (git.get("attribution") or {}).items()
-               if row.get("kind") == "out_of_merge"}
-        lines += ["", "## Commits outside every pull request"]
-        if not out:
-            lines.append("- none")
-        for sha, row in sorted(out.items()):
-            lines.append("- `%s` (a regeneration commit): %s"
-                         % (sha, ", ".join("`%s`" % one for one in row.get("files") or [])))
-        lines += ["", "## Attempts on the frozen head"]
-        if not self.attempts:
-            lines.append("- none")
-        for one in self.attempts:
-            lines.append("- run `%s` %s attempt %d: %s / %s (test step %s / %s)"
-                         % (one.get("run_id"), one.get("name"), one.get("attempt"),
-                            one.get("status"), one.get("conclusion"),
-                            one.get("step_status"), one.get("step_conclusion")))
-        others = sorted({one.get("name") for one in (facts.get("host") or {}).get("runs") or []
-                         if one.get("name") not in manifest.get("workflows") and
-                         one.get("head_sha") == git.get("head_sha")})
-        lines += ["", "## Workflows on that head that do not count"]
-        lines.append("- " + (", ".join(others) if others else "none"))
-        pinned = facts.get("pinned") or {}
-        lines += ["", "## Pinned check (its own saved summary)"]
-        lines.append("- run `%s` attempt %s on `%s`: %s"
-                     % (pinned.get("run_id"), pinned.get("run_attempt"),
-                        pinned.get("head_sha"), pinned.get("conclusion")))
-        for status, path in pinned.get("changed") or []:
-            lines.append("- it printed: %s %s" % (status, path))
-        for path in pinned.get("own") or []:
-            lines.append("- a file of the pinned check itself: %s" % path)
-        lines += ["", "## Declarations"]
-        listed = False
-        for block in facts.get("declarations") or []:
-            if not block.get("entries"):
-                continue
-            listed = True
-            for row in block["entries"]:
-                if row.get("kind") == "renamed":
-                    lines.append("- %s `%s` -> `%s`" % (block["registered"],
-                                                       row["from"], row["to"]))
-                else:
-                    lines.append("- %s `%s` %s" % (block["registered"],
-                                                   row["test"], row["kind"]))
-        if not listed:
-            lines.append("- none")
-        for problem in self.problems:
-            lines.append("- problem: %s" % problem)
-        for note in self.notes:
-            lines.append("- %s" % note)
-        if self.items:
-            lines += ["", "## Per-item results"]
-            for path, item in sorted(self.items.items()):
-                if item != SAME:
-                    lines.append("- `%s`: %s" % (path, item))
-        if self.waived:
-            lines += ["", "## Waived items"]
-            for item, source in sorted(self.waived.items()):
-                lines.append("- `%s`: waived, source `%s`" % (item, source))
-        if self.suggest:
-            lines += ["", "## The line that would declare each of these"]
-            for item, kind in sorted(self.suggest.items()):
-                lines.append("  " + json.dumps({"test": item, "kind": kind}))
-        lines += ["", "## What this verdict takes on trust"]
-        lines += ["- %s" % one for one in self.trusted]
-        lines += ["", "## Verdict", "", "%s%s"
-                  % (self.verdict, " (%s)" % self.reason if self.reason else "")]
-        return "\n".join(lines)
-
-    def payload(self) -> Dict[str, Any]:
-        return {"verdict": self.verdict, "reason": self.reason, "items": self.items,
-                "undeclared": self.undeclared,
-                "missing_declared": self.missing_declared,
-                "declared": self.declared, "waived": self.waived,
-                "planted": self.planted, "planted_checked": self.planted_checked,
-                "problems": self.problems, "notes": self.notes,
-                "trusted": list(self.trusted)}
 
 
 def _stop(result: Result, verdict: str, reason: str, detail: str = "",
@@ -691,7 +494,7 @@ def _results_short(arm: str, run: Dict[str, Any], files: Dict[str, str],
                    counts: Dict[str, int], manifest: Dict[str, Any]) -> List[str]:
     """Every suite's result count is its baseline `ran`; every test file has one."""
     out: List[str] = []
-    tests = _tests_of(run)
+    tests = results_of(run)
     suites = set(manifest.get("suites") or [])
     for name in sorted(tests):
         path = name.split("::", 1)[0]
@@ -809,11 +612,11 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     if a["run_id"] == r["run_id"] and a["attempt"] == r["attempt"]:
         return _stop(result, NOT_MEASURED, "repeat_is_reference",
                      "A and its repeat are the same run")
-    failing_a = {name for name, value in _tests_of(a).items()
+    failing_a = {name for name, value in results_of(a).items()
                  if value in ("fail", "error")} | \
-                {name for name, value in _tests_of(r).items()
+                {name for name, value in results_of(r).items()
                  if value in ("fail", "error")}
-    failing_b = {name for name, value in _tests_of(b).items()
+    failing_b = {name for name, value in results_of(b).items()
                  if value in ("fail", "error")}
     lagging = sorted(failing_a - failing_b)
     if lagging:
@@ -954,7 +757,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         is_output = name in outputs
         kinds, rename = declared.kinds(name)
         item, effect = judge_item(name, state, kinds, rename,
-                                  _tests_of(a).get(name), _tests_of(b).get(name),
+                                  results_of(a).get(name), results_of(b).get(name),
                                   is_output)
         if item not in ITEM_RESULTS:
             item = CHANGED
@@ -1007,7 +810,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                          "covers it", unwaived)
         return _stop(result, NOT_MEASURED, "not_measured",
                      "an item is not measured and no waiver covers it", unwaived)
-    result.compared = sorted(set(_tests_of(a)) | set(_tests_of(b))
+    result.compared = sorted(set(results_of(a)) | set(results_of(b))
                              | set(a.get("files") or {}) | set(b.get("files") or {})
                              | set(outputs))
     if moved:

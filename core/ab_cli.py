@@ -20,8 +20,110 @@ from pathlib import Path
 
 import ab_git
 import sprint_ab
-from sprint_ab import (FAIL, NO_OUTPUT_CHANGE, PASS, AbRefused, _load, collect,
-                       compare)
+from ab_table import SAME
+from sprint_ab import (FAIL, NO_OUTPUT_CHANGE, PASS, AbRefused, Result, _load,
+                       collect, compare)
+
+
+# ---------------------------------------------------------------------------
+# what the command prints: the brief and the JSON of one verdict
+
+
+def render(result: "Result") -> str:
+    facts = result.record.get("facts") or {}
+    git = facts.get("git") or {}
+    manifest = facts.get("manifest") or {}
+    runs = facts.get("runs") or {}
+    lines = ["# Sprint %s A/B brief" % result.record.get("sprint"), "",
+             "| item | value |", "|---|---|",
+             "| base | `%s` (tree `%s`) |"
+             % (git.get("base_sha"), git.get("base_tree_sha")),
+             "| frozen head | `%s` (tree `%s`) |"
+             % (git.get("head_sha"), git.get("head_tree_sha")),
+             "| the counted B run | `%s` attempt %s |"
+             % ((runs.get("candidate") or {}).get("run_id"),
+                (runs.get("candidate") or {}).get("attempt")),
+             "| manifest | `%s`, read at the %s |"
+             % (manifest.get("path"), manifest.get("source")),
+             "| what decides | the pinned check on main and the owner's own "
+             "look (AB-1 R17 iii); whoever writes the report, host or summary "
+             "files writes the verdict |"]
+    out = {sha: row for sha, row in (git.get("attribution") or {}).items()
+           if row.get("kind") == "out_of_merge"}
+    lines += ["", "## Commits outside every pull request"]
+    if not out:
+        lines.append("- none")
+    for sha, row in sorted(out.items()):
+        lines.append("- `%s` (a regeneration commit): %s"
+                     % (sha, ", ".join("`%s`" % one for one in row.get("files") or [])))
+    lines += ["", "## Attempts on the frozen head"]
+    if not result.attempts:
+        lines.append("- none")
+    for one in result.attempts:
+        lines.append("- run `%s` %s attempt %d: %s / %s (test step %s / %s)"
+                     % (one.get("run_id"), one.get("name"), one.get("attempt"),
+                        one.get("status"), one.get("conclusion"),
+                        one.get("step_status"), one.get("step_conclusion")))
+    others = sorted({one.get("name") for one in (facts.get("host") or {}).get("runs") or []
+                     if one.get("name") not in manifest.get("workflows") and
+                     one.get("head_sha") == git.get("head_sha")})
+    lines += ["", "## Workflows on that head that do not count"]
+    lines.append("- " + (", ".join(others) if others else "none"))
+    pinned = facts.get("pinned") or {}
+    lines += ["", "## Pinned check (its own saved summary)"]
+    lines.append("- run `%s` attempt %s on `%s`: %s"
+                 % (pinned.get("run_id"), pinned.get("run_attempt"),
+                    pinned.get("head_sha"), pinned.get("conclusion")))
+    for status, path in pinned.get("changed") or []:
+        lines.append("- it printed: %s %s" % (status, path))
+    for path in pinned.get("own") or []:
+        lines.append("- a file of the pinned check itself: %s" % path)
+    lines += ["", "## Declarations"]
+    listed = False
+    for block in facts.get("declarations") or []:
+        if not block.get("entries"):
+            continue
+        listed = True
+        for row in block["entries"]:
+            if row.get("kind") == "renamed":
+                lines.append("- %s `%s` -> `%s`" % (block["registered"],
+                                                   row["from"], row["to"]))
+            else:
+                lines.append("- %s `%s` %s" % (block["registered"],
+                                               row["test"], row["kind"]))
+    if not listed:
+        lines.append("- none")
+    for problem in result.problems:
+        lines.append("- problem: %s" % problem)
+    for note in result.notes:
+        lines.append("- %s" % note)
+    if result.items:
+        lines += ["", "## Per-item results"]
+        for path, item in sorted(result.items.items()):
+            if item != SAME:
+                lines.append("- `%s`: %s" % (path, item))
+    if result.waived:
+        lines += ["", "## Waived items"]
+        for item, source in sorted(result.waived.items()):
+            lines.append("- `%s`: waived, source `%s`" % (item, source))
+    if result.suggest:
+        lines += ["", "## The line that would declare each of these"]
+        for item, kind in sorted(result.suggest.items()):
+            lines.append("  " + json.dumps({"test": item, "kind": kind}))
+    lines += ["", "## What this verdict takes on trust"]
+    lines += ["- %s" % one for one in result.trusted]
+    lines += ["", "## Verdict", "", "%s%s"
+              % (result.verdict, " (%s)" % result.reason if result.reason else "")]
+    return "\n".join(lines)
+
+def payload(result: "Result") -> Dict[str, Any]:
+    return {"verdict": result.verdict, "reason": result.reason, "items": result.items,
+            "undeclared": result.undeclared,
+            "missing_declared": result.missing_declared,
+            "declared": result.declared, "waived": result.waived,
+            "planted": result.planted, "planted_checked": result.planted_checked,
+            "problems": result.problems, "notes": result.notes,
+            "trusted": list(result.trusted)}
 
 
 def _waivers(pairs) -> dict:
@@ -76,12 +178,12 @@ def main(argv=None) -> int:
             return 0
         if args.command == "compare":
             result = compare(args.record, waivers=_waivers(args.waiver) or None)
-            text = result.brief()
+            text = render(result)
             if args.brief_out:
                 Path(args.brief_out).write_text(text + "\n", encoding="utf-8")
             if args.json_out:
                 Path(args.json_out).write_text(
-                    json.dumps(result.payload(), indent=2) + "\n", encoding="utf-8")
+                    json.dumps(payload(result), indent=2) + "\n", encoding="utf-8")
             print(text)
             if result.verdict == FAIL:
                 return 1
