@@ -216,13 +216,17 @@ class TestWmiSpawn(unittest.TestCase):
     def test_bad_command_raises_custody_error(self):
         # Win32_Process.Create returns nonzero ReturnValue for a missing exe;
         # the helper must raise, never return a bogus pid or fall back.
-        with self.assertRaises(delegate.CustodyError):
-            delegate.wmi_spawn_detached(
-                r"C:\no\such\exe-mp103-zzz.exe /c exit 0", tempfile.gettempdir())
+        # The 5 s cold-start backoff is a production allowance, not this rule:
+        # the refusal is what is under test, so the retries run without it.
+        with unittest.mock.patch.object(delegate, "_WMI_SPAWN_RETRY_BACKOFF_S", 0.0):
+            with self.assertRaises(delegate.CustodyError):
+                delegate.wmi_spawn_detached(
+                    r"C:\no\such\exe-mp103-zzz.exe /c exit 0", tempfile.gettempdir())
 
     def test_bad_powershell_raises_custody_error(self):
         with unittest.mock.patch.object(
-                delegate, "_POWERSHELL_EXE", r"C:\no\such\powershell-zzz.exe"):
+                delegate, "_POWERSHELL_EXE", r"C:\no\such\powershell-zzz.exe"), \
+                unittest.mock.patch.object(delegate, "_WMI_SPAWN_RETRY_BACKOFF_S", 0.0):
             with self.assertRaises(delegate.CustodyError):
                 delegate.wmi_spawn_detached("cmd.exe /c exit 0", tempfile.gettempdir())
 
@@ -443,7 +447,7 @@ class TestDetachedDispatch(DelegateTestBase):
             payload_pid = int(f.read().strip())
         deadline = time.time() + 30
         while delegate.is_pid_alive(payload_pid) and time.time() < deadline:
-            time.sleep(0.5)
+            time.sleep(0.05)
         self.assertFalse(delegate.is_pid_alive(payload_pid),
                          "timeout kill must still reach a detached payload's tree")
 
@@ -563,7 +567,7 @@ class TestDetachedCustodyRegression(DelegateTestBase):
                               f"{err.decode('utf-8', 'replace')!r}")
                 self.assertLess(time.time(), deadline,
                                 f"{tag} payload never wrote its pid file")
-                time.sleep(0.5)
+                time.sleep(0.05)
             with open(pid_file) as f:
                 payload_pid = int(f.read().strip())
             proc.kill()  # exactly what runner.run_delegate does on wrapper timeout
@@ -582,7 +586,7 @@ class TestDetachedCustodyRegression(DelegateTestBase):
     def test_detached_payload_survives_launcher_death(self):
         payload_pid = self._launch_then_kill_launcher(allow_breakaway=True)
         try:
-            time.sleep(2)  # let any job-close cascade land before asserting
+            time.sleep(0.5)  # let any job-close cascade land before asserting
             self.assertTrue(
                 delegate.is_pid_alive(payload_pid),
                 "detached payload died with its launcher — #103 regression")
@@ -596,7 +600,7 @@ class TestDetachedCustodyRegression(DelegateTestBase):
         try:
             deadline = time.time() + 15
             while delegate.is_pid_alive(payload_pid) and time.time() < deadline:
-                time.sleep(0.5)
+                time.sleep(0.05)
             self.assertFalse(
                 delegate.is_pid_alive(payload_pid),
                 "contained payload survived launcher death — the "

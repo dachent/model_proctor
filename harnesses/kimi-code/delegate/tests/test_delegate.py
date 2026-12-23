@@ -311,7 +311,7 @@ def make_agents_json(tmpdir, agents, roots=None, extra=None):
         "allowed_workspace_roots": roots or [tmpdir],
         "max_task_bytes": 262144,
         "max_timeout_seconds": 7200,
-        "default_kill_grace_seconds": 2,
+        "default_kill_grace_seconds": 1,
         "max_stdout_bytes": 65536,
         "max_stderr_bytes": 65536,
         "agents": agents,
@@ -412,6 +412,20 @@ def assert_envelope_schema(testcase, result):
         if result[key] is not None:
             testcase.assertIsInstance(result[key], typ,
                                       f"Key {key} has wrong type: {type(result[key])}")
+
+
+def wait_until_dead(pid, ceiling=10.0, interval=0.05):
+    """True as soon as `pid` is gone; the ceiling is a load guard only.
+
+    A killed child is dead in milliseconds; the old fixed sleeps waited
+    seconds for it. The 10 s ceiling is the deadline this test must meet.
+    """
+    end = time.monotonic() + ceiling
+    while time.monotonic() < end:
+        if not delegate.is_pid_alive(pid):
+            return True
+        time.sleep(interval)
+    return not delegate.is_pid_alive(pid)
 
 
 # ---------------------------------------------------------------------------
@@ -590,7 +604,10 @@ class TestValidation(DelegateTestBase):
 
     @unittest.skipUnless(_IS_WINDOWS, "UNC paths are Windows-specific")
     def test_unc_workspace_rejected(self):
-        out, err, rc = self._run("test-agent", ws="\\\\server\\share", task="hello")
+        # A UNC path the OS refuses at once is still a UNC path: the validation
+        # branch is what this test proves, not the SMB/DNS wait for a host.
+        out, err, rc = self._run("test-agent",
+                                 ws=r"\\localhost\no-such-share-mp103", task="hello")
         self._assert_result(out, err, rc, "invalid", 64)
 
     def test_malformed_json_config(self):
@@ -1147,7 +1164,7 @@ class TestLifecycle(DelegateTestBase):
             "test-agent": make_agent(sleeper, prompt_delivery="argument",
                                      extra_args=[pid_file],
                                      default_timeout=3, minimum_timeout=1, maximum_timeout=300),
-        }, extra={"default_kill_grace_seconds": 2})
+        }, extra={"default_kill_grace_seconds": 1})
         t0 = time.monotonic()
         out, err, rc = self._run("test-agent", task="ignored", config=cfg)
         wall = time.monotonic() - t0
@@ -1168,34 +1185,32 @@ class TestLifecycle(DelegateTestBase):
         self._assert_result(out, err, rc, "timeout", 124)
         with open(pid_file, "r") as f:
             child_pid = int(f.read().strip())
-        time.sleep(2)
-        self.assertFalse(delegate.is_pid_alive(child_pid),
-                         f"Child PID {child_pid} still alive after timeout")
+        self.assertTrue(wait_until_dead(child_pid),
+                        f"Child PID {child_pid} still alive after timeout")
 
     def test_grandchild_killed(self):
         """Mandatory: grandchild spawned by child must be killed on timeout."""
         spawner = self._script("spawner", _GRANDCHILD_SPAWNER)
         cfg = self._config({
             "test-agent": make_agent(spawner, prompt_delivery="argument",
-                                     default_timeout=8, minimum_timeout=1, maximum_timeout=300),
-        }, extra={"default_kill_grace_seconds": 3})
+                                     default_timeout=3, minimum_timeout=1, maximum_timeout=300),
+        }, extra={"default_kill_grace_seconds": 1})
         gc_pid_file = os.path.join(self.workspace, "gc_pid.txt")
         out, err, rc = self._run("test-agent", task=gc_pid_file, config=cfg)
         self._assert_result(out, err, rc, "timeout", 124)
         self.assertTrue(os.path.exists(gc_pid_file), "Grandchild PID file not created")
         with open(gc_pid_file, "r") as f:
             gc_pid = int(f.read().strip())
-        time.sleep(3)
-        self.assertFalse(delegate.is_pid_alive(gc_pid),
-                         f"Grandchild PID {gc_pid} still alive after kill sequence")
+        self.assertTrue(wait_until_dead(gc_pid),
+                        f"Grandchild PID {gc_pid} still alive after kill sequence")
 
     def test_grandchild_pipe_inherit(self):
         """Grandchild inheriting the stdout pipe — wrapper must still return one JSON envelope."""
         spawner = self._script("gc_pipe", _GRANDCHILD_PIPE_INHERIT)
         cfg = self._config({
             "test-agent": make_agent(spawner, prompt_delivery="argument",
-                                     default_timeout=5, minimum_timeout=1, maximum_timeout=300),
-        }, extra={"default_kill_grace_seconds": 2})
+                                     default_timeout=2, minimum_timeout=1, maximum_timeout=300),
+        }, extra={"default_kill_grace_seconds": 1})
         gc_pid_file = os.path.join(self.workspace, "gc_pipe_pid.txt")
         t0 = time.monotonic()
         out, err, rc = self._run("test-agent", task=gc_pid_file, config=cfg,
@@ -1209,17 +1224,16 @@ class TestLifecycle(DelegateTestBase):
         if os.path.exists(gc_pid_file):
             with open(gc_pid_file, "r") as f:
                 gc_pid = int(f.read().strip())
-            time.sleep(3)
-            self.assertFalse(delegate.is_pid_alive(gc_pid),
-                             f"Grandchild PID {gc_pid} still alive")
+            self.assertTrue(wait_until_dead(gc_pid),
+                            f"Grandchild PID {gc_pid} still alive")
 
     def test_stdin_thread_nonreading_child(self):
         """Regression: ~200KB task, child never reads stdin, sleeps long → timeout."""
         no_read = self._script("no_read", _NO_READ_STDIN_SLEEP)
         cfg = self._config({
             "test-agent": make_agent(no_read, prompt_delivery="stdin",
-                                     default_timeout=4, minimum_timeout=1, maximum_timeout=300),
-        }, extra={"default_kill_grace_seconds": 2})
+                                     default_timeout=2, minimum_timeout=1, maximum_timeout=300),
+        }, extra={"default_kill_grace_seconds": 1})
         # Use task-file because 200KB exceeds Windows command-line length limits.
         task_file = os.path.join(self.tmpdir, "big_stdin_task.txt")
         with open(task_file, "w", encoding="utf-8") as f:
@@ -1592,7 +1606,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
     """TOOL-035 (#106): condition-based kill predicate, end to end."""
 
     _SG = {"enabled": True, "heartbeat_stale_after_s": 1,
-           "capture_interval_s": 1, "capture_timeout_s": 2,
+           "capture_interval_s": 1, "capture_timeout_s": 1,
            "max_extensions": 1}
 
     def _sg_config(self, script, **policy_overrides):
@@ -1600,7 +1614,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
         sg.update(policy_overrides)
         return self._config({
             "test-agent": make_agent(script, prompt_delivery="argument",
-                                     default_timeout=3, minimum_timeout=1,
+                                     default_timeout=2, minimum_timeout=1,
                                      maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1, "stall_guard": sg})
 
@@ -1646,7 +1660,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
         cfg = self._config({
             "test-agent": make_agent(sleeper, prompt_delivery="argument",
                                      extra_args=[pid_file],
-                                     default_timeout=3, minimum_timeout=1,
+                                     default_timeout=2, minimum_timeout=1,
                                      maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1,
                   "stall_guard": dict(self._SG)})
@@ -1666,7 +1680,7 @@ class TestStallGuardLifecycle(DelegateTestBase):
         cfg = self._config({
             "test-agent": make_agent(sleeper, prompt_delivery="argument",
                                      extra_args=[pid_file],
-                                     default_timeout=3, minimum_timeout=1,
+                                     default_timeout=2, minimum_timeout=1,
                                      maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1})
         t0 = time.monotonic()

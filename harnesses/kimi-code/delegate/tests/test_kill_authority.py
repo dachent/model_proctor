@@ -208,8 +208,10 @@ class TestKillAttributionEnvelope(DelegateTestBase):
         self.assertEqual(result["kill_authority"], "delegate:timeout")
         with open(pid_file, "r") as f:
             child_pid = int(f.read().strip())
-        time.sleep(2)
         import delegate
+        end = time.monotonic() + 10.0
+        while delegate.is_pid_alive(child_pid) and time.monotonic() < end:
+            time.sleep(0.05)
         self.assertFalse(delegate.is_pid_alive(child_pid),
                          f"child {child_pid} alive after authority terminate")
 
@@ -226,7 +228,7 @@ class TestTerminateRequestFile(DelegateTestBase):
         }, extra={"default_kill_grace_seconds": 1})
 
         def requester():
-            time.sleep(2)
+            time.sleep(1)
             with open(req_file, "w", encoding="utf-8") as f:
                 json.dump({"reason": "delegate_wrapper_timeout"}, f)
 
