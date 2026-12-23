@@ -1297,11 +1297,11 @@ def _decide_entry(entry, at_ms):
 
 
 def _store_answers(db):
-    """(answered {request_id: (ok, code)}, None) from the store, read-only.
+    """(answered {request_id: (ok, code, verb)}, None) from the store, read-only.
 
     This is "what the board knows": an answered request whose answer file is
-    there is settled without opening it (the 10,000 case). A store that cannot
-    be read is a block, never an empty answer set.
+    there is settled without opening it (the 10,000 case), and its verb says
+    whether anything more (a bind's session and dir) has to be read.
     """
     import state_schema
     try:
@@ -1310,13 +1310,13 @@ def _store_answers(db):
         return None, "store_unreadable: %s" % type(exc).__name__
     try:
         out = {}
-        for row in conn.execute("SELECT request_id, state, answer FROM "
+        for row in conn.execute("SELECT request_id, state, answer, verb FROM "
                                 "spool_requests"):
             if row["state"] == "received":
                 continue
             body = _loads(row["answer"]) or {}
             out[str(row["request_id"])] = (bool(body.get("ok")),
-                                           body.get("code"))
+                                           body.get("code"), row["verb"])
         return out, None
     except Exception as exc:
         return None, "store_unreadable: %s" % type(exc).__name__
@@ -1364,6 +1364,16 @@ def _bind_dir(body):
                                 or payload.get("loop_id") or ""))
 
 
+def _tiny(entry):
+    """A file too small to hold a request body: never opened, never trusted."""
+    if entry is None:
+        return False
+    try:
+        return entry.stat(follow_symlinks=False).st_size <= 2
+    except OSError:
+        return False
+
+
 def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
     """(ok, reason): an unanswered or refused edit is never a clear.
 
@@ -1390,19 +1400,20 @@ def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
             continue
         try:
             with os.scandir(folder) as scan:
-                sizes = {one.name: one.stat(follow_symlinks=False).st_size
-                         for one in scan}
+                entries = {one.name: one for one in scan}
         except OSError as exc:
             return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
-        answers = {name[4:-5] for name in sizes
+        answers = {name[4:-5] for name in entries
                    if name.startswith("ans-") and name.endswith(".json")}
-        for name in sorted(name for name in sizes
+        for name in sorted(name for name in entries
                            if name.startswith("req-") and name.endswith(".json")):
             rid = name[4:-5]
             path = folder / name
             answer_exists = rid in answers
             known_state = known.get(rid) if known is not None else None
             if known_state is not None and answer_exists:
+                if known_state[2] != "loop_bind":
+                    continue              # settled, and not a bind: nothing more
                 body = _read_request(path)
                 if body is None:
                     continue              # settled, and only a bind needs more
@@ -1417,7 +1428,7 @@ def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
                                                        or order > last_bind[0]):
                         last_bind = (order, path, True, known_state, directory)
                 continue
-            if sizes.get(name, 3) <= 2 and known_state is None:
+            if known_state is None and _tiny(entries.get(name)):
                 continue                  # not a request body (the 10,000 case)
             body = _read_request(path)
             if body is None:

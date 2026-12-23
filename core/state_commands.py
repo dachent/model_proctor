@@ -214,6 +214,11 @@ class StateCommands:
         self.unsettled = _Queue()
         self._misses = {}
         self._paths = {}
+        #: the answer files the last listing saw, and the request names per
+        #: folder: one listing decides what is gone and what is answered, so a
+        #: tick with 4,000 answered requests costs one scan and no per-file stat
+        self._answers = set()
+        self._present = {}
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -296,7 +301,7 @@ class StateCommands:
             "WHERE state<>'received'")}
         # at least NEW_PLACES of the tick belong to the files without a row, so
         # rows that wait or fail cannot shut a new request out (r9, e1; 179.7)
-        todo = held[:SETTLE_BATCH - NEW_PLACES]
+        tried_first = held[:SETTLE_BATCH - NEW_PLACES]
         have = set(held) | waiting | final
         seen = set(self._new)
         # Rule 2 (per loop, never out of order): a request the last tick left
@@ -312,21 +317,32 @@ class StateCommands:
             taken.add(one)
             fresh.append(one)
         fresh.sort(key=_written_order)
-        todo += fresh[:max(NEW_PLACES, SETTLE_BATCH - len(todo))]
-        # answers a failed publish or a kill left out: the missing ones first.
-        # A correct file is only compared, never rewritten; a wrong one is
-        # replaced by the row (P01), and the cap keeps the tick's cost bounded
-        late = sorted((one for one in self.unsettled if one in final),
-                      key=lambda one: self._answered_on_disk(*one))
-        late = late[:50]           # a bounded check of files the rows vouch for
+        # answers a failed publish or a kill left out: the missing ones first,
+        # from the tick's own listing rather than a stat per request. A correct
+        # file is only compared, never rewritten; a wrong one is replaced by the
+        # row (P01), and the cap keeps the tick's cost bounded
+        missing = [one for one in self.unsettled
+                   if one in final and one not in self._answers]
+        late = missing[:50]
+        if len(late) < 50:      # then a bounded look at files the rows vouch for
+            for one in sorted(one for one in self.unsettled
+                              if one in final and one in self._answers):
+                if len(late) >= 50:
+                    break
+                late.append(one)
         started = time.monotonic()
         attempted = []
         blocked = set()           # a loop whose request failed must not be
-        for index, (sid, request_id) in enumerate(todo):   # overtaken (r4, B1)
-            if index and time.monotonic() - started > TICK_SECONDS:
-                break           # the rest stays queued, in its order (3)
+        # overtaken (r4, B1). The cap is on what is attempted, so a loop whose
+        # place is spent on failures cannot shut the requests behind it out
+        # (r10: 201 failing ones, then a good one in another loop).
+        for sid, request_id in tried_first + fresh:
             if sid in blocked:
                 continue        # later requests of this loop wait, unanswered
+            if len(attempted) >= SETTLE_BATCH:
+                break           # the rest stays queued, in its order (3)
+            if attempted and time.monotonic() - started > TICK_SECONDS:
+                break
             attempted.append((sid, request_id))     # a gone file is named too
             path = self._paths.get((sid, request_id))
             if path is None:
@@ -384,6 +400,9 @@ class StateCommands:
     def _scan(self, named):
         """One listing pass: new files, odd names, case twins (N2, N5, E)."""
         self._new = []
+        self._answers = set()
+        self._present = {}
+        self._unreadable = set()
         if not self.spool_root.is_dir():
             return
         try:
@@ -415,9 +434,15 @@ class StateCommands:
                                      "the known session %r" % twins[0]})
             try:
                 files = sorted(folder.glob("req-*.json"))
+                answered = {one.name for one in folder.glob("ans-*.json")}
             except OSError as exc:
+                self._unreadable.add(folder.name)
                 named.append({"path": str(folder), "why": "listing: %s" % exc})
                 continue
+            self._present[folder.name] = {path.name[len("req-"):-len(".json")]
+                                          for path in files}
+            self._answers.update((folder.name, name[len("ans-"):-len(".json")])
+                                 for name in answered)
             for path in files:
                 request_id = path.name[len("req-"):-len(".json")]
                 if not LANE_SHAPE.match(request_id):
@@ -433,13 +458,14 @@ class StateCommands:
                 if not first:
                     self._new.append(key)
         for key in list(self._paths):
-            try:
-                gone = not self._paths[key].is_file()
-            except OSError:
-                gone = False        # unreadable is not gone
-            if gone:
-                self._paths.pop(key, None)
-                self._seen.discard(key)
+            # the listing decides: a file its folder no longer names is gone (a
+            # folder renamed away is gone too), but an unreadable folder says
+            # nothing, and its rows keep their place (r10, g1)
+            if key[0] in self._unreadable \
+                    or key[1] in self._present.get(key[0], ()):
+                continue
+            self._paths.pop(key, None)
+            self._seen.discard(key)
 
     def _row(self, sid, request_id):
         return self._conn.execute(
