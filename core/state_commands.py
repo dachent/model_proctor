@@ -187,9 +187,11 @@ class StateCommands:
         have = set(todo)
         todo += [one for one in self.unsettled if one not in have][
             :SETTLE_BATCH - len(todo)]
+        stop = len(todo)        # what this tick applied (point 2)
         started = time.monotonic()
         for done, (sid, request_id) in enumerate(todo):
             if done and time.monotonic() - started > TICK_SECONDS:
+                stop = done
                 break       # the rest stays queued, in its order (3)
             path = self._paths.get((sid, request_id))
             if path is None:
@@ -204,7 +206,7 @@ class StateCommands:
             except Exception as exc:
                 named.append({"path": str(path),
                               "why": "%s: %s" % (type(exc).__name__, exc)})
-        self._settle_all(named, todo[:done + 1 if todo else 0])
+        self._settle_all(named, todo[:stop])
         try:
             self.publish()
         except Exception as exc:
@@ -554,20 +556,22 @@ class StateCommands:
         return kept == state_service.answer_body(answer)
 
     def _settle_all(self, named, order):
-        """New ids first, then at most SETTLE_BATCH old ones (A3)."""
+        """Settle what this tick applied, one item at a time (A3, point 1)."""
         for sid, request_id in order:
-            row = self._row(sid, request_id)
-            file_gone = not (self.spool_root / str(sid)
-                             / ("req-%s.json" % request_id)).is_file()
-            if row is not None and row["state"] == "received" and file_gone:
-                named.append({"sid": sid, "request_id": request_id,
-                              "why": "claimed, but the request file is gone"})
-                self.unsettled.discard((sid, request_id))
-                continue
-            if (sid, request_id) in self.unsettled:   # to the back
-                self.unsettled.discard((sid, request_id))
-                self.unsettled.add((sid, request_id))
             try:
+                row = self._row(sid, request_id)
+                file_gone = not (self.spool_root / str(sid)
+                                 / ("req-%s.json" % request_id)).is_file()
+                if row is not None and row["state"] == "received" \
+                        and file_gone:
+                    named.append({"sid": sid, "request_id": request_id,
+                                  "why": "claimed, but the request file is "
+                                         "gone"})
+                    self.unsettled.discard((sid, request_id))
+                    continue
+                if (sid, request_id) in self.unsettled:   # to the back
+                    self.unsettled.discard((sid, request_id))
+                    self.unsettled.add((sid, request_id))
                 if self.settle(sid, request_id):
                     self.unsettled.discard((sid, request_id))
             except Exception as exc:

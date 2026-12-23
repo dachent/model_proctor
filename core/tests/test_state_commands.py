@@ -642,6 +642,91 @@ class QueueFaults(_Base):
         self.assertEqual(answer.payload["hold_scope_unknown"], [])
 
 
+class SettleFaults(_Base):
+    """Point 1: one refused stat or row read never ends the tick."""
+
+    def tick_with(self, what):
+        self.put(rid="R-1")
+        self.put(rid="R-2")
+        self.commands.take()
+        self.put(rid="R-3")
+        self.commands.unsettled.add(("S-1", "R-1"))
+        self.commands.unsettled.add(("S-1", "R-2"))
+        from pathlib import Path as _Path
+        import sqlite3 as _sqlite3
+        real_file = _Path.is_file
+        real_row = self.commands._row
+        if what == "stat":
+            def refusing(self_):
+                if self_.name == "req-R-1.json":
+                    raise PermissionError(13, "denied")
+                return real_file(self_)
+            _Path.is_file = refusing
+        else:
+            def refusing(sid, request_id):
+                if request_id == "R-1":
+                    raise _sqlite3.OperationalError("disk I/O error")
+                return real_row(sid, request_id)
+            self.commands._row = refusing
+        try:
+            answers, named = self.commands.take()
+        finally:
+            _Path.is_file = real_file
+            self.commands._row = real_row
+        self.assertTrue(named, what)
+        self.assertIn("R-1", str(named[0]), what)
+        self.assertEqual(self.answered("S-1", "R-3"), "ok", what)
+        self.assertFalse(state_service.read_snapshot(self.state_root).stale,
+                         what)
+
+    def test_a_refused_stat_is_named_and_the_rest_is_answered(self):
+        self.tick_with("stat")
+
+    def test_a_failing_row_read_is_named_and_the_rest_is_answered(self):
+        self.tick_with("row")
+
+
+class TimeBound(_Base):
+    """Point 2: the tick stops on the clock and settles only what it applied."""
+
+    def fake_clock(self, jump_after_first):
+        import state_commands as module
+        real = module.time.monotonic
+        state = {"n": 0, "now": 0.0}
+
+        def clock():
+            state["n"] += 1
+            if jump_after_first and state["n"] > 1:
+                state["now"] += 100.0
+            else:
+                state["now"] += 0.1
+            return state["now"]
+
+        module.time.monotonic = clock
+        self.addCleanup(setattr, module.time, "monotonic", real)
+
+    def test_the_clock_stops_the_tick_after_one_and_the_rest_follows(self):
+        self.fake_clock(True)
+        for rid in ("R-1", "R-2", "R-3"):
+            self.put(rid=rid, payload={})
+        answers, named = self.commands.take()
+        self.assertEqual(sorted(one.request_id for one in answers), ["R-1"])
+        self.assertEqual(len(self.commands.unsettled), 2)
+        self.assertEqual([one[1] for one in self.commands.unsettled],
+                         ["R-2", "R-3"])
+        self.assertEqual(self.answered("S-1", "R-1"), "ok")
+        for _ in range(2):          # the fake clock lets one more go a tick
+            self.commands.take()
+        self.assertEqual(self.answered("S-1", "R-2"), "ok")
+        self.assertEqual(self.answered("S-1", "R-3"), "ok")
+
+    def test_one_slow_request_is_always_applied(self):
+        self.fake_clock(True)
+        self.put(rid="R-1", payload={})
+        answers, named = self.commands.take()
+        self.assertEqual([one.request_id for one in answers], ["R-1"])
+
+
 class Revisions(_Base):
     def test_an_old_register_revision_is_refused(self):
         carried = self.register.revision(None)
