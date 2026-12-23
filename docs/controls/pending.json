@@ -11,6 +11,46 @@
       "reason": "plan 4.3 S7a: the governor evaluates hold predicates each tick (AUT-1); a hold whose scope moved is refused before the caller's filter, and the register is a library with no shipped CLI"
     },
     {
+      "id": "ctl-cap-cap-exceeded",
+      "requirement": "GOV-6",
+      "module": "core/cap_meter.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_cap_meter.py::Slots::test_a_slot_request_above_the_cap_is_refused",
+      "reason": "plan 4.3 S7a: the dynamic cap refuses a slot above it as cap_exceeded; the meter is a library"
+    },
+    {
+      "id": "ctl-cap-lease-invalid",
+      "requirement": "GOV-6",
+      "module": "core/cap_meter.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_cap_meter.py::Store::test_a_closed_store_refuses",
+      "reason": "plan 4.3 S7a: a closed meter refuses as lease_invalid"
+    },
+    {
+      "id": "ctl-cap-lock-held",
+      "requirement": "GOV-6",
+      "module": "core/cap_meter.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_cap_meter.py::Store::test_a_busy_store_is_lock_held",
+      "reason": "plan 4.3 S7a: a busy meter is lock_held; the caller retries, the meter is a library"
+    },
+    {
+      "id": "ctl-cap-request-invalid",
+      "requirement": "GOV-6",
+      "module": "core/cap_meter.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_cap_meter.py::Readings::test_a_bad_config_refuses_the_meter",
+      "reason": "plan 4.3 S7a: a bad configuration or a bad reading is request_invalid before anything is stored"
+    },
+    {
+      "id": "ctl-cap-schema-refused",
+      "requirement": "GOV-6",
+      "module": "core/cap_meter.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_cap_meter.py::Store::test_a_malformed_read_is_a_schema_refusal_and_the_next_read_works",
+      "reason": "plan 4.3 S7a: a malformed read is schema_refused and the next read works"
+    },
+    {
       "id": "ctl-count-floor",
       "requirement": "S0",
       "module": "scripts/check_baseline.py",
@@ -33,6 +73,54 @@
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_quota.py::TickTest::test_free_space_below_the_floor_pauses_in_one_tick",
       "reason": "plan 4.3 S7a: the free-space floor stops dispatch in the governor's tick"
+    },
+    {
+      "id": "ctl-incident-import-row-invalid",
+      "requirement": "STO-3",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_row_with_another_lane_than_its_source_refuses",
+      "reason": "plan 4.3 S7a: an imported incident row must agree with its source — its lane, its target, its status — or import_row_invalid refuses it"
+    },
+    {
+      "id": "ctl-incident-import-rows-mismatch",
+      "requirement": "STO-3",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::ImportTransactionTest::test_a_claim_that_does_not_match_refuses_and_nothing_lands",
+      "reason": "plan 4.3 S7a: a claim that does not match its rows is import_rows_mismatch and nothing lands"
+    },
+    {
+      "id": "ctl-incident-import-skips-open",
+      "requirement": "STO-3",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::SourceGuardTest::test_an_open_incident_cannot_be_skipped",
+      "reason": "plan 4.3 S7a: an open incident cannot be skipped by a subset import (import_skips_open_incident)"
+    },
+    {
+      "id": "ctl-incident-import-source-invalid",
+      "requirement": "STO-3",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_source_of_the_wrong_shape_refuses",
+      "reason": "plan 4.3 S7a: a source of the wrong shape is import_source_invalid"
+    },
+    {
+      "id": "ctl-incident-import-source-missing",
+      "requirement": "STO-3",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_missing_source_refuses",
+      "reason": "plan 4.3 S7a: a missing import source is import_source_missing, never an empty import"
+    },
+    {
+      "id": "ctl-incident-import-source-unreadable",
+      "requirement": "STO-3",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_non_utf8_source_refuses",
+      "reason": "plan 4.3 S7a: a source that is not UTF-8, or is truncated, is import_source_unreadable"
     },
     {
       "id": "ctl-led-1-revision",
@@ -75,6 +163,14 @@
       "reason": "plan 4.3 S7a: every remote write the governor makes carries an intent row and a result; the module is a library"
     },
     {
+      "id": "ctl-ledger-duplicate-event",
+      "requirement": "LED-1",
+      "module": "core/ledger.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_ledger.py::Cas::test_a_duplicate_event_id_is_refused",
+      "reason": "plan 4.3 S7a: an event id is one row (duplicate_event); the ledger is a library and the governor is its only writer"
+    },
+    {
       "id": "ctl-plan-1-3-close-untracked",
       "requirement": "STO-1",
       "module": null,
@@ -113,6 +209,38 @@
       "owner_step": "S9",
       "acceptance_test": null,
       "reason": "plan 1.3: a content filter for tracker writes. Not built; plan 4.3 S9 has the ask and tracker renderers, and S10 the publish path"
+    },
+    {
+      "id": "ctl-receipt-exists",
+      "requirement": "LED-3",
+      "module": "core/receipt_store.py",
+      "owner_step": "S5",
+      "acceptance_test": "core/tests/test_receipt_store.py::LedgerCoupling::test_the_same_receipt_id_is_refused_twice",
+      "reason": "plan 4.3 S5; #171's new code: the same receipt id twice is receipt_exists, never an overwrite"
+    },
+    {
+      "id": "ctl-receipt-fields",
+      "requirement": "LED-3",
+      "module": "core/receipt_store.py",
+      "owner_step": "S5",
+      "acceptance_test": "core/tests/test_receipt_store.py::Evidence::test_a_field_that_is_not_text_or_not_in_its_list_is_refused",
+      "reason": "plan 4.3 S5: a receipt carries the evidence field set; a field that is not text or not in its list is refused as receipt_incomplete"
+    },
+    {
+      "id": "ctl-receipt-missing-field",
+      "requirement": "LED-3",
+      "module": "core/receipt_store.py",
+      "owner_step": "S5",
+      "acceptance_test": "core/tests/test_receipt_store.py::Evidence::test_a_missing_field_is_refused",
+      "reason": "plan 4.3 S5: a missing evidence field is receipt_incomplete"
+    },
+    {
+      "id": "ctl-receipt-spool-supplied",
+      "requirement": "LED-3",
+      "module": "core/receipt_store.py",
+      "owner_step": "S5",
+      "acceptance_test": "core/tests/test_receipt_store.py::Spool::test_a_request_supplying_a_result_is_refused",
+      "reason": "plan 4.3 S5 / LED-3 R11: a spool request asks for a receipt and never supplies one (receipt_spool_supplied)"
     },
     {
       "id": "ctl-run-4-skill-pins",
@@ -273,6 +401,62 @@
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_outbound_scan.py::StubTest::test_stub_refuses_every_write",
       "reason": "plan 4.3 S7a: the stub was S1a's fail-closed seam; the engine that replaces it ships behind the governor's adapters, and a library rule is not a CLI a seed can enter"
+    },
+    {
+      "id": "ctl-usage-argument-missing",
+      "requirement": "LED-1",
+      "module": "core/usage_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_usage_log.py::Key::test_a_correction_must_name_a_row_of_the_same_scope",
+      "reason": "plan 4.3 S7a: a correction names the row it corrects and its scope; a missing one is argument_missing, raised in-process"
+    },
+    {
+      "id": "ctl-usage-duplicate-event",
+      "requirement": "LED-1",
+      "module": "core/usage_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_usage_log.py::Key::test_the_same_key_with_other_numbers_is_a_duplicate_event",
+      "reason": "plan 4.3 S7a: one report key is one row; the same key with other numbers or a row corrected twice is duplicate_event (#175's keyed reports)"
+    },
+    {
+      "id": "ctl-usage-lease-invalid",
+      "requirement": "LED-1",
+      "module": "core/usage_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_closed_log_refuses",
+      "reason": "plan 4.3 S7a: a closed log refuses a write as lease_invalid; the log is a library with no shipped CLI a seed could enter"
+    },
+    {
+      "id": "ctl-usage-lock-held",
+      "requirement": "LED-1",
+      "module": "core/usage_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_busy_store_is_lock_held",
+      "reason": "plan 4.3 S7a: a busy store is lock_held — a refusal to retry, never a write taken as landed"
+    },
+    {
+      "id": "ctl-usage-request-invalid",
+      "requirement": "LED-1",
+      "module": "core/usage_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_bad_time_is_refused",
+      "reason": "plan 4.3 S7a: the governor writes every usage row; a malformed row (a bad time, a credit that is not a number) is request_invalid, and the log is a library with no check CLI"
+    },
+    {
+      "id": "ctl-usage-schema-refused",
+      "requirement": "LED-1",
+      "module": "core/usage_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_malformed_read_is_a_schema_refusal",
+      "reason": "plan 4.3 S7a: a row of the wrong shape is schema_refused on read; the log is a library"
+    },
+    {
+      "id": "ctl-usage-unknown",
+      "requirement": "LED-1",
+      "module": "core/usage_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_usage_log.py::Refused::test_an_absent_row_is_usage_unknown",
+      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero — a missing reading is not a free call"
     }
   ]
 }
