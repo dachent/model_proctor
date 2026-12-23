@@ -7,9 +7,12 @@ touches a real governor root or the network.
 
 Run: python -m unittest core.tests.test_usage_log -v
 """
+import json
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +24,23 @@ import interfaces as ifc  # noqa: E402
 import state_schema  # noqa: E402
 import usage_log  # noqa: E402
 
+
+
+CHILD = """
+import json, sys, time
+sys.path.insert(0, sys.argv[1] + "/core")
+import usage_log
+db, start = sys.argv[2], float(sys.argv[3])
+log = usage_log.UsageLog(db)
+try:
+    while time.time() < start:
+        time.sleep(0.002)
+    row = log.record("turn", input_tokens=10, output_tokens=2,
+                     report_key="same-key")
+    print(json.dumps({"usage_id": row.usage_id}))
+finally:
+    log.close()
+"""
 
 def force_remove(path):
     import shutil
@@ -249,45 +269,103 @@ class Refused(UsageCase):
 
 
 class Key(UsageCase):
-    def test_a_report_key_is_refused_and_the_missing_columns_are_named(self):
+    def test_a_repeated_report_with_the_same_key_is_one_row(self):
+        first = self.log.record("turn", input_tokens=10, output_tokens=2,
+                                report_key="turn-4")
+        again = self.log.record("turn", input_tokens=10, output_tokens=2,
+                                report_key="turn-4")
+        self.assertEqual(again.usage_id, first.usage_id)
+        self.assertEqual(len(self.log.for_scope("turn")), 1)
+        self.assertEqual(again.report_key, "turn-4")
+
+    def test_the_same_key_with_other_numbers_is_a_duplicate_event(self):
+        first = self.log.record("turn", input_tokens=10, report_key="turn-4")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            self.log.record("turn", input_tokens=1, report_key="sess-1/turn-4")
-        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
-        for name in usage_log.MISSING_KEY_COLUMNS:
-            self.assertIn(name, caught.exception.detail)
-        with self.assertRaises(ifc.InterfaceRefused):
-            self.log.record("turn", input_tokens=1, corrects="usage-other")
-        self.assertEqual(self.conn().execute(
-            "SELECT COUNT(*) FROM usage").fetchone()[0], 0)
+            self.log.record("turn", input_tokens=11, report_key="turn-4")
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+        self.assertIn(first.usage_id, caught.exception.detail)
+        self.assertEqual(len(self.log.for_scope("turn")), 1)
 
-    def test_a_total_counts_each_missing_column(self):
-        self.log.record("part", output_tokens=5)
-        partial = self.log.total("part")
-        self.assertEqual(partial.output_tokens, 5)
-        self.assertEqual(partial.input_unknown, 1)
-        self.assertEqual(partial.output_unknown, 0)
-        self.assertEqual(partial.credit_unknown, 1)
-        self.log.record("credit", credit_remaining="3")
-        credit = self.log.total("credit")
-        self.assertEqual(credit.input_unknown, 1)
-        self.assertEqual(credit.output_unknown, 1)
-        self.assertEqual(credit.credit_unknown, 0)
+    def test_a_keyed_unknown_report_repeats_as_one_unknown_row(self):
+        first = self.log.record_missing("turn", "no reading")
+        keyed = self.log.record("turn", report_key="turn-5")
+        again = self.log.record("turn", report_key="turn-5")
+        self.assertEqual(keyed.usage_state, "unknown")
+        self.assertEqual(again.usage_id, keyed.usage_id)
+        self.assertIsNone(again.input_tokens)
+        self.assertEqual(len(self.log.for_scope("turn")), 2)
+        self.assertNotEqual(first.usage_id, keyed.usage_id)
 
-    def test_a_total_excludes_and_counts_the_unknown_rows(self):
-        self.log.record("turn", input_tokens=10, output_tokens=2)
-        self.log.record_missing("turn", "the host reported nothing")
-        self.log.record("turn", input_tokens=5)
+    def test_a_correction_replaces_the_row_in_the_total(self):
+        first = self.log.record("turn", input_tokens=10, output_tokens=2)
+        self.log.record("turn", input_tokens=7, corrects=first.usage_id)
         total = self.log.total("turn")
-        self.assertEqual(total.input_tokens, 15)
-        self.assertEqual(total.output_tokens, 2)
-        self.assertEqual(total.rows, 3)
-        self.assertEqual(total.reported_rows, 2)
-        self.assertEqual(total.unknown_rows, 1)
-        self.assertEqual(total.input_unknown, 1)
-        self.assertEqual(total.output_unknown, 2)
-        self.assertEqual(total.credit_unknown, 3)
-        self.assertEqual(total.keyed_rows, 0)
-        self.assertEqual(total.as_dict()["unknown_rows"], 1)
+        self.assertEqual(total.input_tokens, 7)
+        self.assertEqual(total.rows, 2)
+        self.assertEqual(total.counted_rows, 1)
+        self.assertEqual(total.corrected_rows, 1)
+
+    def test_a_chain_of_corrections_counts_the_last_only(self):
+        first = self.log.record("turn", input_tokens=10)
+        second = self.log.record("turn", input_tokens=8,
+                                 corrects=first.usage_id)
+        self.log.record("turn", input_tokens=6, corrects=second.usage_id)
+        total = self.log.total("turn")
+        self.assertEqual(total.input_tokens, 6)
+        self.assertEqual(total.counted_rows, 1)
+        self.assertEqual(total.corrected_rows, 2)
+
+    def test_a_correction_must_name_a_row_of_the_same_scope(self):
+        other = self.log.record("elsewhere", input_tokens=1)
+        for bad in ("usage-nothing", other.usage_id):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    self.log.record("turn", input_tokens=2, corrects=bad)
+                self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+                self.assertIn(bad, caught.exception.detail)
+        self.assertEqual(len(self.log.for_scope("turn")), 0)
+
+    def test_a_row_corrected_twice_is_a_duplicate_event(self):
+        first = self.log.record("turn", input_tokens=10)
+        second = self.log.record("turn", input_tokens=8,
+                                 corrects=first.usage_id)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.log.record("turn", input_tokens=7, corrects=first.usage_id)
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+        self.assertIn(second.usage_id, caught.exception.detail)
+
+    def test_a_version_one_store_names_the_upgrade(self):
+        import sqlite3
+        path = self.tmp / "v1.db"
+        conn = sqlite3.connect(str(path), isolation_level=None)
+        try:
+            for statement in state_schema.CONTROL_MIGRATIONS[0].statements:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_meta(key, value) "
+                         "VALUES('schema_version', '1')")
+        finally:
+            conn.close()
+        with self.assertRaises(state_schema.SchemaRefused) as caught:
+            usage_log.UsageLog(path, clock=self.clock)
+        self.assertEqual(caught.exception.code, "upgrade_required")
+        self.assertIn("migrate", str(caught.exception.detail))
+
+    def test_two_processes_reporting_the_same_key_write_one_row(self):
+        script = self.tmp / "report.py"
+        script.write_text(CHILD, encoding="utf-8")
+        start = time.time() + 1.0
+        children = [
+            subprocess.Popen(
+                [sys.executable, str(script), str(ROOT), str(self.db),
+                 repr(start)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True) for _ in range(2)]
+        answers = []
+        for child in children:
+            out, err = child.communicate(timeout=60)
+            self.assertEqual(child.returncode, 0, err)
+            answers.append(json.loads(out.strip().splitlines()[-1]))
+        self.assertEqual(answers[0]["usage_id"], answers[1]["usage_id"])
+        self.assertEqual(len(self.log.for_scope("turn")), 1)
 
 
 if __name__ == "__main__":
