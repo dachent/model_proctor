@@ -2317,7 +2317,8 @@ class MergeTrain:
                                            "merge": self.repo.head(),
                                            "hand_resolved": False})
                 if outcome.ok:
-                    casefolded.update(self._casefolded(own_added))
+                    for folded, spellings in self._casefolded(own_added).items():
+                        casefolded.setdefault(folded, set()).update(spellings)
             if aborted is None:
                 break
             entry, reason, decision = aborted
@@ -2397,32 +2398,34 @@ class MergeTrain:
 
     @staticmethod
     def _casefolded(paths):
-        """{lowercase name: its real spelling} for paths and their folders.
+        """{lowercase name: every spelling of it} for paths and their folders.
 
         A file `foo` beside a folder `Foo/` is the same collision as two file
-        names differing in case, so every folder on the way counts too.
+        names differing in case, so every folder on the way counts too. The
+        base may hold two spellings of one name (`Dir/` and `dir/`): both are
+        kept, so no answer depends on the order a set hands them over in.
         """
         seen = {}
         for path in paths:
-            seen.setdefault(path.lower(), path)
             parts = path.split("/")
-            for index in range(1, len(parts)):
-                folder = "/".join(parts[:index])
-                seen.setdefault(folder.lower(), folder)
+            for index in range(1, len(parts) + 1):
+                name = "/".join(parts[:index])
+                seen.setdefault(name.lower(), set()).add(name)
         return seen
 
     @staticmethod
     def _case_twin(path, casefolded):
-        """True when `path` or one of its folders is another spelling of a name.
+        """True when `path` or one of its folders is a spelling the base lacks.
 
         A file `foo` beside a folder `Foo/`, and a folder `dir/` beside `Dir/`,
-        are both one name on the filesystem this runs on.
+        are both one name on the filesystem this runs on; a name the base
+        already holds in another spelling is no twin.
         """
         parts = path.split("/")
         for index in range(1, len(parts) + 1):
             name = "/".join(parts[:index])
-            found = casefolded.get(name.lower())
-            if found is not None and found != name:
+            spellings = casefolded.get(name.lower())
+            if spellings is not None and name not in spellings:
                 return True
         return False
 

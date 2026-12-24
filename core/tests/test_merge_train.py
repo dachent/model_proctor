@@ -3375,6 +3375,29 @@ class AwkwardInputTest(TrainCase):
         self.assertIsNotNone(fx.show(landed, "Dir/a.txt"))
         self.assertIsNone(fx.show(landed, "dir/b.txt"))
 
+    def test_a_base_that_holds_two_spellings_keeps_both(self):
+        # N2: the base holds Dir/ and dir/. Every spelling the base holds
+        # counts, and the answer does not depend on the order of a set.
+        for order in (["Dir/a.txt", "dir/b.txt"], ["dir/b.txt", "Dir/a.txt"]):
+            folded = mt.MergeTrain._casefolded(order)
+            self.assertFalse(mt.MergeTrain._case_twin("Dir/c.txt", folded), order)
+            self.assertFalse(mt.MergeTrain._case_twin("dir/c.txt", folded), order)
+            self.assertTrue(mt.MergeTrain._case_twin("DIR/c.txt", folded), order)
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        # the seed clone would collapse the two spellings on this filesystem
+        fx.git_ok("config", "core.ignorecase", "false")
+        fx.branches({"twinbase": {"Dir/a.txt": "1\n", "dir/b.txt": "2\n"}})
+        fx.move_base(fx.head("twinbase"))
+        fx.branches({"pr/1": {"Dir/c.txt": "3\n"}})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        landable = fx.head(BASE_REF)
+        self.assertEqual(fx.show(landable, "Dir/c.txt"), "3\n")
+        self.assertEqual(fx.show(landable, "dir/b.txt"), "2\n")
+
     def test_a_new_file_beside_a_folder_of_its_case_is_left_out(self):
         fx = self.fixture(base_files={"Foo/x.txt": "x\n"})
         host, runner, repo = self.setup(fx)
