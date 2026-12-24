@@ -707,8 +707,72 @@ def _model(governor, target):
     return None
 
 
+def _intent(governor, lane):
+    """The lane's open start intent, or None: one lease per attempt, never two.
+
+    The intent is written before the create. A create whose reply was lost keeps
+    its intent and its slot, and the next tick re-uses that lease id, so the
+    adapter's own look-up finds the session the host made instead of creating a
+    second one (B6, AC14).
+    """
+    conn = governor.store().connection()
+    row = conn.execute(
+        "SELECT payload FROM events WHERE entity_type='start_intent' AND "
+        "entity_id=? ORDER BY seq DESC LIMIT 1", (lane,)).fetchone()
+    if row is None:
+        return None
+    try:
+        body = json.loads(row["payload"] or "{}")
+    except ValueError:
+        return None
+    return body if body.get("state") == "open" else None
+
+
+def _record_intent(governor, lane, lease_id, slot_key, state, at=None,
+                   session_id=None):
+    entity = "start_intent"
+    revision = governor.store().current_revision(
+        governor.store().connection(), entity, lane)
+    body = {"state": state, "lease_id": lease_id, "slot_key": slot_key,
+            "lane": lane, "at": clock.now(at)}
+    if session_id:
+        body["session_id"] = session_id
+    governor.store().append(governor.store().connection(), ifc.Event(
+        event_id="start_intent:%s:%d" % (lane, revision + 1), kind="state",
+        entity_type=entity, entity_id=lane, at=clock.now(at),
+        payload=body), revision)
+    return body
+
+
 def _bind(governor, target, stamp, model=None, plan=None):
+    open_intent = _intent(governor, target.lane)
+    if open_intent is not None:
+        lease = governor.store().connection().execute(
+            "SELECT * FROM leases WHERE id=?",
+            (open_intent["lease_id"],)).fetchone()
+        if lease is not None and lease["state"] == "held":
+            binding = None
+            try:
+                binding = governor.host.bind(target.lane,
+                                             open_intent["lease_id"],
+                                             open_intent["slot_key"],
+                                             model=model)
+            except Exception as exc:           # noqa: BLE001 - one refusal
+                return {"target": target.key, "state": "unresolved",
+                        "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
+                        "detail": str(exc)[:400],
+                        "slot_key": open_intent["slot_key"]}
+            if getattr(binding, "done", False):
+                _record_intent(governor, target.lane, open_intent["lease_id"],
+                               open_intent["slot_key"], "bound", at=stamp,
+                               session_id=binding.session_id)
+            return _bound(governor, target, binding, open_intent, stamp,
+                          plan=plan)
+        _record_intent(governor, target.lane, open_intent["lease_id"],
+                       open_intent["slot_key"], "closed", at=stamp)
     slot_key, lease = _lease(governor, stamp, target.lane)
+    _record_intent(governor, target.lane, lease.lease_id, slot_key, "open",
+                   at=stamp)
     try:
         binding = governor.host.bind(target.lane, lease.lease_id, slot_key,
                                      model=model)
@@ -721,6 +785,16 @@ def _bind(governor, target, stamp, model=None, plan=None):
         return {"target": target.key,
                 "state": "unresolved" if getattr(binding, "unknown", False)
                 else "refused",
+                "code": binding.code or ifc.ADAPTER_UNKNOWN,
+                "detail": binding.detail, "slot": binding.slot_id,
+                "slot_key": binding.slot_key}
+    return _bound(governor, target, binding, None, stamp, plan=plan)
+
+
+def _bound(governor, target, binding, intent, stamp, plan=None):
+    """The rest of a start whose create the host answered yes to."""
+    if not getattr(binding, "done", False):
+        return {"target": target.key, "state": "unresolved",
                 "code": binding.code or ifc.ADAPTER_UNKNOWN,
                 "detail": binding.detail, "slot": binding.slot_id,
                 "slot_key": binding.slot_key}

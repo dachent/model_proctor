@@ -165,6 +165,37 @@ class OneSlot(GovCase):
                         "s7a/lane-a", "session_001", None, 3600)
 
 
+class Recover(GovCase):
+    """AC14's shape on the shipped path: a lost create reply makes no second session."""
+
+    def test_a_lost_create_reply_keeps_its_slot_and_makes_no_second_session(self):
+        governor = self.governor()
+        fake = self.host(governor)
+        fake.lose_create_reply = True
+        fake.delay_listings = 40           # the look-up inside the call misses
+        first = self.tick(governor)
+        self.assertEqual(first.dispatch["started"], [])
+        self.assertEqual(len(governor.leases().held_slots()), 1,
+                         "an unresolved create keeps its slot")
+        intent = [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='start_intent'")]
+        self.assertEqual(intent[-1]["state"], "open")
+
+        fake.lose_create_reply = False
+        fake.delay_listings = 0
+        second = self.tick(governor)
+        self.assertEqual(len(fake.sessions), 1,
+                         "one session after the reply is settled: %r"
+                         % (second.dispatch,))
+        starts = [one for key in ("started", "woken", "running")
+                  for one in second.dispatch[key]]
+        self.assertEqual(len(starts), 1, second.dispatch)
+        self.assertEqual(len(governor.leases().held_slots()), 1)
+        intent = [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='start_intent'")]
+        self.assertEqual(intent[-1]["state"], "bound", intent[-1])
+
+
 class Conditions(GovCase):
     """B3 and B4: one page per condition, a new one when it returns."""
 
