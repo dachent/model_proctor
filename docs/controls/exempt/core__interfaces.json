@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/interfaces.py",
+  "reason": "the CLI only prints the frozen interface list and refuses nothing; the closed code list is a library rule, and it is a pending row (ctl-s2-if-closed-codes) whose owner ships the adapter path it refuses on"
+}

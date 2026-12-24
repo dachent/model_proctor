@@ -19,6 +19,13 @@ fix — and cannot soften the one control case it must still catch.
 - `gen_corpus.py` — deterministic corpus generator (`python gen_corpus.py
   <out_dir>`); `corpus/` is its byte-stable committed output.
 - `corpus/` — the 10 recorded incidents across 5 classes.
+- `behaviour_schema` half of `replay_schema.py`, `behaviour_projection.py`,
+  `behaviour_reference.py` — the second corpus: archived harness-session
+  behaviour (S-FX), one case per file under `behaviour/`, rows carrying a
+  source offset and sha256 and no text at all. `extract_behaviour_corpus.py`
+  generates them from an archive held in custody;
+  `verify_behaviour_provenance.py` recomputes every row hash and label from
+  that archive. See `behaviour/README.md`.
 - `tests/` — the unittest suite (in CI's `$suites` array).
 
 ## The five incident classes

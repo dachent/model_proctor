@@ -1,0 +1,353 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/control_registry.py",
+  "controls": [
+    {
+      "id": "ctl-1-unregistered-control",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "mod_b.py": "CONTROLS = (\"ctl-x-unknown\",)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_unregistered",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::SetEquality::test_an_unregistered_control_turns_the_check_red",
+      "note": "a module that declares a control the registry does not list is CI red"
+    },
+    {
+      "id": "ctl-1-control-without-module",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    },\n    {\n      \"id\": \"ctl-x-two\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_registry_dangling",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::SetEquality::test_a_registered_control_with_no_marker_turns_it_red",
+      "note": "an entry no module declares is CI red"
+    },
+    {
+      "id": "ctl-1-entry-shape",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_registry_shape",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::Shape::test_an_entry_missing_its_seed_is_refused",
+      "note": "an entry missing a required field is refused with the field named"
+    },
+    {
+      "id": "ctl-1-marker-not-literal",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "core/mod_c.py": "CONTROLS: tuple = (\"ctl-x-one\",)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_marker_not_literal",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::Marker::test_an_annotated_binding_is_refused_not_ignored",
+      "note": "only a module-level literal tuple/list of strings declares controls"
+    },
+    {
+      "id": "ctl-1-check-cli-unregistered",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "core/mod_d.py": "import sys\n\n\ndef main():\n    return 1\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "control_module_unregistered",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "core/mod_d.py": "import sys\n\n\ndef main():\n    return 1\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}",
+          "docs/controls/exempt/core__mod_d.json": "{\n  \"schema\": \"bvh.controls.exempt/1\",\n  \"module\": \"core/mod_d.py\",\n  \"reason\": \"a fixture exemption\"\n}"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::Exemptions::test_a_check_cli_without_markers_must_be_exempt",
+      "note": "a __main__ check with no CONTROLS is unregistered or in the reviewed list"
+    },
+    {
+      "id": "ctl-1-entry-point-not-module",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "other.py": "CONTROLS = ()\n\n\ndef main():\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/other.py\",\n        \"{tree}/data.json\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "entry_point_not_module",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::EntryPoint::test_the_entry_point_must_be_the_declared_module",
+      "note": "the entry point is the module that ships the control, not a sibling"
+    },
+    {
+      "id": "ctl-1-twin-not-distinct",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "twin_not_distinct",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::Twin::test_a_twin_with_the_seed_inputs_is_refused",
+      "note": "a clean twin carries inputs that differ from the seed's"
+    },
+    {
+      "id": "ctl-1-pending-shape",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}",
+          "docs/controls/pending.json": "{\n  \"schema\": \"bvh.controls.pending/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-pending\",\n      \"requirement\": \"STO-1\",\n      \"module\": \"tool.py\",\n      \"owner_step\": \"S99\",\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\",\n      \"codes\": [],\n      \"raises\": \"exit status\",\n      \"reason\": \"a step that ships the command this control refuses through has not been built yet, which is why the row exists\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "pending_owner_unknown",
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\nimport json\nimport sys\n\n\ndef main(argv):\n    text = open(argv[0], encoding=\"utf-8\").read()\n    if \"BAD\" in text:\n        print(json.dumps({\"ok\": False, \"code\": \"refused\", \"detail\": \"seeded\"}))\n        return 1\n    print(json.dumps({\"ok\": True}))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    def test_red(self):\n        self.assertTrue(False)\n\n    @unittest.skip(\"seeded skip\")\n    def test_skipped(self):\n        pass\n\n    @unittest.expectedFailure\n    def test_xfail(self):\n        self.assertTrue(False)\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}",
+          "docs/controls/pending.json": "{\n  \"schema\": \"bvh.controls.pending/1\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-pending\",\n      \"requirement\": \"STO-1\",\n      \"module\": \"tool.py\",\n      \"owner_step\": \"S4\",\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\",\n      \"codes\": [],\n      \"raises\": \"exit status\",\n      \"reason\": \"a step that ships the command this control refuses through has not been built yet, which is why the row exists\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 0,
+        "dirs": [
+          "docs/controls/exempt"
+        ]
+      },
+      "acceptance_test": "core/tests/test_control_registry.py::Pending::test_a_pending_row_names_a_step_of_the_plan",
+      "note": "a control that is not live is a row in docs/controls/pending.json; a row whose owner_step is not a step of the plan is refused by name"
+    }
+  ],
+  "control_ids": [
+    "ctl-1-pending-shape"
+  ]
+}

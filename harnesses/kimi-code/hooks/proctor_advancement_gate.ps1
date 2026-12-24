@@ -21,6 +21,11 @@
       3. Enumerate "<loop root>/*/installed.json"; keep the state dirs whose
          session_id matches the payload's session_id. No match means this
          session is not proctored by a bound loop: allow.
+      3b. A store.json at the loop root (written by the import), or any
+         `*.imported` file without one, replaces step 3: ask `loopctl
+         advancement --state-root <root> --session <id>` once and block unless
+         the answer is exactly {"allowed": true}. Every rule behind it lives in
+         `loop_state.gate`; the hook judges nothing.
       4. For each matching state dir, ask
              python loopctl.py advancement --state-dir <dir>
          and read {"allowed": bool, "reason": str}. `loopctl advancement` is the
@@ -44,21 +49,27 @@
     Registering a hook edits ~/.kimi-code/config.toml, which is in the G5
     protected set (see qe-write-guard.ps1). That is a decision-seat step with a
     non-Kimi review, not something this hook or a worker may do. The intended
-    registration, once the seat approves it:
+    registration, once the seat approves it (<tool-dir> is the `tools` root
+    that core/paths.py resolves):
 
         [[hooks]]
         event = "PreToolUse"
         matcher = "Agent"
-        command = 'pwsh -NoProfile -NonInteractive -File "C:/Tools/model-proctor/loop/proctor_advancement_gate.ps1"'
+        command = 'pwsh -NoProfile -NonInteractive -File "<tool-dir>/loop/proctor_advancement_gate.ps1"'
 
-    (The repo copy lives at harnesses/kimi-code/hooks/proctor_advancement_gate.ps1
-    and is installed to C:\Tools\model-proctor\loop\ by the flat install.)
+    The repo copy lives at harnesses/kimi-code/hooks/proctor_advancement_gate.ps1
+    and is installed to <tool-dir>/loop/ by the flat install.
 
 .ENVIRONMENT
-    MODEL_PROCTOR_LOOP_ROOT        loop state root (default
-                                   C:/Dev/bootstrap-state/model-proctor/loop)
+    MODEL_PROCTOR_LOOP_ROOT        loop state root (default: the `loop_state`
+                                   root that core/paths.py resolves; when
+                                   paths.py cannot be resolved the gate falls
+                                   back to its built-in root and still checks
+                                   a bound loop -- it never allows early)
     MODEL_PROCTOR_LOOPCTL          path to loopctl.py (default: next to this
-                                   hook, then C:/Tools/model-proctor/loop)
+                                   hook, then <tool-dir>/loop/loopctl.py)
+    MODEL_PROCTOR_PATHS            path to core/paths.py (default: beside this
+                                   hook, then the repo's core/)
     MODEL_PROCTOR_PYTHON           interpreter (default "python")
     MODEL_PROCTOR_ADVANCEMENT_GATE "off" disables this hook
 
@@ -70,12 +81,75 @@
 [CmdletBinding()]
 param()
 
+$script:PathsPy = $null
+# The base gate's loop root, kept in exactly one place. paths.py is the source
+# when it resolves; when it cannot (missing module, bad MODEL_PROCTOR_PATHS, no
+# interpreter), the gate falls back to this root and still walks the bound-loop
+# decision path. Exiting early there would turn a gate into a silent allow.
 $script:LoopRootDefault = 'C:/Dev/bootstrap-state/model-proctor/loop'
 
+function Get-PythonExe {
+    $python = $env:MODEL_PROCTOR_PYTHON
+    if ([string]::IsNullOrWhiteSpace($python)) { $python = 'python' }
+    return $python
+}
+
+function Get-LoopctlPath {
+    # The installed layout keeps loopctl beside this hook; the repo keeps it
+    # under loop/; <tool-dir>/loop/ is the last candidate.
+    $loopctl = $env:MODEL_PROCTOR_LOOPCTL
+    if (-not [string]::IsNullOrWhiteSpace($loopctl)) { return $loopctl }
+    $beside = Join-Path $PSScriptRoot 'loopctl.py'
+    if (Test-Path -LiteralPath $beside) { return $beside }
+    $tools = Get-PathsValue 'tools'
+    if (-not [string]::IsNullOrWhiteSpace($tools)) {
+        $installed = Join-Path (Join-Path $tools 'loop') 'loopctl.py'
+        if (Test-Path -LiteralPath $installed) { return $installed }
+    }
+    return (Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py')
+}
+
+function Get-PathsScript {
+    # core/paths.py is the one source of these roots (STO-1). Beside the hook
+    # in the installed layout; the repo checkout keeps it under core/.
+    if ($null -ne $script:PathsPy) { return $script:PathsPy }
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:MODEL_PROCTOR_PATHS)) { $candidates += $env:MODEL_PROCTOR_PATHS }
+    $candidates += (Join-Path $PSScriptRoot 'paths.py')
+    $candidates += (Join-Path $PSScriptRoot '../../core/paths.py')
+    $candidates += (Join-Path $PSScriptRoot '../../../core/paths.py')
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { $script:PathsPy = $candidate; return $candidate }
+    }
+    return $null
+}
+
+function Get-PathsValue {
+    param([string]$Key)
+    $pathsFile = Get-PathsScript
+    if ($null -eq $pathsFile) { return $null }
+    try {
+        $value = & (Get-PythonExe) $pathsFile --get $Key 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $text = ($value | Out-String).Trim()
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        return $text
+    } catch { return $null }
+}
+
 function Block-Spawn {
-    param([string]$Why)
+    param([string]$Why, [string]$Hint)
     [Console]::Error.WriteLine("[proctor-advancement-gate] BLOCKED: $Why")
-    [Console]::Error.WriteLine('Advancement suppression (invariant I13): no new worker is spawned while a stop-severity finding is unresolved, or while this fire''s Job 0 has not landed (UNKNOWN/stale is never clear). Clear the finding with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, or fix the Job-0 run, then retry. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
+    if (-not [string]::IsNullOrWhiteSpace($Hint)) {
+        # every refusal names its own way out: a snapshot nobody ticks is not a
+        # stop to clear, and a broken spool file is not a finding either
+        [Console]::Error.WriteLine($Hint)
+    } elseif ($Why -match 'stops_unresolved') {
+        # only a stop finding says to clear a finding
+        [Console]::Error.WriteLine('A stop-severity finding is unresolved: the owner clears it with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, then retry.')
+    } else {
+        [Console]::Error.WriteLine('The advancement gate is blocked; the reason above names the rule. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
+    }
     exit 2
 }
 
@@ -116,12 +190,54 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($toolName) -and $toolName -ne 'Agent') { exit 0 }
 
     $root = $env:MODEL_PROCTOR_LOOP_ROOT
-    if ([string]::IsNullOrWhiteSpace($root)) { $root = $script:LoopRootDefault }
+    if ([string]::IsNullOrWhiteSpace($root)) { $root = Get-PathsValue 'loop_state' }
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        $root = $script:LoopRootDefault
+        [Console]::Error.WriteLine('[proctor-advancement-gate] warning: paths.py did not resolve the loop root; using the built-in default. A bound loop is still checked (fail closed).')
+    }
     $root = ($root -replace '\\', '/').TrimEnd('/')
     if (-not (Test-Path -LiteralPath $root)) { exit 0 }
 
     $sessionId = [string]$payload.session_id
     if ([string]::IsNullOrWhiteSpace($sessionId)) { $sessionId = [string]$payload.sessionId }
+
+    # ---- a root that was moved, or has renamed files: one gate call ---------
+    # `store.json` is the mode; renamed files without it are already a refusal
+    # (review A.1, B3). The hook has no judgement of its own here: the answer
+    # must be exactly {"allowed": true} with exit 0, and anything else blocks.
+    $marker = Join-Path $root 'store.json'
+    $renamed = $false
+    try {
+        $renamed = $null -ne (Get-ChildItem -LiteralPath $root -Filter '*.imported' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+    } catch { $renamed = $true }
+    if ((Test-Path -LiteralPath $marker) -or $renamed) {
+        $bound = $true
+        if ([string]::IsNullOrWhiteSpace($sessionId)) {
+            Block-Spawn ("the loop root '" + $root + "' was moved to a store, so a session must name itself before a spawn can be judged bound or not. Fail closed at the gate.")
+        }
+        $loopctl = Get-LoopctlPath
+        $python = Get-PythonExe
+        $stdout = $null
+        $ok = $true
+        try {
+            $stdout = & $python $loopctl advancement --state-root $root --session $sessionId 2>$null
+            if ($LASTEXITCODE -ne 0) { $ok = $false }
+        } catch { $ok = $false }
+        if (-not $ok) {
+            Block-Spawn ("'" + $root + "' could not produce an advancement decision (" + $python + " " + $loopctl + "). A loop whose gate is unreadable does not get a spawn: fail closed at the gate.")
+        }
+        $decision = $null
+        try { $decision = ($stdout | Out-String) | ConvertFrom-Json } catch { $decision = $null }
+        if ($null -eq $decision -or $null -eq $decision.allowed) {
+            Block-Spawn ("the advancement decision from '" + $root + "' was unreadable (expected JSON with an 'allowed' field). Fail closed at the gate.")
+        }
+        if ($decision.allowed -ne $true) {
+            $hint = $null
+            if ($null -ne $decision.hint) { $hint = [string]$decision.hint }
+            Block-Spawn ("advancement is suppressed in '" + $root + "': " + [string]$decision.reason) -Hint $hint
+        }
+        exit 0
+    }
 
     $candidates = @()
     foreach ($dir in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
@@ -136,16 +252,8 @@ try {
     $bound = $true
 
     # ---- resolve loopctl.py and the interpreter ---------------------------
-    $loopctl = $env:MODEL_PROCTOR_LOOPCTL
-    if ([string]::IsNullOrWhiteSpace($loopctl)) {
-        $beside = Join-Path $PSScriptRoot 'loopctl.py'
-        $installedPath = 'C:/Tools/model-proctor/loop/loopctl.py'
-        if (Test-Path -LiteralPath $beside) { $loopctl = $beside }
-        elseif (Test-Path -LiteralPath $installedPath) { $loopctl = $installedPath }
-        else { $loopctl = Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py' }
-    }
-    $python = $env:MODEL_PROCTOR_PYTHON
-    if ([string]::IsNullOrWhiteSpace($python)) { $python = 'python' }
+    $loopctl = Get-LoopctlPath
+    $python = Get-PythonExe
 
     foreach ($candidate in $candidates) {
         $stdout = $null
@@ -165,7 +273,9 @@ try {
             Block-Spawn ("the advancement decision from '" + $candidate.Dir + "' was unreadable (expected JSON with an 'allowed' field). Fail closed at the gate.")
         }
         if ($decision.allowed -ne $true) {
-            Block-Spawn ("advancement is suppressed in '" + $candidate.Dir + "': " + [string]$decision.reason)
+            $hint = $null
+            if ($null -ne $decision.hint) { $hint = [string]$decision.hint }
+            Block-Spawn ("advancement is suppressed in '" + $candidate.Dir + "': " + [string]$decision.reason) -Hint $hint
         }
     }
 

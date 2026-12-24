@@ -1,0 +1,1210 @@
+{
+  "consumers": {
+    "P01 state commands": [
+      [
+        "StateService",
+        "submit"
+      ],
+      [
+        "StateService",
+        "snapshot"
+      ],
+      [
+        "Ledger",
+        "append"
+      ],
+      [
+        "AuthorityRegister",
+        "revision"
+      ],
+      [
+        "LeaseStore",
+        "held"
+      ]
+    ],
+    "P02 ledger": [
+      [
+        "Ledger",
+        "append"
+      ],
+      [
+        "Ledger",
+        "events"
+      ],
+      [
+        "CodeHost",
+        "read_blob"
+      ]
+    ],
+    "P03 remote writes": [
+      [
+        "LeaseStore",
+        "acquire_remote_write"
+      ],
+      [
+        "TrackerAdapter",
+        "lookup_by_key"
+      ],
+      [
+        "CodeHost",
+        "read_run"
+      ]
+    ],
+    "P04 receipts": [
+      [
+        "ReceiptStore",
+        "issue"
+      ],
+      [
+        "ReceiptStore",
+        "validate"
+      ],
+      [
+        "Ledger",
+        "events"
+      ]
+    ],
+    "P05 leases": [
+      [
+        "LeaseStore",
+        "acquire"
+      ],
+      [
+        "LeaseStore",
+        "release"
+      ],
+      [
+        "LeaseStore",
+        "reclaim"
+      ],
+      [
+        "LeaseStore",
+        "acquire_slot"
+      ],
+      [
+        "LeaseStore",
+        "add_process"
+      ],
+      [
+        "LeaseStore",
+        "release_overdue"
+      ],
+      [
+        "LeaseStore",
+        "release_slot"
+      ],
+      [
+        "LeaseStore",
+        "held_slots"
+      ]
+    ],
+    "P06 capacity": [
+      [
+        "LeaseStore",
+        "held"
+      ],
+      [
+        "LeaseStore",
+        "acquire_slot"
+      ]
+    ],
+    "P07 register": [
+      [
+        "AuthorityRegister",
+        "record_ruling"
+      ],
+      [
+        "AuthorityRegister",
+        "record_grant"
+      ],
+      [
+        "AuthorityRegister",
+        "record_relay"
+      ],
+      [
+        "AuthorityRegister",
+        "place_hold"
+      ],
+      [
+        "AuthorityRegister",
+        "evaluate_hold"
+      ],
+      [
+        "AuthorityRegister",
+        "holds"
+      ],
+      [
+        "AuthorityRegister",
+        "release_hold"
+      ],
+      [
+        "AuthorityRegister",
+        "consume_grant"
+      ],
+      [
+        "AuthorityRegister",
+        "record_ruling"
+      ],
+      [
+        "Ledger",
+        "append"
+      ]
+    ],
+    "P08 definitional": [
+      [
+        "AuthorityRegister",
+        "record_definitional"
+      ],
+      [
+        "AuthorityRegister",
+        "record_measurement"
+      ],
+      [
+        "AuthorityRegister",
+        "decide_definitional"
+      ],
+      [
+        "AuthorityRegister",
+        "record_condition_met"
+      ],
+      [
+        "LeaseStore",
+        "acquire"
+      ]
+    ],
+    "P09 owner input": [
+      [
+        "StateService",
+        "snapshot"
+      ],
+      [
+        "Ledger",
+        "append"
+      ]
+    ],
+    "P10 outbound gate": [
+      [
+        "TrackerAdapter",
+        "comment"
+      ],
+      [
+        "TrackerAdapter",
+        "transition"
+      ],
+      [
+        "CodeHost",
+        "post_check"
+      ],
+      [
+        "CodeHost",
+        "approve"
+      ],
+      [
+        "CodeHost",
+        "lookup_by_key"
+      ]
+    ],
+    "P11 incidents": [
+      [
+        "Ledger",
+        "append"
+      ]
+    ],
+    "P12 loop state": [
+      [
+        "StateService",
+        "submit"
+      ],
+      [
+        "Ledger",
+        "append"
+      ]
+    ],
+    "S-PLN config and plans": [
+      [
+        "TrackerAdapter",
+        "read_ticket"
+      ],
+      [
+        "TrackerAdapter",
+        "read_comments"
+      ],
+      [
+        "TrackerAdapter",
+        "publish_plan"
+      ],
+      [
+        "TrackerAdapter",
+        "read_plan"
+      ],
+      [
+        "TrackerAdapter",
+        "list_ready"
+      ],
+      [
+        "CodeHost",
+        "read_blob"
+      ],
+      [
+        "CodeHost",
+        "read_head"
+      ],
+      [
+        "Ledger",
+        "append"
+      ]
+    ],
+    "S11-inc A/B": [
+      [
+        "CodeHost",
+        "read_run"
+      ],
+      [
+        "CodeHost",
+        "runs_for_commit"
+      ],
+      [
+        "ReceiptStore",
+        "read"
+      ],
+      [
+        "Ledger",
+        "events"
+      ],
+      [
+        "LeaseStore",
+        "acquire"
+      ],
+      [
+        "LeaseStore",
+        "release"
+      ]
+    ],
+    "S2-MT train": [
+      [
+        "CodeHost",
+        "lookup_by_key"
+      ],
+      [
+        "CodeHost",
+        "read_head"
+      ],
+      [
+        "CodeHost",
+        "tree_of"
+      ],
+      [
+        "CodeHost",
+        "read_run"
+      ],
+      [
+        "CodeHost",
+        "open_pr"
+      ],
+      [
+        "CodeHost",
+        "pr_state"
+      ],
+      [
+        "CodeHost",
+        "merge"
+      ],
+      [
+        "CodeHost",
+        "create_branch"
+      ],
+      [
+        "CodeHost",
+        "update_branch"
+      ]
+    ],
+    "S4 registry": [
+      [
+        "Ledger",
+        "events"
+      ],
+      [
+        "ReceiptStore",
+        "read"
+      ]
+    ],
+    "S5 bar": [
+      [
+        "CodeHost",
+        "read_head"
+      ],
+      [
+        "CodeHost",
+        "tree_of"
+      ],
+      [
+        "CodeHost",
+        "merge"
+      ],
+      [
+        "CodeHost",
+        "approve"
+      ],
+      [
+        "CodeHost",
+        "revoke_approval"
+      ],
+      [
+        "CodeHost",
+        "post_check"
+      ],
+      [
+        "CodeHost",
+        "required_checks"
+      ],
+      [
+        "CodeHost",
+        "pr_state"
+      ],
+      [
+        "CodeHost",
+        "read_pr_comments"
+      ],
+      [
+        "CodeHost",
+        "list_prs"
+      ],
+      [
+        "ReceiptStore",
+        "validate"
+      ],
+      [
+        "AuthorityRegister",
+        "require_grant"
+      ],
+      [
+        "AuthorityRegister",
+        "consume_grant"
+      ],
+      [
+        "Ledger",
+        "append"
+      ],
+      [
+        "TrackerAdapter",
+        "read_ticket"
+      ]
+    ],
+    "S7a governor": [
+      [
+        "StateService",
+        "submit"
+      ],
+      [
+        "StateService",
+        "snapshot"
+      ],
+      [
+        "LeaseStore",
+        "acquire"
+      ],
+      [
+        "LeaseStore",
+        "release"
+      ],
+      [
+        "LeaseStore",
+        "reclaim"
+      ],
+      [
+        "LeaseStore",
+        "acquire_slot"
+      ],
+      [
+        "ReceiptStore",
+        "issue"
+      ],
+      [
+        "AuthorityRegister",
+        "require_grant"
+      ],
+      [
+        "AuthorityRegister",
+        "evaluate_hold"
+      ],
+      [
+        "TrackerAdapter",
+        "comment"
+      ],
+      [
+        "TrackerAdapter",
+        "transition"
+      ],
+      [
+        "CodeHost",
+        "post_check"
+      ],
+      [
+        "Ledger",
+        "append"
+      ]
+    ]
+  },
+  "defaults": [
+    {
+      "detail": "one JSON file per request in `spool/<sid>/`, written under a temporary name and renamed; the answer is a file beside it; no network listener; readers use a snapshot the governor writes each tick, STALE after two ticks; `init` writes itself under the exclusive lock and only while no governor runs",
+      "item": 1,
+      "reason": "a spool name has to sort and be sweepable by session, and the sweep is S1b's; the tick length is configuration, the two-tick rule is the plan's",
+      "settled": "adopted",
+      "settlement": "file names `req-<request_id>.json` and `ans-<request_id>.json`; temp prefix `.tmp-<uuid>-`; snapshot `snapshot.json`; one tick is 30 s by default, so STALE at 60 s; an identifier is `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, no device name, no case-only collision",
+      "title": "Requests to the state service"
+    },
+    {
+      "detail": "a comment that mentions the owner on one fixed tracker issue; delivered = the comment read back by id; where the governor uses the owner's account the page is recorded, not assured to reach the owner, and that project's config names another channel",
+      "item": 2,
+      "reason": "",
+      "settled": "adopted",
+      "settlement": "unchanged",
+      "title": "Pages"
+    },
+    {
+      "detail": "the calls in `build/bootstrap/kimihost.py` and `create_lanes.py` (create, read, prompt), with steer and cancel added from S3's record",
+      "item": 3,
+      "reason": "",
+      "settled": "adopted",
+      "settlement": "unchanged; the adapter is S7a's, and S3's receipt is what it is built from",
+      "title": "Session host"
+    },
+    {
+      "detail": "the installer builds the new folder, locks it, then points the scheduled task at it; if the first tick does not complete the task is pointed back and the old folder stays",
+      "item": 4,
+      "reason": "",
+      "settled": "adopted",
+      "settlement": "unchanged; the failed-migration half is S2's (`upgrade_with_copy`), the switch is S7a's",
+      "title": "Release switch"
+    },
+    {
+      "detail": "limits come from config and are lowered on a limit error; remaining credit is used only where the provider reports it and is otherwise UNKNOWN, which holds nothing",
+      "item": 5,
+      "reason": "",
+      "settled": "adopted",
+      "settlement": "unchanged; the store carries `usage_state='unknown'` with every number NULL, enforced by a CHECK",
+      "title": "Provider capacity"
+    },
+    {
+      "detail": "a Windows process id plus its creation time; a reused number is another process",
+      "item": 6,
+      "reason": "seconds would collide inside one tick; a value that cannot be read must not be a guess",
+      "settled": "adopted",
+      "settlement": "the creation time is the Windows FILETIME value in 100 ns ticks, stored as text, `None` where it cannot be read (which never compares equal and is how 'unreadable' is expressed)",
+      "title": "Processes"
+    },
+    {
+      "detail": "`bvh:<intent id>` in the comment, PR text or commit trailer",
+      "item": 7,
+      "reason": "some trackers strip HTML comments, so a hidden comment would not read back",
+      "settled": "adopted",
+      "settlement": "the intent row carries `key_placement`: the key is the last line of a comment or PR body, or the trailer `Bvh-Intent: bvh:<id>` on a commit; read-back searches the field the API returns verbatim",
+      "title": "Remote write key"
+    }
+  ],
+  "later": {
+    "gov-6-over-cap-dispatch-refused": "S7a",
+    "run2-brief-arrives-whole": "S10",
+    "run4-verifier-home-pins": "S7a",
+    "sto1-seat-override-and-pilot-roots": "S7a"
+  },
+  "order": [
+    "S2-IF",
+    "S2-MT",
+    "P02",
+    "P05",
+    "P11",
+    "P07",
+    "P10",
+    "P03",
+    "P04",
+    "P06",
+    "P08",
+    "P01",
+    "P09",
+    "P12"
+  ],
+  "owners": {
+    "ab-1-verdict-and-waiver-record": "P02",
+    "aut-1-expired-grant-refused": "P07",
+    "aut-1-free-expression-refused": "P07",
+    "aut-1-grant-passes-exactly-one-merge": "P07",
+    "aut-1-hold-releases-in-one-tick": "P07",
+    "aut-1-hold-without-predicate-refused": "P07",
+    "aut-1-non-gated-work-during-hold": "P01",
+    "aut-1-wrongly-marked-yours-released-with-reason": "P07",
+    "aut-2-non-owner-ruling-rejected": "P07",
+    "aut-2-rulings-imported-from-manifest": "P07",
+    "aut-2-scope-and-hash-changed-not-approved": "P07",
+    "aut-2-scope-edited-after-g0-not-approved": "P07",
+    "aut-2-scopes-imported-from-manifest": "P02",
+    "aut-2-ticket-text-never-a-directive": "P07",
+    "aut-2-transcript-creates-no-approval": "P07",
+    "aut-2-two-relays-same-name": "P07",
+    "aut-7-agent-supplied-measurement-refused": "P08",
+    "aut-7-candidate-name-measurement-refused": "P08",
+    "aut-7-conditional-stays-open": "P08",
+    "aut-7-one-result-for-every-candidate-refused": "P08",
+    "aut-7-verbatim-rule-kept": "P08",
+    "gov-5-missing-usage-is-unknown": "P06",
+    "gov-6-cap-follows-readings": "P06",
+    "gov-6-corrupt-slot-row-held": "P06",
+    "gov-6-killed-tree-frees-slot": "P06",
+    "gov-6-over-cap-dispatch-refused": "S7a",
+    "gov-6-slot-request-over-cap-refused": "P06",
+    "if-ab-record-shape": "S2-IF",
+    "if-cfg1-data-policy-field": "S2-IF",
+    "if-freeze-hash": "S2-IF",
+    "if-interfaces-and-signatures-frozen": "S2-IF",
+    "if-state-vocabulary-closed": "S2-IF",
+    "led-1-agent-state-service-write-denied": "P01",
+    "led-1-anchor-prefix-rewrite-caught": "P02",
+    "led-1-board-shows-ledger-after-restart": "P01",
+    "led-1-failed-schema-change-old-release": "P02",
+    "led-1-loop-state-moved-to-control": "P12",
+    "led-1-restore-drill": "P01",
+    "led-1-restore-older-than-remote-write": "P01",
+    "led-1-schema-version-refused": "S2-IF",
+    "led-1-stale-revision-and-duplicate-event-refused": "P02",
+    "led-2-24h-grant-from-fixture": "P01",
+    "led-2-change-on-ticket-a-leaves-b-valid": "P01",
+    "led-2-cold-start-within-ten-minutes": "P01",
+    "led-2-stale-register-refused": "P01",
+    "led-3-17-ticket-receipt-refused": "P04",
+    "led-3-crlf-lf-one-hash": "P04",
+    "led-3-differing-tree-receipt": "P04",
+    "led-3-one-changed-byte-found": "P04",
+    "led-3-spool-supplied-result-and-missing-field-refused": "P04",
+    "led-4-killed-after-write-one-row": "P03",
+    "led-4-m07-stub-and-raw-tool-drift": "P03",
+    "led-6-copied-prompt-id-unattributed": "P09",
+    "led-6-governor-prompt-id-attribution": "P09",
+    "led-6-midturn-captured-count": "P09",
+    "led-6-om1-pass-incomplete-reported": "P09",
+    "mrg-3-base-ref-test-in-b-run": "S2-MT",
+    "mrg-3-derived-file": "S2-MT",
+    "mrg-3-eject-and-recompose": "S2-MT",
+    "mrg-3-hand-resolved-conflict-named": "S2-MT",
+    "mrg-3-integration-run": "S2-MT",
+    "mrg-3-stale-head": "S2-MT",
+    "mrg-3-treadmill-replay": "S2-MT",
+    "mrg-3-union-without-run": "S2-MT",
+    "run2-brief-arrives-whole": "S10",
+    "run4-verifier-home-pins": "S7a",
+    "sessions-imported-from-bootstrap": "P01",
+    "sto-2-expired-lease-living-child-held": "P05",
+    "sto-2-lease-past-end-pages": "P05",
+    "sto-2-leftover-worktree-fails-close": "P05",
+    "sto-2-reused-pid-not-alive": "P05",
+    "sto-2-second-remote-write-lease-refused": "P05",
+    "sto-2-two-runs-one-lease": "P05",
+    "sto-4-missing-store-not-no-incidents": "P11",
+    "sto-4-seeded-key-blocks-one-lane": "P11",
+    "sto-6-outbound-write-policy-pair": "P10",
+    "sto1-seat-override-and-pilot-roots": "S7a"
+  },
+  "packages": [
+    {
+      "acceptance": [
+        "led-2-stale-register-refused",
+        "led-2-change-on-ticket-a-leaves-b-valid",
+        "led-2-24h-grant-from-fixture",
+        "led-2-cold-start-within-ten-minutes",
+        "led-1-agent-state-service-write-denied",
+        "led-1-board-shows-ledger-after-restart",
+        "led-1-restore-drill",
+        "led-1-restore-older-than-remote-write",
+        "sessions-imported-from-bootstrap",
+        "aut-1-non-gated-work-during-hold"
+      ],
+      "carried": [
+        "S1b: `require_lane`/`require_custody` have no production caller; the dispatch path calls them here"
+      ],
+      "files": [
+        "core/state_commands.py",
+        "core/session_import.py",
+        "core/resume.py",
+        "core/tests/test_state_commands.py",
+        "core/tests/test_session_import.py",
+        "core/tests/test_resume.py"
+      ],
+      "id": "P01",
+      "interface": "StateService (consumed), `init`/`reconcile`/`next` (implemented)",
+      "name": "State service verbs, resume pack and session import",
+      "needs": [
+        "S2-IF",
+        "P02",
+        "P03",
+        "P07"
+      ],
+      "tables": [
+        "spool_requests",
+        "locks",
+        "snapshots",
+        "sessions"
+      ],
+      "tests": {
+        "aut-1-non-gated-work-during-hold": "core/tests/test_resume.py::Hold.test_lead_owned_work_is_dispatched_during_a_hold",
+        "led-1-agent-state-service-write-denied": "core/tests/test_state_commands.py::Writer.test_an_agent_verb_is_refused",
+        "led-1-board-shows-ledger-after-restart": "core/tests/test_state_commands.py::Restart.test_the_snapshot_shows_the_ledger_not_the_edited_tracker",
+        "led-1-restore-drill": "core/tests/test_resume.py::Restore.test_a_backup_restores_and_resumes",
+        "led-1-restore-older-than-remote-write": "core/tests/test_resume.py::Restore.test_a_write_after_the_backup_makes_no_duplicate_and_holds_the_grant",
+        "led-2-24h-grant-from-fixture": "core/tests/test_resume.py::Resume.test_a_24h_grant_is_loaded_from_the_fixture",
+        "led-2-change-on-ticket-a-leaves-b-valid": "core/tests/test_state_commands.py::StaleRevision.test_another_tickets_change_leaves_this_request_valid",
+        "led-2-cold-start-within-ten-minutes": "core/tests/test_resume.py::Resume.test_a_cold_start_finishes_inside_ten_minutes",
+        "led-2-stale-register-refused": "core/tests/test_state_commands.py::StaleRevision.test_a_request_with_an_old_register_revision_is_refused",
+        "sessions-imported-from-bootstrap": "core/tests/test_session_import.py::Bootstrap.test_every_id_is_read_back_and_named_when_missing"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "led-1-stale-revision-and-duplicate-event-refused",
+        "led-1-anchor-prefix-rewrite-caught",
+        "led-1-failed-schema-change-old-release",
+        "aut-2-scopes-imported-from-manifest",
+        "ab-1-verdict-and-waiver-record"
+      ],
+      "carried": [
+        "S-IMP: `check_plan` no longer binds the plan digest; this package stores the digest and S5 binds `check_plan` to it (named in S5's carried list)",
+        "AUT-2: the manifest import writes `g0_manifest`; the 7.1 rulings are imported by P07, which owns `rulings` and `record_ruling`"
+      ],
+      "files": [
+        "core/ledger.py",
+        "core/anchor.py",
+        "core/backup.py",
+        "core/tests/test_ledger.py",
+        "core/tests/test_anchor.py",
+        "core/tests/test_backup.py"
+      ],
+      "id": "P02",
+      "interface": "Ledger.append (the frozen call), `check_plan`'s digest source",
+      "name": "Ledger: events, CAS, chain, anchors, backup and the plan digest",
+      "needs": [
+        "S2-IF"
+      ],
+      "tables": [
+        "events",
+        "missions",
+        "tickets",
+        "runs",
+        "attempts",
+        "plans",
+        "plan_rounds",
+        "anchors",
+        "backups",
+        "restore_drills",
+        "ab_runs",
+        "ab_verdicts",
+        "ab_items",
+        "waivers",
+        "g0_manifest",
+        "schema_meta"
+      ],
+      "tests": {
+        "ab-1-verdict-and-waiver-record": "core/tests/test_ledger.py::Verdict.test_a_waiver_names_its_item_and_is_not_transferable",
+        "aut-2-scopes-imported-from-manifest": "core/tests/test_ledger.py::Manifest.test_the_twelve_scopes_come_from_the_pinned_blob",
+        "led-1-anchor-prefix-rewrite-caught": "core/tests/test_anchor.py::Rewrite.test_a_rewritten_prefix_withholds_the_post",
+        "led-1-failed-schema-change-old-release": "core/tests/test_backup.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration",
+        "led-1-stale-revision-and-duplicate-event-refused": "core/tests/test_ledger.py::Cas.test_a_duplicate_event_id_is_refused and ::Cas.test_a_stale_expected_revision_is_refused"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "led-4-killed-after-write-one-row",
+        "led-4-m07-stub-and-raw-tool-drift"
+      ],
+      "carried": [],
+      "files": [
+        "core/remote_writes.py",
+        "core/tests/test_remote_writes.py"
+      ],
+      "id": "P03",
+      "interface": "TrackerAdapter/CodeHost write path (LED-4)",
+      "name": "Remote writes: intent, key, read-back and reconcile",
+      "needs": [
+        "S2-IF",
+        "P05",
+        "P10"
+      ],
+      "tables": [
+        "remote_write_intents",
+        "remote_write_results"
+      ],
+      "tests": {
+        "led-4-killed-after-write-one-row": "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row",
+        "led-4-m07-stub-and-raw-tool-drift": "core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "led-3-differing-tree-receipt",
+        "led-3-17-ticket-receipt-refused",
+        "led-3-spool-supplied-result-and-missing-field-refused",
+        "led-3-crlf-lf-one-hash",
+        "led-3-one-changed-byte-found"
+      ],
+      "carried": [],
+      "files": [
+        "core/receipt_store.py",
+        "core/tests/test_receipt_store.py"
+      ],
+      "id": "P04",
+      "interface": "ReceiptStore (implemented)",
+      "name": "Receipts: evidence fields, tree and hash rules",
+      "needs": [
+        "S2-IF",
+        "P02"
+      ],
+      "tables": [
+        "receipts"
+      ],
+      "tests": {
+        "led-3-17-ticket-receipt-refused": "core/tests/test_receipt_store.py::Shape.test_a_multi_ticket_receipt_is_refused",
+        "led-3-crlf-lf-one-hash": "core/tests/test_receipt_store.py::Hash.test_crlf_and_lf_agree",
+        "led-3-differing-tree-receipt": "core/tests/test_receipt_store.py::Tree.test_a_receipt_for_another_tree_is_rejected",
+        "led-3-one-changed-byte-found": "core/tests/test_receipt_store.py::Hash.test_one_changed_byte_changes_the_hash",
+        "led-3-spool-supplied-result-and-missing-field-refused": "core/tests/test_receipt_store.py::Spool.test_a_request_supplying_a_result_is_refused and ::Evidence.test_a_missing_field_is_refused"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "sto-2-second-remote-write-lease-refused",
+        "sto-2-two-runs-one-lease",
+        "sto-2-expired-lease-living-child-held",
+        "sto-2-reused-pid-not-alive",
+        "sto-2-lease-past-end-pages",
+        "sto-2-leftover-worktree-fails-close"
+      ],
+      "carried": [
+        "S1b: the suite lease has no wrapper yet; the acquire call is the wrapper's, S10 ships it"
+      ],
+      "files": [
+        "core/lease_store.py",
+        "core/tests/test_lease_store.py"
+      ],
+      "id": "P05",
+      "interface": "LeaseStore (implemented)",
+      "name": "Leases: run leases, slot leases, the remote-write lease",
+      "needs": [
+        "S2-IF"
+      ],
+      "tables": [
+        "leases",
+        "lease_processes",
+        "slot_leases"
+      ],
+      "tests": {
+        "sto-2-expired-lease-living-child-held": "core/tests/test_lease_store.py::Reclaim.test_a_living_or_unreadable_child_holds",
+        "sto-2-lease-past-end-pages": "core/tests/test_lease_store.py::Page.test_a_lease_past_its_end_pages_after_fifteen_minutes",
+        "sto-2-leftover-worktree-fails-close": "core/tests/test_lease_store.py::Close.test_a_leftover_worktree_fails_close",
+        "sto-2-reused-pid-not-alive": "core/tests/test_lease_store.py::Identity.test_a_reused_pid_is_not_alive",
+        "sto-2-second-remote-write-lease-refused": "core/tests/test_lease_store.py::RemoteWrite.test_a_second_holder_is_refused",
+        "sto-2-two-runs-one-lease": "core/tests/test_lease_store.py::Suite.test_two_runs_started_at_once"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "gov-6-cap-follows-readings",
+        "gov-6-killed-tree-frees-slot",
+        "gov-6-corrupt-slot-row-held",
+        "gov-6-slot-request-over-cap-refused",
+        "gov-5-missing-usage-is-unknown"
+      ],
+      "carried": [
+        "S1b: `core/quota.py` has no production caller; the meter calls it every tick"
+      ],
+      "files": [
+        "core/cap_meter.py",
+        "core/usage_log.py",
+        "core/tests/test_cap_meter.py",
+        "core/tests/test_usage_log.py"
+      ],
+      "id": "P06",
+      "interface": "the cap the governor dispatches against; usage as reported",
+      "name": "Capacity meter and usage recording",
+      "needs": [
+        "S2-IF",
+        "P05"
+      ],
+      "tables": [
+        "cap_readings",
+        "cap_decisions",
+        "usage"
+      ],
+      "tests": {
+        "gov-5-missing-usage-is-unknown": "core/tests/test_usage_log.py::Unknown.test_a_missing_reading_is_unknown_not_zero",
+        "gov-6-cap-follows-readings": "core/tests/test_cap_meter.py::Readings.test_injected_readings_change_the_cap_in_one_tick",
+        "gov-6-corrupt-slot-row-held": "core/tests/test_cap_meter.py::Slots.test_an_unreadable_slot_row_holds",
+        "gov-6-killed-tree-frees-slot": "core/tests/test_cap_meter.py::Slots.test_a_dead_tree_frees_its_slot",
+        "gov-6-slot-request-over-cap-refused": "core/tests/test_cap_meter.py::Slots.test_a_slot_request_above_the_cap_is_refused"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "aut-1-grant-passes-exactly-one-merge",
+        "aut-1-hold-without-predicate-refused",
+        "aut-1-free-expression-refused",
+        "aut-1-hold-releases-in-one-tick",
+        "aut-1-wrongly-marked-yours-released-with-reason",
+        "aut-1-expired-grant-refused",
+        "aut-2-scope-edited-after-g0-not-approved",
+        "aut-2-scope-and-hash-changed-not-approved",
+        "aut-2-rulings-imported-from-manifest",
+        "aut-2-transcript-creates-no-approval",
+        "aut-2-non-owner-ruling-rejected",
+        "aut-2-two-relays-same-name",
+        "aut-2-ticket-text-never-a-directive"
+      ],
+      "carried": [
+        "S1b: the incident close channel is `possible`; the register records it that way, never as a refusal"
+      ],
+      "files": [
+        "core/grant_register.py",
+        "core/tests/test_grant_register.py"
+      ],
+      "id": "P07",
+      "interface": "AuthorityRegister (implemented)",
+      "name": "Authority register: grants, directives, relays, owner holds",
+      "needs": [
+        "S2-IF",
+        "P02"
+      ],
+      "tables": [
+        "grants",
+        "owner_holds",
+        "hold_predicates",
+        "directives",
+        "relays",
+        "relay_conflicts",
+        "rulings"
+      ],
+      "tests": {
+        "aut-1-expired-grant-refused": "core/tests/test_grant_register.py::Grant.test_an_expired_grant_is_refused",
+        "aut-1-free-expression-refused": "core/tests/test_grant_register.py::Hold.test_a_free_expression_is_refused",
+        "aut-1-grant-passes-exactly-one-merge": "core/tests/test_grant_register.py::Grant.test_one_grant_passes_one_action",
+        "aut-1-hold-releases-in-one-tick": "core/tests/test_grant_register.py::Hold.test_met_predicates_release_in_one_tick",
+        "aut-1-hold-without-predicate-refused": "core/tests/test_grant_register.py::Hold.test_a_hold_without_a_predicate_is_refused",
+        "aut-1-wrongly-marked-yours-released-with-reason": "core/tests/test_grant_register.py::Hold.test_an_action_wrongly_marked_as_the_owners_is_released_with_a_reason",
+        "aut-2-non-owner-ruling-rejected": "core/tests/test_grant_register.py::Author.test_a_ruling_from_another_account_is_not_a_grant",
+        "aut-2-rulings-imported-from-manifest": "core/tests/test_grant_register.py::Manifest.test_the_seven_one_rulings_come_from_the_same_blob",
+        "aut-2-scope-and-hash-changed-not-approved": "core/tests/test_grant_register.py::Manifest.test_a_scope_changed_together_with_its_hash_is_not_approved",
+        "aut-2-scope-edited-after-g0-not-approved": "core/tests/test_grant_register.py::Manifest.test_a_scope_edited_after_g0_is_not_approved",
+        "aut-2-ticket-text-never-a-directive": "core/tests/test_grant_register.py::Author.test_instruction_shaped_ticket_text_stays_data",
+        "aut-2-transcript-creates-no-approval": "core/tests/test_grant_register.py::Author.test_a_transcript_line_creates_no_approval",
+        "aut-2-two-relays-same-name": "core/tests/test_grant_register.py::Relay.test_two_relays_from_sessions_of_one_name_stay_apart"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "aut-7-agent-supplied-measurement-refused",
+        "aut-7-one-result-for-every-candidate-refused",
+        "aut-7-candidate-name-measurement-refused",
+        "aut-7-conditional-stays-open",
+        "aut-7-verbatim-rule-kept"
+      ],
+      "carried": [],
+      "files": [
+        "core/definitional.py",
+        "core/tests/test_definitional.py"
+      ],
+      "id": "P08",
+      "interface": "AuthorityRegister.record_definitional / record_measurement / decide_definitional",
+      "name": "Definitional rulings and their measurement",
+      "needs": [
+        "S2-IF",
+        "P07",
+        "P05"
+      ],
+      "tables": [
+        "definitional_rulings",
+        "ruling_candidates",
+        "measurements"
+      ],
+      "tests": {
+        "aut-7-agent-supplied-measurement-refused": "core/tests/test_definitional.py::Measurement.test_an_agent_supplied_result_is_refused",
+        "aut-7-candidate-name-measurement-refused": "core/tests/test_definitional.py::Measurement.test_a_measurement_that_answers_by_the_candidate_name_is_refused",
+        "aut-7-conditional-stays-open": "core/tests/test_definitional.py::Condition.test_an_unmet_condition_stays_open",
+        "aut-7-one-result-for-every-candidate-refused": "core/tests/test_definitional.py::Measurement.test_one_result_for_every_candidate_is_refused",
+        "aut-7-verbatim-rule-kept": "core/tests/test_definitional.py::Verbatim.test_the_owners_rule_is_carried_as_the_acceptance_text"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "led-6-midturn-captured-count",
+        "led-6-governor-prompt-id-attribution",
+        "led-6-copied-prompt-id-unattributed",
+        "led-6-om1-pass-incomplete-reported"
+      ],
+      "carried": [
+        "S-FX: the steer attribution rests on the `task:` message id prefix; a message that matches no recorded id is unattributed here, so the heuristic is not load-bearing"
+      ],
+      "files": [
+        "core/owner_input.py",
+        "core/owner_count.py",
+        "core/tests/test_owner_input.py",
+        "core/tests/test_owner_count.py"
+      ],
+      "id": "P09",
+      "interface": "the LED-6 capture into trace.db and the reconcile",
+      "name": "Owner-input capture and the independent count",
+      "needs": [
+        "S2-IF",
+        "P01"
+      ],
+      "tables": [
+        "owner_messages",
+        "governor_prompts",
+        "turns",
+        "host_events",
+        "session_counts",
+        "host_log_copies"
+      ],
+      "tests": {
+        "led-6-copied-prompt-id-unattributed": "core/tests/test_owner_input.py::Attribution.test_a_copied_prompt_id_with_other_text_is_unattributed",
+        "led-6-governor-prompt-id-attribution": "core/tests/test_owner_input.py::Attribution.test_a_steer_is_matched_by_id_and_two_others_are_unattributed",
+        "led-6-midturn-captured-count": "core/tests/test_owner_input.py::Count.test_midturn_input_is_captured_and_the_count_matches_the_host_log",
+        "led-6-om1-pass-incomplete-reported": "core/tests/test_owner_count.py::Om1.test_the_pass_is_reported_incomplete_with_44_messages"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "sto-6-outbound-write-policy-pair"
+      ],
+      "carried": [
+        "S1b: `outbound_scan.require_allowed` has no production caller; every adapter write calls it here",
+        "S1b: an incident gate has no production caller; the gate asks `incidents_store` first"
+      ],
+      "files": [
+        "core/outbound_gate.py",
+        "core/tests/test_outbound_gate.py"
+      ],
+      "id": "P10",
+      "interface": "TrackerAdapter/CodeHost writes, STO-6 at GA",
+      "name": "The outbound write gate every adapter call passes",
+      "needs": [
+        "S2-IF"
+      ],
+      "tables": [],
+      "tests": {
+        "sto-6-outbound-write-policy-pair": "core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "sto-4-missing-store-not-no-incidents",
+        "sto-4-seeded-key-blocks-one-lane"
+      ],
+      "carried": [
+        "S1b: deleting `incidents.json` reads as no incidents; after the import the source is recorded and a deletion is refused",
+        "HELD: routing `core/incidents.py`'s call sites to the gate was outside the approved S2 scope (`docs/steps/S2.md` raises it under AUT-4); the import and the gate landed, and the call-site change waited for the owner's ruling, which was given on 2026-12-24 and landed in step S2-P11-B (`docs/steps/S2-P11-B.md`)"
+      ],
+      "files": [
+        "core/incidents_migrate.py",
+        "core/tests/test_incidents_migrate.py"
+      ],
+      "id": "P11",
+      "interface": "STO-4's store, migrated",
+      "name": "The incident store onto control.db",
+      "needs": [
+        "S2-IF"
+      ],
+      "tables": [
+        "incidents",
+        "incident_imports"
+      ],
+      "tests": {
+        "sto-4-missing-store-not-no-incidents": "core/tests/test_incidents_migrate.py::Import.test_a_deleted_json_store_is_refused_not_empty",
+        "sto-4-seeded-key-blocks-one-lane": "core/tests/test_incidents_migrate.py::Import.test_two_lanes_import_the_same_target_and_both_stay_blocked"
+      },
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "led-1-loop-state-moved-to-control"
+      ],
+      "carried": [
+        "S1a: `loopctl` state has a hard-coded root; it is `paths.resolve()` here",
+        "S1a: the gate fallback test proves the early exit is gone, not that a bound loop is blocked; the bound case is added here"
+      ],
+      "files": [
+        "core/loop_state.py",
+        "core/tests/test_loop_state.py",
+        "harnesses/kimi-code/loop/tests/test_control_db_state.py"
+      ],
+      "id": "P12",
+      "interface": "the state service's writes; `loopctl` and the gate read the snapshot",
+      "name": "model_proctor's loop state, advancement gate and journals on control.db",
+      "needs": [
+        "S2-IF",
+        "P01",
+        "P02"
+      ],
+      "tables": [
+        "loop_state",
+        "loop_jobs",
+        "loop_findings",
+        "advancement_gate",
+        "journal_entries"
+      ],
+      "tests": {
+        "led-1-loop-state-moved-to-control": "harnesses/kimi-code/loop/tests/test_control_db_state.py::ControlDb.test_bind_verify_and_advance_write_the_ledger and harnesses/kimi-code/runner/tests/test_decision_journal.py::RefusalIsJournaled.test_a_refusal_is_a_ledger_event"
+      },
+      "touches": [
+        "harnesses/kimi-code/loop/loopctl.py",
+        "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
+        "harnesses/kimi-code/runner/runner.py",
+        "harnesses/kimi-code/runner/tests/test_decision_journal.py",
+        "harnesses/kimi-code/runner/tests/test_dispatch_journal.py"
+      ]
+    }
+  ],
+  "sources": {
+    "ab-1-verdict-and-waiver-record": "4.3 S2 R24 (for S6)",
+    "aut-1-expired-grant-refused": "5 #1 (missing/expired grant refused)",
+    "aut-1-free-expression-refused": "4.3 S2 (AUT-1 R9)",
+    "aut-1-grant-passes-exactly-one-merge": "5 #1 (AUT-1, S2 leg)",
+    "aut-1-hold-releases-in-one-tick": "4.3 S2; 5 OM1-05/12",
+    "aut-1-hold-without-predicate-refused": "4.3 S2; 5 OM1-05/12",
+    "aut-1-non-gated-work-during-hold": "5 OM1-05/12 (AUT-1, S2/S7a)",
+    "aut-1-wrongly-marked-yours-released-with-reason": "5.1 AUT-1/AUT-7 row (AUT-1 R24)",
+    "aut-2-non-owner-ruling-rejected": "5 #18 (AUT-2: a non-owner ruling is rejected)",
+    "aut-2-rulings-imported-from-manifest": "4.3 S2 (the 7.1 rulings and the 12 scopes from one blob)",
+    "aut-2-scope-and-hash-changed-not-approved": "4.3 S2 AUT-2 R21 ('a later commit that changes a scope together with its hash is not that blob')",
+    "aut-2-scope-edited-after-g0-not-approved": "4.3 S2; 5 #18",
+    "aut-2-scopes-imported-from-manifest": "4.3 S2; AUT-2 R20/R21",
+    "aut-2-ticket-text-never-a-directive": "5 R070 (AUT-2)",
+    "aut-2-transcript-creates-no-approval": "5 #18 (AUT-2)",
+    "aut-2-two-relays-same-name": "5.1 RUN-2/LED-3/AUT-2 row (relays)",
+    "aut-7-agent-supplied-measurement-refused": "4.3 S2; 5 OM1-15/16",
+    "aut-7-candidate-name-measurement-refused": "5.1 R24 (AUT-7: 'a measurement that answers by the candidate's name is refused')",
+    "aut-7-conditional-stays-open": "4.3 S2; 5 OM1-15/16",
+    "aut-7-one-result-for-every-candidate-refused": "4.3 S2; 5 OM1-15/16",
+    "aut-7-verbatim-rule-kept": "AUT-7 (the owner's rule is the acceptance text); 5 OM1-15/16",
+    "gov-5-missing-usage-is-unknown": "5.1 R076/I11 (GOV-5)",
+    "gov-6-cap-follows-readings": "4.3 S2; 5 #50 (GOV-6, S2 leg); 5.1 SoT D33",
+    "gov-6-corrupt-slot-row-held": "4.3 S2 (GOV-6: unreadable = held)",
+    "gov-6-killed-tree-frees-slot": "5.1 SoT D33 (GOV-6)",
+    "gov-6-over-cap-dispatch-refused": "5 #50 (GOV-6, S7a leg): the plan's S7a row says 'dispatch above the computed cap refused'; the S2 leg is `gov-6-slot-request-over-cap-refused`",
+    "gov-6-slot-request-over-cap-refused": "S2 scope ('GOV-6 (row 50; 5.1): over-cap dispatch is refused'): the meter refuses a slot request above the cap it computed",
+    "if-ab-record-shape": "4.3 S2 R24 (the A/B verdict and waiver record for S6); AB-1",
+    "if-cfg1-data-policy-field": "4.3 S2 R9; CFG-1; 5.1 SoT I14/Q3",
+    "if-freeze-hash": "4.3 S2 R24; 4.9",
+    "if-interfaces-and-signatures-frozen": "4.3 S2 R7/R9; 4.3a",
+    "if-state-vocabulary-closed": "4.3 S2 (R7 interface-first); LED-1 R6",
+    "led-1-agent-state-service-write-denied": "4.3 S2",
+    "led-1-anchor-prefix-rewrite-caught": "4.3 S2 R22; LED-1 R22",
+    "led-1-board-shows-ledger-after-restart": "5 #62 (LED-1, S2/S9)",
+    "led-1-failed-schema-change-old-release": "5.1 Neon R24 (LED-1 R24)",
+    "led-1-loop-state-moved-to-control": "4.3 S2; S2 scope files; LED-1",
+    "led-1-restore-drill": "4.3 S2; 3.4",
+    "led-1-restore-older-than-remote-write": "4.3 S2 R11 (the later-used grant is held as OUTCOME_UNKNOWN)",
+    "led-1-schema-version-refused": "LED-1 R11",
+    "led-1-stale-revision-and-duplicate-event-refused": "4.3 S2; 5 #62; 5.1 R059/I2",
+    "led-2-24h-grant-from-fixture": "4.3 S2; 5 #60",
+    "led-2-change-on-ticket-a-leaves-b-valid": "5.1 Neon R24 (LED-1/LED-2 row)",
+    "led-2-cold-start-within-ten-minutes": "4.3 S2 (cold start <= 10 min)",
+    "led-2-stale-register-refused": "4.3 S2; 5 R9 (LED-2)",
+    "led-3-17-ticket-receipt-refused": "5 #23 (LED-3)",
+    "led-3-crlf-lf-one-hash": "5.1 RUN-2/LED-3 row (CRLF and LF give one hash)",
+    "led-3-differing-tree-receipt": "5 #16 (LED-3)",
+    "led-3-one-changed-byte-found": "5.1 RUN-2/LED-3 row (one changed byte)",
+    "led-3-spool-supplied-result-and-missing-field-refused": "4.3 S2 R11; 5 #23 ('agent cannot write receipts': the store is the governor's, and the OS half is S1a's probe); 5.1 R087 (LED-3)",
+    "led-4-killed-after-write-one-row": "4.3 S2; 5.1 Neon R24 (LED-4)",
+    "led-4-m07-stub-and-raw-tool-drift": "5 #11 (LED-4)",
+    "led-6-copied-prompt-id-unattributed": "5.1 Neon R24 (LED-6)",
+    "led-6-governor-prompt-id-attribution": "4.3 S2 R20 (LED-6)",
+    "led-6-midturn-captured-count": "4.3 S2; 5 OM1-01",
+    "led-6-om1-pass-incomplete-reported": "5 OM1-01 (OM1 replay: the pass is reported incomplete with the 44 uncovered messages and the undumped window); S11-inc renders it",
+    "mrg-3-base-ref-test-in-b-run": "5.1 MRG-3/MRG-2 row R24",
+    "mrg-3-derived-file": "4.3 S2; 5 #45",
+    "mrg-3-eject-and-recompose": "4.3 S2; 5 #45",
+    "mrg-3-hand-resolved-conflict-named": "S2 scope (added); 5.1 MRG-3/MRG-2",
+    "mrg-3-integration-run": "4.3 S2 R9 (integration CI run on the composed tree)",
+    "mrg-3-stale-head": "4.3 S2; 5 #45; 5.1 MRG-3",
+    "mrg-3-treadmill-replay": "4.3 S2 R15; 5 #45",
+    "mrg-3-union-without-run": "4.3 S2; 5 #45",
+    "run2-brief-arrives-whole": "S10 (the S2 scope's added list names RUN-2 with S10: 'a brief of many lines arrives whole (digest read back) with its output file and limits'; the launcher that writes a brief is S10's)",
+    "run4-verifier-home-pins": "CARRY.md (S1b): `create_isolated_home` defaults role='worker'; RUN-4's S7a leg creates the child home",
+    "sessions-imported-from-bootstrap": "4.3 S2 R21; 4.5",
+    "sto-2-expired-lease-living-child-held": "5.1 STO-2 row",
+    "sto-2-lease-past-end-pages": "5.1 STO-2 row R24; STO-2",
+    "sto-2-leftover-worktree-fails-close": "5 #55 (STO-2)",
+    "sto-2-reused-pid-not-alive": "5.1 STO-2 row R24",
+    "sto-2-second-remote-write-lease-refused": "4.3 S2; 5 #61; 5.1 SoT I4",
+    "sto-2-two-runs-one-lease": "5.1 STO-2 row (S2 leg)",
+    "sto-4-missing-store-not-no-incidents": "S2 scope; S1b carry (STO-4)",
+    "sto-4-seeded-key-blocks-one-lane": "5.1 Neon R24 (AUT-1/AUT-7/STO-4 row): a seeded key blocks its lane and no other",
+    "sto-6-outbound-write-policy-pair": "scope; 5.1 SoT I14/Q3 (S2 at GA)",
+    "sto1-seat-override-and-pilot-roots": "CARRY.md (S1a): `seat_override.py` and `pilot.py` hard-coded roots have no owner; STO-1's S7a leg is where the worker paths are created"
+  },
+  "wave_1": [
+    {
+      "acceptance": [
+        "if-state-vocabulary-closed",
+        "if-interfaces-and-signatures-frozen",
+        "if-freeze-hash",
+        "if-cfg1-data-policy-field",
+        "if-ab-record-shape",
+        "led-1-schema-version-refused"
+      ],
+      "carried": [
+        "S1a: loop state's hard-coded root is not `paths.resolve()` (P12 closes it)",
+        "S1b: `incidents.json` deleted reads as no incidents (P11 closes it; its call-site change is held)"
+      ],
+      "files": [
+        "core/state_schema.py",
+        "core/interfaces.py",
+        "core/contract_suite.py",
+        "core/state_service.py",
+        "core/incidents_store.py",
+        "core/interface_freeze.py"
+      ],
+      "id": "S2-IF",
+      "name": "Schema, vocabulary and frozen interfaces (this lane)",
+      "needs": [],
+      "tables": [
+        "every table of control.db and trace.db",
+        "schema_meta"
+      ],
+      "touches": []
+    },
+    {
+      "acceptance": [
+        "mrg-3-treadmill-replay",
+        "mrg-3-union-without-run",
+        "mrg-3-eject-and-recompose",
+        "mrg-3-derived-file",
+        "mrg-3-stale-head",
+        "mrg-3-hand-resolved-conflict-named",
+        "mrg-3-base-ref-test-in-b-run",
+        "mrg-3-integration-run"
+      ],
+      "carried": [
+        "MRG-3 rule 4: the derived list and its command are read from the integration branch's base and a PR that edits them is T3 (CTL-3)",
+        "5.1 Neon R24 (LED-4): a landed batch is attributed through the batch record, not reported as merged outside the train"
+      ],
+      "files": [
+        "core/merge_train.py",
+        "core/tests/test_merge_train.py"
+      ],
+      "id": "S2-MT",
+      "name": "The merge train (MRG-3)",
+      "needs": [],
+      "tables": [
+        "none: the batch record is a file under `sandbox/`, not a ledger row"
+      ],
+      "touches": []
+    }
+  ]
+}
