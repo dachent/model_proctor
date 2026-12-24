@@ -36,6 +36,7 @@ import sys
 import time
 import traceback
 import unittest
+from collections import Counter
 
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = ("s-rep-run-refuses-a-suite-outside-its-root",)
@@ -67,8 +68,9 @@ class _Paths:
     """The id of a test: the file that collected it, its class and its method."""
 
     def __init__(self, root, suite, loader=None):
-        self.root, self.suite, self.loader = root, suite.rstrip("/"), loader
+        self.root, self.suite, self.loader = os.path.realpath(root), suite.rstrip("/"), loader
         self.outside, self.by_key, self.by_token, self.alive = [], {}, {}, {}
+        self.files = {}
 
     def module(self, name, record=True):
         module = sys.modules.get(name)
@@ -78,22 +80,33 @@ class _Paths:
         return self.file(file, record)
 
     def file(self, file, record=True):
+        """The file's path under the tree — by handle, so an 8.3 name or a junction agrees."""
         if file.endswith((".pyc", ".pyo")):
             file = file[:-1]
-        try:
-            rel = os.path.relpath(file, self.root).replace(os.sep, "/")
-        except ValueError:
-            rel = file.replace(os.sep, "/")
+        if file not in self.files:
+            real = os.path.realpath(file)
+            try:
+                self.files[file] = os.path.relpath(real, self.root).replace(os.sep, "/")
+            except ValueError:
+                self.files[file] = real.replace(os.sep, "/")
+        rel = self.files[file]
         if record and (rel == ".." or rel.startswith("../") or os.path.isabs(rel)
                        or ":" in rel.split("/")[0]) and rel not in self.outside:
             self.outside.append(rel)
         return rel
 
+    def owner(self, test):
+        """(class, module) as unittest collected the test — the hook rows name these."""
+        origin = getattr(self.loader, "origin", {}).get(id(test))
+        module = origin[1] if isinstance(origin, tuple) else sys.modules.get(
+            type(test).__module__)
+        return type(test), module
+
     def of(self, test):
         """The file unittest collected this test from, else the class's own."""
         origin = getattr(self.loader, "origin", {}).get(id(test))
         if origin:
-            return self.file(origin)
+            return self.file(origin[0] if isinstance(origin, tuple) else origin)
         own = self.module(type(test).__module__, record=False)
         if own not in self.outside and not (own == ".." or own.startswith("../")
                                             or os.path.isabs(own)):
@@ -183,7 +196,7 @@ class _Loader(unittest.TestLoader):
         file = getattr(module, "__file__", None)
         if file:
             for test in _flatten(suite):
-                self.origin.setdefault(id(test), file)
+                self.origin.setdefault(id(test), (file, module))
         return suite
 
 
@@ -197,7 +210,7 @@ class _Record(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.paths = self.rows = self.saved = None
-        self._started, self._seen = {}, {}
+        self._started, self._seen, self.hooks = {}, {}, []
 
     def startTest(self, test):
         super().startTest(test)
@@ -232,6 +245,8 @@ class _Record(unittest.TextTestResult):
         key = _test_id(test, self.paths)
         if self.paths.foreign(key):
             return
+        if getattr(test, "description", None) and not hasattr(test, "_testMethodName"):
+            self.hooks.append(_hook_owner(test.description))
         row = self.rows.setdefault(key, {"result": "pass", "seconds": 0.0})
         if RANK[result] > RANK[row["result"]]:
             row["result"] = result
@@ -320,8 +335,9 @@ class _Sink:
 
 def _enter(root):
     """The tree's modules first; nothing of this script's tree stays on the path."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.getcwd()) != here]
+    here = os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(__file__))))
+    sys.path[:] = [p for p in sys.path
+                   if os.path.normcase(os.path.realpath(p or os.getcwd())) != here]
     os.chdir(root)
     sys.path.insert(0, root)
 
@@ -388,35 +404,67 @@ def _status_code(result):
     return 0
 
 
-def _hook_covers(hook, test):
-    """A class or module hook's row accounts for the tests it took away."""
-    if "::" not in hook or "::" not in test:
-        return False
-    hpath, hname = hook.split("::", 1)
-    tpath, tname = test.split("::", 1)
-    if hpath != tpath:
-        return False
-    hook_name = hname.rsplit(".", 1)[-1]
-    if hook_name.endswith("Module"):
-        return True                            # every test of that module file
-    return tname.split(".", 1)[0] == hname.rsplit(".", 1)[0]
+def _hook_owner(description):
+    """(hook, module object, class object or None) of a setUp/tearDown holder."""
+    hook, _, rest = description.partition(" (")
+    name = rest.rstrip(")").strip() if rest else description
+    parts = name.split(".")
+    for cut in range(len(parts), 0, -1):
+        module = sys.modules.get(".".join(parts[:cut]))
+        if module is None:
+            continue
+        owner = module
+        for attr in parts[cut:]:
+            owner = getattr(owner, attr, None)
+            if owner is None:
+                break
+        return hook, module, (owner if parts[cut:] else None), name
+    return hook, None, None, name
+
+
+def _cover(hook, owner):
+    """A setUp hook's row accounts for the tests it took away, by object, never by text."""
+    name, module, covered, text = hook
+    klass, collected_from = owner
+    qualified = "%s.%s" % (getattr(collected_from, "__name__", ""),
+                           getattr(klass, "__qualname__", ""))
+    if name == "setUpClass":
+        return (covered is not None and covered is klass) or text == qualified
+    if name == "setUpModule":
+        return ((module is not None and module is collected_from)
+                or text == getattr(collected_from, "__name__", None))
+    return False                               # a tearDown row accounts for nothing
 
 
 def _shortfall(result, planned):
-    """(status note or None): every collected test has a row, or a hook's row says why."""
+    """(note or None): every planned test has a row, or a setUp hook's row says why.
+
+    `planned` holds one (id, class, module) per collected test, duplicates and all,
+    so a plan of two with one row is short by one even when the row exists.
+    """
+    rows = result.case_rows()
+    seen = Counter(rows)
+    wanted = Counter(key for key, _klass, _module in planned)
+    extra = [key for key in rows if key not in wanted]
+    if extra:
+        return "%d rows name no collected test: %s" % (len(extra), extra[:2])
+    short, named = 0, []
+    for key, count in wanted.items():
+        deficit = count - seen.get(key, 0)
+        if deficit <= 0:
+            continue
+        owners = [one[1:] for one in planned if one[0] == key]
+        covered = sum(1 for owner in owners
+                      if any(_cover(hook, owner) for hook in result.hooks))
+        if deficit - covered > 0:
+            short += deficit - covered
+            named.append(key)
+    if short:
+        return "%d tests collected, %d have no row and no setUp hook: %s" % (
+            len(planned), short, named[:2])
     if result.shouldStop:
         return "the run stopped after %d of %d collected tests" % (
             len(result.case_rows()), len(planned))
-    rows = result.case_rows()
-    hooks = [key for key in result.rows if key.rsplit(".", 1)[-1] in HOOKS]
-    extra = [key for key in rows if key not in planned]
-    if extra:
-        return "%d rows name no collected test: %s" % (len(extra), extra[:2])
-    missing = [key for key in planned if key not in result.rows]
-    lost = [key for key in missing if not any(_hook_covers(hook, key) for hook in hooks)]
-    if lost:
-        return "%d tests collected, %d have no row and no hook: %s" % (
-            len(planned), len(lost), lost[:2])
     return None
 
 
@@ -454,7 +502,8 @@ def cmd_run(args):
             return result
 
         def run(self, test):
-            planned[:] = [_test_id(one, paths) for one in _flatten(test)]
+            planned[:] = [(_test_id(one, paths),) + paths.owner(one)
+                          for one in _flatten(test)]
             result = super().run(test)
             result.finish()
             consumed["result"] = result
@@ -517,8 +566,10 @@ def _read(path, code):
 
 
 def _relative(path, root):
+    """A path inside the root, by handle: an 8.3 name or a junction is the same path."""
     try:
-        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        rel = os.path.relpath(os.path.realpath(path),
+                              os.path.realpath(root)).replace(os.sep, "/")
     except ValueError:
         return None
     return None if rel in (".", "..") or rel.startswith("../") else rel

@@ -188,6 +188,93 @@ class Grab(unittest.TestCase):
         os.remove("r.json")
         os.makedirs("r.json")
 '''
+HELPER = '''import unittest
+
+
+class Shared(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise unittest.SkipTest("no shared setup")
+
+    def test_shared(self):
+        pass
+'''
+USES = '''import unittest
+from helper_mod import Shared
+'''
+MADE = '''import unittest
+
+
+def make():
+    class Named(unittest.TestCase):
+        @classmethod
+        def setUpClass(cls):
+            raise RuntimeError("no setup")
+
+        def test_named(self):
+            pass
+    return Named
+
+
+Named = make()
+'''
+DOUBLE = '''import unittest
+
+
+class A(unittest.TestCase):
+    def test_a(self):
+        pass
+
+
+def load_tests(loader, tests, pattern):
+    case = A("test_a")
+    return unittest.TestSuite([case, case])
+'''
+GHOST = '''import unittest
+
+
+class A(unittest.TestCase):
+    def test_a(self):
+        ghost = type("Ghost", (unittest.TestCase,), {"test_g": lambda self: None})("test_g")
+        self._outcome.result.addSuccess(ghost)
+
+    def test_b(self):
+        pass
+'''
+STOP_WITH_TEARDOWN = '''import unittest
+
+
+class A(unittest.TestCase):
+    def test_a(self):
+        self._outcome.result.stop()
+
+    def test_b(self):
+        pass
+
+    @classmethod
+    def tearDownClass(cls):
+        raise RuntimeError("late")
+'''
+
+
+def short_path(path):
+    """The 8.3 name of a path, or None when the volume has none."""
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(1024)
+    size = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)
+    if not size or size >= 1024:
+        return None
+    found = buffer.value
+    return found if found.lower() != str(path).lower() else None
+
+
+def junction(link, target):
+    """A junction to `target`, which needs no privilege; removed by os.rmdir."""
+    done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                          capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise unittest.SkipTest("no junction: %s" % done.stderr.strip()[:120])
+    return link
 
 
 def git(directory, *argv, check=True):
@@ -437,7 +524,65 @@ class Crash(unittest.TestCase):
         document = report(base / "r.json")
         self.assertEqual(document["status"], "failed")
         self.assertEqual(len(document["tests"]), 1)
-        self.assertIn("1 of 3 collected tests", document["note"])
+        self.assertIn("2 have no row", document["note"])
+
+    def test_the_same_test_object_twice_is_one_row_and_two_planned(self):
+        base = tree({"tests/test_double.py": DOUBLE})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "failed")
+        self.assertEqual(len(document["tests"]), 1)
+        self.assertIn("2 tests collected, 1 have no row", document["note"])
+
+    def test_a_row_with_no_collected_test_is_failed(self):
+        base = tree({"tests/test_ghost.py": GHOST})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "failed")
+        self.assertIn("name no collected test", document["note"])
+        self.assertIn("Ghost.test_g", document["note"])
+
+    def test_a_raw_tearDown_row_covers_nothing(self):
+        base = tree({"tests/test_late.py": STOP_WITH_TEARDOWN})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "failed")
+        self.assertIn("1 have no row", document["note"])
+
+    def test_a_hook_row_that_names_another_file_still_covers(self):
+        base = tree({"tests/helper_mod.py": HELPER, "tests/test_uses.py": USES,
+                     "tests/test_made.py": MADE})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "complete", document.get("note"))
+        rows = results(document)
+        self.assertEqual(rows, {"tests/helper_mod.py::Shared.setUpClass": "skipped",
+                                "tests/test_made.py::make.<locals>.Named.setUpClass":
+                                    "error"})
+
+    def test_a_ship_to_a_junction_and_a_short_root_is_the_same_tree(self):
+        base = tree({"tests/test_a.py": SAME})
+        link = Path(tempfile.mkdtemp(prefix="run-report-link-")) / "tree"
+        junction(link, base)
+        try:
+            outcome = program(["run", "--root", str(link), "--suite", "tests",
+                               "--out", str(base / "r.json")], base)
+            self.assertEqual(outcome.returncode, 0, outcome.stderr)
+            self.assertEqual(results(report(base / "r.json")),
+                             {"tests/test_a.py::Same.test_same": "pass"})
+        finally:
+            os.rmdir(link)
+
+    def test_a_root_in_an_8_3_short_name_is_the_same_tree(self):
+        base = tree({"tests/test_a.py": SAME})
+        short = short_path(base)
+        if not short:
+            self.skipTest("this volume has no 8.3 name for %s" % base)
+        outcome = program(["run", "--root", short, "--suite", "tests",
+                           "--out", str(base / "r.json")], base)
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        self.assertEqual(results(report(base / "r.json")),
+                         {"tests/test_a.py::Same.test_same": "pass"})
 
 
     def test_a_last_write_that_fails_is_red_with_its_reason(self):
