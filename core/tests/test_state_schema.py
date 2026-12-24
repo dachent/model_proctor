@@ -239,6 +239,34 @@ class VersionTest(_Base):
         with self.assertRaises(schema.SchemaRefused):
             schema.version_of(self.db)
 
+    def test_a_file_that_is_not_a_database_leaves_no_connection_open(self):
+        """The read-only open that fails is closed, not left to a later GC.
+
+        A caller that keeps the refusal keeps every object in its traceback,
+        so a connection this open made and did not close stays open with it.
+        """
+        from unittest import mock
+
+        self.db.parent.mkdir(parents=True)
+        self.db.write_bytes(b"this is not a sqlite database\n" * 40)
+        made = []
+        real = sqlite3.connect
+
+        def counted(*args, **kwargs):
+            conn = real(*args, **kwargs)
+            made.append(conn)
+            return conn
+
+        with mock.patch.object(schema.sqlite3, "connect", counted):
+            with self.assertRaises(schema.SchemaRefused) as caught:
+                schema.version_of(self.db)
+        self.assertEqual(caught.exception.code, "store_unreadable")
+        self.assertTrue(made, "no connection was made: the test proves nothing")
+        for conn in made:
+            with self.assertRaises(sqlite3.ProgrammingError,
+                                   msg="a refused open left its connection open"):
+                conn.execute("SELECT 1")
+
     def test_concurrent_first_opens_all_succeed_or_wait(self):
         """A17: none reports a healthy store as unreadable."""
         results = []

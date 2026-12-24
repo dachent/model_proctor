@@ -1987,6 +1987,7 @@ def _open_readonly(path):
     writing.
     """
     path = Path(path)
+    conn = None
     try:
         conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
                                isolation_level=None, timeout=1.0)
@@ -1994,7 +1995,11 @@ def _open_readonly(path):
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         return conn, None
     except sqlite3.DatabaseError:
-        pass
+        # a file that is not a database: the handle this open already made is
+        # closed before the copy is inspected, so no read-only connection
+        # outlives the refusal (a caller that keeps the refusal would keep it)
+        if conn is not None:
+            conn.close()
     temporary = Path(tempfile.mkdtemp(prefix="bvh-inspect-"))
     copy = temporary / path.name
     shutil.copyfile(path, copy)
