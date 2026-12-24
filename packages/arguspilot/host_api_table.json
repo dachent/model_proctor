@@ -1,0 +1,323 @@
+{
+ "api": {
+  "description": "REST API for the Kimi Code local server. All JSON responses are wrapped in a uniform envelope `{ code, msg, data, request_id }`.",
+  "envelope": [
+   "code",
+   "msg",
+   "data",
+   "request_id"
+  ],
+  "ok_code": 0,
+  "title": "Kimi Code Server API",
+  "version": "2.10.2"
+ },
+ "calls": {
+  "abort": {
+   "answer": {
+    "data": [
+     "aborted"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [],
+   "body_required": [],
+   "method": "POST",
+   "path": "/api/v1/sessions/{session_id}/prompts/{prompt_id}:abort",
+   "query": {},
+   "route": "/api/v1/sessions/{session_id}/prompts/{tail}"
+  },
+  "cancel": {
+   "answer": {
+    "data": [
+     "cancelled"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [
+    "agent_id",
+    "include_background"
+   ],
+   "body_required": [],
+   "method": "POST",
+   "path": "/api/v1/sessions/{session_id}:cancel",
+   "query": {},
+   "route": "/api/v1/sessions/{session_id}:cancel"
+  },
+  "create": {
+   "answer": {
+    "data": [
+     "id",
+     "title",
+     "activity",
+     "metadata",
+     "agent_config",
+     "workspace_id",
+     "created_at"
+    ],
+    "data_required": [
+     "id",
+     "title"
+    ],
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "receipt"
+   },
+   "body_keys": [
+    "agent_config",
+    "cwd",
+    "metadata",
+    "title",
+    "workspace_id",
+    "workspace_root",
+    "worktree"
+   ],
+   "body_required": [],
+   "method": "POST",
+   "path": "/api/v1/sessions",
+   "query": {},
+   "route": "/api/v1/sessions"
+  },
+  "list": {
+   "answer": {
+    "data": [
+     "has_more",
+     "items",
+     "next_page_token",
+     "total",
+     "unavailable_hosts"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [],
+   "body_required": [],
+   "method": "GET",
+   "path": "/api/v1/sessions",
+   "query": {
+    "busy": "boolean",
+    "has_prompt": "boolean",
+    "page_size": "integer"
+   },
+   "route": "/api/v1/sessions"
+  },
+  "meta": {
+   "answer": {
+    "data": [
+     "capabilities",
+     "dangerous_bypass_auth",
+     "experimental_beta",
+     "experimental_features",
+     "experimental_flags",
+     "features",
+     "home_dir",
+     "kimi_agent_protocol_version",
+     "open_in_apps",
+     "product",
+     "server_id",
+     "server_version",
+     "started_at",
+     "web_title"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [],
+   "body_required": [],
+   "method": "GET",
+   "path": "/api/v1/meta",
+   "query": {},
+   "route": "/api/v1/meta"
+  },
+  "prompt": {
+   "answer": {
+    "data": [
+     "accepted_as",
+     "content",
+     "created_at",
+     "metadata",
+     "prompt_id",
+     "status",
+     "turn_id",
+     "user_message_id"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [
+    "agent_id",
+    "content",
+    "delivery",
+    "disabled_tools",
+    "goal_control",
+    "goal_objective",
+    "metadata",
+    "model",
+    "permission_mode",
+    "plan_mode",
+    "profile",
+    "skills",
+    "swarm_mode",
+    "thinking"
+   ],
+   "body_required": [
+    "content"
+   ],
+   "method": "PUT",
+   "path": "/api/v1/sessions/{session_id}/prompts/{prompt_id}",
+   "query": {},
+   "route": "/api/v1/sessions/{session_id}/prompts/{prompt_id}"
+  },
+  "prompts": {
+   "answer": {
+    "data": [
+     "active",
+     "queued"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [],
+   "body_required": [],
+   "method": "GET",
+   "path": "/api/v1/sessions/{session_id}/prompts",
+   "query": {},
+   "route": "/api/v1/sessions/{session_id}/prompts"
+  },
+  "rename": {
+   "answer": {
+    "data": [
+     "agent",
+     "session"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [
+    "agent_config",
+    "metadata",
+    "title"
+   ],
+   "body_required": [],
+   "method": "POST",
+   "path": "/api/v1/sessions/{session_id}/profile",
+   "query": {},
+   "route": "/api/v1/sessions/{session_id}/profile"
+  },
+  "session": {
+   "answer": {
+    "data": [
+     "id",
+     "title",
+     "activity",
+     "last_turn_outcome",
+     "busy",
+     "metadata",
+     "agent_config",
+     "parent_session_id",
+     "created_at"
+    ],
+    "data_required": [
+     "id",
+     "title",
+     "activity"
+    ],
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "receipt"
+   },
+   "body_keys": [],
+   "body_required": [],
+   "method": "GET",
+   "path": "/api/v1/sessions/{session_id}",
+   "query": {},
+   "route": "/api/v1/sessions/{session_id}"
+  },
+  "turns": {
+   "answer": {
+    "data": [
+     "has_more",
+     "turns"
+    ],
+    "data_required": null,
+    "envelope": [
+     "code",
+     "msg",
+     "data",
+     "request_id"
+    ],
+    "ok_code": 0,
+    "source": "document"
+   },
+   "body_keys": [],
+   "body_required": [],
+   "method": "GET",
+   "path": "/api/v1/sessions/{session_id}/agents/{agent_id}/turns",
+   "query": {
+    "page_size": "integer"
+   },
+   "route": "/api/v1/sessions/{session_id}/agents/{agent_id}/turns"
+  }
+ },
+ "schema": "bvh.host_api_table/1"
+}

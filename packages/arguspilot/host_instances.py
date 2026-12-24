@@ -2,36 +2,34 @@
 """host_instances — the running Kimi Code host, as its own files publish it.
 
 The host writes one JSON file per instance under `~/.kimi-code/server/instances/`
-(the path the S3 receipt read; this module is its one reader). A file carries:
+and keeps its bearer in `~/.kimi-code/server.token` (the S3 receipt read both;
+`kimihost.py` does the same). A file carries:
 
 | key | what it is |
 |---|---|
-| `instance_id` | the id of the running host; it changes when the host restarts |
+| `server_id` | the id of the running host; it changes when the host restarts |
+| `host_version` | the host's own version (the API document is its `/openapi.json`) |
+| `product` | `kimi-code-desktop` for the host this adapter speaks to |
+| `host`, `port` | where its local REST API listens |
 | `pid` | the Windows process id of the host |
-| `created_at` | that process's creation time, 100 ns ticks, as `core/interfaces.py:206` reads it |
-| `port` | the loopback port its session API listens on |
-| `version` | the host version, as the host reports it |
-| `token` | the bearer the API wants; read, used in a header, never stored |
-| `started_at` | the host's own start time (UTC, the one spelling) |
+| `started_at` | the host's own start time, epoch milliseconds |
+| `heartbeat_at` | the host's last heartbeat, epoch milliseconds |
 
-**Alive is the pid plus its creation time (4.3a item 6).** A number that has been
-reused is another process, so a file whose creation time does not match the
-running process is a dead instance, not a live one. A creation time that cannot
-be read is unreadable, and unreadable is never alive.
+**The live record is chosen the way the host's own selector does it** (S3): empty
+files and `.tmp` files are skipped, a file that cannot be read is skipped and
+named, a record of another product is skipped, and among the rest the one with
+the highest `heartbeat_at` whose pid is still running is the host. Unreadable is
+never alive: a pid that cannot be observed is not "probably fine". A directory
+with no record at all is `key_lookup_missing`; a directory whose records are all
+dead is `adapter_unknown` (the host is not running).
 
-**One retry on a failed read**, and no more: a file that cannot be read twice is
-refused (`check_refused`) and never reads as "no instance". A directory with no
-instance file is `key_lookup_missing`; files whose processes are all gone are
-`adapter_unknown` (the host is unreachable); two live instances are
-`check_refused`, because a call sent to the wrong one is worse than no call.
-
-**The bearer is never kept.** `Instance.token` is `repr=False`, `masked()` is what
-any record or message carries, and no refusal detail in this module can hold it.
-Refusal codes are the closed list of `core/interfaces.py`.
+**The bearer is read stripped, at use time, from the token file** and never
+kept: `Instance.token` is `repr=False`, `masked()` is what a record carries, and
+no refusal in this module can hold it. Python 3.10, standard library only.
 """
 import json
-import os
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,19 +38,25 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 import interfaces as ifc  # noqa: E402
+import lease_store  # noqa: E402
 
 INTERFACE = "host_instances"
-#: The host's own directory; a test passes its own root and never this one.
-DEFAULT_ROOT = Path.home() / ".kimi-code" / "server" / "instances"
-REQUIRED = ("instance_id", "pid", "created_at", "port")
-OPTIONAL = ("version", "token", "started_at")
+DEFAULT_HOME = Path.home() / ".kimi-code"
+DEFAULT_ROOT = DEFAULT_HOME / "server" / "instances"
+DEFAULT_TOKEN = DEFAULT_HOME / "server.token"
+PRODUCT = "kimi-code-desktop"
+REQUIRED = ("server_id", "host", "port", "pid")
+#: A record whose heartbeat is older than this is a leftover, not the host. The
+#: host's cadence is not in its own description (UNKNOWN), so this is a wide
+#: bound: it only drops records of hosts that have been gone for a long time.
+HEARTBEAT_MAX_S = 6 * 60 * 60
 
 
 class HostRefused(RuntimeError):
     """A refusal whose code is one of the closed list.
 
-    `interface` names the module that refused, so the adapter's refusals read
-    as `session_host.<call>` and the reader's as `host_instances.<call>`.
+    `interface` names the module that refused, so the adapter's refusals read as
+    `session_host.<call>` and the reader's as `host_instances.<call>`.
     """
 
     def __init__(self, call, code, detail=None, interface=INTERFACE):
@@ -62,148 +66,162 @@ class HostRefused(RuntimeError):
         self.code = code
         self.detail = detail
         self.interface = interface
+        self.status = None
+        self.host_code = None
         super().__init__(f"{interface}.{call} refused: {code}"
                          + (f": {detail}" if detail else ""))
-
-
-class _Unreadable(Exception):
-    """One read failed; the caller retries once and then refuses."""
 
 
 @dataclass(frozen=True)
 class Instance:
     """One published host instance. `token` never prints and never leaves."""
 
-    instance_id: str
-    pid: int
-    created_at: str
+    server_id: str
+    host: str
     port: int
-    version: str = ""
+    pid: int
     token: str = field(default="", repr=False)
+    host_version: str = ""
+    product: str = PRODUCT
+    started_at: float = None
+    heartbeat_at: float = None
     path: str = ""
-    started_at: str = ""
+
+    @property
+    def instance_id(self):
+        return self.server_id
 
     def masked(self):
         """What a record, a row or a message may carry: no bearer, ever."""
-        return {"instance_id": self.instance_id, "pid": self.pid,
-                "port": self.port, "version": self.version,
-                "started_at": self.started_at, "path": self.path}
+        return {"server_id": self.server_id, "host": self.host,
+                "port": self.port, "pid": self.pid,
+                "host_version": self.host_version, "product": self.product,
+                "started_at": self.started_at,
+                "heartbeat_at": self.heartbeat_at, "path": self.path}
 
 
-def _text(value):
-    return isinstance(value, str) and value.strip() != ""
+def _number(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
 def _parse(path):
-    """One instance file, or `_Unreadable` naming what is wrong with it."""
+    """One instance record, or a reason it is skipped."""
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise _Unreadable(f"{path.name}: {type(exc).__name__}") from None
+        return None, f"{path.name}: {type(exc).__name__}"
+    if not raw.strip():
+        return None, f"{path.name}: empty"
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError):
-        raise _Unreadable(f"{path.name}: not JSON") from None
+        return None, f"{path.name}: not JSON"
     if not isinstance(data, dict):
-        raise _Unreadable(f"{path.name}: not an object")
+        return None, f"{path.name}: not an object"
+    product = data.get("product")
+    if product is not None and product != PRODUCT:
+        return None, f"{path.name}: product {product!r}"
     for key in REQUIRED:
         if key not in data:
-            raise _Unreadable(f"{path.name}: no {key}")
-    for key in ("instance_id", "created_at"):
-        if not _text(data[key]):
-            raise _Unreadable(f"{path.name}: {key} is not a name")
-    for key in ("pid", "port"):
+            return None, f"{path.name}: no {key}"
+    for key in ("server_id", "host"):
+        if not isinstance(data[key], str) or not data[key].strip():
+            return None, f"{path.name}: {key} is not a name"
+    for key in ("port", "pid"):
         if isinstance(data[key], bool) or not isinstance(data[key], int):
-            raise _Unreadable(f"{path.name}: {key} is not a number")
+            return None, f"{path.name}: {key} is not a number"
     if not 1 <= data["port"] <= 65535:
-        raise _Unreadable(f"{path.name}: port outside 1..65535")
+        return None, f"{path.name}: port outside 1..65535"
     if data["pid"] <= 0:
-        raise _Unreadable(f"{path.name}: pid is not a process id")
-    for key in OPTIONAL:
-        if key in data and not isinstance(data[key], str):
-            raise _Unreadable(f"{path.name}: {key} is not text")
-    return Instance(instance_id=data["instance_id"], pid=data["pid"],
-                    created_at=data["created_at"], port=data["port"],
-                    version=data.get("version") or "",
-                    token=data.get("token") or "",
-                    path=str(path), started_at=data.get("started_at") or "")
+        return None, f"{path.name}: pid is not a process id"
+    for key in ("started_at", "heartbeat_at"):
+        if key in data and data[key] is not None and not _number(data[key]):
+            return None, f"{path.name}: {key} is not a number"
+    return Instance(
+        server_id=data["server_id"], host=data["host"], port=data["port"],
+        pid=data["pid"], host_version=str(data.get("host_version") or ""),
+        product=product or PRODUCT,
+        started_at=data.get("started_at"), heartbeat_at=data.get("heartbeat_at"),
+        path=str(path)), None
 
 
-def alive(instance, creation_time=None):
-    """The recorded process is still that process (4.3a item 6).
-
-    A creation time that cannot be read is never alive: unreadable is not a
-    guess in either direction, and a dead host must not look like a live one.
-    """
-    reader = creation_time or ifc.process_creation_time
-    seen = reader(instance.pid)
-    if seen is None:
-        return False
-    return seen == instance.created_at
+def read_token(path):
+    """The bearer, stripped; empty text when the file is missing or blank."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+    return text.strip()
 
 
 class HostInstances:
-    """The instance files under one root; one retry on a failed read."""
+    """The instance records under one root, and the bearer beside them."""
 
-    def __init__(self, root=None, retry=None, creation_time=None):
+    def __init__(self, root=None, token_path=None, retry=None,
+                 running=None, now=None):
         self.root = Path(root) if root is not None else DEFAULT_ROOT
+        self.token_path = Path(token_path) if token_path is not None \
+            else DEFAULT_TOKEN
         self._retry = retry
-        self._creation_time = creation_time
+        self._running = running or lease_store._running
+        self._now = now or time.time
+        self.skipped = []
+
+    def token(self):
+        return read_token(self.token_path)
 
     def alive(self, instance):
-        return alive(instance, self._creation_time)
+        return self._running(instance.pid) is True
 
     def read(self):
-        """The one live instance; refuses rather than guessing."""
-        attempt = 0
-        while True:
-            attempt += 1
-            try:
-                return self._scan()
-            except _Unreadable as exc:
-                if attempt > 1:
-                    raise HostRefused("read", ifc.CHECK_REFUSED,
-                                      f"{exc}; two reads failed, so the "
-                                      f"instance is refused, not empty") \
-                        from None
-                if self._retry is not None:
-                    self._retry()
-
-    def _scan(self):
+        """The live record, with its bearer; refuses rather than guessing."""
         if not self.root.is_dir():
             raise HostRefused("read", ifc.KEY_LOOKUP_MISSING,
                               f"no instance directory at {self.root}")
-        files = sorted(self.root.glob("*.json"))
+        self.skipped = []
+        candidates = []
+        files = [one for one in sorted(self.root.glob("*.json"))
+                 if not one.name.endswith(".tmp")]
         if not files:
             raise HostRefused("read", ifc.KEY_LOOKUP_MISSING,
-                              "the instance directory holds no instance")
-        published, dead = [], []
+                              "the instance directory holds no record")
+        now = self._now()
         for path in files:
-            instance = _parse(path)
-            if self.alive(instance):
-                published.append(instance)
-            else:
-                dead.append(instance.instance_id)
-        if not published:
-            raise HostRefused("read", ifc.ADAPTER_UNKNOWN,
-                              f"no running instance among {len(files)} "
-                              f"published file(s)")
-        if len(published) > 1:
+            instance, why = _parse(path)
+            if instance is None:
+                self.skipped.append(why)
+                continue
+            if not self.alive(instance):
+                self.skipped.append(f"{path.name}: its process is not running")
+                continue
+            beat = instance.heartbeat_at
+            if _number(beat) and beat / 1000.0 < now - HEARTBEAT_MAX_S:
+                self.skipped.append(f"{path.name}: its heartbeat is old")
+                continue
+            candidates.append(instance)
+        if not candidates:
+            raise HostRefused(
+                "read", ifc.ADAPTER_UNKNOWN,
+                "no running host among %d record(s)" % len(files))
+        candidates.sort(key=lambda one: (one.heartbeat_at or 0), reverse=True)
+        best = candidates[0]
+        if len(candidates) > 1 and (candidates[1].heartbeat_at or 0) == \
+                (best.heartbeat_at or 0):
             raise HostRefused(
                 "read", ifc.CHECK_REFUSED,
-                "two live instances published ("
-                + ", ".join(sorted(one.instance_id for one in published))
-                + "); a call to the wrong one is worse than no call")
-        return published[0]
+                "two live records carry one heartbeat; a call to the wrong "
+                "host is worse than no call")
+        for other in candidates[1:]:
+            self.skipped.append(f"{other.path}: a newer record was chosen")
+        return Instance(**{**best.__dict__, "token": self.token()})
 
-    def find(self, instance_id):
-        """One published instance by id, alive or not; `key_lookup_missing`."""
+    def find(self, server_id):
+        """One published record by `server_id`, alive or not."""
         for path in sorted(self.root.glob("*.json")):
-            try:
-                instance = _parse(path)
-            except _Unreadable as exc:
-                raise HostRefused("find", ifc.CHECK_REFUSED, str(exc)) from None
-            if instance.instance_id == instance_id:
-                return instance
+            instance, why = _parse(path)
+            if instance is None:
+                continue
+            if instance.server_id == server_id:
+                return Instance(**{**instance.__dict__, "token": self.token()})
         raise HostRefused("find", ifc.KEY_LOOKUP_MISSING,
-                          f"no instance file names {instance_id!r}")
+                          f"no record names {server_id!r}")

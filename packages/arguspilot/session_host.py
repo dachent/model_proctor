@@ -1,54 +1,58 @@
 #!/usr/bin/env python3
 """session_host — the one adapter to the Kimi Code host's session API (SES-1).
 
-The host's own files under `~/.kimi-code/server/instances/` name it
-(`host_instances.py`); this module speaks to it. The endpoints below are the
-contract of record — S3's receipt shapes it, the fake host in
-`tests/fake_host.py` implements the same table, and a contract test fails when
-either side changes a shape:
+The calls are the host's own, from `host_api_table.json` (made by
+`host_api_table.py` from the description the host serves, version 2.10.2) and
+confirmed against the S3 receipt: `GET /api/v1/meta`, `GET /api/v1/sessions`,
+`POST /api/v1/sessions`, `GET /api/v1/sessions/{id}`,
+`POST /api/v1/sessions/{id}/profile`, `PUT /api/v1/sessions/{id}/prompts/{pid}`
+(prompt, and steer with `delivery:"steer"`),
+`POST /api/v1/sessions/{id}/prompts/{pid}:abort`,
+`POST /api/v1/sessions/{id}:cancel` `{"include_background": true}`,
+`GET /api/v1/sessions/{id}/prompts` (the queue), and
+`GET /api/v1/sessions/{id}/agents/{agent}/turns`.
 
-| call | method and path | body it must carry | answer it must carry |
-|---|---|---|---|
-| `status` | GET `/status` | — | `instance_id`, `version` |
-| `list` | GET `/sessions` | — | `sessions` |
-| `create` | POST `/sessions` | `title`, `metadata` | `session_id`, `title` |
-| `read` | GET `/sessions/{sid}` | — | `session_id`, `title`, `state` |
-| `rename` | POST `/sessions/{sid}/profile` | `title` | `session_id`, `title` |
-| `prompt` | POST `/sessions/{sid}/prompts` | `prompt_id`, `text` | `prompt_id`, `accepted` |
-| `steer` | POST `/sessions/{sid}/steers` | `prompt_id`, `text` | `prompt_id`, `accepted` |
-| `abort` | DELETE `/sessions/{sid}/prompts/{prompt_id}` | — | `prompt_id`, `aborted` |
-| `cancel` | POST `/sessions/{sid}/cancel` | — | `session_id`, `cancelled` |
-| `activity` | GET `/sessions/{sid}/activity` | — | `activity`, `turn`, `queued` |
-| `turns` | GET `/sessions/{sid}/turns` | — | `turns` |
+**The envelope decides, not the status.** Every answer is
+`{code, msg, data, request_id}` and `code == 0` is success; the host answers 200
+with a refused `code` (40001, 40101, 50001), so a call reads `code` and names it.
+A status of 0 (no answer), a body that is not the envelope, and a 5xx are
+`adapter_unknown`: the outcome of that call is **unknown**, never "failed".
 
-**A session is created once.** The lease id goes into the new session's
-metadata, so a lost create reply (or a governor stop between the create and its
-row) is reconciled by looking that lease id up in the host's own list after a
-stated wait — never by creating a second session. Two sessions carrying one
-lease id are refused, not adopted.
+**One outcome, always named.** Every call returns `done`, `not_done` or
+`unknown`; there is no `None` for two of them. An unknown create keeps its slot
+and is settled by the look-up (SES-1), a proven "not created" frees the slot at
+once.
 
-**Nothing is sent before the guards pass.** An instance that is not running, a
-session bound to an instance the host has since replaced, or a bearer that is
-not the instance's own refuses before the request is built, so a stale instance
-or a wrong bearer sends nothing. The bearer is read from the instance file at
-call time, used in one header and never stored: no row, message, refusal or
-receipt of this module can carry it.
+**Nothing is created twice.** The intent is written before the create (a ledger
+event naming the lease id), the host's listing is read for that lease id before
+a create is attempted and again after a lost reply, and a prompt whose reply was
+lost is looked up by its own id and resent only when the host restarted or
+SES-1's ten readable minutes have passed.
 
-**The name is read back.** `bind` writes its row only after the host's own read
-returns the title, and the row's `read_back` is that answer — never "name not
-checked". A child's name is `">> "` plus its parent's (`session_import.NAME_PREFIX`,
-the one prefix), and any other form is refused.
+**The lane is the full name.** A session row's lane is `sprint/lane` exactly as
+the governor's target names it, and the title (`">> "` plus that name, and one
+more `">> "` per child) is made in one place (`title_for`). A lookup compares
+the whole title, never a part of it.
 
-Python 3.10, standard library only. The tests drive a fake host; no test calls a
-real one, and this module never starts or stops a host.
+**The bearer never leaves.** It is read stripped from the host's token file,
+checked for the shape of a token, and used in one header; a token that is not
+that shape is refused with constant text, no exception carrying a header leaves
+this module, and no record, row or receipt of this module holds it.
+
+Python 3.10, standard library only. No test here calls a real host.
 """
 import hmac
+import http.client
 import json
+import re
+import socket
 import sqlite3
 import sys
 import time
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 _HERE = Path(__file__).resolve().parent
 _CORE = _HERE.parents[1] / "core"
@@ -57,98 +61,119 @@ for _path in (str(_HERE), str(_CORE)):
         sys.path.insert(0, _path)
 
 import grant_register  # noqa: E402
+import host_api_table  # noqa: E402
 import host_instances  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
 import session_import  # noqa: E402
 
 INTERFACE = "session_host"
-#: The one refusal class a caller catches; the instance reader raises it too.
 SessionHostRefused = host_instances.HostRefused
 Instance = host_instances.Instance
+TABLE = host_api_table.load()
+CALLS = TABLE["calls"]
+API_VERSION = TABLE["api"]["version"]
+OK_CODE = TABLE["api"]["ok_code"]
+ENVELOPE = tuple(TABLE["api"]["envelope"])
 NAME_PREFIX = session_import.NAME_PREFIX
-#: How long a lost create reply is given before the look-up is called empty.
+OUTCOMES = ("done", "not_done", "unknown")
+#: SES-1: an unknown create or prompt is settled by the look-up; after this many
+#: readable minutes it counts as not done, and a prompt may be sent again.
+SETTLE_S = 600.0
+#: How long a create reply is given before the look-up is called empty.
 RECONCILE_WAIT_S = 30.0
-#: A session lease and its slot: long enough for one lane's work, short enough
-#: that a governor killed without a release holds nothing overnight.
+#: One overall limit per call, not one per read.
+CALL_LIMIT_S = 30.0
 DEFAULT_TTL_S = 4 * 60 * 60
-ACTIVITIES = ("idle", "busy", "unreadable")
-
-#: call -> (method, path, body keys it must carry, answer keys it must carry)
-ENDPOINTS = {
-    "status": ("GET", "/status", (), ("instance_id", "version")),
-    "list": ("GET", "/sessions", (), ("sessions",)),
-    "create": ("POST", "/sessions", ("title", "metadata"),
-               ("session_id", "title")),
-    "read": ("GET", "/sessions/{sid}", (), ("session_id", "title", "state")),
-    "rename": ("POST", "/sessions/{sid}/profile", ("title",),
-               ("session_id", "title")),
-    "prompt": ("POST", "/sessions/{sid}/prompts", ("prompt_id", "text"),
-               ("prompt_id", "accepted")),
-    "steer": ("POST", "/sessions/{sid}/steers", ("prompt_id", "text"),
-              ("prompt_id", "accepted")),
-    "abort": ("DELETE", "/sessions/{sid}/prompts/{prompt_id}", (),
-              ("prompt_id", "aborted")),
-    "cancel": ("POST", "/sessions/{sid}/cancel", (),
-               ("session_id", "cancelled")),
-    "activity": ("GET", "/sessions/{sid}/activity", (),
-                 ("activity", "turn", "queued")),
-    "turns": ("GET", "/sessions/{sid}/turns", (), ("turns",)),
-}
+DEFAULT_AGENT = "main"
+TOKEN_SHAPE = re.compile(r"^[A-Za-z0-9._~+/=-]{8,4096}$")
+#: The host's own refusal codes, by family: the code decides, never the words.
+AUTH_CODES = {40101, 40102, 40103}
+NOT_FOUND_CODES = {40401, 40402, 40403}
 
 
 class _Answer:
-    """What one request came back with: a status and a parsed body."""
+    """One answer: the HTTP status, and the parsed body when it is JSON."""
 
-    __slots__ = ("status", "body")
+    __slots__ = ("status", "body", "text")
 
-    def __init__(self, status, body=None):
+    def __init__(self, status, body=None, text=""):
         self.status = int(status)
         self.body = body if isinstance(body, dict) else {}
+        self.text = text or ""
 
     def __repr__(self):
         return f"Answer(status={self.status}, keys={sorted(self.body)})"
 
 
 @dataclass(frozen=True)
-class HostSession:
+class SessionRecord:
     session_id: str
     title: str
-    state: str = ""
+    activity: str = ""
     metadata: dict = None
+    last_turn_outcome: str = None
+    busy: bool = None
 
     @property
     def lease_id(self):
         return (self.metadata or {}).get("lease_id")
 
+    @property
+    def idle(self):
+        return self.activity == "idle"
+
 
 @dataclass(frozen=True)
-class Activity:
-    """The host's own answer about one session (AC18 reads it, P2)."""
+class Prompts:
+    """The host's queue: the active prompt and the queued ones by id."""
 
-    activity: str
-    turn: dict = None
+    active: dict = None
     queued: tuple = ()
 
     @property
-    def idle(self):
-        return self.activity == "idle" and not self.queued and not self.turn
+    def active_id(self):
+        return (self.active or {}).get("prompt_id")
 
 
 @dataclass(frozen=True)
-class Prompt:
-    prompt_id: str
-    sends: int
+class Outcome:
+    """What one call came to: done, not_done or unknown, and why."""
+
+    call: str
     state: str
-    resent: bool = False
+    detail: str = ""
+    code: str = None
+    host_code: int = None
+    session_id: str = None
+    prompt_id: str = None
+    slot_id: str = None
+    slot_key: str = None
+    holds_slot: bool = False
+    data: dict = None
+
+    @property
+    def done(self):
+        return self.state == "done"
+
+    @property
+    def not_done(self):
+        return self.state == "not_done"
+
+    @property
+    def unknown(self):
+        return self.state == "unknown"
 
 
 @dataclass(frozen=True)
 class Binding:
-    """What one start recorded. `unresolved` withholds completion (AC15)."""
+    """What one start recorded; `state` decides what the governor may do."""
 
-    ok: bool
+    lane: str
+    lease_id: str
+    state: str = "unknown"
     code: str = None
-    detail: str = None
+    detail: str = ""
     slot_id: str = None
     slot_key: str = None
     session_id: str = None
@@ -156,72 +181,119 @@ class Binding:
     title: str = None
     read_back: str = None
     reconciled: bool = False
-    unresolved: bool = False
     recreated: bool = False
-    already: bool = False
     waited: bool = False
+    holds_slot: bool = False
+
+    @property
+    def done(self):
+        return self.state == "done"
+
+    @property
+    def unknown(self):
+        return self.state == "unknown"
 
 
-def child_name(parent_name):
-    """`">> s1/lane"` -> `">> >> s1/lane"`: the one prefix rule (AC13)."""
-    if not isinstance(parent_name, str) or not parent_name.strip():
-        raise SessionHostRefused("child_name", ifc.ARGUMENT_MISSING,
-                                 "no parent name")
-    return NAME_PREFIX + parent_name
+def title_for(lane, parent_title=None):
+    """The one title rule: `">> "` plus the full lane name, or plus its parent.
+
+    `lane` is the full name the governor's targets use (`sprint/lane`); a child's
+    title is the parent's title with one more prefix. Nothing compares a part of
+    a name: the title is the key.
+    """
+    if parent_title is not None:
+        if not isinstance(parent_title, str) or not parent_title.strip():
+            raise SessionHostRefused("title_for", ifc.ARGUMENT_MISSING,
+                                     "no parent title", interface=INTERFACE)
+        return NAME_PREFIX + parent_title
+    if not isinstance(lane, str) or not lane.strip():
+        raise SessionHostRefused("title_for", ifc.ARGUMENT_MISSING,
+                                 "no lane", interface=INTERFACE)
+    return NAME_PREFIX + lane
 
 
 def _text(value, call, what):
     if not isinstance(value, str) or not value.strip():
-        raise SessionHostRefused(call, ifc.ARGUMENT_MISSING, f"no {what}")
+        raise SessionHostRefused(call, ifc.ARGUMENT_MISSING, f"no {what}",
+                                 interface=INTERFACE)
     return value
 
 
-def _refuse(call, code, detail=None, status=None):
+def _refuse(call, code, detail=None, status=None, host_code=None):
     refused = SessionHostRefused(call, code, detail, interface=INTERFACE)
     refused.status = status
+    refused.host_code = host_code
     return refused
 
 
-class HTTPTransport:
-    """The shipped transport: loopback HTTP to the instance's port.
+def _outcome(call, state, **kw):
+    if state not in OUTCOMES:
+        raise ValueError(f"{state!r} is not one of {OUTCOMES}")
+    return Outcome(call=call, state=state, **kw)
 
-    Every failure to get an answer is status 0 (no answer) and an answer that
-    is not JSON is status -1; the adapter turns both into a refusal and never
-    into a retry of its own.
+
+class HTTPTransport:
+    """The shipped transport: loopback HTTP, one overall limit per call.
+
+    A dead port, a cut-off body, a body that is not JSON, and a call that has
+    not answered inside `limit` all come back as status 0 (no answer) and are
+    the caller's `unknown`; nothing here follows a redirect, and no exception
+    leaves with a header in it.
     """
 
-    def __init__(self, timeout=20.0):
-        self.timeout = float(timeout)
+    def __init__(self, limit=CALL_LIMIT_S, chunk=8192):
+        self.limit = float(limit)
+        self.chunk = int(chunk)
 
-    def __call__(self, instance, method, path, body, headers):
-        import http.client
+    def __call__(self, instance, method, target, body, headers):
+        deadline = time.monotonic() + self.limit
         payload = None if body is None else json.dumps(body)
-        connection = http.client.HTTPConnection("127.0.0.1", instance.port,
-                                                timeout=self.timeout)
+        connection = None
         try:
-            connection.request(method, path, payload, headers)
+            connection = http.client.HTTPConnection(
+                instance.host, instance.port,
+                timeout=max(0.1, deadline - time.monotonic()))
+            connection.request(method, target, payload, headers)
             answer = connection.getresponse()
-            raw = answer.read()
+            chunks = []
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return _Answer(0)
+                try:
+                    connection.sock.settimeout(min(left, 5.0))
+                except (OSError, AttributeError):
+                    pass
+                piece = answer.read(self.chunk)
+                if not piece:
+                    break
+                chunks.append(piece)
+            raw = b"".join(chunks)
             status = answer.status
-        except (OSError, http.client.HTTPException):
+        except (OSError, socket.timeout, http.client.HTTPException):
             return _Answer(0)
         finally:
-            connection.close()
-        if not raw:
-            return _Answer(status)
+            if connection is not None:
+                try:
+                    connection.close()
+                except OSError:
+                    pass
+        text = raw.decode("utf-8", "replace")
+        if not text.strip():
+            return _Answer(status, {}, "")
         try:
-            parsed = json.loads(raw.decode("utf-8"))
-        except (UnicodeError, ValueError):
-            return _Answer(-1)
-        return _Answer(status, parsed if isinstance(parsed, dict) else {})
+            parsed = json.loads(text)
+        except ValueError:
+            return _Answer(status, {}, text[:200])
+        return _Answer(status, parsed if isinstance(parsed, dict) else {},
+                       text[:200])
 
 
 class SlotGate:
     """The default slot: the store's own row, without a cap.
 
-    The dynamic cap is `packages/arguspilot/gov/caps.py`'s (P2): it decides,
-    then takes the slot through the same `LeaseStore`. A test injects its own
-    gate with one slot and shows that only one of two racers starts.
+    The dynamic cap is `gov/caps.py`'s (P2): it decides, then takes the slot
+    through the same `LeaseStore`. A test injects its own gate.
     """
 
     def __init__(self, leases):
@@ -236,19 +308,17 @@ class SlotGate:
 
 
 class SessionHost:
-    """The adapter: instances, create-and-bind, prompts, steers, activity, stop.
-
-    `instances` is a reader with `read()`, `alive(instance)` and `find(id)`
-    (`host_instances.HostInstances`; a test may pass a fixed one). `transport`
-    is `(instance, method, path, body, headers) -> Answer`. `conn` is the open
-    `control.db`; `slots` is the slot gate; `pages` is `(kind, payload) -> None`
-    (P1's `gov/pages.py` is the production one, and a test records its calls).
-    `wait` is the stated wait a lost create reply is given, injectable so a
-    test never sleeps for it.
+    """The adapter. `instances` reads the host's instance files
+    (`host_instances.HostInstances`); `transport` is `(instance, method, path,
+    body, headers) -> Answer` (the shipped `HTTPTransport`, or a test's);
+    `conn` is the open `control.db`; `slots` is the slot gate; `pages` is
+    `(kind, payload) -> None`; `wait` is the stated wait a lost create reply is
+    given; `now` is the clock.
     """
 
     def __init__(self, instances, transport=None, *, conn=None, slots=None,
-                 pages=None, wait=None, now=None, ttl_seconds=DEFAULT_TTL_S):
+                 pages=None, wait=None, now=None, ttl_seconds=DEFAULT_TTL_S,
+                 settle_s=SETTLE_S):
         self.instances = instances
         self.transport = transport or HTTPTransport()
         self.conn = conn
@@ -257,270 +327,393 @@ class SessionHost:
         self.wait = wait or time.sleep
         self.now = now or grant_register.utc_now
         self.ttl_seconds = ttl_seconds
-        self._bound = None          # (instance_id, created_at), after a bind
+        self.settle_s = settle_s
+        self._ledger = None
+
+    # -- the ledger: the intent before the call ---------------------------
+    def _append(self, event_id, entity, payload):
+        if self.conn is None:
+            return None
+        if self._ledger is None:
+            self._ledger = ledger_module.Ledger(conn=self.conn)
+        event = ifc.Event(event_id=event_id, kind="session",
+                          entity_type="session_intent", entity_id=entity,
+                          at=self.now(), actor="governor",
+                          payload=payload)
+        try:
+            with self._ledger.unit(self.conn):
+                revision = self._ledger.current_revision(
+                    self.conn, "session_intent", entity)
+                return self._ledger.append(self.conn, event, revision)
+        except sqlite3.Error as exc:
+            raise _refuse("intent", ifc.LOCK_HELD,
+                          f"the store is busy; the intent was not written "
+                          f"({type(exc).__name__})") from None
+        except ifc.InterfaceRefused as exc:
+            raise _refuse("intent", exc.code, exc.detail) from None
+
+    def _intent(self, lease_id, phase, **payload):
+        """`creating` before the create, `created`/`not_created` after it."""
+        entity = "lease:" + lease_id
+        body = dict(payload, phase=phase, at=self.now())
+        return self._append("intent-%s-%s-%s" % (lease_id, phase,
+                                                 uuid.uuid4().hex[:12]),
+                            entity, body)
 
     # -- the guards -------------------------------------------------------
-    def bound_to(self):
-        """The instance the last bind recorded, masked; None before one."""
-        return None if self._bound is None else {"instance_id": self._bound[0]}
-
-    def rebind(self, instance=None):
-        """Read the instance again after an outage, and accept the new one.
-
-        The host is read, not remembered: AC19's prompt after the outage goes
-        to the instance the host publishes now, and the object a caller kept
-        from before is refused.
-        """
-        inst = instance if instance is not None else self.instances.read()
+    def _instance(self, injected=None):
+        inst = injected if injected is not None else self.instances.read()
         if not self.instances.alive(inst):
-            raise self._unreachable("rebind", inst)
-        self._bound = (inst.instance_id, inst.created_at)
-        return inst.masked()
-
-    def _unreachable(self, call, instance=None):
-        detail = ("the host instance is not running"
-                  if instance is not None else "the host is unreachable")
-        if self.pages is not None:
-            self.pages("host_unreachable", {"call": call, "detail": detail})
-        return _refuse(call, ifc.ADAPTER_UNKNOWN, detail)
-
-    def _instance(self, injected=None, sid=None):
-        if injected is not None:
-            if not self.instances.alive(injected):
-                raise self._unreachable("call", injected)
-            try:
-                current = self.instances.read()
-            except SessionHostRefused:
-                raise self._unreachable("call") from None
-            if current.instance_id != injected.instance_id:
-                raise _refuse(
-                    "call", ifc.CHECK_REFUSED,
-                    f"{injected.instance_id!r} is not the instance the host "
-                    f"publishes ({current.instance_id!r}); nothing was sent")
-            inst = injected
-        else:
-            try:
-                inst = self.instances.read()
-            except SessionHostRefused as exc:
-                if exc.code == ifc.ADAPTER_UNKNOWN:
-                    raise self._unreachable("call") from None
-                raise
-        if sid is not None and self._bound is not None \
-                and inst.instance_id != self._bound[0]:
-            raise _refuse(
-                "call", ifc.CHECK_REFUSED,
-                f"the session was bound to instance {self._bound[0]!r} and the "
-                f"host publishes {inst.instance_id!r}; nothing was sent")
+            self._page("host_unreachable", {"detail": "the host is not running"})
+            raise _refuse("call", ifc.ADAPTER_UNKNOWN, "the host is not running")
         return inst
 
-    def _headers(self, inst):
-        if not inst.token:
+    def _row_instance(self, sid):
+        """The instance a session's row names, so the guard is the row's."""
+        if self.conn is None:
+            return None
+        row = self.conn.execute(
+            "SELECT host_instance_id FROM sessions WHERE sid=?", (sid,)
+        ).fetchone()
+        return None if row is None else row["host_instance_id"]
+
+    def _headers(self, inst, bearer=None):
+        token = inst.token
+        if not isinstance(token, str) or not TOKEN_SHAPE.match(token):
             raise _refuse("call", ifc.CHECK_REFUSED,
-                          "the instance publishes no bearer; nothing was sent")
-        return {"Content-Type": "application/json",
-                "Authorization": "Bearer " + inst.token}
+                          "the host's token is not a token shape; nothing was "
+                          "sent")
+        if bearer is not None and not hmac.compare_digest(str(bearer), token):
+            raise _refuse("call", ifc.CHECK_REFUSED,
+                          "the bearer given is not the host's; nothing was sent")
+        try:
+            return {"Content-Type": "application/json",
+                    "Authorization": "Bearer " + token}
+        except (UnicodeError, ValueError):
+            raise _refuse("call", ifc.CHECK_REFUSED,
+                          "the host's token cannot be a header; nothing was "
+                          "sent") from None
+
+    def _page(self, kind, payload):
+        if self.pages is not None:
+            self.pages(kind, payload)
 
     # -- the one call -----------------------------------------------------
-    def _call(self, name, inst, body=None, sid=None, bearer=None, **path):
-        method, template, body_keys, answer_keys = ENDPOINTS[name]
-        for key in body_keys:
-            if body is None or key not in body:
-                raise _refuse(name, ifc.ARGUMENT_MISSING, f"no {key}")
-        if bearer is not None and not hmac.compare_digest(str(bearer),
-                                                          str(inst.token)):
-            raise _refuse(name, ifc.CHECK_REFUSED,
-                          "the bearer given is not this instance's; nothing "
-                          "was sent")
-        target = template.format(sid=sid, **path)
-        headers = self._headers(inst)
-        answer = self.transport(inst, method, target, body, headers)
-        status = answer.status
-        if status == 0:
+    def _call(self, name, inst, body=None, *, sid=None, prompt_id=None,
+              agent=None, query=None, bearer=None):
+        row = CALLS.get(name)
+        if row is None:
+            raise _refuse(name, ifc.REQUEST_INVALID, "not a call of the table")
+        if body is not None:
+            for key in row["body_required"]:
+                if key not in body:
+                    raise _refuse(name, ifc.ARGUMENT_MISSING,
+                                  f"no {key} in the body")
+            unknown = sorted(set(body) - set(row["body_keys"]))
+            if unknown:
+                raise _refuse(name, ifc.REQUEST_INVALID,
+                              f"the host's {name} takes no {unknown}")
+        target = row["path"].format(
+            session_id=quote(str(sid), safe="") if sid else "",
+            prompt_id=quote(str(prompt_id), safe="") if prompt_id else "",
+            agent_id=quote(str(agent or DEFAULT_AGENT), safe=""))
+        pairs = dict(row.get("query") or {})
+        for key, value in (query or {}).items():
+            if key not in pairs:
+                raise _refuse(name, ifc.REQUEST_INVALID,
+                              f"the host's {name} takes no query {key!r}")
+            pairs[key] = value
+        if pairs:
+            target += "?" + urlencode(pairs)
+        headers = self._headers(inst, bearer)
+        answer = self.transport(inst, row["method"], target, body, headers)
+        if answer.status == 0:
             raise _refuse(name, ifc.ADAPTER_UNKNOWN,
-                          "the host gave no answer", status=status)
-        if status in (401, 403):
-            raise _refuse(name, ifc.CHECK_REFUSED,
-                          "the host refused the bearer", status=status)
-        if status == 404:
+                          "the host gave no answer", status=0)
+        if answer.status in (401, 403):
+            raise _refuse(name, ifc.CHECK_REFUSED, "the host refused the bearer",
+                          status=answer.status)
+        if answer.status == 404:
             raise _refuse(name, ifc.KEY_LOOKUP_MISSING,
-                          "the host does not have it", status=status)
-        if status == 409:
-            raise _refuse(name, ifc.REQUEST_INVALID,
-                          f"the host refused the state: {self._word(answer)}",
-                          status=status)
-        if status == 429:
-            raise _refuse(name, ifc.ADAPTER_REFUSED,
-                          "the host is rate limited", status=status)
-        if status < 0 or status >= 500:
+                          "the host has no such route", status=404)
+        if answer.status < 0 or answer.status >= 500:
             raise _refuse(name, ifc.ADAPTER_UNKNOWN,
-                          f"the host answered {status}", status=status)
-        if not 200 <= status < 300:
+                          f"the host answered {answer.status}",
+                          status=answer.status)
+        envelope = answer.body
+        if not envelope or any(key not in envelope for key in ENVELOPE):
             raise _refuse(name, ifc.ADAPTER_REFUSED,
-                          f"the host answered {status}", status=status)
-        for key in answer_keys:
-            if key not in answer.body:
-                raise _refuse(name, ifc.ADAPTER_REFUSED,
-                              f"the answer carries no {key}", status=status)
-        return answer.body
+                          "the answer is not the host's envelope",
+                          status=answer.status)
+        code = envelope.get("code")
+        if isinstance(code, bool) or not isinstance(code, int):
+            raise _refuse(name, ifc.ADAPTER_REFUSED,
+                          "the answer's code is not a number",
+                          status=answer.status)
+        if code != OK_CODE:
+            raise _refuse(name, self._code_of(code), self._msg_of(envelope, code),
+                          status=answer.status, host_code=code)
+        data = envelope.get("data")
+        if not isinstance(data, dict):
+            raise _refuse(name, ifc.ADAPTER_REFUSED,
+                          "the answer's data is not an object",
+                          status=answer.status)
+        return data
 
     @staticmethod
-    def _word(answer):
-        word = answer.body.get("error")
-        if isinstance(word, str) and 0 < len(word) <= 40 \
-                and word.replace("_", "").isalnum():
-            return word
-        return "refused"
+    def _code_of(code):
+        if code in AUTH_CODES or 40100 <= code < 40200:
+            return ifc.CHECK_REFUSED
+        if code in NOT_FOUND_CODES or 40400 <= code < 40500:
+            return ifc.KEY_LOOKUP_MISSING
+        if code >= 50000:
+            return ifc.REQUEST_INVALID
+        return ifc.REQUEST_INVALID
 
-    # -- the calls --------------------------------------------------------
-    def status(self, instance=None):
+    @staticmethod
+    def _msg_of(envelope, code):
+        msg = envelope.get("msg")
+        text = msg if isinstance(msg, str) else ""
+        safe = "".join(one for one in text[:120]
+                       if one.isprintable() and one not in "\r\n")
+        return f"the host refused with code {code}" + (f": {safe}" if safe else "")
+
+    # -- reads ------------------------------------------------------------
+    def meta(self, instance=None):
         inst = self._instance(instance)
-        return self._call("status", inst)
+        return self._call("meta", inst)
 
-    def list_sessions(self, instance=None):
+    def session(self, sid, *, instance=None):
+        sid = _text(sid, "session", "a session")
         inst = self._instance(instance)
-        return self._sessions(self._call("list", inst)["sessions"])
+        data = self._call("session", inst, sid=sid)
+        return self._record(data, sid)
 
-    def _sessions(self, rows):
-        if not isinstance(rows, list):
-            raise _refuse("list", ifc.ADAPTER_REFUSED,
-                          "the listing is not a list")
+    @staticmethod
+    def _record(data, sid=None):
+        body = data.get("session") if isinstance(data.get("session"), dict) \
+            else data
+        got = body.get("id")
+        if not isinstance(got, str) or not got:
+            raise _refuse("session", ifc.ADAPTER_REFUSED,
+                          "the answer names no session id")
+        if sid is not None and got != sid:
+            raise _refuse("session", ifc.ADAPTER_REFUSED,
+                          "the answer names another session")
+        metadata = body.get("metadata")
+        busy = body.get("busy")
+        return SessionRecord(
+            session_id=got, title=body.get("title") or "",
+            activity=body.get("activity") or "",
+            metadata=metadata if isinstance(metadata, dict) else {},
+            last_turn_outcome=body.get("last_turn_outcome"),
+            busy=busy if isinstance(busy, bool) else None)
+
+    def list_sessions(self, *, instance=None, has_prompt=True, busy=False,
+                      page_size=100):
+        inst = self._instance(instance)
+        data = self._call("list", inst,
+                          query={"has_prompt": "true" if has_prompt else "false",
+                                 "busy": "true" if busy else "false",
+                                 "page_size": int(page_size)})
+        items = data.get("items")
+        if not isinstance(items, list):
+            raise _refuse("list", ifc.ADAPTER_REFUSED, "the listing has no items")
         out = []
-        for row in rows:
-            if not isinstance(row, dict) or not row.get("session_id") \
-                    or not isinstance(row.get("title"), str):
-                raise _refuse("list", ifc.ADAPTER_REFUSED,
-                              "a listing row names no session and title")
-            metadata = row.get("metadata")
-            out.append(HostSession(session_id=row["session_id"],
-                                   title=row["title"],
-                                   state=row.get("state") or "",
-                                   metadata=metadata
-                                   if isinstance(metadata, dict) else {}))
+        for one in items:
+            if isinstance(one, dict) and isinstance(one.get("id"), str):
+                out.append(self._record(one))
         return out
 
-    def read_session(self, sid, instance=None):
-        sid = _text(sid, "read", "a session")
-        inst = self._instance(instance, sid=sid)
-        body = self._call("read", inst, sid=sid)
-        if body["session_id"] != sid:
-            raise _refuse("read", ifc.ADAPTER_REFUSED,
-                          "the answer names another session")
-        return HostSession(session_id=sid, title=body["title"],
-                           state=body.get("state") or "",
-                           metadata=body.get("metadata")
-                           if isinstance(body.get("metadata"), dict) else {})
-
-    def create(self, title, metadata, instance=None):
-        title = _text(title, "create", "a title")
-        if not isinstance(metadata, dict):
-            raise _refuse("create", ifc.REQUEST_INVALID,
-                          "a create carries its metadata as an object")
+    def prompts(self, sid, *, instance=None):
+        sid = _text(sid, "prompts", "a session")
         inst = self._instance(instance)
-        body = self._call("create", inst, body={"title": title,
-                                                "metadata": metadata})
-        if not body["session_id"]:
-            raise _refuse("create", ifc.ADAPTER_REFUSED, "no session id")
-        return HostSession(session_id=body["session_id"],
-                           title=body.get("title") or "", metadata=metadata)
+        data = self._call("prompts", inst, sid=sid)
+        active = data.get("active")
+        queued = data.get("queued")
+        if queued is None or not isinstance(queued, list):
+            raise _refuse("prompts", ifc.ADAPTER_REFUSED,
+                          "the queue is not a list")
+        ids = tuple(one.get("prompt_id") for one in queued
+                    if isinstance(one, dict) and one.get("prompt_id"))
+        return Prompts(active=active if isinstance(active, dict) else None,
+                       queued=ids)
 
-    def rename(self, sid, title, instance=None):
+    def turns(self, sid, agent=DEFAULT_AGENT, *, instance=None,
+              page_size=20):
+        sid = _text(sid, "turns", "a session")
+        inst = self._instance(instance)
+        data = self._call("turns", inst, sid=sid, agent=agent,
+                          query={"page_size": int(page_size)})
+        turns = data.get("turns")
+        if not isinstance(turns, list):
+            raise _refuse("turns", ifc.ADAPTER_REFUSED, "the turns are not a "
+                                                       "list")
+        return turns
+
+    # -- writes -----------------------------------------------------------
+    def rename(self, sid, title, *, instance=None):
         title = _text(title, "rename", "a title")
-        inst = self._instance(instance, sid=sid)
-        body = self._call("rename", inst, body={"title": title}, sid=sid)
-        return HostSession(session_id=sid, title=body["title"])
+        inst = self._instance(instance)
+        data = self._call("rename", inst, body={"title": title}, sid=sid)
+        return self._record(data, sid)
 
-    def activity(self, sid, instance=None):
-        inst = self._instance(instance, sid=sid)
-        body = self._call("activity", inst, sid=sid)
-        if body["activity"] not in ACTIVITIES:
-            raise _refuse("activity", ifc.ADAPTER_REFUSED,
-                          "the activity is not one of the three words")
-        queued = body["queued"]
-        if not isinstance(queued, list) or not all(isinstance(one, str)
-                                                   for one in queued):
-            raise _refuse("activity", ifc.ADAPTER_REFUSED,
-                          "the queued prompts are not a list of ids")
-        turn = body["turn"]
-        if turn is not None and not isinstance(turn, dict):
-            raise _refuse("activity", ifc.ADAPTER_REFUSED,
-                          "the turn is neither an object nor none")
-        return Activity(activity=body["activity"], turn=turn,
-                        queued=tuple(queued))
+    def prompt(self, sid, text, prompt_id, *, instance=None, bearer=None,
+               delivery=None, model=None):
+        """A prompt, or a steer with `delivery="steer"`.
 
-    def turns(self, sid, instance=None):
-        inst = self._instance(instance, sid=sid)
-        body = self._call("turns", inst, sid=sid)
-        if not isinstance(body["turns"], list):
-            raise _refuse("turns", ifc.ADAPTER_REFUSED,
-                          "the turns are not a list")
-        return body["turns"]
-
-    def prompt(self, sid, text, prompt_id, instance=None, bearer=None,
-               resend=True):
-        """Send one prompt the governor named, once more if it was swallowed.
-
-        A lost reply is not a lost prompt: the host's own activity and turns
-        are read for the prompt id first, and only a prompt the host never saw
-        is sent again — with the **same** id, so a copy that did land runs once.
+        A lost reply is looked up by the prompt's own id: nothing is sent again
+        while that look-up cannot say, and a second send waits for the host to
+        have restarted or SES-1's ten readable minutes.
         """
         sid = _text(sid, "prompt", "a session")
-        _text(text, "prompt", "a text")
         prompt_id = _text(prompt_id, "prompt", "a prompt id")
-        inst = self._instance(instance, sid=sid)
+        _text(text, "prompt", "a text")
+        inst = self._instance(instance)
+        body = {"content": [{"type": "text", "text": text}]}
+        if delivery is not None:
+            if delivery not in ("queue", "steer"):
+                raise _refuse("prompt", ifc.REQUEST_INVALID,
+                              "delivery is queue or steer")
+            body["delivery"] = delivery
+        if model is not None:
+            body["model"] = _text(model, "prompt", "a model")
+        started = time.monotonic()
         try:
-            self._call("prompt", inst, body={"prompt_id": prompt_id,
-                                             "text": text}, sid=sid,
-                       bearer=bearer)
+            data = self._call("prompt", inst, body=body, sid=sid,
+                              prompt_id=prompt_id, bearer=bearer)
         except SessionHostRefused as exc:
-            if exc.code != ifc.ADAPTER_UNKNOWN or not resend:
-                raise
-            seen = self._seen(inst, sid, prompt_id)
-            if seen is not None:
-                return Prompt(prompt_id, 1, seen, resent=False)
-            self._call("prompt", inst, body={"prompt_id": prompt_id,
-                                             "text": text}, sid=sid,
-                       bearer=bearer)
-            return Prompt(prompt_id, 2, "queued", resent=True)
-        return Prompt(prompt_id, 1, "queued")
+            if exc.code != ifc.ADAPTER_UNKNOWN:
+                return _outcome(
+                    "prompt", "not_done", code=exc.code, detail=str(exc.detail),
+                    host_code=getattr(exc, "host_code", None),
+                    session_id=sid, prompt_id=prompt_id)
+            return self._settle_prompt(inst, sid, prompt_id, body, bearer,
+                                       started, prompt_id)
+        return self._accept("prompt", sid, prompt_id, data)
 
-    def steer(self, sid, text, prompt_id, instance=None, bearer=None):
-        sid = _text(sid, "steer", "a session")
-        _text(text, "steer", "a text")
-        prompt_id = _text(prompt_id, "steer", "a prompt id")
-        inst = self._instance(instance, sid=sid)
-        self._call("steer", inst, body={"prompt_id": prompt_id, "text": text},
-                   sid=sid, bearer=bearer)
-        return Prompt(prompt_id, 1, "steered")
+    def _accept(self, call, sid, prompt_id, data, slot_id=None, slot_key=None):
+        state = data.get("status")
+        accepted = data.get("accepted_as")
+        if data.get("prompt_id") not in (None, prompt_id):
+            raise _refuse(call, ifc.ADAPTER_REFUSED,
+                          "the answer names another prompt")
+        if state in ("running", "queued", "blocked", "failed"):
+            ok = state != "failed"
+        else:
+            ok = accepted in ("turn", "steer", "queue")
+        return _outcome(call, "done" if ok else "not_done",
+                        detail=f"{accepted or 'accepted'}:{state or 'unknown'}",
+                        session_id=sid, prompt_id=prompt_id, slot_id=slot_id,
+                        slot_key=slot_key, holds_slot=bool(slot_id),
+                        data=data)
 
-    def abort(self, sid, prompt_id, instance=None):
-        """Abort one **queued** prompt by id (a running turn is not aborted)."""
+    def _settle_prompt(self, inst, sid, prompt_id, body, bearer, started,
+                       shown):
+        seen = self._prompt_gone(inst, sid, prompt_id)
+        if seen is None:
+            return _outcome("prompt", "unknown",
+                            detail="the prompt could not be looked up; nothing "
+                                   "was sent again",
+                            session_id=sid, prompt_id=prompt_id, holds_slot=True)
+        if seen:
+            return _outcome("prompt", "done",
+                            detail="the lost reply was settled by the look-up",
+                            session_id=sid, prompt_id=prompt_id, holds_slot=True)
+        elapsed = time.monotonic() - started
+        restarted = self._restarted(inst, sid)
+        if not restarted and elapsed < self.settle_s:
+            return _outcome("prompt", "unknown",
+                            detail="the prompt is not on the host and the host "
+                                   "has not restarted; nothing was sent again",
+                            session_id=sid, prompt_id=prompt_id, holds_slot=True)
+        try:
+            data = self._call("prompt", inst, body=body, sid=sid,
+                              prompt_id=prompt_id, bearer=bearer)
+        except SessionHostRefused as exc:
+            state = "unknown" if exc.code == ifc.ADAPTER_UNKNOWN else "not_done"
+            return _outcome("prompt", state, code=exc.code,
+                            detail=str(exc.detail),
+                            host_code=getattr(exc, "host_code", None),
+                            session_id=sid, prompt_id=prompt_id,
+                            holds_slot=state == "unknown")
+        return self._accept("prompt", sid, prompt_id, data)
+
+    def _prompt_gone(self, inst, sid, prompt_id):
+        """True: not on the host. False: on it. None: could not say."""
+        try:
+            queue = self.prompts(sid, instance=inst)
+            if prompt_id in queue.queued or queue.active_id == prompt_id:
+                return False
+            for turn in self.turns(sid, instance=inst):
+                for item in turn.get("items") or ():
+                    if prompt_id in (item.get("prompt_ids") or ()):
+                        return False
+                    if item.get("prompt_id") == prompt_id:
+                        return False
+                if turn.get("prompt_id") == prompt_id:
+                    return False
+            return True
+        except SessionHostRefused:
+            return None
+
+    def _restarted(self, inst, sid):
+        row = self._row_instance(sid)
+        return bool(row) and row != inst.server_id
+
+    def steer(self, sid, text, prompt_id, *, instance=None, bearer=None):
+        return self.prompt(sid, text, prompt_id, instance=instance,
+                           bearer=bearer, delivery="steer")
+
+    def abort(self, sid, prompt_id, *, instance=None, bearer=None):
         sid = _text(sid, "abort", "a session")
         prompt_id = _text(prompt_id, "abort", "a prompt id")
-        inst = self._instance(instance, sid=sid)
-        return self._call("abort", inst, sid=sid, prompt_id=prompt_id)
-
-    def cancel(self, sid, instance=None):
-        """End the running turn; queued prompts are the caller's first (P4)."""
-        inst = self._instance(instance, sid=sid)
-        body = self._call("cancel", inst, sid=sid)
-        return {"session_id": sid, "cancelled": bool(body["cancelled"])}
-
-    def _seen(self, inst, sid, prompt_id):
+        inst = self._instance(instance)
         try:
-            state = self.activity(sid, instance=inst)
-        except SessionHostRefused:
-            return None
-        if prompt_id in state.queued:
-            return "queued"
-        if state.turn and state.turn.get("prompt_id") == prompt_id:
-            return "running"
+            data = self._call("abort", inst, sid=sid, prompt_id=prompt_id,
+                              bearer=bearer)
+        except SessionHostRefused as exc:
+            if exc.code == ifc.ADAPTER_UNKNOWN:
+                return _outcome("abort", "unknown", detail=str(exc.detail),
+                                session_id=sid, prompt_id=prompt_id,
+                                holds_slot=True)
+            return _outcome("abort", "not_done", code=exc.code,
+                            detail=str(exc.detail),
+                            host_code=getattr(exc, "host_code", None),
+                            session_id=sid, prompt_id=prompt_id)
+        return _outcome("abort", "done" if data.get("aborted") else "not_done",
+                        session_id=sid, prompt_id=prompt_id, data=data)
+
+    def cancel(self, sid, *, instance=None, agent=None, bearer=None):
+        sid = _text(sid, "cancel", "a session")
+        inst = self._instance(instance)
+        body = {"include_background": True}
+        if agent is not None:
+            body["agent_id"] = _text(agent, "cancel", "an agent")
         try:
-            for turn in self.turns(sid, instance=inst):
-                if isinstance(turn, dict) and turn.get("prompt_id") == prompt_id:
-                    return "ran"
-        except SessionHostRefused:
-            return None
-        return None
+            data = self._call("cancel", inst, body=body, sid=sid, bearer=bearer)
+        except SessionHostRefused as exc:
+            if exc.code == ifc.ADAPTER_UNKNOWN:
+                return _outcome("cancel", "unknown", detail=str(exc.detail),
+                                session_id=sid, holds_slot=True)
+            return _outcome("cancel", "not_done", code=exc.code,
+                            detail=str(exc.detail),
+                            host_code=getattr(exc, "host_code", None),
+                            session_id=sid)
+        return _outcome("cancel", "done" if data.get("cancelled") else "not_done",
+                        session_id=sid, data=data)
+
+    def create(self, lane, title, *, instance=None, model=None, metadata=None,
+               workspace_id=None):
+        inst = self._instance(instance)
+        body = {"title": title,
+                "metadata": dict(metadata or {}, bvh_lane=lane)}
+        if model is not None:
+            body["agent_config"] = {"model": _text(model, "create", "a model")}
+        if workspace_id is not None:
+            body["workspace_id"] = workspace_id
+        data = self._call("create", inst, body=body)
+        return self._record(data)
 
     # -- the slot and the row ---------------------------------------------
     def _take(self, lane, slot_key, agent, ttl_seconds, lease_id):
@@ -532,8 +725,16 @@ class SessionHost:
         except ifc.InterfaceRefused as exc:
             raise _refuse("bind", exc.code, exc.detail) from None
 
-    def _write_row(self, *, sid, title, lane, sprint, instance, parent_sid,
-                   lease_id, slot_key, read_back, previous_sid=None):
+    def _release(self, slot_id, slot_key):
+        if self.slots is None or not slot_id:
+            return None
+        try:
+            return self.slots.release(slot_id, slot_key)
+        except ifc.InterfaceRefused as exc:
+            raise _refuse("release", exc.code, exc.detail) from None
+
+    def _write_row(self, *, sid, title, lane, instance, parent_sid, lease_id,
+                   slot_key, read_back, agent_id=None, previous_sid=None):
         if self.conn is None:
             raise _refuse("bind", ifc.ARGUMENT_MISSING,
                           "no control store to write the row in")
@@ -556,7 +757,7 @@ class SessionHost:
                 "host_instance_id, host_session_id, agent_id, parent_sid, "
                 "lease_id, bootstrap_line, imported_at, read_back, state) "
                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active')",
-                (sid, title, lane, sprint, instance.instance_id, sid, None,
+                (sid, title, lane, None, instance.server_id, sid, agent_id,
                  parent_sid, lease_id, stamp, read_back))
             if previous_sid is not None:
                 self.conn.execute("UPDATE sessions SET state='missing' "
@@ -583,85 +784,130 @@ class SessionHost:
         except sqlite3.Error:
             pass
 
-    def _row(self, sid):
+    def row(self, sid):
         if self.conn is None:
             return None
-        row = self.conn.execute("SELECT * FROM sessions WHERE sid=?",
-                                (sid,)).fetchone()
-        return None if row is None else dict(row)
+        found = self.conn.execute("SELECT * FROM sessions WHERE sid=?",
+                                  (sid,)).fetchone()
+        return None if found is None else dict(found)
+
+    def _by_lease(self, inst, lease_id):
+        seen = {}
+        for has_prompt in (False, True):
+            for one in self.list_sessions(instance=inst, has_prompt=has_prompt):
+                if one.lease_id == lease_id:
+                    seen[one.session_id] = one
+        return list(seen.values())
 
     # -- create-and-bind --------------------------------------------------
-    def bind(self, lane, title, lease_id, slot_key, *, parent_sid=None,
-             parent_name=None, agent_id=None, instance=None,
-             ttl_seconds=None, previous_sid=None):
-        """Take the slot, create, read the name back, write the row.
+    def bind(self, lane, lease_id, slot_key, *, parent_sid=None,
+             parent_title=None, model=None, agent_id=None, instance=None,
+             ttl_seconds=None, previous_sid=None, workspace_id=None):
+        """Take the slot, create once, read the name back, write the row.
 
-        A lost create reply is reconciled by the lease id (`reconcile`) and the
-        binding comes back `unresolved` with its slot still held.
+        The instance is read and guarded **before** the slot is taken, the lease
+        id is looked up on the host before a create is attempted, and the intent
+        is written before the call. A lost reply is settled by that look-up; a
+        proven "not created" frees the slot, an unknown keeps it.
         """
-        lane = _text(lane, "bind", "a lane")
-        title = _text(title, "bind", "a title")
+        lane = _text(lane, "bind", "a full lane name")
         lease_id = _text(lease_id, "bind", "a lease id")
         slot_key = _text(slot_key, "bind", "a session key")
-        if parent_sid is not None:
-            if not isinstance(parent_name, str) or not parent_name.strip():
-                raise _refuse("bind", ifc.ARGUMENT_MISSING,
-                              "a child names its parent's name")
-            if title != child_name(parent_name):
-                raise _refuse("bind", ifc.REQUEST_INVALID,
-                              f"a child's name is {NAME_PREFIX!r} plus its "
-                              f"parent's, and this one is not")
+        title = title_for(lane, parent_title)
+        inst = self._instance(instance)
+        known = self._by_lease(inst, lease_id)
+        if len(known) > 1:
+            raise _refuse("bind", ifc.REQUEST_ID_REUSED,
+                          f"{len(known)} sessions carry the lease id; none is "
+                          f"adopted and the handover names them")
+        if known:
+            return self._adopt(known[0], lease_id=lease_id, lane=lane,
+                               slot_key=slot_key, slot_id=None, instance=inst,
+                               parent_sid=parent_sid, agent_id=agent_id)
         slot = self._take(lane, slot_key, agent_id,
                           ttl_seconds or self.ttl_seconds, lease_id)
-        inst = self._instance(instance)
-        metadata = {"lease_id": lease_id, "lane": lane, "session_key": slot_key}
-        sprint, lane_part = session_import.split_name(title)
+        self._intent(lease_id, "creating", lane=lane, title=title,
+                     slot_key=slot_key)
         try:
-            created = self.create(title, metadata, instance=inst)
+            created = self.create(lane, title, instance=inst, model=model,
+                                  metadata={"lease_id": lease_id,
+                                            "lane": lane,
+                                            "session_key": slot_key},
+                                  workspace_id=workspace_id)
         except SessionHostRefused as exc:
-            if exc.code != ifc.ADAPTER_UNKNOWN:
-                raise
-            return self.reconcile(lease_id, lane=lane, slot_key=slot_key,
-                                  slot_id=slot.slot_id, instance=inst,
-                                  previous_sid=previous_sid)
+            self._intent(lease_id, "not_created", detail=exc.code)
+            self._release(slot.slot_id, slot_key)
+            state = "unknown" if exc.code == ifc.ADAPTER_UNKNOWN else "not_done"
+            if state == "unknown":
+                return self.reconcile(
+                    lease_id, lane=lane, slot_key=slot_key,
+                    slot_id=slot.slot_id, instance=inst,
+                    parent_sid=parent_sid, agent_id=agent_id)
+            return Binding(lane=lane, lease_id=lease_id, state=state,
+                           code=exc.code, detail=str(exc.detail),
+                           slot_key=slot_key)
         try:
-            name = self.read_session(created.session_id, instance=inst).title
+            name = self.session(created.session_id, instance=inst).title
             if name != title:
                 raise _refuse("bind", ifc.ADAPTER_REFUSED,
                               f"the host calls it {name!r}; no row was written "
                               f"and the handover names it")
-            self._write_row(sid=created.session_id, title=title,
-                            lane=lane_part or lane, sprint=sprint,
+            self._write_row(sid=created.session_id, title=title, lane=lane,
                             instance=inst, parent_sid=parent_sid,
                             lease_id=lease_id, slot_key=slot_key,
-                            read_back=name, previous_sid=previous_sid)
+                            read_back=name, agent_id=agent_id,
+                            previous_sid=previous_sid)
         except BaseException:
-            self.slots.release(slot.slot_id, slot_key)
+            self._intent(lease_id, "not_created", detail="the row was refused")
+            self._release(slot.slot_id, slot_key)
             raise
-        self._bound = (inst.instance_id, inst.created_at)
-        return Binding(ok=True, slot_id=slot.slot_id, slot_key=slot_key,
+        self._intent(lease_id, "created", sid=created.session_id, title=name)
+        return Binding(lane=lane, lease_id=lease_id, state="done",
+                       slot_id=slot.slot_id, slot_key=slot_key,
                        session_id=created.session_id,
-                       instance_id=inst.instance_id, title=title,
-                       read_back=name)
+                       instance_id=inst.server_id, title=title, read_back=name)
 
-    def _by_lease(self, inst, lease_id):
-        return [one for one in self.list_sessions(instance=inst)
-                if one.lease_id == lease_id]
+    def _adopt(self, one, *, lease_id, lane, slot_key=None, slot_id=None,
+               instance=None, parent_sid=None, agent_id=None, waited=False,
+               previous_sid=None):
+        name = self.session(one.session_id, instance=instance).title
+        existing = self.row(one.session_id)
+        if existing is not None:
+            if existing.get("lease_id") != lease_id:
+                raise _refuse("reconcile", ifc.REQUEST_ID_REUSED,
+                              f"{one.session_id!r} has a row with another lease")
+            return Binding(lane=lane, lease_id=lease_id, state="done",
+                           slot_id=slot_id, slot_key=slot_key,
+                           session_id=one.session_id,
+                           instance_id=instance.server_id, title=name,
+                           read_back=existing.get("read_back"),
+                           reconciled=True, waited=waited)
+        self._write_row(sid=one.session_id, title=name, lane=lane,
+                        instance=instance, parent_sid=parent_sid,
+                        lease_id=lease_id, slot_key=slot_key, read_back=name,
+                        agent_id=agent_id, previous_sid=previous_sid)
+        return Binding(lane=lane, lease_id=lease_id, state="done",
+                       slot_id=slot_id, slot_key=slot_key,
+                       session_id=one.session_id, instance_id=instance.server_id,
+                       title=name, read_back=name, reconciled=True,
+                       waited=waited)
 
     def reconcile(self, lease_id, *, lane=None, slot_key=None, slot_id=None,
-                  instance=None, previous_sid=None, wait=True):
-        """Adopt the session whose metadata carries this lease id.
+                  instance=None, parent_sid=None, agent_id=None,
+                  previous_sid=None, wait=True):
+        """Adopt the session whose metadata carries the lease id.
 
-        One look-up, the stated wait, one more look-up: a session that lands
-        late is adopted and never created twice. None found is `unresolved`,
-        with the slot still held and completion withheld.
+        One look-up, the stated wait, one more: a session that lands late is
+        adopted and never created twice. Neither look-up finding it is
+        `unknown` (not `not_done`): the create may have landed and the listing
+        may be behind, so the slot stays held.
         """
         lease_id = _text(lease_id, "reconcile", "a lease id")
         inst = self._instance(instance)
         found = self._by_lease(inst, lease_id)
         waited = False
         if not found and wait:
-            (self.wait)(RECONCILE_WAIT_S)
+            self.wait(RECONCILE_WAIT_S)
             waited = True
             found = self._by_lease(inst, lease_id)
         if len(found) > 1:
@@ -669,108 +915,69 @@ class SessionHost:
                           f"{len(found)} sessions carry the lease id; none is "
                           f"adopted and the handover names them")
         if not found:
-            if self.pages is not None:
-                self.pages("create_unresolved",
-                           {"lease_id": lease_id, "lane": lane})
-            return Binding(ok=False, code=ifc.ADAPTER_UNKNOWN,
+            self._page("create_unresolved", {"lease_id": lease_id, "lane": lane})
+            return Binding(lane=lane, lease_id=lease_id, state="unknown",
                            detail="no session carries the lease id after the "
                                   "wait",
-                           slot_id=slot_id, slot_key=slot_key,
-                           unresolved=True, waited=waited)
-        one = found[0]
-        row = self._row(one.session_id)
-        if row is not None:
-            if row.get("lease_id") != lease_id:
-                raise _refuse("reconcile", ifc.REQUEST_ID_REUSED,
-                              f"{one.session_id!r} has a row with another lease")
-            return Binding(ok=True, slot_id=slot_id, slot_key=slot_key,
-                           session_id=one.session_id,
-                           instance_id=inst.instance_id, title=one.title,
-                           read_back=row.get("read_back"), already=True,
-                           waited=waited)
-        name = self.read_session(one.session_id, instance=inst).title
-        lane = lane or (one.metadata or {}).get("lane")
-        slot_key = slot_key or (one.metadata or {}).get("session_key")
-        sprint, lane_part = session_import.split_name(name)
-        parent = None
-        if name.startswith(NAME_PREFIX * 2):
-            parent = self._parent_of(inst, name)
-        self._write_row(sid=one.session_id, title=name, lane=lane_part or lane,
-                        sprint=sprint, instance=inst, parent_sid=parent,
-                        lease_id=lease_id, slot_key=slot_key, read_back=name,
-                        previous_sid=previous_sid)
-        self._bound = (inst.instance_id, inst.created_at)
-        return Binding(ok=True, slot_id=slot_id, slot_key=slot_key,
-                       session_id=one.session_id,
-                       instance_id=inst.instance_id, title=name,
-                       read_back=name, reconciled=True, waited=waited)
+                           slot_id=slot_id, slot_key=slot_key, waited=waited,
+                           holds_slot=bool(slot_id))
+        return self._adopt(found[0], lease_id=lease_id, lane=lane,
+                           slot_key=slot_key, slot_id=slot_id, instance=inst,
+                           parent_sid=parent_sid, agent_id=agent_id,
+                           waited=waited, previous_sid=previous_sid)
 
-    def _parent_of(self, inst, name):
-        """The parent a `">> >> "` child names, when the host still has it."""
-        wanted = name[len(NAME_PREFIX):]
-        for one in self.list_sessions(instance=inst):
-            if one.title == wanted:
-                return one.session_id
-        return None
+    def ensure(self, row, lease_id, *, instance=None, slot_key=None,
+               parent_title=None, model=None):
+        """The session a row names is on the host; a deleted idle one is made
+        again under the lease the caller names, and the old row reads missing."""
+        if not isinstance(row, dict) or not row.get("sid"):
+            raise _refuse("ensure", ifc.REQUEST_INVALID, "no row to ensure")
+        sid = row["sid"]
+        inst = self._instance(instance)
+        try:
+            one = self.session(sid, instance=inst)
+            return Binding(lane=row.get("lane"), lease_id=lease_id, state="done",
+                           session_id=sid, instance_id=inst.server_id,
+                           title=one.title, read_back=one.title)
+        except SessionHostRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING:
+                raise
+        return replace(self.bind(
+            row.get("lane") or "", lease_id,
+            slot_key or self._scope_of(lease_id) or sid,
+            parent_sid=row.get("parent_sid"), parent_title=parent_title,
+            model=model, instance=inst, previous_sid=sid), recreated=True)
 
     def _scope_of(self, lease_id):
-        """The lease's own scope: a re-created session takes it as its key."""
         if self.conn is None:
             return None
         row = self.conn.execute("SELECT scope FROM leases WHERE id=?",
                                 (lease_id,)).fetchone()
         return None if row is None else row["scope"]
 
-    def ensure(self, row, lease_id, *, instance=None, slot_key=None,
-               parent_name=None):
-        """The session a row names is on the host; a deleted idle one is made
-        again under the lease the caller names, and the old row reads `missing`."""
-        if not isinstance(row, dict) or not row.get("sid"):
-            raise _refuse("ensure", ifc.REQUEST_INVALID, "no row to ensure")
-        sid = row["sid"]
-        inst = self._instance(instance)
-        try:
-            one = self.read_session(sid, instance=inst)
-            return Binding(ok=True, session_id=sid,
-                           instance_id=inst.instance_id, title=one.title,
-                           read_back=one.title, already=True)
-        except SessionHostRefused as exc:
-            if exc.code != ifc.KEY_LOOKUP_MISSING:
-                raise
-        made = self.bind(row.get("lane") or "", row["name"], lease_id,
-                         slot_key or self._scope_of(lease_id) or sid,
-                         parent_sid=row.get("parent_sid"),
-                         parent_name=parent_name, instance=inst,
-                         previous_sid=sid)
-        return replace(made, recreated=made.ok)
-
     # -- the bootstrap file -----------------------------------------------
     def bootstrap(self, entries, instance=None):
-        """Import the whole list, then reconcile it against the host and the table.
-
-        Every id in the file is read back from the host by `session_import`;
-        every session the file, the table and the host disagree about is named
-        for the lead — a difference is never skipped.
-        """
+        """Import the whole list, then reconcile it against the host and the table."""
         if self.conn is None:
             raise _refuse("bootstrap", ifc.ARGUMENT_MISSING,
                           "no control store to import the file into")
         inst = self._instance(instance)
 
         def reader(host_id):
-            one = self.read_session(host_id, instance=inst)
+            one = self.session(host_id, instance=inst)
             return {"session_id": one.session_id, "name": one.title}
 
         file_ids = [one.get("host_session_id") for one in (entries or ())
                     if isinstance(one, dict)]
         imported = session_import.import_bootstrap(self.conn, entries, reader)
-        listing = {one.session_id: one
-                   for one in self.list_sessions(instance=inst)}
+        listing = {}
+        for has_prompt in (False, True):
+            for one in self.list_sessions(instance=inst, has_prompt=has_prompt):
+                listing[one.session_id] = one
         table = {}
-        if self.conn is not None:
-            for row in self.conn.execute(
-                    "SELECT sid, name, lease_id FROM sessions").fetchall():
-                table[row["sid"]] = dict(row)
+        for row in self.conn.execute(
+                "SELECT sid, name, lease_id FROM sessions").fetchall():
+            table[row["sid"]] = dict(row)
         named = []
         for sid, row in sorted(table.items()):
             if sid in listing:
@@ -782,10 +989,10 @@ class SessionHost:
         for sid, one in sorted(listing.items()):
             if sid in table or sid in file_ids:
                 continue
-            if one.lease_id:
-                named.append({"session_id": sid, "name": one.title,
-                              "where": "the host but neither the file nor "
-                                       "the table"})
+            named.append({"session_id": sid, "name": one.title,
+                          "where": "the host but neither the file nor the "
+                                   "table",
+                          "lease_id": one.lease_id})
         return {"imported": imported["imported"],
                 "skipped": imported["skipped"],
                 "unreadable": imported["unreadable"],
@@ -795,29 +1002,22 @@ class SessionHost:
 
     # -- a wake is a start too --------------------------------------------
     def wake(self, sid, text, prompt_id, *, lane, slot_key, lease_id,
-             instance=None, bearer=None):
-        """Take the slot, then prompt a retained session.
-
-        A wake starts work, so it takes its slot before the prompt, through the
-        same gate a create uses; a refused prompt gives the slot back.
-        """
+             instance=None, bearer=None, model=None):
+        """Take the slot, then prompt a retained session (a wake starts work)."""
+        inst = self._instance(instance)
         slot = self._take(lane, slot_key, None, self.ttl_seconds, lease_id)
-        try:
-            sent = self.prompt(sid, text, prompt_id, instance=instance,
-                               bearer=bearer)
-        except BaseException:
-            self.slots.release(slot.slot_id, slot_key)
-            raise
-        return sent, slot
+        sent = self.prompt(sid, text, prompt_id, instance=inst, bearer=bearer,
+                           model=model)
+        if sent.not_done:
+            self._release(slot.slot_id, slot_key)
+            return replace(sent, slot_id=None, slot_key=None, holds_slot=False)
+        return replace(sent, slot_id=slot.slot_id, slot_key=slot_key,
+                       holds_slot=True)
 
-    # -- the end of one start ---------------------------------------------
     def release(self, binding):
-        """Give the slot back; the row is the governor's to close."""
-        if self.slots is None:
-            raise _refuse("release", ifc.ARGUMENT_MISSING, "no slot gate")
+        """Give the slot back, once; a binding whose outcome is unknown keeps it."""
         if not isinstance(binding, Binding) or not binding.slot_id:
             raise _refuse("release", ifc.ARGUMENT_MISSING, "no slot to release")
-        try:
-            return self.slots.release(binding.slot_id, binding.slot_key)
-        except ifc.InterfaceRefused as exc:
-            raise _refuse("release", exc.code, exc.detail) from None
+        self._release(binding.slot_id, binding.slot_key)
+        return _outcome("release", "done", slot_id=binding.slot_id,
+                        slot_key=binding.slot_key, session_id=binding.session_id)
