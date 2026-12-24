@@ -471,19 +471,18 @@ def _json_open(state_dir, incident_id, lane, target, rules, session, stamp):
                 "status": "open", "closed": None}
         data["incidents"].append(held)
     else:
-        held["rules"] = sorted(set(held.get("rules") or []) | set(rules))
+        held["rules"] = sorted(set(store.rules_list(held.get("rules"))) | set(rules))
         held["hit_id"] = incident_id
-        held["last_hit_at"] = stamp
     _save(state_dir, data)
-    if held.get("hit_id") == incident_id:
-        return dict(held, id=incident_id)
-    return held
+    return dict(held, id=store.effective_id(held))
 
 
 def _json_close(state_dir, incident_id, record, source_id, at):
+    """Close the row this id is the effective id of (a repeat hit's `hit_id`)."""
+    store = _store()
     data = _load(state_dir)
     for row in data["incidents"]:
-        if row.get("id") != incident_id:
+        if store.effective_id(row) != str(incident_id):
             continue
         if row.get("status") == "closed":
             raise ValueError(f"incident {incident_id} is already closed")
@@ -492,7 +491,13 @@ def _json_close(state_dir, incident_id, record, source_id, at):
                          "source_id": str(source_id), "role": ROLE_OWNER,
                          "channel": OWNER_CHANNEL_ASSURANCE}
         _save(state_dir, data)
-        return row
+        return dict(row, id=str(incident_id))
+    for row in data["incidents"]:
+        if incident_id in (str(row.get("id")), str(row.get("hit_id") or "")):
+            raise ValueError(
+                f"incident {incident_id} is the row of "
+                f"{store.effective_id(row)!r}: a repeat hit has its own id, and "
+                f"{store.effective_id(row)} is the one this row is closed by")
     raise KeyError(f"unknown incident {incident_id!r}")
 
 
@@ -635,6 +640,11 @@ def open_incident(state_dir, lane, target, rules, session=None, at=None):
     """Record a new open incident and return it (one store, one transaction)."""
     lane = _text(lane, "lane")
     target = _text(target, "target")
+    for name, value in (("lane", lane), ("target", target)):
+        if not value.strip():
+            raise ItemRefused("incident_text_invalid",
+                              f"the {name} is empty: an incident names the lane "
+                              f"and the target it blocks")
     session = None if session is None else _text(session, "session")
     path = _control_path(state_dir)
     stamp = _now(at)

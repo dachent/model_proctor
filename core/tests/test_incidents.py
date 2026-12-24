@@ -1332,6 +1332,18 @@ class OrphanTest(IncidentCase):
         self.assertEqual([row["status"] for row in self.incident_rows()],
                          ["open"])
 
+    def test_an_empty_or_missing_lane_or_target_is_refused_before_a_write(self):
+        for lane, target in (("", "a.txt"), (None, "a.txt"), ("s1/x", ""),
+                             ("s1/x", None), ("   ", "a.txt")):
+            with self.subTest(lane=lane, target=target):
+                with self.assertRaises(self.mod.ItemRefused) as caught:
+                    self.mod.open_incident(self.state, lane=lane, target=target,
+                                           rules=["k"])
+                self.assertEqual(caught.exception.code,
+                                 "incident_text_invalid")
+                self.assertFalse((self.state / "incidents.json").exists())
+                self.assertEqual(self.incident_rows(), [])
+
     def test_an_interrupt_passes_through_after_the_rollback(self):
         real = incidents_store.open_incident
 
@@ -1437,9 +1449,9 @@ class RepeatHitTest(IncidentCase):
         self.assertNotEqual(one["id"], two["id"])
         self.back()
         listed = self.mod.open_incidents(self.state, lane="s1/w")
-        # the row the first repeat made is the incident; the second repeat merged
-        # into it and brought its own rule
-        self.assertEqual([row["id"] for row in listed], [one["id"]])
+        # the row keeps the incident the first repeat made and carries the later
+        # hit's id: the later id is the one the hit is found and closed by
+        self.assertEqual([row["id"] for row in listed], [two["id"]])
         self.assertIn("github-token", listed[0]["rules"])
         self.assertIn("openai-style-key", listed[0]["rules"])
 
@@ -1537,7 +1549,7 @@ class SurvivedMutantTest(IncidentCase):
         self.assertEqual(row["id"], first["id"], "the row keeps its own id")
         self.assertEqual(row["rules"], ["one", "two"])
         self.assertEqual(row["hit_id"], second["id"])
-        self.assertTrue(row["last_hit_at"])
+        self.assertNotIn("last_hit_at", row)
 
     def test_two_spellings_of_one_target_are_one_incident(self):
         target = self.tmp / "dir" / "a.txt"

@@ -146,13 +146,45 @@ def _control_dir(conn):
     return None
 
 
-def json_rows(path):
-    """The JSON store's rows, or a typed refusal that names the file as the cure.
+def effective_id(row):
+    """The id a JSON row is found by: its `hit_id`, else its own `id`.
 
-    A file that is not there is no file (an empty list); a file that is there and
-    cannot be read as `bvh.incidents/v1` refuses — the alternative is a store
-    whose orphan rows silently vanish, which is the hole this rule closes. Two
-    rows of one id refuse as the import's own reader refuses them.
+    A repeat hit that merges into an open JSON row writes a fresh `hit_id`, so
+    the row keeps the incident it was and the later hit is still an incident of
+    its own: the id `open_incident` returned is the id the hit is found and
+    closed under, before and after the import.
+    """
+    hit_id = row.get("hit_id")
+    if isinstance(hit_id, str) and hit_id.strip():
+        return hit_id
+    return str(row.get("id"))
+
+
+def _text_ok(value):
+    """True for text a store can hold: a string with no lone surrogate."""
+    if not isinstance(value, str):
+        return False
+    return not any(0xD800 <= ord(character) <= 0xDFFF for character in value)
+
+
+def _rules_ok(value):
+    """True for the `rules` a row may carry: text, a list of texts, or nothing."""
+    if value is None or isinstance(value, str):
+        return True
+    if not isinstance(value, list):
+        return False
+    return all(isinstance(rule, str) for rule in value)
+
+
+def json_rows(path):
+    """The JSON store's rows, checked in one place, or a typed refusal.
+
+    A file that is not there is no file (an empty list); everything else that
+    cannot be read as `bvh.incidents/v1` refuses, naming the file as the cure —
+    the schema, a row's id and `hit_id` as text, `rules` a list of texts, an open
+    row's lane, target and `opened_at`, and the effective ids distinct. The
+    alternative is a store whose orphan rows vanish or a bare error out of a
+    reader, and both are the hole this rule closes.
     """
     path = Path(path)
     try:
@@ -180,78 +212,48 @@ def json_rows(path):
         raise StoreUnreadable(
             f"{path}: not a bvh.incidents/v1 object with an incidents list; "
             f"{path} is the cure — fix it or remove it")
-    rows, seen = [], set()
+    rows, seen, effective = [], set(), set()
     for row in data["incidents"]:
-        if not isinstance(row, dict) or not row.get("id"):
+        if not isinstance(row, dict) or not _text_ok(row.get("id")) \
+                or not str(row.get("id")).strip():
             raise StoreUnreadable(
-                f"{path}: a row is not an object with an id; {path} is the cure "
-                f"— fix it or remove it")
+                f"{path}: a row is not an object with a text id; {path} is the "
+                f"cure — fix it or remove it")
         if str(row["id"]) in seen:
             raise StoreUnreadable(
                 f"{path}: two rows share the id {row['id']!r}, which the import "
                 f"would refuse; {path} is the cure — fix it or remove it")
         seen.add(str(row["id"]))
-        if _class_of(row) == "open" and not _names(row):
+        if row.get("hit_id") is not None and not (
+                _text_ok(row.get("hit_id")) and str(row.get("hit_id")).strip()):
             raise StoreUnreadable(
-                f"{path}: an open row {row.get('id')!r} names no lane or no "
-                f"target, so it cannot block its lane; {path} is the cure — fix "
-                f"it or remove it")
-        if not isinstance(row.get("opened_at"), str) \
-                or not row["opened_at"].strip():
+                f"{path}: row {row['id']!r} carries a hit_id that is not text; "
+                f"{path} is the cure — fix it or remove it")
+        if not _rules_ok(row.get("rules")):
             raise StoreUnreadable(
-                f"{path}: a row {row.get('id')!r} has no opened_at; {path} is "
-                f"the cure — fix it or remove it")
+                f"{path}: row {row['id']!r} carries rules that are not a list "
+                f"of texts; {path} is the cure — fix it or remove it")
+        if _class_of(row) == "open":
+            if not (isinstance(row.get("lane"), str) and row["lane"].strip()
+                    and isinstance(row.get("target"), str)
+                    and row["target"].strip()):
+                raise StoreUnreadable(
+                    f"{path}: an open row {row['id']!r} names no lane or no "
+                    f"target, so it cannot block its lane; {path} is the cure — "
+                    f"fix it or remove it")
+            if not isinstance(row.get("opened_at"), str) \
+                    or not row["opened_at"].strip():
+                raise StoreUnreadable(
+                    f"{path}: an open row {row['id']!r} has no opened_at; "
+                    f"{path} is the cure — fix it or remove it")
+        key = effective_id(row)
+        if key in effective:
+            raise StoreUnreadable(
+                f"{path}: two rows are the same incident {key!r}; {path} is the "
+                f"cure — fix it or remove it")
+        effective.add(key)
         rows.append(row)
     return rows
-
-
-def _utc_instant(text):
-    """A stored moment as a UTC instant, or None when it cannot be compared.
-
-    Both stamps this compares are written by this harness in local wall-clock
-    time (`time.strftime`): a row's `opened_at` and `last_hit_at` by the writer,
-    and the store row's `closed_at` by `close_incident` (its caller's `at`, or
-    local now). Each is read in the zone it was written in and converted to UTC,
-    so a daylight-saving change cannot make a later hit read as earlier.
-    """
-    import datetime
-
-    if not isinstance(text, str) or not text.strip():
-        return None
-    try:
-        local = datetime.datetime.strptime(text.strip(), "%Y-%m-%dT%H:%M:%S")
-    except ValueError:
-        return None
-    try:
-        return local.astimezone(datetime.timezone.utc)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
-def _names(row):
-    """True when the row names a lane and a target, as text (no lone surrogate)."""
-    for name in ("lane", "target"):
-        value = row.get(name)
-        if not isinstance(value, str) or not value.strip():
-            return False
-    return True
-
-
-def _allowed(row, path):
-    """True when the row can be inserted as it stands, else False (listed only)."""
-    if not _names(row):
-        return False
-    for name in ("lane", "target"):
-        value = str(row.get(name))
-        if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
-            return False
-    session = row.get("session")
-    if session is not None:
-        if not isinstance(session, str):
-            return False
-        if any(0xD800 <= ord(character) <= 0xDFFF for character in session):
-            return False
-    return True
 
 
 def _look(conn):
@@ -277,40 +279,23 @@ def _look(conn):
 
 
 def _orphan_rows(rows, held):
-    """The open incidents among the JSON rows that the store does not hold.
+    """The open JSON rows whose effective id the store does not hold.
 
-    One place decides what an orphan is:
-      * an open row (an unknown status word counts as open, `_class_of`) whose id
-        the store does not hold at all;
-      * a row whose id the store holds **closed**, when the row carries a
-        `hit_id` the store does not hold and a `last_hit_at` that is not before
-        the close: a repeat hit that merged into that row while the store was
-        away. Its id is the `hit_id` and its `opened_at` is `last_hit_at`; two
-        stamps that cannot be compared, or that are equal, count as an orphan —
-        a hit is never dropped for a clock's sake.
+    One place decides what an orphan is: a row of the JSON that is open (an
+    unknown status word counts as open, `_class_of`) and whose **effective id**
+    — `hit_id` when it has one, else its own `id` — the store does not hold at
+    all. What the store says about the row's own `id` does not matter, and no
+    clock is compared: a hit is never dropped for a stamp's sake.
     """
-    ids = {str(row["id"]): row for row in held}
+    ids = {str(row["id"]) for row in held}
     found = []
     for row in rows:
-        key = str(row["id"])
-        mine = ids.get(key)
-        if mine is None:
-            if _class_of(row) == "open":
-                found.append(row)
-            continue                   # a closed unknown row changes nothing
-        if mine.get("status") == "open":
-            continue                   # the store holds it open: its own row
-        hit_id = row.get("hit_id")
-        if not isinstance(hit_id, str) or not hit_id or hit_id in ids:
+        if _class_of(row) != "open":
             continue
-        # the store holds this id closed: a later hit into that row is an orphan
-        hit_at = _utc_instant(row.get("last_hit_at"))
-        close_at = _utc_instant(mine.get("closed_at"))
-        if hit_at is not None and close_at is not None and hit_at < close_at:
-            continue
-        found.append(dict(row, id=hit_id, opened_at=row.get("last_hit_at")))
+        key = effective_id(row)
+        if key not in ids:
+            found.append(dict(row, id=key))
     return found
-
 
 def orphans(conn):
     """Open rows of the `incidents.json` beside this store that its id map lacks.
@@ -323,6 +308,26 @@ def orphans(conn):
     """
     rows, held = _look(conn)
     return _orphan_rows(rows, held)
+
+
+def _storable(row):
+    """True when this store can hold the row's lane, target, session and rules."""
+    for name in ("lane", "target"):
+        value = row.get(name)
+        if not isinstance(value, str) or not _text_ok(value):
+            return False
+    session = row.get("session")
+    if session is not None and not (isinstance(session, str)
+                                    and _text_ok(session)):
+        return False
+    rules = row.get("rules")
+    if rules is None:
+        return True
+    if isinstance(rules, str):
+        return _text_ok(rules)
+    if not isinstance(rules, list):
+        return False
+    return all(isinstance(rule, str) and _text_ok(rule) for rule in rules)
 
 
 def take_over(conn, at=None):
@@ -340,13 +345,12 @@ def take_over(conn, at=None):
     _require_tables(conn)
     schema.require_incidents_source(conn)
     rows, held = _look(conn)
-    ids = {str(row["id"]): row for row in held}
-    open_pairs = {str(row["id"]): row for row in held
-                  if row.get("status") == "open"}
+    open_rows = {str(row["id"]): row for row in held
+                 if row.get("status") == "open"}
     taken = []
     for row in _orphan_rows(rows, held):
-        if not _allowed(row, None):
-            continue                   # malformed: listed, never inserted
+        if not _storable(row):
+            continue                   # listed, never inserted: one bad row
         if _open_row(conn, row.get("lane"), row.get("target")) is not None:
             continue                   # that one is open here; this one waits
         rules = rules_list(row.get("rules"))
@@ -354,24 +358,24 @@ def take_over(conn, at=None):
                   "session": (None if row.get("session") is None
                               else str(row.get("session"))),
                   "target": str(row.get("target")), "rules": json.dumps(rules),
-                  "status": "open",
-                  "opened_at": str(row.get("opened_at") or _now(at)),
+                  "status": "open", "opened_at": str(row.get("opened_at")),
                   "opened_by": None, "closed_at": None, "close_record": None,
                   "close_source_id": None, "close_channel": None}
         try:
             _insert_incident(conn, values)
-        except sqlite3.IntegrityError:
-            continue                     # the store holds it after all
+        except (sqlite3.IntegrityError, UnicodeEncodeError,
+                sqlite3.InterfaceError):
+            continue                     # not a row this store can hold
         _append_event(conn, values["id"], "open", values["opened_at"], {
             "incident": values["id"], "lane": values["lane"],
             "target": values["target"], "rules": rules})
         taken.append(values["id"])
     for row in rows:
-        if _class_of(row) != "open":
+        if _class_of(row) != "open" or not _storable(row):
             continue
-        mine = open_pairs.get(str(row["id"]))
-        if mine is None or not row.get("hit_id") or not _allowed(row, None):
-            continue
+        mine = open_rows.get(str(row["id"]))
+        if mine is None or effective_id(row) == str(row["id"]):
+            continue                   # the store's own row, or not a repeat
         merged = _merged_rules(mine["rules"], rules_list(row.get("rules")))
         if merged == _rules_list(mine["rules"]):
             continue
@@ -584,7 +588,7 @@ def mark_imported(conn, imported, path, rows=None, skipped=0, sha256=None,
                 merged += 1
                 continue
             try:
-                _insert_incident(conn, row)
+                _insert_incident(conn, dict(row, id=effective_id(row)))
             except (sqlite3.IntegrityError, KeyError) as exc:
                 raise ImportRefused("import_row_invalid",
                                     f"row {row.get('id')!r}: {exc}") from None
@@ -815,6 +819,25 @@ def _waiting_on(conn, incident_id):
     return None
 
 
+def _old_id_note(conn, incident_id):
+    """A refusal that names the effective id, or says the row is already closed."""
+    rows, _held = _look(conn)
+    for row in rows:
+        key = effective_id(row)
+        if key == incident_id:
+            if row.get("status") == "closed":
+                raise ValueError(f"incident {incident_id} is already closed")
+            return ValueError(
+                f"incident {incident_id} is open in the JSON store and not "
+                f"taken over yet; a writer takes it over before it can be closed")
+        if incident_id in (str(row.get("id")), str(row.get("hit_id") or "")):
+            return ValueError(
+                f"incident {incident_id} is the row of {key!r}: a repeat hit has "
+                f"its own id, and {key} is the one this row is found and closed "
+                f"by; close {key}")
+    return None
+
+
 def incident(conn, incident_id):
     """One stored row by id, or None; the reader a close's recovery asks."""
     _require_tables(conn)
@@ -843,6 +866,9 @@ def close_incident(conn, incident_id, record, source_id, at=None):
             raise ValueError(
                 f"incident {incident_id} waits for {waiting} on the same lane "
                 f"and target, which is open in the store; close {waiting} first")
+        old = _old_id_note(conn, key)
+        if old is not None:
+            raise old
         raise KeyError(f"unknown incident {incident_id!r}")
     if row["status"] == "closed":
         raise ValueError(f"incident {incident_id} is already closed")

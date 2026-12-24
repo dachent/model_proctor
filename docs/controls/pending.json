@@ -839,7 +839,7 @@
         "incident_text_invalid"
       ],
       "acceptance_test": "core/tests/test_incidents.py::TextTest::test_a_lone_surrogate_is_refused_before_anything_is_written",
-      "reason": "plan 4.3 S7a: a lane, a target or a session that holds a lone surrogate cannot be encoded as UTF-8, so no store holds it; the hit is refused as incident_text_invalid before anything is written, whichever marker is in force"
+      "reason": "plan 4.3 S7a: a lane, a target or a session that holds a lone surrogate cannot be encoded as UTF-8 and an empty or missing lane or target names nothing, so the hit is refused as incident_text_invalid before anything is written, whichever marker is in force"
     },
     {
       "id": "ctl-incidents-store-lock-held",

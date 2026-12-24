@@ -324,8 +324,15 @@ def _row(index, row):
         if status != "closed":
             _refused("import_row_invalid",
                      f"row {incident_id!r}: an open incident carries a close record")
-    normalised = {"id": incident_id, "lane": row["lane"], "session": session,
-                  "target": row["target"], "rules": rules_text, "status": status,
+    hit_id = row.get("hit_id")
+    if hit_id is not None and not (type(hit_id) is str and _text(hit_id)):
+        _refused("import_row_invalid",
+                 f"row {incident_id!r}: hit_id must be non-empty text")
+    # the row is imported under its effective id: a repeat hit's own id, which is
+    # the id `incidents.open_incident` returned for it (lead ruling, 2026-12-24)
+    normalised = {"id": str(hit_id or incident_id), "lane": row["lane"],
+                  "session": session, "target": row["target"],
+                  "rules": rules_text, "status": status,
                   "opened_at": row["opened_at"], "opened_by": opened_by,
                   "closed_at": None, "close_record": None,
                   "close_source_id": None, "close_channel": None}
