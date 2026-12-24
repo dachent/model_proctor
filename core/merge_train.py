@@ -759,6 +759,7 @@ class ScratchRepo:
         self._known = set()
         self._cats = None
         self._dirty = True  # a new process cleans its clone before it works
+        self._patched = []  # the paths this merge's resolution patched
         # one fresh empty folder for this train's git calls (S1)
         self.hooks = Path(tempfile.mkdtemp(prefix="bvh-train-hooks-"))
         if not (self.path / ".git").exists():
@@ -1069,6 +1070,10 @@ class ScratchRepo:
 
     def merge(self, sha, message):
         self.ensure(sha)
+        # which paths a resolution patched belongs to this merge only: a list
+        # left over from an earlier round would be asked about a work tree it
+        # never touched
+        self._patched = []
         out = self._git(["merge", "--no-ff", "--no-edit", "-m", message, sha], cwd=self.path)
         if out.returncode == 0:
             return MergeOutcome(True, False)
