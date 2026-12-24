@@ -278,6 +278,9 @@ class Record(_Store):
         self.assertEqual(rows[0].payload["reason"], "adapter_unknown")
         self.assertEqual(rows[0].payload["blocked"][0]["code"],
                          ifc.ADAPTER_UNKNOWN)
+        self.assertEqual(rows[0].payload["blocked"][0]["reason"],
+                         "adapter_unknown")
+        self.assertEqual(rows[0].payload["blocked"][0]["page"], 0)
 
     def test_a_scan_without_a_project_is_refused(self):
         commands = self.commands(FakeTracker([ticket("DEMO-1")]))
