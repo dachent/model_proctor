@@ -59,6 +59,9 @@ for _path in (str(REPO / "core"), str(REPO / "packages" / "arguspilot"),
 import closure_store  # noqa: E402
 import closure_record  # noqa: E402
 import closure_verdict  # noqa: E402
+import lease_store as leases_module  # noqa: E402
+import outbound_gate  # noqa: E402
+import remote_writes  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 
@@ -74,6 +77,7 @@ BODY = "\n".join(LINES)
 ADF = [{"type": "paragraph", "content": [{"type": "text", "text": line}]}
        for line in LINES]
 GREEN = "the suite is green"
+POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
 _TEMPLATE = {}
 
 
@@ -348,54 +352,84 @@ class Current(Base):
 
 
 class Field:
-    """A tracker adapter with a field write, for the publish path."""
+    """A tracker whose field write is the closure record's own field."""
 
-    def __init__(self, lose=False, keep=None):
+    def __init__(self, *, down=False):
         self.fields = {}
         self.keys = {}
+        self.down = down
         self.writes = []
-        self.lose = lose
-        self.keep = keep
 
     def set_field(self, key, field, value, intent_key):
         self.writes.append((key, field, value, intent_key))
-        self.keys[intent_key] = ifc.Found(intent_key, "field-" + key, "field")
+        if self.down:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.ADAPTER_REFUSED, "the ticket is gone")
         self.fields[(key, field)] = value
+        self.keys[intent_key] = ifc.Found(intent_key, "field-" + key, "field")
         return ifc.Delivery("read_back", key=intent_key,
-                            remote_id="field-" + key,
-                            read_back=self.keep if self.keep else value)
+                            remote_id="field-" + key, read_back=value)
 
     def lookup_by_key(self, intent_key):
         found = self.keys.get(intent_key)
-        if self.lose or found is None:
+        if found is None:
             raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
-                                       ifc.ADAPTER_UNKNOWN
-                                       if self.lose else ifc.KEY_LOOKUP_MISSING,
-                                       intent_key)
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
         return found
 
 
 class Publish(Base):
+    def publishes(self, world, record, tracker):
+        """A real gate and a real RemoteWriter over the world's own store."""
+        gate = outbound_gate.OutboundGate(conn=world.conn, lane="s6/p05",
+                                         policy=POLICY)
+        adapter = gate.gated_tracker(tracker)
+        leases = leases_module.LeaseStore(
+            world.built["path"],
+            clock=lambda: remote_writes._iso(__import__("time").time()))
+        writer = remote_writes.RemoteWriter(
+            world.built["path"], lane="s6/p05", policy=POLICY,
+            repo="example/repo", settle_seconds=30,
+            sleep=lambda _seconds: None, lease_store=leases)
+        self.addCleanup(writer.close)
+        return writer, adapter
+
     def test_the_record_hash_is_written_once_and_read_back(self):
         world = self.world()
         issued = world.issue()
-        adapter = Field()
-        out = world.record.publish(issued.record, adapter, "bvh:publish-1")
+        tracker = Field()
+        writer, adapter = self.publishes(world, issued.record, tracker)
+        out = world.record.publish(issued.record, writer, adapter)
         self.assertEqual(out["value"], issued.record.record_hash)
-        self.assertEqual(adapter.fields[(TICKET, closure_record.FIELD)],
+        self.assertEqual(tracker.fields[(TICKET, closure_record.FIELD)],
                          issued.record.record_hash)
-        self.assertEqual(len(adapter.writes), 1)
-        lost = Field(lose=True)
+        self.assertEqual(len(tracker.writes), 1)
+        # the same key twice is one write (LED-4), and the reply is read back
+        again = world.record.publish(issued.record, writer, adapter)
+        self.assertEqual(again["intent_key"], out["intent_key"])
+        self.assertFalse(again["sent"])
+        self.assertEqual(len(tracker.writes), 1)
+        # one intent row for it, confirmed
+        rows = world.conn.execute(
+            "SELECT state, kind FROM remote_write_intents WHERE key=?",
+            (out["intent_key"],)).fetchall()
+        self.assertEqual([(row["kind"], row["state"]) for row in rows],
+                         [("field_write", "CONFIRMED")])
+
+    def test_a_write_the_lookup_never_finds_is_not_a_publish(self):
+        world = self.world()
+        issued = world.issue()
+
+        class Lost(Field):
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING, intent_key)
+
+        tracker = Lost()
+        writer, adapter = self.publishes(world, issued.record, tracker)
         self.assertRefused(closure_record.RECORD_UNPUBLISHED,
-                           world.record.publish, issued.record, lost,
-                           "bvh:publish-2")
-        self.assertEqual(len(lost.writes), 1)
-        # a tracker that kept its old value is not a write either
-        stale = Field(keep="an older record")
-        self.assertRefused(closure_record.RECORD_UNPUBLISHED,
-                           world.record.publish, issued.record, stale,
-                           "bvh:publish-3")
-        self.assertEqual(len(stale.writes), 1)
+                           world.record.publish, issued.record, writer, adapter)
+        self.assertEqual(len(tracker.writes), 1)
 
 
 class Cli(Base):

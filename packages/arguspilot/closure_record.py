@@ -79,6 +79,8 @@ import receipt_store as receipts_module  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 INTERFACE = "ClosureRecord"
+#: Every keyed remote write carries this prefix (LED-4); a field write too.
+KEY_PREFIX = "bvh:"
 #: The controls this module ships (CTL-1); core/control_registry.py scans it.
 CONTROLS = ("ctl-s6-verbatim-item", "ctl-s6-record-verdict",
             "ctl-s6-residual-unowned")
@@ -659,46 +661,46 @@ class ClosureRecord:
         return {"counts": counts, "rows": len(rows)}
 
     # -- the field ---------------------------------------------------------
-    def publish(self, record, adapter, intent_key):
-        """Carry the record hash to the tracker field, one keyed write, read back.
+    def publish(self, record, writer, adapter, intent_key=None):
+        """Carry the record hash to the tracker field, one keyed remote write.
 
-        `adapter` is the gated adapter (the write passes the outbound gate). The
-        reply is settled by one `lookup_by_key`, so a lost reply is re-read, not
-        re-sent. There is no remote-write intent row for a field write: the
-        frozen `REMOTE_WRITE_KINDS` has no field kind, and this module does not
-        change a frozen file.
+        LED-4's one path: `RemoteWriter.send` records the intent, the gated
+        adapter writes the field, and the reply is settled by one
+        `lookup_by_key` — a lost reply is re-read, never re-sent. The kind is
+        `field_write` (`REMOTE_WRITE_KINDS`, S-PLN-A's change), whose table row
+        wants `Found(kind="field")` from the tracker and no listing.
         """
         if record is None or not getattr(record, "record_hash", None):
             raise RecordRefused("publish", ifc.ARGUMENT_MISSING,
                                 "a current record with its hash is required")
-        _text("publish", "intent_key", intent_key, required=True)
+        if writer is None or not hasattr(writer, "send"):
+            raise RecordRefused("publish", ifc.ARGUMENT_MISSING,
+                                "a RemoteWriter is required: a field write is a "
+                                "keyed remote write")
         if adapter is None or not hasattr(adapter, "set_field"):
             raise RecordRefused("publish", ifc.ADAPTER_UNKNOWN,
                                 "the adapter carries no field write")
+        key = intent_key or "%sfield:%s:%s" % (KEY_PREFIX, record.ticket_key,
+                                               record.record_hash[:12])
+        _text("publish", "intent_key", key, required=True)
+        value = record.record_hash
         try:
-            delivery = adapter.set_field(record.ticket_key, FIELD,
-                                         record.record_hash, intent_key)
+            out = writer.send(
+                adapter,
+                lambda gated, intent: gated.set_field(record.ticket_key, FIELD,
+                                                      value, intent),
+                kind="field_write", target=record.ticket_key, body=value,
+                key=key, ticket_key=record.ticket_key)
         except ifc.InterfaceRefused as exc:
             raise RecordRefused("publish", exc.code, exc.detail) from None
-        if delivery is None or delivery.read_back != record.record_hash:
+        if out.intent.state != "CONFIRMED":
             raise RecordRefused(
                 "publish", RECORD_UNPUBLISHED,
-                "the field does not carry the record hash it was given: a "
-                "returned call is not a write")
-        try:
-            found = adapter.lookup_by_key(intent_key)
-        except ifc.InterfaceRefused as exc:
-            raise RecordRefused(
-                "publish", RECORD_UNPUBLISHED,
-                "the write is not settled: the key lookup said %s" % exc.code) \
-                from None
-        if delivery.remote_id and found.remote_id != delivery.remote_id:
-            raise RecordRefused(
-                "publish", RECORD_UNPUBLISHED,
-                "the object behind the key is %r, not the %r the write returned"
-                % (found.remote_id, delivery.remote_id))
-        return {"ticket": record.ticket_key, "field": FIELD,
-                "value": record.record_hash, "remote_id": found.remote_id}
+                "the field write is %s, not confirmed: %s"
+                % (out.intent.state, out.why))
+        return {"ticket": record.ticket_key, "field": FIELD, "value": value,
+                "intent_key": key, "sent": out.sent,
+                "remote_id": out.result.remote_id if out.result else None}
 
 
 def _evidence(value):
