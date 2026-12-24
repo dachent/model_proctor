@@ -13,10 +13,10 @@ jobs:
     # regression (#92) shipped precisely because nothing ran the installed
     # layout anywhere. Ubuntu would green-light code that cannot run here.
     runs-on: windows-latest
-    # 30, not 20 (S4): a clean run of this step took 16m16s (run 51142424675) and
-    # the merge train's was cancelled at 20. No test or check changes here; the
-    # slowest suite is being made faster separately.
-    timeout-minutes: 30
+    # 45, not 30 (S2): the sprint's last PRs bring about 15 minutes of tests on
+    # top of the 30 a clean run needed, and the merge train's own suite is the
+    # slowest in core/tests. The timeout is a backstop, not a schedule.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,7 +49,10 @@ jobs:
           $current = [ordered]@{}
           foreach ($s in $suites) {
             Write-Host "=== $s ==="
-            python -m unittest discover -s $s 2>&1 | Tee-Object -Variable out
+            # One result per test beside the same text: the sprint's A/B compare
+            # (S11-inc-B) reads one report per arm, and nothing else writes it.
+            $report = "test-reports/$($s.Replace('/', '__')).json"
+            python scripts/run_report.py run --suite $s --out $report 2>&1 | Tee-Object -Variable out
             $code = $LASTEXITCODE
             $text = $out | Out-String
             $ran = [regex]::Match($text, '(?m)^Ran (\d+) tests? in')
@@ -118,3 +121,31 @@ jobs:
           python -c "import sys, pathlib; sys.path.insert(0, 'scripts'); import install; t = pathlib.Path(sys.argv[1]); missing = [n for n in install.REQUIRED_AFTER_INSTALL if not (t / n).is_file()]; print('missing:', missing); sys.exit(1 if missing else 0)" $tools
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Test-Path (Join-Path $skills "model-proctor/SKILL.md"))) { Write-Host "skill not installed"; exit 1 }
+      - name: One report for arm B, when this tree carries the sprint's manifest
+        # Nobody has joined a real arm B artifact yet: this is the same join the
+        # sprint's compare reads, over this run's own reports. A tree without the
+        # manifest (before #173) says so; a refusal is red.
+        if: always()
+        shell: pwsh
+        run: |
+          $reports = @(Get-ChildItem test-reports -Filter *.json -ErrorAction SilentlyContinue)
+          $dirty = @($reports | Where-Object { (Get-Content $_.FullName -Raw | ConvertFrom-Json).dirty -eq $true })
+          Write-Host "arm B reports: $($reports.Count) suites, $($dirty.Count) say the tree was dirty"
+          if (-not (Test-Path docs/ab/manifest.json)) { Write-Host "no docs/ab/manifest.json at this tree: no arm B report"; exit 0 }
+          New-Item -ItemType Directory -Force -Path evals/replay/out | Out-Null
+          python scripts/run_report.py join --manifest docs/ab/manifest.json --suites test-reports --outputs evals/replay/out --run-id ${{ github.run_id }} --attempt ${{ github.run_attempt }} --sha HEAD --out report.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $r = Get-Content report.json -Raw | ConvertFrom-Json
+          Write-Host "arm B report: status=$($r.status) tests=$($r.tests.PSObject.Properties.Name.Count) absent=$($r.absent -join ',')"
+      - name: Keep this run's per-test reports
+        # Even a failed run must leave its reports behind: they are the arm's
+        # evidence for the sprint compare, and a red suite is the case they matter most.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            current-counts.json
+            report.json
+          if-no-files-found: warn

@@ -1,6 +1,6 @@
 {
   "core/tests": {
-    "ran": 2731,
+    "ran": 3224,
     "skipped": 0,
     "failed": 0
   },
@@ -15,7 +15,7 @@
     "failed": 0
   },
   "harnesses/kimi-code/loop/tests": {
-    "ran": 91,
+    "ran": 95,
     "skipped": 0,
     "failed": 0
   },
@@ -40,7 +40,7 @@
     "failed": 0
   },
   "scripts/tests": {
-    "ran": 139,
+    "ran": 197,
     "skipped": 2,
     "failed": 0
   }
