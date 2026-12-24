@@ -67,7 +67,7 @@ def hook(name, default=None):
     return HOOKS.get(name, default)
 
 
-_SEAMS = ("adapter", "seats", "heartbeat", "after_tick")
+_SEAMS = ("adapter", "seats", "plan", "heartbeat", "after_tick")
 
 
 def __getattr__(name):

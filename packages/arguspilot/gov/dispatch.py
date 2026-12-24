@@ -544,6 +544,12 @@ def tick(governor, report, comparison, at=None):
                               "gated_by": getattr(held, "hold_id", None)})
         if held is not None:
             continue
+        try:
+            plan = _plan(governor, target)
+        except DispatchRefused as exc:
+            body["refused"].append({"target": target.key, "code": exc.code,
+                                    "detail": exc.detail})
+            continue
         model = _model(governor, target) if body.get("models") else None
         if body.get("models") and model is None:
             body["refused"].append({"target": target.key,
@@ -551,7 +557,8 @@ def tick(governor, report, comparison, at=None):
                                     "detail": "no model recorded for the seat, "
                                               "so no start"})
             continue
-        one = _start(governor, target, at=stamp, model=model)
+        one = _start(governor, target, at=stamp, model=model,
+                     plan=plan.get("digest"))
         for state in ("started", "woken", "running"):
             if one.get("state") == state:
                 body[state].append(one)
@@ -564,7 +571,14 @@ def tick(governor, report, comparison, at=None):
 
 
 def _seat(governor, target, models=None):
-    """S7a-C's seat verdict, given the roster; no hook is no verdict (None)."""
+    """S7a-C's seat verdict: the roster, the lock and the served credentials.
+
+    The three fields are S7a-C's seam (`lanes/s1/S7a-C-seam.md`): the hook is
+    given `models=`, `lock=` (this governor's mutex, so a seat cannot be
+    preflighted for another process) and `credentials=` (what the governor's own
+    profile serves). A hook that takes none of them is offered `models=` alone,
+    so a local stand-in keeps working until the module is merged.
+    """
     try:
         import gov
     except ImportError:
@@ -572,15 +586,49 @@ def _seat(governor, target, models=None):
     call = gov.hook("seats")
     if call is None:
         return None
-    try:
-        body = call(target, models=models)
-    except TypeError:
+    served = {"models": models, "lock": getattr(governor.lock, "name", None),
+              "credentials": {"profile": governor.config.get("profile"),
+                              "served": False}}
+    body = None
+    for kwargs in (served, {"models": models}):
+        try:
+            body = call(target, **kwargs)
+            break
+        except TypeError:
+            continue
+    else:
         raise DispatchRefused("seat", ifc.ADAPTER_REFUSED,
-                              "the seats hook does not take the model roster")
+                              "the seats hook takes neither the seam's fields "
+                              "nor the model roster")
     return body if isinstance(body, dict) else None
 
 
-def _start(governor, target, at=None, model=None):
+def _plan(governor, target):
+    """S-PLN-C's `dispatchable` before the start, and the plan digest it names.
+
+    A local stand-in (the `plan` hook, or no hook at all) answers "no plan gate
+    here" with `ok=True` and no digest; once S-PLN-C's module is merged its
+    `dispatchable` is called instead. A gate that says no is one named refusal.
+    """
+    try:
+        import gov
+    except ImportError:
+        gov = None
+    call = gov.hook("plan") if gov is not None else None
+    if call is None:
+        return {"ok": True, "digest": None, "by": "no plan gate"}
+    body = call(target)
+    if not isinstance(body, dict) or body.get("ok") is not True:
+        raise DispatchRefused(
+            "plan", (body or {}).get("code", ifc.POLICY_REFUSED) if
+            isinstance(body, dict) else ifc.POLICY_REFUSED,
+            "the plan gate refused %r: %s" % (
+                target.key, (body or {}).get("detail") if isinstance(body, dict)
+                else "no answer"))
+    return body
+
+
+def _start(governor, target, at=None, model=None, plan=None):
     """Start or wake one lane through the adapter; the slot comes first (B6/B7)."""
     host = governor.host
     if host is None:
@@ -607,7 +655,7 @@ def _start(governor, target, at=None, model=None):
             return {"target": target.key, "state": "running",
                     "session_id": row["sid"], "detail": "the turn is running"}
         return _wake(governor, target, row, stamp, model=model)
-    return _bind(governor, target, stamp, model=model)
+    return _bind(governor, target, stamp, model=model, plan=plan)
 
 
 def _lease(governor, key, lane):
@@ -659,7 +707,7 @@ def _model(governor, target):
     return None
 
 
-def _bind(governor, target, stamp, model=None):
+def _bind(governor, target, stamp, model=None, plan=None):
     slot_key, lease = _lease(governor, stamp, target.lane)
     try:
         binding = governor.host.bind(target.lane, lease.lease_id, slot_key,
@@ -678,7 +726,9 @@ def _bind(governor, target, stamp, model=None):
                 "slot_key": binding.slot_key}
     renamed = caps.rename_slot(governor.leases(), binding.slot_id,
                                binding.slot_key, binding.session_id)
-    return {"target": target.key, "state": "started",
+    bound = _bind_run(governor, binding, target, plan=plan, at=stamp)
+    return {"target": target.key, "state": "started", "plan": plan,
+            "run": bound, 
             "lane": target.lane, "session_id": binding.session_id,
             "slot": binding.slot_id, "renamed": renamed["renamed"],
             "name": binding.read_back}
@@ -716,6 +766,40 @@ def _wake(governor, target, row, stamp, model=None):
         slot_id = sent.slot_id
     return {"target": target.key, "state": "woken", "lane": target.lane,
             "session_id": row["sid"], "slot": slot_id, "renamed": renamed}
+
+
+def _bind_run(governor, binding, target, plan=None, at=None):
+    """S6-A's `Ledger.bind_run`: the session bound to its run and its branch.
+
+    The run id is the start intent's own key, the branch is the full lane name's,
+    and the call is made only where the ledger offers it (`core/ledger.py`,
+    S6-A's seam): a ledger without it records the binding in the start event
+    instead, and says so, so no ticket is closed on a promise.
+    """
+    ledger = governor.store()
+    run_id = binding.slot_key or binding.session_id
+    branch = "step/" + str(target.lane).strip("/")
+    call = getattr(ledger, "bind_run", None)
+    body = {"run_id": run_id, "branch": branch, "session_id": binding.session_id,
+            "plan": plan}
+    if not callable(call):
+        body["bound"] = False
+        body["why"] = "this ledger has no bind_run (S6-A's seam)"
+        _append(ledger, governor.store().connection(), ifc.Event(
+            event_id="run_bind:%s:1" % run_id, kind="state",
+            entity_type="run", entity_id=run_id, at=clock.now(at),
+            payload=body))
+        return body
+    revision = ledger.current_revision(governor.store().connection(), "run",
+                                       run_id)
+    try:
+        call(governor.store().connection(), run_id, binding.session_id, branch,
+             revision)
+        body["bound"] = True
+    except (ifc.InterfaceRefused, TypeError) as exc:
+        body["bound"] = False
+        body["why"] = getattr(exc, "code", type(exc).__name__)
+    return body
 
 
 def _title(lane):

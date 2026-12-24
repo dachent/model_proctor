@@ -324,6 +324,47 @@ class Guards(GovCase):
         self.assertEqual(self.host(governor).sessions, {})
 
 
+class Seams(GovCase):
+    """The three seam calls the lead named, each with a local stand-in (n4)."""
+
+    def test_a_start_records_its_run_binding_plan_and_seat_fields(self):
+        import gov
+        seen = {}
+
+        def plan(target):
+            seen["plan"] = target.key
+            return {"ok": True, "digest": "sha256:" + "a" * 64}
+
+        gov.register("plan", plan)
+        self.addCleanup(gov.register, "plan", None)
+        governor = self.governor()
+        report = self.tick(governor)
+        started = report.dispatch["started"][0]
+        self.assertEqual(seen.get("plan"), "t-1", "dispatchable runs before the start")
+        self.assertEqual(started["plan"], "sha256:" + "a" * 64,
+                         "the plan digest is in the start's record")
+        run = started["run"]
+        self.assertEqual(run["branch"], "step/s7a/lane-a")
+        self.assertEqual(run["session_id"], started["session_id"])
+        self.assertIn("bound", run)
+        events = [json.loads(row["payload"]) for row in
+                  self.conn.execute("SELECT payload FROM events WHERE "
+                                    "entity_type='run'")]
+        self.assertEqual(len(events), 1, events)
+
+    def test_a_plan_gate_that_says_no_refuses_the_start(self):
+        import gov
+        gov.register("plan", lambda target: {"ok": False, "code": "policy_refused",
+                                             "detail": "the plan is unpublished"})
+        self.addCleanup(gov.register, "plan", None)
+        report = self.tick(self.governor())
+        self.assertEqual(report.dispatch["started"], [])
+        self.assertEqual([row["target"] for row in report.dispatch["refused"]],
+                         ["t-1"])
+        self.assertIn("the plan is unpublished",
+                      report.dispatch["refused"][0]["detail"])
+
+
 class Unreadable(GovCase):
     """AC11 through the shipped path: a store of another version refuses and pages."""
 
