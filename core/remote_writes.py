@@ -95,7 +95,7 @@ KIND_TABLE = {
     "approval": (("approval",), ("approval",), False),
     "push": (("branch",), ("branch",), False),
     "status_write": (("transition",), ("check",), True),
-    "field_write": (("field",), ("field",), False),
+    "field_write": (("field",), ("field",), True),
     "anchor_post": (("comment",), ("comment",), True),
     "custody_export": (("custody",), ("custody",), False),
     "page": (("comment",), ("comment",), True),
@@ -536,11 +536,16 @@ class RemoteWriter:
                                          f"a key is {KEY_PREFIX}<intent id>")
         intent_id = key[len(KEY_PREFIX):] if key else "rw-" + uuid.uuid4().hex
         key = key or KEY_PREFIX + intent_id
+        # A field write's body is the value alone: the key lives in a note
+        # comment the tracker posts after the field, and the object the lookup
+        # answers carries the hash of the field's current value — never of the
+        # value with the key line on it.
+        hashed = (body_hash(body) if kind == "field_write"
+                  else body_hash(body_with_key(body, key, key_placement)))
         candidate = Intent(
             intent_id=intent_id, key=key, kind=kind, state="INTENDED",
             target=target, key_placement=key_placement, ticket_key=ticket_key,
-            run_id=run_id, body_hash=body_hash(body_with_key(
-                body, key, key_placement)), body_ref=None,
+            run_id=run_id, body_hash=hashed, body_ref=None,
             created_by=_text(created_by or self.created_by, "begin",
                              "created_by"), created_at=self._now())
         with self._writing("begin") as conn:
@@ -889,6 +894,18 @@ class RemoteWriter:
             adapter, stored,
             demand_target=not attempted or self._holds_restore("settle"),
             state=state)
+        if stored.kind == "field_write" and reading.verdict == "doubt" \
+                and reading.why == "the content differs":
+            # The field holds another value. If the note comment is there, ours
+            # landed and somebody else has overwritten it since: a settled end,
+            # never sent again. Without the note it is someone else's write, and
+            # the settle window decides NOT_FOUND — the next send then runs into
+            # the expected version, so nobody's value is destroyed either way.
+            if self._listing(adapter, stored):
+                return self._overwritten(stored, current)
+            _kinds, uses_listing = _expected(stored.kind, adapter)
+            return self._not_found(adapter, stored, lease, current,
+                                   uses_listing)
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
                                        f"confirmed", current)
@@ -998,6 +1015,54 @@ class RemoteWriter:
             if state in ("alive", "unreadable"):
                 return True
         return False
+
+    def _overwritten(self, stored, current):
+        """LANDED AND OVERWRITTEN: the write landed, and another value stands now.
+
+        The key's note is on the ticket, so the write happened; the field holds
+        somebody else's value, so writing again would destroy it. The intent is
+        CONFIRMED with a LANDED row whose `read_back` says `overwritten`: a
+        settled end, and `send` returns it instead of sending anything.
+        """
+        with self._writing("settle") as conn:
+            row = conn.execute("SELECT state FROM remote_write_intents WHERE "
+                               "intent_id=?", (stored.intent_id,)).fetchone()
+            if row is None:
+                raise RemoteWriteRefused("settle", ifc.ARGUMENT_MISSING,
+                                         "the intent row is gone")
+            if row["state"] == "CONFIRMED":
+                return WriteOutcome(stored._replace(state="CONFIRMED"),
+                                    self.result(stored.intent_id), False,
+                                    "already confirmed")
+            if current is None:
+                conn.execute(
+                    "INSERT INTO remote_write_results(intent_id, outcome, "
+                    "read_back, body_hash, written_at, confirmed_at, "
+                    "reconcile_seq) VALUES(?, 'LANDED', 'overwritten', ?, ?, ?, "
+                    "0)", (stored.intent_id, stored.body_hash, self._now(),
+                           self._now()))
+            else:
+                conn.execute(
+                    "UPDATE remote_write_results SET outcome='LANDED', "
+                    "read_back='overwritten', body_hash=?, "
+                    "written_at=COALESCE(written_at, ?), confirmed_at=? WHERE "
+                    "intent_id=?", (stored.body_hash, self._now(), self._now(),
+                                    stored.intent_id))
+            cursor = conn.execute(
+                "UPDATE remote_write_intents SET state='CONFIRMED' WHERE "
+                "intent_id=? AND state IN ('INTENDED', 'WRITTEN', "
+                "'OUTCOME_UNKNOWN')", (stored.intent_id,))
+            if cursor.rowcount != 1:
+                raise RemoteWriteRefused("settle", ifc.ILLEGAL_TRANSITION,
+                                         "the intent moved under the "
+                                         "confirmation")
+            landed = self._result(conn.execute(
+                "SELECT * FROM remote_write_results WHERE intent_id=?",
+                (stored.intent_id,)).fetchone())
+        return WriteOutcome(stored._replace(state="CONFIRMED"), landed, False,
+                            "LANDED AND OVERWRITTEN: the key is on the ticket "
+                            "and the field holds another value; nothing is sent "
+                            "again")
 
     def _not_found(self, adapter, stored, lease, current,
                    uses_listing=False):

@@ -28,6 +28,7 @@ may return.
 
 Stdlib only, Python 3.10.
 """
+import hashlib
 import os
 import re
 import sqlite3
@@ -347,14 +348,18 @@ CASES: Tuple[Case, ...] = (
          (ifc.ARGUMENT_MISSING,), "publishing names its ticket"),
     Case("TrackerAdapter", "read_plan", ("",), (ifc.ARGUMENT_MISSING,),
          "a plan is read by ticket"),
-    Case("TrackerAdapter", "set_field", ("", "assignment", "v", "bvh:x"),
+    Case("TrackerAdapter", "set_field", ("", "assignment", "v", "v1", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "a field write names its ticket"),
-    Case("TrackerAdapter", "set_field", ("PROJ-1", "", "v", "bvh:x"),
+    Case("TrackerAdapter", "set_field", ("PROJ-1", "", "v", "v1", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "a field write names its field"),
-    Case("TrackerAdapter", "set_field", ("PROJ-1", "assignment", "", "bvh:x"),
+    Case("TrackerAdapter", "set_field", ("PROJ-1", "assignment", "", "v1", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "a field write names its value"),
-    Case("TrackerAdapter", "set_field", ("PROJ-1", "assignment", "v", ""),
+    Case("TrackerAdapter", "set_field", ("PROJ-1", "assignment", "v", "v1", ""),
          (ifc.INTENT_KEY_REQUIRED,), "a field write carries its key"),
+    Case("TrackerAdapter", "read_field", ("", "assignment"),
+         (ifc.ARGUMENT_MISSING,), "a field is read by ticket"),
+    Case("TrackerAdapter", "read_field", ("PROJ-1", ""),
+         (ifc.ARGUMENT_MISSING,), "a field is read by name"),
     Case("TrackerAdapter", "validate_delivery", ("PROJ-1", None),
          (ifc.ARGUMENT_MISSING,), "a delivery is validated against something"),
     # --- CodeHost
@@ -1192,33 +1197,113 @@ def _scenario_host_settings(impl):
 
 
 def _scenario_assignment_replay(impl):
-    """PLN-4: one field write per intent key; a replayed assignment is refused."""
+    """PLN-4: a field write holds what it wrote, over the version it read.
+
+    Four faults are refused here, each named: a delivery that does not read back
+    the value written, a field the adapter will not write answered as delivered,
+    a stale version that writes anyway, and one intent key spent on another
+    ticket. A field write also leaves its key in a note comment, and the object
+    the lookup answers carries the hash of the field's **current value**.
+    """
     seeds = seed_values(impl)
     key = seeds["ticket_key"]
+    other = seeds.get("second_ticket_key")
     field = seeds.get("field_name") or "assignment"
-    first = impl.set_field(key, field, "arguspilot.assignment/v1:nonce-1",
-                           "bvh:suite-assign-1")
+    before = impl.read_field(key, field)
+    if not isinstance(before, ifc.FieldView):
+        raise ContractError(f"read_field returned {before!r}")
+    value = "arguspilot.assignment/v1:nonce-1"
+    first = impl.set_field(key, field, value, before.version, "bvh:suite-assign-1")
     if not isinstance(first, ifc.Delivery):
         raise ContractError(f"set_field returned {first!r}")
-    again = impl.set_field(key, field, "arguspilot.assignment/v1:nonce-1",
-                           "bvh:suite-assign-1")
-    if again.remote_id != first.remote_id:
-        raise ContractError(f"one write under one intent key made two objects: "
-                            f"{first.remote_id!r}, then {again.remote_id!r}")
+    if first.read_back != value:
+        raise ContractError(f"set_field read back {first.read_back!r} where it "
+                            f"wrote {value!r}: the delivery must carry the "
+                            "value, and only the value")
+    after = impl.read_field(key, field)
+    if after.value != value:
+        raise ContractError(f"the field holds {after.value!r} after {value!r} was "
+                            "written: the field holds the value exactly")
     found = impl.lookup_by_key("bvh:suite-assign-1")
-    if not isinstance(found, ifc.Found) or found.remote_id != first.remote_id:
-        raise ContractError(f"the field write is not found by its key: {found!r}")
-    if found.kind != "field":
-        raise ContractError(f"the field write is found as kind {found.kind!r}: a "
-                            "field write is `field` (LED-4's field_write)")
+    if not isinstance(found, ifc.Found) or found.kind != "field":
+        raise ContractError(f"the field write is not found as kind 'field': "
+                            f"{found!r}")
+    if found.body_hash != _value_hash(after.value):
+        raise ContractError("Found.body_hash is not the hash of the field's "
+                            f"current value ({found.body_hash!r}): a note line "
+                            "must never be hashed with it")
+    notes = [one for one in impl.read_comments(key) if one.key == "bvh:suite-assign-1"]
+    if not notes:
+        raise ContractError("no note comment carries the field write's key: the "
+                            "key lives in a note written after the field")
+    again = impl.set_field(key, field, value, after.version, "bvh:suite-assign-1")
+    if again.read_back != value:
+        raise ContractError(f"the same key and arguments read back "
+                            f"{again.read_back!r}: one write answered one value")
     try:
         impl.set_field(key, field, "arguspilot.assignment/v1:nonce-2",
-                       "bvh:suite-assign-1")
+                       after.version, "bvh:suite-assign-1")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.DUPLICATE_EVENT:
-            raise ContractError(f"a replayed write refused as {exc.code}")
+            raise ContractError(f"a spent key refused as {exc.code}")
     else:
-        raise ContractError("a replayed assignment was applied a second time")
+        raise ContractError("one intent key wrote a second value")
+    if impl.read_field(key, field).value != value:
+        raise ContractError("a refused write changed the field")
+    try:
+        impl.set_field(key, field, "arguspilot.assignment/v1:nonce-3",
+                       before.version, "bvh:suite-assign-stale")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.VERSION_CONFLICT:
+            raise ContractError(f"a stale version refused as {exc.code}")
+    else:
+        raise ContractError("a write over a stale version landed")
+    if impl.read_field(key, field).value != value:
+        raise ContractError("a stale write changed the field: nothing is "
+                            "written when the version is not the one read")
+    if other:
+        try:
+            impl.set_field(other, field, value, impl.read_field(other, field).version,
+                           "bvh:suite-assign-1")
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.DUPLICATE_EVENT:
+                raise ContractError(f"a key spent on another ticket refused as "
+                                    f"{exc.code}")
+        else:
+            raise ContractError("one intent key wrote the same value to another "
+                                "ticket")
+    unwritable = seeds.get("unwritable_field")
+    if unwritable:
+        try:
+            impl.set_field(key, unwritable, "3", "0", "bvh:suite-unwritable")
+        except ifc.InterfaceRefused as exc:
+            if exc.code not in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
+                raise ContractError(f"a field the adapter will not write "
+                                    f"refused as {exc.code}")
+            if unwritable not in str(exc.detail or ""):
+                raise ContractError(f"the refusal does not name {unwritable!r}")
+        else:
+            raise ContractError(f"a field the adapter will not write was "
+                                f"answered as delivered ({unwritable!r})")
+        try:
+            impl.read_field(key, unwritable)
+        except ifc.InterfaceRefused as exc:
+            if exc.code not in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
+                raise ContractError(f"a field the adapter will not read refused "
+                                    f"as {exc.code}")
+        else:
+            raise ContractError("a field the adapter will not read answered a value")
+
+
+class _RefusalProbe:  # pragma: no cover - the suite only names its shape
+    """A field the adapter will not write is refused, and the scenario proves it
+    through `seed_values(impl)["unwritable_field"]` when the fixture declares
+    one; the fake's own test holds it."""
+
+
+def _value_hash(value):
+    """The hash a field write's `Found.body_hash` carries: the value, alone."""
+    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
 
 
 def _utc_z(text):
@@ -1873,8 +1958,15 @@ def _call_read_plan(impl):
 
 
 def _call_set_field(impl):
-    return (_ticket(impl), "assignment", "arguspilot.assignment/v1:nonce-9",
+    key = _ticket(impl)
+    field = seed_values(impl).get("field_name") or "assignment"
+    version = impl.read_field(key, field).version
+    return (key, field, "arguspilot.assignment/v1:nonce-9", version,
             "bvh:suite-field")
+
+
+def _call_read_field(impl):
+    return (_ticket(impl), seed_values(impl).get("field_name") or "assignment")
 
 
 def _call_host_settings(impl):
@@ -2041,6 +2133,8 @@ CALLS: Tuple[Call, ...] = (
          prepare=_call_read_plan),
     Call("TrackerAdapter", "set_field", None, ifc.Delivery,
          prepare=_call_set_field),
+    Call("TrackerAdapter", "read_field", None, ifc.FieldView,
+         prepare=_call_read_field),
     Call("TrackerAdapter", "read_settings", (), list),
     Call("TrackerAdapter", "validate_delivery", None, ifc.Delivery,
          prepare=_call_tracker_validate),

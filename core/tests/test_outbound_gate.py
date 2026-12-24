@@ -166,8 +166,9 @@ class RecordingTracker:
             self._refuse("read_plan", ifc.ARGUMENT_MISSING)
         return ifc.PlanView(locator="comment:1", digest="d", version="v1")
 
-    def set_field(self, key, field, value, intent_key):
-        self._record("set_field", (key, field, value, intent_key))
+    def set_field(self, key, field, value, expected_version, intent_key):
+        self._record("set_field", (key, field, value, expected_version,
+                                   intent_key))
         if not key or not field or not value:
             self._refuse("set_field", ifc.ARGUMENT_MISSING)
         if not intent_key:
@@ -175,6 +176,12 @@ class RecordingTracker:
         self.written[intent_key] = value
         return ifc.Delivery("written", key=intent_key, remote_id="TF-1",
                             read_back=value)
+
+    def read_field(self, key, field):
+        self._record("read_field", (key, field))
+        if not key or not field:
+            self._refuse("read_field", ifc.ARGUMENT_MISSING)
+        return ifc.FieldView("", "0")
 
     def read_settings(self):
         self._record("read_settings", ())
@@ -521,7 +528,7 @@ class WritesTest(_Base):
                                                     body="plan " + secret),
                              "v1", "bvh:3"),
             "set_field": ("PROJ-1", "assignment", "assignment " + secret,
-                          "bvh:4"),
+                          "0", "bvh:4"),
         }[name]
 
     def test_every_tracker_write_is_scanned(self):
@@ -618,6 +625,7 @@ class WritesTest(_Base):
         tracker.read_comments("PROJ-1")
         tracker.read_plan("PROJ-1")
         tracker.read_settings()
+        tracker.read_field("PROJ-1", "assignment")
         tracker.validate_delivery("PROJ-1", ifc.Delivery("written", key="bvh:1"))
         host = gate.gated_code_host(self.host)
         for name in CODE_HOST_READS:
@@ -755,7 +763,7 @@ def kwargs_for(name):
                               body="plan"),
             expected_version="v1", intent_key="bvh:1"),
         "set_field": dict(key="PROJ-1", field="assignment", value="v",
-                          intent_key="bvh:1"),
+                          expected_version="0", intent_key="bvh:1"),
         "create_branch": dict(name="topic", rev="rev", intent_key="bvh:1"),
         "update_branch": dict(name="topic", rev="rev", expected_sha="old",
                               intent_key="bvh:1"),
@@ -936,7 +944,7 @@ class ArgumentScanTest(_WriteCase):
     def reads(self, interface):
         return {"TrackerAdapter": ("read_ticket", "list_ready", "lookup_by_key",
                                    "read_comments", "read_plan", "read_settings",
-                                   "validate_delivery"),
+                                   "read_field", "validate_delivery"),
                 "CodeHost": ("read_head", "tree_of", "read_blob", "compare",
                              "pr_state", "lookup_by_key", "list_prs",
                              "read_pr_comments", "required_checks",
@@ -1708,13 +1716,12 @@ class FieldWriteThroughRemoteWriterTest(unittest.TestCase):
         class LostReply(p03.Remote):
             """Lands the field, then the reply is lost."""
 
-            def set_field(self, key, field, value, intent_key):
+            def set_field(self, key, field, value, expected_version,
+                          intent_key):
                 objects = self._load()
                 objects["F-1"] = {"remote_id": "F-1", "key": intent_key,
                                   "ticket": key, "field": field,
-                                  "body": remote_writes.body_with_key(
-                                      value, intent_key),
-                                  "kind": "field"}
+                                  "body": value, "kind": "field"}
                 self._save(objects)
                 raise RuntimeError("the reply was lost")
 
@@ -1722,7 +1729,7 @@ class FieldWriteThroughRemoteWriterTest(unittest.TestCase):
         gated = self.project.gate.gated_tracker(remote)
 
         def call(watched, intent_key):
-            return watched.set_field("PROJ-1", "assignment", "permit-9",
+            return watched.set_field("PROJ-1", "assignment", "permit-9", "0",
                                      intent_key)
 
         outcome = self.project.writer.send(gated, call, kind="field_write",
