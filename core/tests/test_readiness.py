@@ -125,10 +125,23 @@ class Pages(unittest.TestCase):
                                  page_size=2)
         self.assertEqual(answer.status, "BLOCKED")
         self.assertEqual(answer.reason, "no_ready_work")
-        answer = readiness.ready(FakeTracker(answer={"tickets": []}), {},
-                                 page_size=2)
+        answer = readiness.ready(FakeTracker(answer=42), {}, page_size=2)
         self.assertEqual(answer.status, "BLOCKED")
         self.assertEqual(answer.reason, "answer_not_a_page")
+        self.assertEqual(answer.blocked[0]["got"], "int")
+
+    def test_a_page_of_something_that_is_not_a_ticket_is_blocked(self):
+        answer = readiness.ready(FakeTracker(answer=["DEMO-1"]), {})
+        self.assertEqual(answer.status, "BLOCKED")
+        self.assertEqual(answer.reason, "answer_not_a_page")
+        self.assertEqual(answer.blocked[0]["got"], "str")
+
+    def test_a_page_size_that_is_not_a_whole_number_is_refused(self):
+        for value in ("5", 1.5, True):
+            with self.subTest(value=value):
+                with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                    readiness.ready(FakeTracker([]), {}, page_size=value)
+                self.assertEqual(ctx.exception.code, ifc.ARGUMENT_MISSING)
 
     def test_more_pages_than_the_cap_is_blocked(self):
         adapter = FakeTracker([ticket("DEMO-%d" % n) for n in range(10)],

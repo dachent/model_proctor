@@ -101,6 +101,16 @@ def _blocked(reason, pages=0, **record):
     return Readiness(BLOCKED, blocked=(record,), pages=pages, reason=reason)
 
 
+def _whole(value, default):
+    """A page size a caller gave: a whole number, or the default, or a refusal."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ifc.InterfaceRefused(INTERFACE, "ready", ifc.ARGUMENT_MISSING,
+                                   "page_size and max_pages are whole numbers")
+    return value
+
+
 def order_of(tickets):
     """The eligible order of one board: dependencies first, ties by key.
 
@@ -180,8 +190,8 @@ def classify(tickets, pages=0, query=None):
 
 def ready(adapter, query=None, *, page_size=None, max_pages=None):
     """Read every page and answer with one order, or BLOCKED and its reason."""
-    page_size = int(page_size or PAGE_SIZE)
-    max_pages = int(max_pages or MAX_PAGES)
+    page_size = _whole(page_size, PAGE_SIZE)
+    max_pages = _whole(max_pages, MAX_PAGES)
     if page_size < 1 or max_pages < 1:
         raise ifc.InterfaceRefused(INTERFACE, "ready", ifc.ARGUMENT_MISSING,
                                    "page_size and max_pages are whole numbers "
@@ -207,6 +217,12 @@ def ready(adapter, query=None, *, page_size=None, max_pages=None):
         if not isinstance(answer, (list, tuple)):
             return _blocked(ANSWER_NOT_A_PAGE, pages=page, page=page,
                             got=type(answer).__name__, query=dict(query))
+        for one in answer:
+            if not hasattr(one, "key") or not hasattr(one, "dependencies"):
+                # a page of something that is not a ticket is an adapter fault
+                # to name, not a traceback out of the governor's tick
+                return _blocked(ANSWER_NOT_A_PAGE, pages=page, page=page,
+                                got=type(one).__name__, query=dict(query))
         keys = [getattr(one, "key", None) for one in answer]
         if keys and keys in seen:
             # the adapter handed the same page back: paging cannot be shown
