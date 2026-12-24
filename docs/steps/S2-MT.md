@@ -47,9 +47,11 @@ dry run that meets a red composition reports it and does not probe.
 `<work>/records` before the merge and completed after it; a later run finds an
 unfinished record and completes it as landed or not landed against the remote,
 and an error after the merge never drops the record. Records are ordered by a
-number that only grows over the folder (a record written before that number
-existed sorts first), so the newest record has the last word on a PR and head
-however the batch numbers restart; each record also carries its run's id. **The
+number that only grows over the folder, so the newest record has the last word
+on a PR and head however the batch numbers restart; a record written before
+that number existed has none, and a record without `seq` sorts before every
+numbered one and, among themselves, by file name (`batch-<n>-<id>.json`, which
+is random in `<id>`); each record also carries its run's id. **The
 records folder is the train's memory: never clean it, move it, or point a run at
 another one.** With it gone, a lost change is not known, so a PR whose change was
 lost can be counted as landed again (its head is on the base), and an open batch

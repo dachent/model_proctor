@@ -1623,8 +1623,9 @@ class RecordStore:
         """Every record on disk, in the order they were written; unreadable refuses.
 
         The order is the running `seq` where a record has one -- a record from
-        before that number existed sorts first -- so the last word on a PR and
-        head is the newest record, whatever its batch number.
+        before that number existed sorts first, and among those without one the
+        file name decides -- so the last word on a PR and head is the newest
+        record, whatever its batch number.
         """
         docs = []
         for path in sorted(self.dir.glob("batch-*.json")):
