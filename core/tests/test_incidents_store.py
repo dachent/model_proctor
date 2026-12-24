@@ -379,7 +379,12 @@ class SourceFidelityTest(_Base):
         merged = self.conn.execute("SELECT imported, merged FROM "
                                    "incident_imports").fetchone()
         self.assertEqual(tuple(merged), (2, 1))
-        self.assertEqual(len(store.open_incidents(self.conn)), 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incidents"
+                                           ).fetchone()[0], 1)
+        # the merged source row is still open in the JSON and unknown to the
+        # store, so it is an orphan: one open incident more, on that same lane
+        self.assertEqual(sorted(row["id"] for row in store.open_incidents(self.conn)),
+                         ["INC-1", "INC-2"])
 
     def test_a_subset_whose_skips_add_up_still_refuses_an_open_row(self):
         rows = [self.row("INC-1"), self.row("INC-2", target="g")]

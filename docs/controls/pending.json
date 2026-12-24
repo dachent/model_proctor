@@ -831,6 +831,17 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses import_store_unreadable through incidents_migrate.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-incidents-text-invalid",
+      "requirement": "STO-4",
+      "module": "core/incidents.py",
+      "owner_step": "S7a",
+      "codes": [
+        "incident_text_invalid"
+      ],
+      "acceptance_test": "core/tests/test_incidents.py::TextTest::test_a_lone_surrogate_is_refused_before_anything_is_written",
+      "reason": "plan 4.3 S7a: a lane, a target or a session that holds a lone surrogate cannot be encoded as UTF-8, so no store holds it; the hit is refused as incident_text_invalid before anything is written, whichever marker is in force"
+    },
+    {
       "id": "ctl-incidents-store-lock-held",
       "module": "core/incidents_store.py",
       "owner_step": "S7a",

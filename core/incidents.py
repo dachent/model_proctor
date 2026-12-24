@@ -118,6 +118,15 @@ class RecordNotBound(ValueError):
     """The close record does not name the incident it would close."""
 
 
+class ItemRefused(ValueError):
+    """The lane, the target or the session is not text a store can hold."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(f"{code}: {detail or ''}".strip())
+
+
 # What the harness can say about the owner channel: the role is a string the
 # caller supplies and every lane shares one login, so a close is `possible`,
 # never `refused` (plan 3.1, and the AT-ISO record prints it that way).
@@ -225,7 +234,10 @@ def _exclusive(state_dir):
     writer that still cannot take it is refused `lock_held`: it writes nothing.
     """
     path = Path(state_dir) / (STORE_NAME + LOCK_SUFFIX)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise _typed(exc, state_dir) from None
     store = _store()
     deadline = time.monotonic() + LOCK_SECONDS
     fd = None
@@ -286,11 +298,42 @@ def _detail(exc):
     return str(exc)
 
 
-def _typed(exc, path):
-    """One store failure as a typed refusal; a raw sqlite3 error never leaves."""
-    if isinstance(exc, (_schema().IncidentsUnmigrated, _store().WriteRefused)):
+_KEEP = ("IncidentsUnmigrated", "WriteRefused", "StoreUnreadable", "LaneBlocked",
+         "CustodyRefused", "OwnerOnly", "RecordRequired", "RecordNotBound",
+         "ItemRefused", "ScanRefused")
+_KEEP_BUILTIN = (KeyError, ValueError, PermissionError)
+
+
+def _typed(exc, path=None):
+    """One store failure as a typed refusal; a raw sqlite3 error never leaves.
+
+    Every refusal this module raises on purpose passes through unchanged; what
+    this catches is the store's own `sqlite3.Error` (a read-only file, a closed
+    connection, a busy one, a value it cannot bind) and a file system error, and
+    it becomes `StoreUnreadable` with the reason kept.
+    """
+    if isinstance(exc, _KEEP_BUILTIN):
         return exc
-    return StoreUnreadable(path, _detail(exc))
+    for name in _KEEP:
+        kind = globals().get(name)
+        if isinstance(kind, type) and isinstance(exc, kind):
+            return exc
+    return StoreUnreadable(path or "<store>", _detail(exc))
+
+
+def _text(value, what):
+    """A lane, a target or a session as text, refusing a lone surrogate.
+
+    A lone surrogate cannot be encoded as UTF-8, so no store — the `incidents`
+    table or the JSON file — can hold it; the refusal comes before anything is
+    written, whatever the marker says.
+    """
+    text = "" if value is None else str(value)
+    if any(0xD800 <= ord(character) <= 0xDFFF for character in text):
+        raise ItemRefused("incident_text_invalid",
+                          f"the {what} holds a lone surrogate, which no store "
+                          f"can hold")
+    return text
 
 
 def _connection(path, write=False):
@@ -312,12 +355,8 @@ def _connection(path, write=False):
 
 def _row_dict(row):
     """One stored row in the shape this module's callers have always had."""
-    rules = row.get("rules")
-    if isinstance(rules, str):
-        try:
-            rules = json.loads(rules)
-        except ValueError:
-            rules = []
+    store = _store()
+    rules = store.rules_list(row.get("rules"))
     closed = None
     if row.get("status") == "closed":
         closed = {"at": row.get("closed_at"), "record": row.get("close_record"),
@@ -326,7 +365,7 @@ def _row_dict(row):
                   "channel": row.get("close_channel") or OWNER_CHANNEL_ASSURANCE}
     return {"schema": SCHEMA, "id": row["id"], "opened_at": row["opened_at"],
             "lane": row["lane"], "session": row.get("session"),
-            "target": row["target"], "rules": list(rules or []),
+            "target": row["target"], "rules": list(rules),
             "status": row["status"], "closed": closed}
 
 
@@ -340,7 +379,7 @@ def _load(state_dir):
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {"schema": SCHEMA, "incidents": []}
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise StoreUnreadable(path, f"{type(exc).__name__}: {exc}") from None
     try:
         data = json.loads(raw)
@@ -349,17 +388,53 @@ def _load(state_dir):
     if (not isinstance(data, dict) or data.get("schema") != SCHEMA
             or not isinstance(data.get("incidents"), list)):
         raise StoreUnreadable(path, "wrong shape: not a bvh.incidents/v1 store")
+    for row in data["incidents"]:
+        if not isinstance(row, dict) or not row.get("id"):
+            raise StoreUnreadable(path, "a row is not an object with an id")
     return data
 
 
 def _save(state_dir, data):
-    state_dir = Path(state_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
+    """Write the JSON store in place, retrying a sharing error, or refuse typed."""
+    store = _store()
+    try:
+        state_dir = Path(state_dir)
+        state_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise StoreUnreadable(state_dir, f"the state folder cannot be made: "
+                                         f"{type(exc).__name__}: {exc}") from None
     target = store_path(state_dir)
     temporary = target.with_name(target.name + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                         encoding="utf-8")
-    os.replace(str(temporary), str(target))
+    try:
+        temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
+                             encoding="utf-8")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise StoreUnreadable(target, f"{type(exc).__name__}: {exc}") from None
+    try:
+        _replace_with_retry(str(temporary), str(target), target)
+    except OSError as exc:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise StoreUnreadable(target, f"the store cannot be replaced: "
+                                      f"{type(exc).__name__}: {exc}") from None
+
+
+def _replace_with_retry(temporary, target, path, seconds=2.0):
+    """`os.replace`, retried on a sharing error with the core's own retry loop.
+
+    A reader holding the file open on Windows makes the replace fail for a
+    moment; `state_service._retrying` is the loop this core already uses for
+    exactly that, so it is asked here rather than written a second time.
+    """
+    import state_service
+
+    try:
+        return state_service._retrying(lambda: os.replace(temporary, target),
+                                       path, seconds=seconds)
+    except state_service.SpoolBusy as exc:
+        raise OSError(str(exc)) from None
 
 
 def _json_open(state_dir, incident_id, lane, target, rules, session, stamp):
@@ -482,27 +557,56 @@ def require_custody(state_dir, lane=None, target=None):
 # The writers: the store when it is in force, the JSON record until then
 # ---------------------------------------------------------------------------
 
+def _rollback(conn):
+    try:
+        conn.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+
+
+def _with_note(exc, json_path):
+    """A refusal after the JSON row was written says where the row is recorded."""
+    store = _store()
+    if not isinstance(exc, (store.WriteRefused, store.StoreUnreadable,
+                            StoreUnreadable, sqlite3.Error,
+                            _schema().IncidentsUnmigrated)):
+        return exc
+    note = (f"{_detail(exc)}; the hit is recorded in {json_path} — that row is "
+            f"the record of it")
+    if isinstance(exc, store.WriteRefused):
+        return store.WriteRefused(json_path, getattr(exc, "code", ""), note)
+    return StoreUnreadable(json_path, note)
+
+
 def _follow_open(state_dir, row, lane, target, rules, session, at):
-    """After a JSON write: `control.db` appeared, so follow its marker, same id."""
+    """After a JSON write: `control.db` appeared, so follow its marker, same id.
+
+    A store that already holds this id **closed** is another incident — the JSON
+    row was opened after that one closed — so the new hit gets a new id rather
+    than reopening a closed row the store will not reopen.
+    """
     path = _control_path(state_dir)
     if not path.exists():
         return row
     store = _store()
-    conn = _connection(path, write=True)
+    try:
+        conn = _connection(path, write=True)
+    except BaseException as exc:
+        raise _with_note(exc, store_path(state_dir)) from None
     try:
         try:
-            value = store.marker(conn)
-            if value == "control.db":
+            if store.marker(conn) == "control.db":
+                held = store.incident(conn, row["id"])
+                wanted = row["id"]
+                if held is not None and held["status"] == "closed":
+                    wanted = _new_id()
                 row = _row_dict(store.open_incident(
-                    conn, row["id"], lane, target, rules, session=session,
+                    conn, wanted, lane, target, rules, session=session,
                     at=_now(at)))
             conn.execute("COMMIT")
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
+        except BaseException as exc:
+            _rollback(conn)
+            raise _with_note(exc, store_path(state_dir)) from None
     finally:
         conn.close()
     return row
@@ -510,6 +614,9 @@ def _follow_open(state_dir, row, lane, target, rules, session, at):
 
 def open_incident(state_dir, lane, target, rules, session=None, at=None):
     """Record a new open incident and return it (one store, one transaction)."""
+    lane = _text(lane, "lane")
+    target = _text(target, "target")
+    session = None if session is None else _text(session, "session")
     path = _control_path(state_dir)
     stamp = _now(at)
     incident_id = _new_id()
@@ -532,12 +639,9 @@ def open_incident(state_dir, lane, target, rules, session=None, at=None):
                     row = _json_open(state_dir, incident_id, lane, target,
                                      rules, session, stamp)
             conn.execute("COMMIT")
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
+        except BaseException as exc:
+            _rollback(conn)
+            raise _typed(exc, path) from None
     finally:
         conn.close()
     return row
@@ -554,7 +658,10 @@ def _follow_close(state_dir, row, incident_id, record, source_id, at):
     if not path.exists():
         return row
     store = _store()
-    conn = _connection(path, write=True)
+    try:
+        conn = _connection(path, write=True)
+    except BaseException as exc:
+        raise _with_note(exc, store_path(state_dir)) from None
     try:
         try:
             if store.marker(conn) == "control.db":
@@ -569,12 +676,9 @@ def _follow_close(state_dir, row, incident_id, record, source_id, at):
                         raise
                     row = _row_dict(held)
             conn.execute("COMMIT")
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
+        except BaseException as exc:
+            _rollback(conn)
+            raise _with_note(exc, store_path(state_dir)) from None
     finally:
         conn.close()
     return row
@@ -619,12 +723,9 @@ def close(state_dir, incident_id, record, source_id, role="agent", at=None):
                     row = _json_close(state_dir, incident_id, record, source_id,
                                       at)
             conn.execute("COMMIT")
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
+        except BaseException as exc:
+            _rollback(conn)
+            raise _typed(exc, path) from None
     finally:
         conn.close()
     return row

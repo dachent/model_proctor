@@ -124,6 +124,111 @@ def busy(path, detail=None):
         detail or "another writer holds the segment; nothing was written")
 
 
+def _control_dir(conn):
+    """The folder of the file this connection has open, or None (in memory)."""
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+    except sqlite3.Error as exc:
+        raise failure(None, exc) from None
+    for row in rows:
+        if row[1] == "main" and row[2]:
+            return Path(row[2]).parent
+    return None
+
+
+def json_rows(path):
+    """The JSON store's rows, or a typed refusal that names the file as the cure.
+
+    A file that is not there is no file (an empty list); a file that is there and
+    cannot be read as `bvh.incidents/v1` refuses — the alternative is a store
+    whose orphan rows silently vanish, which is the hole this rule closes.
+    """
+    path = Path(path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise StoreUnreadable(
+            f"{path}: {type(exc).__name__}: {exc}; {path} is the cure — fix it "
+            f"or remove it") from None
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise StoreUnreadable(f"{path}: not JSON: {exc}; {path} is the cure — "
+                              f"fix it or remove it") from None
+    if not isinstance(data, dict) or not isinstance(data.get("incidents"), list):
+        raise StoreUnreadable(
+            f"{path}: not a bvh.incidents/v1 object with an incidents list; "
+            f"{path} is the cure — fix it or remove it")
+    rows = []
+    for row in data["incidents"]:
+        if not isinstance(row, dict) or not row.get("id"):
+            raise StoreUnreadable(
+                f"{path}: a row is not an object with an id; {path} is the cure "
+                f"— fix it or remove it")
+        rows.append(row)
+    return rows
+
+
+def orphans(conn):
+    """Open rows of the `incidents.json` beside this store that its id map lacks.
+
+    An **orphan** is an open row whose id the store does not hold, open or
+    closed: with the marker `control.db` it *is* an open incident, so the readers
+    that list open incidents see it and only its own lane is blocked. A closed
+    row the store does not hold, and any row whose id it does hold, are not
+    orphans — the JSON file changes nothing for them. A store with no file (in
+    memory) has no orphans, and neither has a folder with no JSON file.
+    """
+    directory = _control_dir(conn)
+    if directory is None:
+        return []
+    rows = json_rows(directory / incidents.STORE_NAME)
+    if not rows:
+        return []
+    try:
+        held = {row[0] for row in conn.execute("SELECT id FROM incidents")}
+    except sqlite3.Error as exc:
+        raise failure(None, exc) from None
+    return [row for row in rows
+            if row.get("status") == "open" and str(row.get("id")) not in held]
+
+
+def take_over(conn, at=None):
+    """Record each orphan as a store row, with its `open` event, in this unit.
+
+    Called first by both writers, so a hit recorded while the store was away is
+    in the store from the next write on, with its id unchanged. An orphan whose
+    (lane, target) is already open here stays an orphan until that one is closed;
+    it is not inserted, and it keeps blocking its own lane.
+    """
+    _require_tables(conn)
+    schema.require_incidents_source(conn)
+    taken = []
+    for row in orphans(conn):
+        if _open_row(conn, row.get("lane"), row.get("target")) is not None:
+            continue
+        rules = rules_list(row.get("rules"))
+        values = {"id": str(row["id"]), "lane": str(row.get("lane")),
+                  "session": (None if row.get("session") is None
+                              else str(row.get("session"))),
+                  "target": str(row.get("target")), "rules": json.dumps(rules),
+                  "status": "open",
+                  "opened_at": str(row.get("opened_at") or _now(at)),
+                  "opened_by": None, "closed_at": None, "close_record": None,
+                  "close_source_id": None, "close_channel": None}
+        try:
+            _insert_incident(conn, values)
+        except sqlite3.IntegrityError:
+            continue                     # the store holds it after all
+        _append_event(conn, values["id"], "open", values["opened_at"], {
+            "incident": values["id"], "lane": values["lane"],
+            "target": values["target"], "rules": rules})
+        taken.append(values["id"])
+    return taken
+
+
 def same_target(one, other):
     """The one artifact match (rule 9): normcase plus abspath, never the text.
 
@@ -350,7 +455,13 @@ def mark_imported(conn, imported, path, rows=None, skipped=0, sha256=None,
 
 
 def open_incidents(conn, lane=None):
-    """Every open incident, or a typed refusal when the store is not in force."""
+    """Every open incident — the store's rows and its orphans — or a refusal.
+
+    The orphans come from here and only here: the outbound gate, the state
+    service, the resume pack, `require_lane` and `require_custody` all list open
+    incidents through this call, so an orphan blocks its own lane for every one
+    of them with no copy of the rule in any caller.
+    """
     _require_tables(conn)
     schema.require_incidents_source(conn)
     try:
@@ -360,9 +471,9 @@ def open_incidents(conn, lane=None):
         ).fetchall()
     except sqlite3.Error as exc:
         raise StoreUnreadable(f"{type(exc).__name__}: {exc}") from None
-    found = [dict(row) for row in rows]
+    found = [dict(row) for row in rows] + orphans(conn)
     if lane is not None:
-        found = [row for row in found if row["lane"] == str(lane)]
+        found = [row for row in found if str(row.get("lane")) == str(lane)]
     return found
 
 
@@ -433,7 +544,7 @@ def _ledger():
 
 
 def _rules_list(text):
-    """A stored `rules` column as the list the callers use."""
+    """A stored `rules` column as the list the callers use (a text value is one)."""
     if text is None:
         return []
     if isinstance(text, list):
@@ -442,7 +553,12 @@ def _rules_list(text):
         value = json.loads(text)
     except (TypeError, ValueError):
         return [str(text)]
-    return [str(rule) for rule in value] if isinstance(value, list) else []
+    return [str(rule) for rule in value] if isinstance(value, list) else [str(value)]
+
+
+def rules_list(text):
+    """The public name: a plain-text `rules` value comes back as a one-item list."""
+    return _rules_list(text)
 
 
 def _merged_rules(stored, wanted):
@@ -496,7 +612,9 @@ def open_incident(conn, incident_id, lane, target, rules, session=None,
     schema.require_incidents_source(conn)
     stamp = str(at) if at is not None else _now()
     wanted = _rules_list(rules)
+    take_over(conn, at=stamp)
     row = _open_row(conn, lane, target)
+    inserted = False
     if row is None:
         values = {"id": str(incident_id), "lane": str(lane), "session": session,
                   "target": str(target), "rules": json.dumps(wanted),
@@ -510,8 +628,10 @@ def open_incident(conn, incident_id, lane, target, rules, session=None,
             if row is None:
                 raise
         else:
+            inserted = True
             row = conn.execute("SELECT * FROM incidents WHERE id=?",
                                (str(incident_id),)).fetchone()
+    changed = False
     if row is not None:
         merged = _merged_rules(row["rules"], wanted)
         if merged != _rules_list(row["rules"]):
@@ -519,9 +639,13 @@ def open_incident(conn, incident_id, lane, target, rules, session=None,
                          "status='open'", (json.dumps(merged), row["id"]))
             row = conn.execute("SELECT * FROM incidents WHERE id=?",
                                (row["id"],)).fetchone()
-    _append_event(conn, row["id"], "open", stamp, {
-        "incident": row["id"], "lane": row["lane"], "target": row["target"],
-        "rules": _rules_list(row["rules"])})
+            changed = True
+    if inserted or changed:
+        # one event for the open, and one more only when a hit's rule changed
+        # the row: a repeated scan that adds nothing writes nothing
+        _append_event(conn, row["id"], "open", stamp, {
+            "incident": row["id"], "lane": row["lane"],
+            "target": row["target"], "rules": _rules_list(row["rules"])})
     return dict(row)
 
 
@@ -545,6 +669,7 @@ def close_incident(conn, incident_id, record, source_id, at=None):
     schema.require_incidents_source(conn)
     stamp = str(at) if at is not None else _now()
     key = str(incident_id)
+    take_over(conn, at=stamp)
     row = conn.execute("SELECT * FROM incidents WHERE id=?", (key,)).fetchone()
     if row is None:
         raise KeyError(f"unknown incident {incident_id!r}")
