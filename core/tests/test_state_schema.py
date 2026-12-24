@@ -3016,5 +3016,97 @@ class PartialIndexGuardTest(_Base):
             conn.close()
 
 
+class FieldWriteMigrationTest(_Base):
+    """CONTROL_VERSION 3: `field_write` is a kind, and a v2 store migrates or is refused.
+
+    The intent table's `kind` column carries a closed CHECK, so the kind list can
+    only be widened by rebuilding the table. A store of the version before is
+    migrated by `upgrade_with_copy` — every row kept, the original byte-identical
+    — or refused as `upgrade_required`; it is never read as one of this version.
+    """
+
+    def v2_store(self):
+        """A control.db of the version before, with the intent table it had then.
+
+        The table is built from today's DDL with the new kind taken out of the
+        CHECK, because that is exactly what a store written before this change
+        holds; the fixture's own refusal of a `field_write` row is asserted, so a
+        "v2" store that already knew the kind cannot pass as old.
+        """
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        path = self.tmp / "v2.db"
+        old_ddl = schema._remote_write_intents_ddl().replace(
+            ", 'field_write'", "")
+        conn = sqlite3.connect(str(path), isolation_level=None)
+        try:
+            for migration in schema.CONTROL_MIGRATIONS[:2]:
+                for statement in migration.statements:
+                    if statement == schema._remote_write_intents_ddl():
+                        statement = old_ddl
+                    conn.execute(statement)
+            conn.execute("INSERT INTO schema_meta(key, value) "
+                         "VALUES('schema_version', '2') "
+                         "ON CONFLICT(key) DO UPDATE SET value='2'")
+            conn.execute(
+                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+                "target, key_placement, body_hash, created_by, created_at) "
+                "VALUES('I-OLD', 'bvh:kept', 'comment', 'INTENDED', 'a ticket', "
+                "'comment:last-line', 'h', 'me', '2026-12-24T00:00:00')")
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO remote_write_intents(intent_id, key, kind, "
+                    "state, target, key_placement, body_hash, created_by, "
+                    "created_at) VALUES('I-NO', 'bvh:no', 'field_write', "
+                    "'INTENDED', 'a ticket', 'comment:last-line', 'h', 'me', "
+                    "'2026-12-24T00:00:00')")
+        finally:
+            conn.close()
+        return path
+
+    def test_a_store_of_the_version_before_is_upgraded_by_copy(self):
+        old = self.v2_store()
+        before = sha256(old)
+        result = schema.upgrade_with_copy(old)
+        self.assertEqual((result.version_from, result.version_to),
+                         (2, schema.CONTROL_VERSION))
+        self.assertEqual(sha256(old), before, "the original store changed")
+        conn = schema.open_control(Path(result.new_path))
+        try:
+            rows = conn.execute("SELECT intent_id, kind FROM "
+                                "remote_write_intents").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [("I-OLD", "comment")],
+                             "a row was lost in the rebuild")
+            conn.execute(
+                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+                "target, key_placement, body_hash, created_by, created_at) "
+                "VALUES('I-NEW', 'bvh:new', 'field_write', 'INTENDED', "
+                "'PROJ-1', 'comment:last-line', 'h', 'me', "
+                "'2026-12-24T00:00:00')")
+        finally:
+            conn.close()
+
+    def test_a_store_of_the_version_before_is_refused_not_read_as_this_one(self):
+        old = self.v2_store()
+        with self.assertRaises(schema.SchemaRefused) as caught:
+            schema.open_control(old)
+        self.assertEqual(caught.exception.code, "upgrade_required")
+        self.assertIn("upgrade_with_copy", caught.exception.detail)
+
+    def test_the_new_kind_is_in_the_vocabulary_and_an_unknown_one_is_refused(self):
+        self.assertIn("field_write", schema.REMOTE_WRITE_KINDS)
+        conn = self.fresh_control()
+        conn.execute(
+            "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+            "target, key_placement, body_hash, created_by, created_at) "
+            "VALUES('I-1', 'bvh:one', 'field_write', 'INTENDED', 'PROJ-1', "
+            "'comment:last-line', 'h', 'me', '2026-12-24T00:00:00')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+                "target, key_placement, body_hash, created_by, created_at) "
+                "VALUES('I-2', 'bvh:two', 'field_wrote', 'INTENDED', 'PROJ-1', "
+                "'comment:last-line', 'h', 'me', '2026-12-24T00:00:00')")
+
+
 if __name__ == "__main__":
     unittest.main()

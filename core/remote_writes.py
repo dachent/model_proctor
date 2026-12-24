@@ -91,6 +91,7 @@ KIND_TABLE = {
     "approval": (("approval",), ("approval",), False),
     "push": (("branch",), ("branch",), False),
     "status_write": (("transition",), ("check",), False),
+    "field_write": (("field",), ("field",), False),
     "anchor_post": (("comment",), ("comment",), True),
     "custody_export": (("custody",), ("custody",), False),
     "page": (("comment",), ("comment",), True),

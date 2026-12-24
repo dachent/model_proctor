@@ -842,7 +842,13 @@ class TrackerAdapter(Protocol):
 
     def lookup_by_key(self, intent_key: str) -> Found:
         """The remote object carrying `bvh:<intent id>`; KEY_LOOKUP_MISSING when
-        none is found (not "not written" — the settle rule is the governor's)."""
+        none is found (not "not written" — the settle rule is the governor's).
+
+        `Found.kind` is `"field"` for a `set_field` write (LED-4's `field_write`
+        row in `core/remote_writes.py`), `"comment"` for a comment and `"plan"`
+        for a published plan, so the writer can tell the object it meant from
+        another with the same key.
+        """
 
     def read_comments(self, key: str) -> List[Comment]:
         """Comments with their id, author id and time."""
@@ -850,8 +856,12 @@ class TrackerAdapter(Protocol):
                      intent_key: str) -> Delivery:
         """Publish the plan over `expected_version` and read it back.
 
-        VERSION_CONFLICT when the tracker's version is not the expected one, so
-        a plan edit race loses nothing (PLN-3).
+        The tracker gives the published plan **its own locator** — a comment id
+        or whatever its home names an object by — so an outbound `PlanView` may
+        carry `locator=""` and the read-back still names one: a published plan
+        whose locator reads back empty is the same as no plan, and a planner lane
+        would draft over it. VERSION_CONFLICT when the tracker's version is not
+        the expected one, so a plan edit race loses nothing (PLN-3).
         """
 
     def read_plan(self, key: str) -> PlanView:
