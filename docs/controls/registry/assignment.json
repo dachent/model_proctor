@@ -1,0 +1,42 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/assignment.py",
+  "controls": [
+    {
+      "id": "ctl-pln-4-assignment",
+      "requirement": "PLN-4",
+      "owner_step": "S-PLN",
+      "module": "core/assignment.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/assignment.py"
+      ],
+      "seed": {
+        "files": {
+          "accepting.py": "import interfaces as ifc\n\n\nclass AcceptsReplay:\n    \"\"\"One object per key, and the latest value wins: the replay lands.\"\"\"\n\n    def __init__(self):\n        self.stored = {}\n\n    def set_field(self, key, field, value, intent_key):\n        self.stored[intent_key] = value\n        return ifc.Delivery(\"read_back\", key=intent_key,\n                            remote_id=\"obj-\" + field, read_back=value)\n\n    def lookup_by_key(self, intent_key):\n        if intent_key not in self.stored:\n            raise ifc.InterfaceRefused(\"TrackerAdapter\", \"lookup_by_key\",\n                                       ifc.KEY_LOOKUP_MISSING, intent_key)\n        return ifc.Found(intent_key, \"obj-assignment\", \"field\")\n"
+        },
+        "args": [
+          "--probe",
+          "PROJ-1",
+          "--tracker",
+          "{tree}/accepting.py:AcceptsReplay"
+        ],
+        "expect_exit": 1,
+        "expect_code": "policy_refused"
+      },
+      "twin": {
+        "files": {},
+        "args": [
+          "--probe",
+          "PROJ-1",
+          "--tracker",
+          "{repo}/core/tests/fakes/fake_tracker.py:FakeTracker"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_assignment.py::Cli::test_an_adapter_that_applies_the_replay_twice_is_refused",
+      "note": "PLN-4: an assignment is one write of one keyed field, so a second value under a spent key is refused; an adapter that applies it is refused policy_refused and the shipped fake passes the same entry point"
+    }
+  ]
+}
