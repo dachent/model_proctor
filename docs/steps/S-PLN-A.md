@@ -14,18 +14,35 @@ the common rules `briefs/s2-common.txt`. Branch `step/S-PLN-A` cut from
 | addition | why (plan row) |
 |---|---|
 | `TrackerAdapter.set_field(key, field, value, intent_key) -> Delivery` | PLN-4: one named ticket field written once per intent key; a key spent on another write is `DUPLICATE_EVENT`, so a replayed assignment is refused rather than applied twice |
-| `TrackerAdapter.read_settings() -> List[SettingView]` | CFG-2 / MRG-4: the tracker conditions ("Done restricted to the owner", automations off, smart commits off) as the tracker states them |
+| `TrackerAdapter.read_settings() -> List[SettingView]` | CFG-2 / MRG-4: the tracker conditions as the tracker states them — `done_statuses` (`present`, one status per line) and one `owner_only:<status>` `present` per named status, because one name for the whole done category hides a transition nobody restricted; a rule with no effect (zero approvals, an empty list) is `absent`, not `present` (lead rulings of 2026-12-24) |
 | `CodeHost.read_settings(ref) -> List[SettingView]` | CFG-2 / MRG-4: one ref's branch restrictions, on `main`, `integration/*` and every configured `release/*` |
 | `SettingView(name, state, value)`, `SETTING_STATES` | R22: `present` / `absent` / `unknown`, where `unknown` (readable, outcome not shown) is neither of the other two and refuses dispatch at CFG-2 |
+| `read_plan` (text) | PLN-2: a home that was read and holds no plan is an **answer** — `PlanView(locator="", digest="", version=<the first publish's expected_version>, body=None)` — and every refusal means "not known" (no draft, no dispatch); an unknown ticket stays `ADAPTER_UNKNOWN`, a half-empty view is a refusal |
+| `RunView.started_at: Optional[str] = None` | MRG-1: the host's own start time, UTC with `Z`; `None` is "the host does not say" and a consumer that needs an order refuses; two runs of one commit keep the host's order |
 
 `core/contract_suite.py` (the shared suite, so every adapter is checked the same
-way): four refusal cases and three success calls for the new methods, and five
-scenarios — every page read and nothing blocked offered, a cycle never ready, the
-tracker's conditions read with their state, a ref's restrictions read with their
-state, and a replayed field write refused. The seed contract gains the fixture
-declarations those four rules need (`ready_keys`, `cycle_keys`,
-`tracker_settings`, `host_settings`, `field_name`); a scenario that needs one and
-does not find it **fails**, never skips.
+way): four refusal cases and three success calls for the new methods, and six
+TrackerAdapter scenarios (every page read and nothing blocked offered, a cycle
+never ready, the conditions with their state and the done statuses one by one, a
+planless home answered and a first publish at its version, a replayed field
+write) plus three on CodeHost (branch restrictions with their state, a run's
+time and two runs' order, and the merge/PR scenarios the suite already had). The
+seed contract gains the fixture declarations those rules need (`planless_key`,
+`ready_keys`, `cycle_keys`, `tracker_settings`, `host_settings`, `field_name`,
+`run_ids`/`run_commit`); a scenario that needs one and does not find it
+**fails**, never skips.
+
+**Paging (lead ruling, 2026-12-24).** A selection is read with the query the
+frozen signature already takes: `page` (from 1) and `page_size`, one page per
+call, and the reader goes on until a page comes back **empty**. A short page is
+not the end, because a server may cap the size below what was asked; a repeated
+page, a page whose keys were all read already, a key twice on one page, or
+`MAX_PAGES` (20) reached is `pagination_unverified` and never an order, so no
+"ready" is ever built from a part. `TrackerAdapter.list_ready`'s docstring in
+`core/interfaces.py` states the convention (prose only: no signature moved, so
+its freeze hash did not), the fake caps its page size at two so a reader that
+stops at a short page loses the rest, and the tests hold one server that caps the
+size and one adapter that ignores `page`.
 
 `core/outbound_gate.py`: `set_field` is a gated write (every argument scanned,
 the lane's incidents checked, the `data_policy` applied); `read_settings` is a read
@@ -58,11 +75,12 @@ definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
 | row (plan 5 / 5.1) | test | red without it |
 |---|---|---|
 | 5.1 R092, D3, D13 (TRK-2) — the fake passes the suite | `test_fake_adapters.py::Suite::test_the_fake_passes_every_case` | the fake answers permissively or lacks a method: `check_interface` fails on a success call or a scenario |
-| TRK-1 complete pagination, cycle refused (the suite's half) | `test_fake_adapters.py::Pagination::test_every_page_is_read`, `::Cycle::…` | the fake reads one page (`pages_read` is 1, the count assertion fails); a cycle member is offered |
+| TRK-1 complete pagination, cycle refused (the suite's half) | `test_fake_adapters.py::Pagination::test_every_page_is_read_until_an_empty_one`, `::test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end`, `test_contract_suite.py::ReadinessSettingsAndReplayTest::test_an_adapter_that_ignores_page_fails`, `::test_a_page_that_adds_nothing_new_fails`, `::test_a_read_that_never_ends_fails` | a reader that treats a short page as the end loses `PROJ-8`; a page repeated, a page with nothing new or a read that never ends is not caught; a cycle member is offered |
 | CFG-2's read surface (R22) | `test_fake_adapters.py::Settings::test_a_setting_whose_outcome_is_not_shown_reads_unknown`, `::test_a_ref_the_host_does_not_know_is_refused_not_unfettered` | the reference answers every ref, or reports `unknown` as `present` |
 | PLN-4's replay (the suite's half) | `test_fake_adapters.py::FieldWrite::test_a_replayed_assignment_is_refused_and_the_first_is_found` | the same intent key writes twice |
 | STO-6/STO-7 on the new write | `test_outbound_gate.py` sweeps (`TRACKER_WRITES` now includes `set_field`) | the proxy calls the inner adapter without `check_write`: the `set_field` subtests of the write sweep, the raw-text sweep and the argument sweep fail |
-| the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (nine negative controls) | any of the four rules is removed from a scenario |
+| the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (twenty-nine negative controls) | any of the rules is removed from a scenario |
+| the entry point as it ships | `test_fake_adapters.py::Refusals::test_the_entry_point_runs_as_it_ships` (relative paths, the real clock, the shipped fake), `::test_every_failing_point_is_named_not_only_the_first`, `::test_the_cli_refuses_its_own_wrong_shape_with_a_code`, `::test_a_constructor_that_raises_is_one_refusal_without_a_traceback` | `conform` swallowing the result, or a wrong shape answered with a traceback or with exit 0 |
 | the leak | `test_state_schema.py::VersionTest::test_a_file_that_is_not_a_database_leaves_no_connection_open` | the old `_open_readonly` leaves the handle open (the closed-check sees `file is not a database`) |
 | CTL-1 on the entry point | `docs/controls/registry/conformance.json`, run by `core/seed_runner.py --all` | a seed that passes, or a twin that fails |
 

@@ -29,6 +29,7 @@ may return.
 Stdlib only, Python 3.10.
 """
 import os
+import re
 import sqlite3
 import sys
 from typing import Any, Callable, Dict, List, NamedTuple, Tuple
@@ -46,16 +47,26 @@ import state_schema as schema  # noqa: E402
 # ticket. `contract_seed()` supplies them; everything else a success call needs
 # it creates through the interface. A call that cannot be satisfied without a
 # seed the implementation did not declare **fails**, never skips silently.
+# Which package owes each interface. The stub names its owner.
 SEED_DEFAULTS = {"base_ref": "integration/s1", "ticket_key": "PROJ-1",
                  "repo": "example/repo"}
-# The optional half of the seed, for the four rules a fixture has to have a shape
-# for (TRK-1, CFG-2, PLN-4): `ready_keys` (the tickets the fixture has ready, more
-# than one page for an adapter that pages), `cycle_keys` (two or more tickets
-# whose dependencies close a cycle), `tracker_settings` and `host_settings`
-# ({name: state}, and {ref: {name: state}}) the platform states, and `field_name`
-# (the ticket field `set_field` writes; "assignment" when absent). A scenario that
-# needs one of them and does not find it fails, never skips: a conformance run
-# that proves nothing is the failure this suite exists to prevent.
+# The optional half of the seed, for the rules a fixture has to have a shape for
+# (PLN-2, TRK-1, CFG-2, MRG-1, PLN-4): `planless_key` (a ticket whose home holds
+# no plan: read_plan answers it empty, and the first publish uses that version),
+# `ready_keys` (the tickets the fixture has ready, more than one page for an
+# adapter that pages), `cycle_keys` (two or more tickets whose dependencies close
+# a cycle), `tracker_settings` and `host_settings` ({name: state}, and
+# {ref: {name: state}}) the platform states, `field_name` (the ticket field
+# `set_field` writes; "assignment" when absent), and `run_ids`/`run_commit` (two
+# or more runs of one commit, in the order the host answers them). A scenario that
+# needs one of them and does not find it fails, never skips: a conformance run that
+# proves nothing is the failure this suite exists to prevent.
+#
+# A selection is read page by page: the query carries `page` (from 1) and
+# `page_size`, and the reader goes on until a page comes back **empty**. A short
+# page is not the end (a server may cap the size below what was asked); a
+# repeated page, a page with nothing new, or `MAX_PAGES` reached is
+# pagination_unverified and never an order (TRK-1).
 
 
 class SkipCall(Exception):
@@ -160,6 +171,12 @@ def _plan(**overrides):
     values = {"locator": "comment:1", "digest": "d", "version": "v1"}
     values.update(overrides)
     return ifc.PlanView(**values)
+
+
+# What publish_plan takes as its expected_version for a first publish: the
+# version a home that holds no plan answers with. An adapter is free to answer
+# another token; the suite takes whatever `read_plan` gives it.
+FIRST_VERSION = ""
 
 
 CASES: Tuple[Case, ...] = (
@@ -943,23 +960,63 @@ def _check_settings_read(what, stated, declared=None):
                                 f"the fixture has it {state!r}")
 
 
-def _scenario_readiness_pages(impl):
-    """TRK-1: every page is read, and nothing blocked is offered as ready.
+MAX_PAGES = 20
+# A host's start time of a run: UTC, seconds precision, with Z.
+_UTC_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
-    The selection is the whole board the fixture declares — the ready keys *and*
-    the cycle, where there is one — so a page dropped on the way and a blocked
-    ticket offered as ready are both visible in one answer.
+
+def _read_board(impl, selection, page_size=3):
+    """Read a selection page by page until an **empty** page; return its tickets.
+
+    The query carries `page` (from 1) and `page_size`, the convention the frozen
+    `list_ready` signature takes. The reader takes what each page gives and goes
+    on until a page comes back empty: a **short** page is not the end, because a
+    server may cap the size below what was asked, and ending there would drop the
+    rest in silence.
+
+    A repeated page, a page whose keys are all ones already read, a key twice on
+    one page, or `MAX_PAGES` reached is `pagination_unverified`: a part of the
+    board is never an order, and the read stops rather than answering with what
+    it had.
     """
+    seen = []
+    keys_seen = set()
+    previous = None
+    for page in range(1, MAX_PAGES + 1):
+        answer = impl.list_ready({"keys": list(selection), "page": page,
+                                  "page_size": page_size})
+        if not isinstance(answer, list):
+            raise ContractError(f"list_ready page {page} returned {answer!r}, "
+                                "not a list")
+        keys = [ticket.key for ticket in answer]
+        if not keys:
+            return seen
+        if len(keys) != len(set(keys)):
+            raise ContractError(f"page {page} carries {keys}, a key twice: "
+                                "pagination_unverified")
+        if previous is not None and keys == previous:
+            raise ContractError(f"page {page} repeats page {page - 1} ({keys}): "
+                                "pagination_unverified, and a repeated page is "
+                                "not a board")
+        if set(keys) <= keys_seen:
+            raise ContractError(f"page {page} adds nothing new ({keys} were read "
+                                "already): pagination_unverified")
+        previous = keys
+        keys_seen.update(keys)
+        seen.extend(answer)
+    raise ContractError(f"list_ready was still answering at page {MAX_PAGES}: "
+                        "pagination_unverified, and a bounded read that cannot "
+                        "end is not a board")
+
+
+def _scenario_readiness_pages(impl):
+    """TRK-1: every page is read until an empty one, and nothing blocked is ready."""
     seeds = seed_values(impl)
     ready = list(seeds.get("ready_keys") or ())
     cycle = list(seeds.get("cycle_keys") or ())
     selection = (ready + cycle) or [seeds["ticket_key"]]
-    order = impl.list_ready({"keys": selection})
-    if not isinstance(order, list):
-        raise ContractError(f"list_ready returned {order!r}, not a list")
+    order = _read_board(impl, selection)
     offered = [ticket.key for ticket in order]
-    if len(offered) != len(set(offered)):
-        raise ContractError(f"list_ready returned {offered}, a key twice")
     if ready:
         missing = [key for key in ready if key not in set(offered)]
         if missing:
@@ -1004,19 +1061,105 @@ def _scenario_readiness_cycle(impl):
             raise ContractError(
                 f"the fixture calls {cycle} a cycle, but {key} depends on "
                 f"{list(view.dependencies)}, not on {blocker}")
-    order = impl.list_ready({"keys": cycle})
-    offered = [ticket.key for ticket in order]
+    offered = [ticket.key for ticket in _read_board(impl, cycle)]
     if offered:
         raise ContractError(f"list_ready offered {offered} out of the cycle "
                             f"{cycle}: no member of a cycle is ready, and an "
                             "order that holds one is the order TRK-1 refuses")
 
 
+def _check_done_statuses(stated):
+    """CFG-2: every status of the done category carries its own owner-only rule.
+
+    One name for the whole category hides a transition nobody restricted, so the
+    tracker names the statuses (`done_statuses`, `present`, one per line) and
+    `owner_only:<status>` for each. Every problem is collected and reported
+    together: a consumer fixing one status should not have to run this again to
+    learn the next.
+    """
+    by_name = {one.name: one for one in stated}
+    done = by_name.get("done_statuses")
+    if done is None:
+        raise ContractError("the tracker states no `done_statuses`: the done "
+                            "category is not named status by status, so no "
+                            "status in it can be shown to be owner-only")
+    if done.state != "present":
+        raise ContractError(f"done_statuses is stated {done.state!r}, not "
+                            "'present': a category that is not named cannot be "
+                            "shown to be restricted")
+    names = [line.strip() for line in str(done.value or "").splitlines()
+             if line.strip()]
+    if not names:
+        raise ContractError("done_statuses is stated present with no status "
+                            "names: an empty list is an ineffective rule and is "
+                            "`absent`, and a done category with no status cannot "
+                            "be restricted")
+    problems = []
+    for name in names:
+        rule = by_name.get("owner_only:" + name)
+        if rule is None:
+            problems.append(f"done status {name!r} has no owner_only:{name}: a "
+                            "transition in the done category nobody restricted")
+        elif rule.state != "present":
+            problems.append(f"owner_only:{name} is stated {rule.state!r}, not "
+                            "'present': the done status is not shown to be "
+                            "owner-only")
+    if problems:
+        raise ContractError("; ".join(problems))
+
+
 def _scenario_tracker_settings(impl):
     """CFG-2: the tracker's conditions are read, with the state it states."""
     seeds = seed_values(impl)
-    _check_settings_read("the tracker", impl.read_settings(),
-                         seeds.get("tracker_settings"))
+    stated = impl.read_settings()
+    _check_settings_read("the tracker", stated, seeds.get("tracker_settings"))
+    _check_done_statuses(stated)
+
+
+def _scenario_missing_plan(impl):
+    """PLN-2: a home read that holds no plan is an answer, and a first publish.
+
+    The empty answer is what lets a planner lane draft; a refusal there would
+    make "no plan" and "cannot read" the same thing, and drafting over a plan
+    that exists but could not be read is the fault PLN-2 forbids.
+    """
+    seeds = seed_values(impl)
+    key = seeds.get("planless_key")
+    if not key:
+        raise SkipCall("the fixture declares no ticket without a plan "
+                       "(`planless_key` in contract_seed())")
+    try:
+        empty = impl.read_plan(key)
+    except ifc.InterfaceRefused as exc:
+        raise ContractError(f"read_plan refused {exc.code} for a ticket the "
+                            "fixture has no plan for: a home that holds no plan "
+                            "is an answer, and a refusal means 'not known' (no "
+                            "draft, no dispatch)") from None
+    if not isinstance(empty, ifc.PlanView):
+        raise ContractError(f"read_plan answered {empty!r}, not a PlanView")
+    if empty.locator or empty.digest or empty.body is not None:
+        raise ContractError(f"read_plan answered {empty!r} for a ticket the "
+                            "fixture has no plan for: an empty locator and "
+                            "digest are what an empty home says")
+    first = impl.publish_plan(key, _plan(locator="comment:%s-1" % key.lower(),
+                                         version="v1"),
+                              empty.version, "bvh:suite-first-plan")
+    if not isinstance(first, ifc.Delivery):
+        raise ContractError(f"the first publish returned {first!r}")
+    current = impl.read_plan(key)
+    if not current.locator or not current.digest:
+        raise ContractError(f"after a first publish read_plan still holds no "
+                            f"plan: {current!r}")
+    try:
+        impl.publish_plan(key, _plan(version="v2"), empty.version,
+                          "bvh:suite-second-plan")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.VERSION_CONFLICT:
+            raise ContractError(f"a second publish at the first publish's "
+                                f"version refused as {exc.code}")
+    else:
+        raise ContractError("two plans were published at the version a first "
+                            "publish uses")
 
 
 def _scenario_host_settings(impl):
@@ -1053,6 +1196,50 @@ def _scenario_assignment_replay(impl):
             raise ContractError(f"a replayed write refused as {exc.code}")
     else:
         raise ContractError("a replayed assignment was applied a second time")
+
+
+def _utc_z(text):
+    """A host's start time: UTC with `Z`, seconds precision (MRG-1)."""
+    return bool(_UTC_Z.match(str(text or "")))
+
+def _scenario_run_times(impl):
+    """MRG-1: a run states its own start time, and two runs keep their order.
+
+    `started_at` is the host's word in UTC with `Z`; `None` is the honest "the
+    host does not say", and anything else — a local time, a time without `Z` —
+    is not a time this interface carries. Two runs of one commit come back in
+    the host's order, so a consumer never reads the older as the newer.
+    """
+    seeds = seed_values(impl)
+    first = impl.read_run(seeds["run_id"])
+    if not isinstance(first, ifc.RunView):
+        raise ContractError(f"read_run returned {first!r}")
+    if first.started_at is not None and not _utc_z(first.started_at):
+        raise ContractError(f"read_run states started_at {first.started_at!r}: "
+                            "a time the host states is UTC with Z, and None is "
+                            "'the host does not say'")
+    ids = list(seeds.get("run_ids") or ())
+    if len(ids) < 2:
+        raise SkipCall("the fixture declares fewer than two runs of one commit "
+                       "(`run_ids` in contract_seed())")
+    commit = seeds.get("run_commit") or seeds.get("base_sha") or seeds.get("base_ref")
+    listed = impl.runs_for_commit(seeds["repo"], commit)
+    if not isinstance(listed, list):
+        raise ContractError(f"runs_for_commit returned {listed!r}, not a list")
+    order = [run.run_id for run in listed if run.run_id in set(ids)]
+    if order != ids:
+        raise ContractError(f"runs_for_commit answered {order} where the fixture "
+                            f"holds {ids} on one commit: two runs of one commit "
+                            "keep the host's order")
+    stated = [run.started_at for run in listed if run.run_id in set(ids)]
+    for when in stated:
+        if when is not None and not _utc_z(when):
+            raise ContractError(f"a run states started_at {when!r}: UTC with Z, "
+                                "or None when the host does not say")
+    times = [when for when in stated if when is not None]
+    if len(times) == len(stated) and times != sorted(times):
+        raise ContractError(f"the runs state {stated}: the order a consumer "
+                            "reads is the order of their start times")
 
 
 def _scenario_lookup_and_prs(impl):
@@ -1335,10 +1522,15 @@ SCENARIOS: Tuple[Scenario, ...] = (
              _scenario_readiness_cycle, ()),
     Scenario("TrackerAdapter", "the tracker conditions are read with their state",
              _scenario_tracker_settings, ()),
+    Scenario("TrackerAdapter", "a planless home is answered, and a first publish "
+                               "uses its version",
+             _scenario_missing_plan, (ifc.VERSION_CONFLICT,)),
     Scenario("TrackerAdapter", "a replayed field write is refused",
              _scenario_assignment_replay, (ifc.DUPLICATE_EVENT,)),
     Scenario("CodeHost", "the branch restrictions are read with their state",
              _scenario_host_settings, ()),
+    Scenario("CodeHost", "a run states its time, and two runs keep their order",
+             _scenario_run_times, ()),
     Scenario("AuthorityRegister", "a met condition lets the ruling close",
              _scenario_definitional_closes,
              (ifc.ADJUDICATION_OPEN, ifc.MEASUREMENT_UNREGISTERED)),

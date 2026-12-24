@@ -9,10 +9,12 @@ import of this file or of the `fakes` directory.
 
 What it is built to show, because the rules it stands in for are proved here:
 
-  * **More than one page.** `list_ready` reads its selection `page_size` keys at
-    a time and counts the pages it read (`pages_read`), so a conformance run that
-    drops the second page fails and a passing run is not one page dressed up as
-    a board (TRK-1 complete pagination).
+  * **More than one page, and a cap on the size.** `list_ready` answers one page
+    of the selection per call, from the query's `page` and `page_size`, and it
+    caps the size at two however much a reader asks for — a server may do that,
+    so a reader that treats a short page as the end loses the rest in silence.
+    It counts the pages it served (`pages_read`, `pages_served`), so a
+    conformance run that reads a part and calls it a board fails (TRK-1).
   * **A link in both directions.** PROJ-4 and PROJ-5 depend on each other: the
     fixture's cycle. Neither is ever ready, and the suite's cycle scenario reads
     the links back through `read_ticket` before it believes the claim.
@@ -36,18 +38,22 @@ if _CORE not in sys.path:
 
 import interfaces as ifc  # noqa: E402
 
-PAGE_SIZE = 2
+PAGE_CAP = 2
 TICKET = "PROJ-1"
 READY = (TICKET, "PROJ-7", "PROJ-8")
 CYCLE = ("PROJ-4", "PROJ-5")
 ASSIGNMENT_FIELD = "assignment"
+# What publish_plan takes as its expected_version for a first publish: the
+# version a home that holds no plan answers with.
+FIRST_VERSION = ""
 
 
 class FakeTracker:
     """A tracker in memory: five tickets, three ready, two in a cycle."""
 
     def __init__(self):
-        self.page_size = PAGE_SIZE
+        self.page_size = PAGE_CAP
+        self.pages_served = []
         self.tickets = {
             TICKET: ifc.TicketView(TICKET, "CODING", 2, title="the fixture ticket",
                                    body="the ticket body"),
@@ -58,7 +64,9 @@ class FakeTracker:
             "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 1,
                                      dependencies=("PROJ-4",)),
         }
-        self.settings = {"owner_only_done": ("present", "owner only"),
+        self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
+                         "owner_only:Done": ("present", "owner only"),
+                         "owner_only:Won't Do": ("present", "owner only"),
                          "transition_automations_off": ("present", None),
                          "smart_commits_off": ("unknown", None)}
         self.comments = {}
@@ -70,6 +78,7 @@ class FakeTracker:
 
     def contract_seed(self):
         return {"ticket_key": TICKET,
+                "planless_key": "PROJ-7",
                 "ready_keys": READY,
                 "cycle_keys": CYCLE,
                 "field_name": ASSIGNMENT_FIELD,
@@ -88,21 +97,29 @@ class FakeTracker:
         return self.tickets[key]
 
     def list_ready(self, query):
-        """The ready tickets of the selection, read one page at a time."""
+        """The ready tickets of one page; the reader asks until an empty one."""
         if not isinstance(query, dict) or not query.get("keys"):
             raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no selection in the query")
+        page = 1 if query.get("page") is None else query.get("page")
+        size = PAGE_CAP if query.get("page_size") is None else query.get("page_size")
+        if type(page) is not int or page < 1 or type(size) is not int or size < 1:
+            raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
+                                       ifc.ADAPTER_REFUSED,
+                                       "page and page_size are positive integers")
+        # the server caps the size below what a reader may ask for
+        size = min(size, PAGE_CAP)
         selected = [key for key in query["keys"] if key in self.tickets]
         ready = []
-        for start in range(0, len(selected), self.page_size):
-            self.pages_read += 1
-            for key in selected[start:start + self.page_size]:
-                ticket = self.tickets[key]
-                blockers = [self.tickets.get(name) for name in ticket.dependencies]
-                if all(blocker is not None and blocker.state == "DONE"
-                       for blocker in blockers):
-                    ready.append(ticket)
+        for key in selected[(page - 1) * size:page * size]:
+            ticket = self.tickets[key]
+            blockers = [self.tickets.get(name) for name in ticket.dependencies]
+            if all(blocker is not None and blocker.state == "DONE"
+                   for blocker in blockers):
+                ready.append(ticket)
+        self.pages_read += 1
+        self.pages_served.append([ticket.key for ticket in ready])
         return ready
 
     def read_comments(self, key):
@@ -112,14 +129,17 @@ class FakeTracker:
         return list(self.comments.get(key, ()))
 
     def read_plan(self, key):
+        """The plan, or the empty answer for a ticket whose home holds none."""
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
                                        ifc.ARGUMENT_MISSING)
         plan = self.plans.get(key)
-        if plan is None:
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, key)
-        return plan
+        if plan is not None:
+            return plan
+        if key in self.tickets:
+            return ifc.PlanView("", "", FIRST_VERSION, None)
+        raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                   ifc.ADAPTER_UNKNOWN, key)
 
     def read_settings(self):
         return [ifc.SettingView(name, state, value)
@@ -191,10 +211,11 @@ class FakeTracker:
                                        ifc.INTENT_KEY_REQUIRED)
         self.read_ticket(key)
         current = self.plans.get(key)
-        if current is not None and current.version != expected_version:
+        version = FIRST_VERSION if current is None else current.version
+        if version != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
-                                       f"the tracker is at {current.version}")
+                                       f"the tracker is at {version!r}")
         self.plans[key] = plan
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,

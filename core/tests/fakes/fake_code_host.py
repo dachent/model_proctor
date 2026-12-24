@@ -62,7 +62,8 @@ class FakeCodeHost:
         self.blobs = {(BASE_SHA, "AGENTS.md"): b"the fixture blob"}
         self.settings = {
             "main": {"no_direct_push": ("present", "owner only"),
-                     "owner_only_merge": ("present", "owner")},
+                     "owner_only_merge": ("present", "owner"),
+                     "required_approvals": ("absent", "0")},
             BASE_REF: {"pr_only": ("present", None),
                        "required_checks": ("present", "required: 2"),
                        "no_force_push": ("present", None),
@@ -78,14 +79,22 @@ class FakeCodeHost:
         self.keys = {}
         self.checks = []
         self.approvals = {}
-        self.runs = {"run-1": ifc.RunView("run-1", BASE_SHA, "success",
-                                          jobs=("suites", "registry"))}
+        self.runs = {
+            "run-1": ifc.RunView("run-1", BASE_SHA, "success",
+                                 jobs=("suites", "registry"),
+                                 started_at="2026-12-24T10:00:00Z"),
+            "run-2": ifc.RunView("run-2", BASE_SHA, "failure",
+                                 jobs=("suites",),
+                                 started_at="2026-12-24T11:00:00Z"),
+        }
         self._pr_number = 0
         self._commit = 0
 
     def contract_seed(self):
         return {"base_ref": BASE_REF, "base_sha": BASE_SHA, "head_sha": HEAD_SHA,
                 "blob_path": "AGENTS.md", "run_id": "run-1", "repo": REPO,
+                "run_ids": ("run-1", "run-2"),
+                "run_commit": BASE_SHA,
                 "host_settings": {ref: {name: state
                                         for name, (state, _value) in stated.items()}
                                   for ref, stated in self.settings.items()}}
