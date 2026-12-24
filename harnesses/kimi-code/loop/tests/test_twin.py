@@ -698,23 +698,46 @@ def _same(bound_session, asked):
     return str(bound_session).casefold() == str(asked).casefold()
 
 
-def _stranded_bind(out, kind, name, left, right):
+def _stranded_bind(out, kind, name, left, right, side):
     """The second named exception: the session whose own bind is the stranded one.
 
     A bind claimed and then away keeps no payload, so the store cannot tell
     whose it is; when the asker already has another loop, the gate answers with
     that loop's words while the files hold the stranded binding too. It is
     excused only for that exact session — the twin drew its bind and recorded
-    it — only when the files are blocked and the store is open with ok's words.
-    Never for `not_bound`: an unbound session is a pass, and a pass is where a
-    looser store would hide.
+    it — only where the loop the board does not name is the one that row was
+    writing (a rebind of a loop the board names is no exception: with H1 the
+    gate blocks it), and only when the files are blocked and the store is open
+    with ok's words. Never for `not_bound`: an unbound session is a pass, and a
+    pass is where a looser store would hide.
     """
     if kind != "session" or left[0]:
         return False
     wanted = out.get("stranded_session")
     if not wanted or not _same(wanted, name):
         return False
-    return bool(right[0]) and str(right[1]).startswith("ok")
+    if not (right[0] and str(right[1]).startswith("ok")):
+        return False
+    return _unknown_loop_stranded(side)
+
+
+def _unknown_loop_stranded(side):
+    """True when a bind row is stranded in a folder no loop of the board owns."""
+    try:
+        rows, _why = loop_state._store_rows(side.db)
+        stranded = {row[4] for row in (rows or {}).values()
+                    if row[0] == "received" and row[3] == "loop_bind"}
+        if not stranded:
+            return False
+        snapshot = state_service.read_snapshot(side._store().state_root)
+        loop_part = ((snapshot.payload or {}).get("parts") or {}).get(
+            "loop") or {}
+        known = {loop_state.sid_for(str(entry.get("loop_id") or key))
+                 for key, entry in (loop_part.get("loops") or {}).items()
+                 if isinstance(entry, dict)}
+        return bool(stranded - known)
+    except Exception:
+        return False
 
 
 def _seed(base):
@@ -805,7 +828,7 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                     out["clamped"] += 1
                     out["clamped_found"].append(item)
                     continue
-                if _stranded_bind(out, kind, name, left, right):
+                if _stranded_bind(out, kind, name, left, right, b):
                     # the second named exception: a stranded bind row whose
                     # loop the board has never named. The row keeps no payload,
                     # so the store cannot tie it to this session; the files,
