@@ -18,6 +18,10 @@ Three properties the controls depend on:
     through its `data_policy` (STO-7).
   * **A policy decides, not the engine.** `data_policy.fail_closed` says
     whether a hit blocks; an invalid policy or a scan failure always refuses.
+    The one key the plan puts beside the scan's own — what may be published and
+    where — is `data_policy.publish`, validated here with the rest so a project
+    config and an outbound write cannot disagree about it (R18, plan line 178).
+    An unknown key is still refused.
 
 `Engine` is the scanner object `core/outbound_scan.py` hands an outbound body
 to: `.scan(op, target, body=, policy=)` -> `Verdict(allowed, reason)`, with the
@@ -31,7 +35,16 @@ import re
 
 SCHEMA = "bvh.scan/v1"
 ENGINES = ("secret-engine/v1",)
-POLICY_KEYS = ("scan", "fail_closed", "allow", "allow_markers", "pattern_sets")
+# `publish` is the one key the plan puts in `data_policy` beyond the scan's own:
+# what may be published and where (plan line 178, R18). It is validated here,
+# with the rest of the policy, so a project config and an outbound write cannot
+# disagree about it. An unknown key is still refused.
+POLICY_KEYS = ("scan", "fail_closed", "allow", "allow_markers", "pattern_sets",
+               "publish")
+PUBLISH_KEYS = ("surfaces", "targets")
+# The outbound writes STO-6 names, and nothing else: plan publish, tracker/PR
+# comment, status write, chain-head anchor, custody or evidence export.
+PUBLISH_SURFACES = ("plan", "comment", "status", "anchor", "export")
 
 SCANNER_UNWIRED = "scanner_unwired"
 SCAN_HIT = "secret_hit"
@@ -336,11 +349,52 @@ def validate_policy(policy):
     sets = policy.get("pattern_sets", ["default"])
     if not isinstance(sets, list) or any(name not in PATTERN_SETS for name in sets):
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_pattern_sets")
+    publish = _validate_publish(policy.get("publish"))
     normalized = dict(policy)
     normalized.setdefault("allow", [])
     normalized.setdefault("allow_markers", [])
     normalized.setdefault("pattern_sets", ["default"])
+    normalized["publish"] = publish
     return normalized
+
+
+def _validate_publish(publish):
+    """The one publish key: what may be published and where (plan line 178).
+
+    Absent is the whole of nothing — no surface is opened by omission — and the
+    same shape comes back, so a caller reads one object either way.
+    """
+    if publish is None:
+        return {"surfaces": [], "targets": []}
+    if not isinstance(publish, dict):
+        raise PolicyRefused(f"{POLICY_REFUSED}: publish_not_object")
+    unknown = sorted(set(publish) - set(PUBLISH_KEYS))
+    if unknown:
+        raise PolicyRefused(
+            f"{POLICY_REFUSED}: bad_publish: unknown key {unknown}; "
+            f"known: {list(PUBLISH_KEYS)}")
+    surfaces = publish.get("surfaces", [])
+    if not isinstance(surfaces, list):
+        raise PolicyRefused(f"{POLICY_REFUSED}: bad_publish: surfaces_not_list")
+    for surface in surfaces:
+        if not isinstance(surface, str) or surface not in PUBLISH_SURFACES:
+            # a surface nobody writes would be permission for nothing, and a
+            # typo would silently publish nothing
+            raise PolicyRefused(
+                f"{POLICY_REFUSED}: bad_publish: surface {surface!r} is not one "
+                f"of {list(PUBLISH_SURFACES)}")
+    if len(set(surfaces)) != len(surfaces):
+        raise PolicyRefused(f"{POLICY_REFUSED}: bad_publish: duplicate_surface")
+    targets = publish.get("targets", [])
+    if not isinstance(targets, list):
+        raise PolicyRefused(f"{POLICY_REFUSED}: bad_publish: targets_not_list")
+    for target in targets:
+        if not isinstance(target, str) or not target.strip():
+            raise PolicyRefused(
+                f"{POLICY_REFUSED}: bad_publish: target {target!r} is not a "
+                f"non-empty name")
+    return {"surfaces": list(surfaces), "targets": list(targets)}
+
 
 
 def _body_text(body):
