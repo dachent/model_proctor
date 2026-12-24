@@ -118,13 +118,20 @@ by A24), and answers with one object:
   twice in a row only when the board says so;
 - **BLOCKED** with the reason named, when no ticket is ready — never `[]`, which
   reads as "nothing to do" and escalates as if all were well (D4);
-- **UNKNOWN** when a page could not be read (403/404 is `adapter_unknown`, not
-  "empty") or when paging could not be shown complete, because a repeated page is
-  an adapter that ignored the page request, not a one-page board.
+- **BLOCKED** when a page could not be read (403/404 is `adapter_unknown`, not
+  "empty") or when paging could not be shown complete: a page repeated, a page
+  with nothing new on it, or more pages than the bound is
+  `pagination_unverified`, because a part of the board is never reported as the
+  board.
+
+Paging is the lead's ruling of 2026-12-24: `page` from 1 and `page_size` in the
+query the frozen signature already takes (no new interface field), and the read
+goes on until an **empty** page. A short page is not the end — a server may cap
+a page below what was asked — and a ticket seen on two pages counts once.
 
 A cycle among the returned tickets is refused (`schema_refused`, the cycle named
 by its keys) — a cyclic graph is a refused input, not an order. The record of a
-BLOCKED or UNKNOWN answer is one `decision` event, written through
+BLOCKED answer is one `decision` event, written through
 `state_commands.StateCommands.apply` with a `StateRequest` for the module's own
 handler verb `readiness_scan`, so the escalation GOV-1 acts on is a ledger row,
 not a print.
