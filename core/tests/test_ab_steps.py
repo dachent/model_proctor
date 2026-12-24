@@ -100,6 +100,10 @@ def judge(facts, rows_of, outputs=()):
     for name, state in moved.items():
         if name in undeclared:
             continue
+        if name in declared.unseen and state in (ab_table.ADDED, ab_table.GONE):
+            if not declared.names_id(name):
+                undeclared.add(name)
+            continue
         if name in outputs:
             happened = ab_table.happening(state, None, None, True)
         elif "::" in name:
@@ -331,6 +335,27 @@ class Chains(unittest.TestCase):
         self.assertEqual((verdict, reason), (FAIL, "declared_change_missing"))
         self.assertIn(BUOY, missing)
 
+
+class Duplicates(unittest.TestCase):
+    """The tool itself: a move's two sides are unique within its step."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.repo = lib.Repo()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.repo.close()
+
+    def test_one_rename_cannot_have_two_destinations_end_to_end(self):
+        base = lib.base_files()[BUOY]
+        line = Line(self.repo).pr(21, {BUOY: None, BEACON: base, PIER: base},
+                                  [ren(BUOY, BEACON), ren(BUOY, PIER)])
+        self.repo.flush()
+        out = Scene(line).go()
+        self.assertEqual((out.verdict, out.reason), (FAIL, "declared_change_missing"))
+        self.assertIn(BUOY, out.data["missing_declared"])
+
     def test_a_moved_edit_needs_a_changed_row_for_its_destination(self):
         beacon = {one: BEACON for one in (BEACON + "::Buoy.test_ring",
                                           BEACON + "::Buoy.test_light")}
@@ -480,6 +505,31 @@ class StepFactsPure(unittest.TestCase):
         self.assertEqual((verdict, reason), (FAIL, "declared_change_missing"))
         self.assertEqual(missing, ["replay/r1.json"])
 
+    def test_a_dropped_row_for_an_id_that_was_not_there_is_false(self):
+        """Red: a ghost id declared dropped is believed."""
+        ghost = BUOY + "::Buoy.test_ghost"
+        facts = sprint([step([21], files={BUOY: "M"})], {}, {}, {},
+                       ({BUOY: "1 a"}, {BUOY: "1 b"}))
+        self.assertEqual(judge(facts, {21: [row(BUOY, "changed"), row(ghost, "dropped")]})[2],
+                         [ghost])
+
+    def test_a_newly_skipped_row_for_a_test_that_passes_is_false(self):
+        """Red: a standing excuse is written for a skip that never happens."""
+        facts = sprint([step([21], files={BUOY: "M"})], {},
+                       {RING: "pass", LIGHT: "pass"}, {RING: "pass", LIGHT: "pass"},
+                       ({BUOY: "1 a"}, {BUOY: "1 b"}))
+        verdict, _reason, missing, _u = judge(facts, {
+            21: [row(BUOY, "changed"), row(LIGHT, "newly_skipped")]})
+        self.assertEqual((verdict, missing), (FAIL, [LIGHT]))
+
+    def test_a_changed_file_and_no_row_is_uncovered(self):
+        """Red: an undeclared step change disappears before the net view."""
+        facts = sprint([step([21], files={BUOY: "M"})], {}, {}, {},
+                       ({BUOY: "1 a"}, {BUOY: "1 b"}))
+        verdict, reason, _m, undeclared = judge(facts, {21: []})
+        self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
+        self.assertIn(BUOY, undeclared)
+
     def test_a_file_that_is_not_readable_python_has_no_ids(self):
         self.assertEqual(ab_ids.test_ids("import unittest\n\0class A: pass\n",
                                          "x/tests/test_a.py"), [])
@@ -604,9 +654,10 @@ def _side_reader(by_id):
     return read
 
 
-def _in_memory(seed):
+def _in_memory(seed, cases=None):
     """(cases, rows, facts) of one random sprint; the facts are `step_facts`'s own."""
-    cases = _random_case(random.Random(seed))
+    if cases is None:
+        cases = _random_case(random.Random(seed))
     tree = {path: ("100644", data) for path, data in lib.base_files().items()}
     base = dict(tree)
     steps, rows_of = [], {}
@@ -634,6 +685,38 @@ def _in_memory(seed):
                      "commits": ["m%d" % n for n, _c in reversed(cases)] + ["base"]},
              "tests_files": {"base": _flat(base), "head": _flat(tree)}}
     return cases, rows_of, facts
+
+
+class RandomChains(unittest.TestCase):
+    """The random test's chains: rename then lose, move then delete (B1's shapes)."""
+
+    def chain(self, seed):
+        """(cases, kind) of one chain scene; seed 21 is the rename-then-loss one."""
+        if seed % 2:
+            cases = [(21, {BUOY: source("Buoy", "test_ring", "test_lamp")}),
+                     (22, {BUOY: source("Buoy", "test_ring")})]
+            return cases, BUOY + "::Buoy.test_lamp"
+        cases = [(21, {BUOY: None, BEACON: lib.base_files()[BUOY]}),
+                 (22, {BEACON: None})]
+        return cases, BEACON + "::Buoy.test_light"
+
+    def test_the_chain_is_a_pass_with_declare_and_a_fail_without_its_row(self):
+        for seed in (21, 22):
+            with self.subTest(seed):
+                cases, lost = self.chain(seed)
+                _c, rows_of, facts = _in_memory(seed, cases)
+                verdict, _reason, _m, undeclared = judge(facts, rows_of)
+                self.assertEqual((verdict, undeclared), ("PASS", []))
+                spoiled = {k: list(v) for k, v in rows_of.items()}
+                if seed % 2:
+                    for number in sorted(spoiled):
+                        spoiled[number] = [one for one in spoiled[number]
+                                           if (one.get("test") or one.get("from")) != lost]
+                else:
+                    spoiled[22] = []
+                verdict, _reason, _m, undeclared = judge(facts, spoiled)
+                self.assertEqual(verdict, FAIL)
+                self.assertIn(lost, undeclared)
 
 
 class RandomSeeds(unittest.TestCase):
@@ -1042,6 +1125,28 @@ def _flat_tree(repo):
         if ab_git.in_test_scope(relative):
             out[relative] = ("100644", path.read_bytes())
     return out
+
+
+class Unseen(unittest.TestCase):
+    """An id the result files hold and no tree reader sees needs a row of its own."""
+
+    def facts(self, rows):
+        ghost = BUOY + "::Ghost.test_ghost"
+        trees = sprint([step([21], files={BUOY: "M"})], {}, {}, {ghost: "pass"},
+                       ({BUOY: "1 a"}, {BUOY: "1 b"}), ids=([], []))
+        return trees, ghost
+
+    def test_an_unseen_id_with_no_row_is_undeclared(self):
+        facts, ghost = self.facts({})
+        verdict, reason, _m, undeclared = judge(facts, {21: [row(BUOY, "changed")]})
+        self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
+        self.assertEqual(undeclared, [ghost])
+
+    def test_an_unseen_id_with_an_added_row_on_a_touched_file_is_good(self):
+        facts, ghost = self.facts({})
+        verdict, _reason, missing, undeclared = judge(
+            facts, {21: [row(BUOY, "changed"), row(ghost, "added")]})
+        self.assertEqual((verdict, missing, undeclared), ("PASS", [], []))
 
 
 class Coverage(unittest.TestCase):

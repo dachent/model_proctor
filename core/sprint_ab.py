@@ -713,6 +713,16 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             if mark_late(name):
                 continue
             undeclared.add(name)
+    # an id no tree reader sees: the results moved it, so a true row must name it
+    for name, state in sorted(moved.items()):
+        if name not in declared.unseen or state not in (ADDED, GONE):
+            continue
+        if name in repeats or name in undeclared:
+            continue
+        if mark_late(name):
+            continue
+        if not declared.names_id(name):
+            undeclared.add(name)
     # the results are judged net: a test whose result moved, and the outputs
     for name, state in sorted(moved.items()):
         if name in repeats or name in undeclared:

@@ -146,6 +146,8 @@ class Declared:
         ids = (facts.get("git") or {}).get("ids") or {}
         self.base_ids = {one for rows in (ids.get("base") or {}).values() for one in rows}
         self.head_ids = {one for rows in (ids.get("head") or {}).values() for one in rows}
+        self.unseen = {one for one in (self.before | self.after)
+                       if one not in self.base_ids and one not in self.head_ids}
         entries = (facts.get("tests_files") or {})
         self.base_files = entries.get("base") or (runs.get("reference") or {}).get("files") or {}
         self.head_files = entries.get("head") or (runs.get("candidate") or {}).get("files") or {}
@@ -230,6 +232,8 @@ class Declared:
         if kind == "newly_skipped":
             return self._skip_true(name, step, path)
         if _is_id(name):
+            if name in self.unseen:
+                return self._unseen_true(row, step, name)
             if kind == "added":
                 return name in (step.get("new") or {})
             if kind == "dropped":
@@ -249,6 +253,30 @@ class Declared:
                 return True
             return path in self._rename_tos(step)
         return False
+
+    def _unseen_true(self, row: Dict[str, Any], step, name: str) -> bool:
+        """A row for an id no tree reader sees: the results and a touched file decide."""
+        kind = row.get("kind")
+        was, now = self.before_results.get(name), self.after_results.get(name)
+        if kind == "added":
+            ok = name in self.after and name not in self.before
+        elif kind == "dropped":
+            ok = name in self.before and name not in self.after
+        elif kind == "changed":
+            ok = name in self.before and name in self.after and was != now
+        elif kind == "newly_skipped":
+            ok = now == "skipped"
+        else:
+            ok = False
+        if not ok:
+            return False
+        path = name.split("::", 1)[0]
+        files = self._files(step)
+        sides = self._rename_sides(step)
+        if path in files or path in sides:
+            return True
+        return any(one in files or one in sides
+                   for one in (step.get("modules") or {}).get(path) or [])
 
     def _changed_id_true(self, name: str, step, path: str) -> bool:
         if not self._id_exists_after(name, step):
@@ -470,6 +498,18 @@ class Declared:
 
     def kind_of(self, name: str) -> str:
         return self.moved.get(name) or ""
+
+    def names_id(self, name: str) -> bool:
+        """Does a true row name this id itself (not just its file)?"""
+        for row in self.rows:
+            if not self.true(row):
+                continue
+            if row.get("kind") == "renamed":
+                if name in (row.get("from"), row.get("to")):
+                    return True
+            elif row.get("test") == name:
+                return True
+        return False
 
     def kinds(self, name: str) -> Tuple[set, bool]:
         """(the kinds of the true rows that name this item, whether a true rename moved it)."""
