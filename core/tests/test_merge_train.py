@@ -2415,6 +2415,22 @@ class DependencyTest(TrainCase):
                      "would_merge": [1], "pr_heads": {"1": head}})
         self.assertEqual(train._head_from_records(1), head)
 
+    def test_a_record_that_names_a_pr_it_did_not_merge_says_nothing(self):
+        # a landed record whose pr_heads name PR 1 while its would_merge does
+        # not: PR 1 was composed in an earlier attempt of that batch and the
+        # landed composition left it out, so the record is no word about it
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a" + NL})
+        head = fx.head("pr/1")
+        records = self.records.parent / "records-not-merged"
+        mt.RecordStore(records).begin(
+            {"batch": 1, "base_ref": BASE_REF, "state": "landed",
+             "would_merge": [2], "pr_heads": {"1": head}})
+        train = mt.MergeTrain(host, runner, repo, BASE_REF, land=False,
+                              records_dir=records)
+        self.assertIsNone(train._head_from_records(1))
+
     def test_a_dependency_in_the_queue_and_not_ready_holds_its_dependent(self):
         # N1: PR 1 landed and was re-pushed; it is in the queue and not ready.
         # The old record names the head it landed with, which is on the base,
@@ -2491,6 +2507,24 @@ class RecordOrderTest(TrainCase):
             "change_lost": [{"number": number, "paths": ["x"],
                              "head": fx.head(f"pr/{number}")}],
             "record_path": str(path)}), encoding="utf-8")
+
+    def test_the_newest_record_names_the_head(self):
+        # the older record says PR 1 was lost with one head, the newer that it
+        # landed with another: the head a dependency is asked about is the
+        # newer record's, never the oldest record's
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "a" + NL})
+        head = fx.head("pr/1")
+        store = mt.RecordStore(self.records)
+        store.begin({"batch": 1, "base_ref": BASE_REF, "state": "landed",
+                     "for": "the lost one", "would_merge": [2],
+                     "pr_heads": {"2": head},
+                     "change_lost": [{"number": 1, "paths": ["inputs/1.txt"],
+                                      "head": "a" * 40}]})
+        store.begin({"batch": 2, "base_ref": BASE_REF, "state": "landed",
+                     "would_merge": [1], "pr_heads": {"1": head}})
+        self.assertEqual(self.train(fx)._head_from_records(1), head)
 
     def test_a_newer_record_beats_an_older_one_with_a_higher_batch_number(self):
         fx = self.fixture()
