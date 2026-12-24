@@ -22,7 +22,7 @@ Times are floats the caller supplies (the tick's clock); nothing here reads a
 clock, so a test drives five minutes without waiting. Python 3.10, stdlib only.
 """
 import sys
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 _CORE = Path(__file__).resolve().parents[2] / "core"

@@ -72,7 +72,6 @@ class LaneHost:
         self.aborted = []
         self.cancelled = []
         self.on_cancel = {}
-        self.cancel_leaves_queued = False
 
     def add(self, sid, turn=None, queued=()):
         self.sessions[sid] = {"turn": turn, "queued": list(queued)}
@@ -168,7 +167,6 @@ class ReadBack(unittest.TestCase):
     def test_a_queued_prompt_left_behind_fails_the_stop(self):
         host = LaneHost()
         host.add("hs-lane", turn={"turn_id": "t1"}, queued=("p-2",))
-        host.cancel_leaves_queued = True
 
         def keep(sid):
             host.sessions[sid]["turn"] = None

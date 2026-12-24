@@ -177,7 +177,7 @@ def _text(value, call, what):
 
 
 def _refuse(call, code, detail=None, status=None):
-    refused = SessionHostRefused(call, code, detail)
+    refused = SessionHostRefused(call, code, detail, interface=INTERFACE)
     refused.status = status
     return refused
 

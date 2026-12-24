@@ -49,15 +49,20 @@ OPTIONAL = ("version", "token", "started_at")
 
 
 class HostRefused(RuntimeError):
-    """A refusal whose code is one of the closed list."""
+    """A refusal whose code is one of the closed list.
 
-    def __init__(self, call, code, detail=None):
+    `interface` names the module that refused, so the adapter's refusals read
+    as `session_host.<call>` and the reader's as `host_instances.<call>`.
+    """
+
+    def __init__(self, call, code, detail=None, interface=INTERFACE):
         if code not in ifc.CODES:
             raise ValueError(f"{code!r} is not a documented refusal code")
         self.call = str(call)
         self.code = code
         self.detail = detail
-        super().__init__(f"{INTERFACE}.{call} refused: {code}"
+        self.interface = interface
+        super().__init__(f"{interface}.{call} refused: {code}"
                          + (f": {detail}" if detail else ""))
 
 
