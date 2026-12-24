@@ -650,20 +650,21 @@ def _clamped_to_the_write(kind, name, left, right, future, bound):
 
     The store clamps a `finished_at` later than the request's own write time and
     the files take the stamp as written, so the store reads that run older —
-    stale where the files are fresh — by exactly the lie. It is asked here by
-    reason family and state, never by seed, and only while such a run is the
-    last one written for the dir.
+    stale where the files are fresh, or stale by a larger age where both are —
+    by exactly the lie. It is asked here by reason family and state, never by
+    seed, and only while such a run is the last one written for the dir.
     """
-    if not str(right[1]).startswith("job0_stale"):
-        return False
-    if str(left[1]).startswith("job0_stale"):
-        return False
     if kind == "dir":
-        return name in future
-    if kind == "session":
-        return any(one in future for one, session in bound.items()
-                   if _same(session, name))
-    return False
+        touched = name in future
+    elif kind == "session":
+        touched = any(one in future for one, session in bound.items()
+                      if _same(session, name))
+    else:
+        touched = False
+    if not touched:
+        return False
+    return (str(right[1]).startswith("job0_stale")
+            or str(left[1]).startswith("job0_stale"))
 
 
 def _same(bound_session, asked):
