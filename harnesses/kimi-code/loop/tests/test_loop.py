@@ -266,6 +266,39 @@ class WholeNumberTestCase(unittest.TestCase):
             self.assertFalse((state / "installed.json").is_file())
 
 
+class WholeFloatTestCase(unittest.TestCase):
+    """C3 (round E): a float that IS whole was a valid spec before the check
+    and is taken as the int it is; None and -1 keep their refusal."""
+
+    def test_a_whole_float_is_taken_and_stored_as_an_int(self):
+        with tempfile.TemporaryDirectory(prefix="loop-float-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "ws").mkdir()
+            state = tmp / "state"
+            spec = spec_for(state, fire_budget_s=180.0,
+                            cadence_minutes=10.0, max_output_lines=10.0,
+                            job0_inline_max_bytes=5e6)
+            self.assertEqual(loop_spec.validate_spec(spec), [])
+            loopctl.bind(spec, workspace=tmp / "ws")
+            document = json.loads((state / "installed.json").read_text(
+                encoding="utf-8"))
+            for name in ("cadence_minutes", "fire_budget_s"):
+                self.assertIsInstance(document[name], int, name)
+            for name in ("max_output_lines", "job0_inline_max_bytes",
+                         "cadence_minutes", "fire_budget_s"):
+                self.assertIsInstance(document["spec"][name], int, name)
+
+    def test_none_and_minus_one_are_still_refused(self):
+        """The base compared these to a total, so None raised and -1 meant
+        "always detach"; neither is a limit a spec may name."""
+        for name in ("job0_inline_max_bytes", "job0_inline_max_wires"):
+            for value in (None, -1):
+                spec = replace(spec_for("C:/Dev/scratch/x"), **{name: value})
+                problems = loop_spec.validate_spec(spec)
+                self.assertTrue(any(name in one for one in problems),
+                                (name, value, problems))
+
+
 # ── (b) drift guard ─────────────────────────────────────────────────────
 class DriftTestCase(unittest.TestCase):
     def test_tampered_template_reads_drift(self):

@@ -2879,6 +2879,270 @@ class RuleG(_Rules):
             "third")                      # both binds behind the row landed, in order
 
 
+class ImportBusy(ImportTest):
+    """A1 (round E): an import that brings something new for a loop refuses
+    while that loop's queue holds anything unfinished.
+
+    A bind claimed before its file went away (or one still waiting) would be
+    applied by the next tick over the rows the import writes, and the session
+    the files name would come out `not_bound`. The crossing waits instead: the
+    refusal names the entry and its way out, and nothing is renamed.
+    """
+
+    def old_write(self, session="session-c", keys=("B1",)):
+        """An old loopctl copy's write beside the store: binding and a run."""
+        (self.state_dir / "installed.json").write_text(
+            json.dumps(installed(self.state_dir, session=session)),
+            encoding="utf-8")
+        (self.state_dir / "job0").mkdir(exist_ok=True)
+        (self.state_dir / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms() + 3_600_000, "verdict": "ESCALATED",
+            "stops": len(keys), "stop_keys": list(keys),
+            "findings": len(keys), "wires": [], "wire_bytes": 0}),
+            encoding="utf-8")
+
+    def crossed(self):
+        """Dir a imported once, its board published, the queue empty."""
+        self.write_sources()
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        commands = self.commands(self.store())
+        commands.take()
+        return commands
+
+    def bind_request(self, commands, order, session="session-new"):
+        folder = loop_state.sid_for(loop_state.loop_id_of(self.state_dir))
+        rid = "%020d-b" % order
+        state_service.write_request(commands.spool_root, ifc.StateRequest(
+            request_id=rid, sid=folder, verb="loop_bind",
+            register_revision=0, requested_at=loop_state.utc_now(),
+            payload={"loop_id": loop_state.loop_id_of(self.state_dir),
+                     "installed": installed(self.state_dir, session),
+                     "expected_revision": 0, "actor_role": "owner"}))
+        return commands.spool_root / folder / ("req-%s.json" % rid)
+
+    def events(self):
+        return self.conn().execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+    def gate(self, session):
+        return loop_state.gate(store=self.state / "control.db", session=session)
+
+    def test_a_claimed_bind_whose_file_is_away_blocks_the_import(self):
+        commands = self.crossed()
+        path = self.bind_request(commands, 300)
+        hold = path.with_name(path.name + ".away")
+        real = commands._record_handler
+
+        def away(request, revision, digest):
+            if request.request_id == path.name[4:-5]:
+                path.rename(hold)
+                raise __import__("sqlite3").OperationalError("disk I/O error")
+            return real(request, revision, digest)
+
+        commands._record_handler = away
+        try:
+            commands.take()
+        finally:
+            del commands._record_handler
+        self.old_write()
+        events = self.events()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("pending:away", str(caught.exception))
+        self.assertIn("put it back", str(caught.exception))
+        self.assertTrue((self.state_dir / "installed.json").is_file())
+        self.assertEqual(self.events(), events)
+        # the way out: the file back, a tick, and then the crossing takes the
+        # files the old tool wrote
+        hold.rename(path)
+        commands.take()
+        report = loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db",
+                                        commands=commands)
+        self.assertTrue(report["imported"], report)
+        self.assertFalse((self.state_dir / "installed.json").is_file())
+        self.assertFalse(self.gate("session-c")[0])
+        self.assertIn("stops_unresolved", self.gate("session-c")[1])
+
+    def test_a_waiting_bind_blocks_the_import_until_it_is_ticked(self):
+        commands = self.crossed()
+        self.bind_request(commands, 400)
+        self.old_write()
+        events = self.events()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("pending:loop_bind", str(caught.exception))
+        self.assertIn("tick", str(caught.exception))
+        self.assertTrue((self.state_dir / "installed.json").is_file())
+        self.assertEqual(self.events(), events)
+        commands.take()
+        report = loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db",
+                                        commands=commands)
+        self.assertTrue(report["imported"], report)
+        self.assertFalse(self.gate("session-c")[0])
+
+
+class Reimport(_Sources, _Rules):
+    """C1 (round E): with no marker the files are the truth; with a marker, a
+    loop that brings anything fresh is applied whole — never skipped because
+    the same bytes were imported before."""
+
+    def crossed(self, session="session-a"):
+        self.write_sources(session=session)
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        commands = self.commands(self.store())
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db",
+                                commands=commands)
+        commands.take()
+        return commands
+
+    def back_to_files(self):
+        for path in sorted(self.state_dir.rglob("*.imported")):
+            path.rename(path.with_name(path.name[:-len(".imported")]))
+        marker = self.loop_root / "store.json"
+        if marker.is_file():
+            marker.rename(self.tmp / "store.json.off")
+
+    def write_run(self, keys=("KK",), ahead=60_000):
+        (self.state_dir / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms() + ahead, "verdict": "ESCALATED",
+            "stops": len(keys), "stop_keys": list(keys),
+            "findings": len(keys), "wires": [], "wire_bytes": 0}),
+            encoding="utf-8")
+
+    def stored(self, session):
+        return loop_state.gate(store=self.state / "control.db",
+                               session=session)
+
+    def test_a_no_marker_the_files_are_the_truth(self):
+        """Scene a: imported, rebound to b in the store, back to files (the
+        renamed files back, the marker away), a stop in the files. The
+        crossing must take the identical binding again."""
+        commands = self.crossed()
+        self.put(commands, "loop_bind", self.bind_payload("session-b"), 300)
+        commands.take()
+        self.assertEqual(self.stored("session-b")[0], True)
+        self.back_to_files()
+        self.write_run()
+        self.assertFalse(loop_state.gate(root=self.loop_root,
+                                         session="session-a")[0])
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db",
+                                commands=commands)
+        self.assertEqual(self.stored("session-a"),
+                         (False, "stops_unresolved:1:KK"))
+        self.assertEqual(self.stored("session-b")[0], True)
+
+    def test_b_a_fresh_run_applies_the_identical_binding_beside_the_marker(self):
+        """Scene b: the marker stays, the ORIGINAL installed.json goes back and
+        a newer run with a stop beside it; the loop is not a pure rename
+        repeat, so its binding is applied too."""
+        self.write_sources(session="session-a")
+        original = (self.state_dir / "installed.json").read_text(
+            encoding="utf-8")
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        commands = self.commands(self.store())
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db",
+                                commands=commands)
+        commands.take()
+        self.put(commands, "loop_bind", self.bind_payload("session-b"), 300)
+        commands.take()
+        (self.state_dir / "installed.json").write_text(original,
+                                                      encoding="utf-8")
+        self.write_run()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db",
+                                commands=commands)
+        commands.take()
+        self.assertEqual(self.stored("session-a"),
+                         (False, "stops_unresolved:1:KK"))
+        self.assertEqual(self.stored("session-b")[0], True)
+
+    def test_rule1_a_repeat_after_the_marker_kill_is_the_same_state(self):
+        """Rule 1: a kill between the commit and the marker leaves the files;
+        the repeat applies every source again with its own new event, and the
+        state is the single crossing's."""
+        self.write_sources()
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        real = loop_state.write_marker
+
+        def killed(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        loop_state.write_marker = killed
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db")
+        finally:
+            loop_state.write_marker = real
+        self.assertFalse((self.loop_root / "store.json").is_file())
+        before = dict(self.conn().execute(
+            "SELECT session_id, job0_verdict, stop_keys, finished_at "
+            "FROM loop_state").fetchone())
+        events = self.conn().execute(
+            "SELECT COUNT(*) FROM events WHERE kind='import'").fetchone()[0]
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        after = self.conn().execute(
+            "SELECT COUNT(*) FROM events WHERE kind='import'").fetchone()[0]
+        self.assertEqual(after, events * 2)     # every source: a second event
+        self.assertEqual(dict(self.conn().execute(
+            "SELECT session_id, job0_verdict, stop_keys, finished_at "
+            "FROM loop_state").fetchone()), before)
+        self.assertTrue((self.state_dir / "installed.json.imported").is_file())
+
+    def test_a_clear_in_the_store_never_lets_a_returning_stop_open(self):
+        """The owner's clear through the store, then scene a: the files block
+        again, and the crossing may refuse but never pass it open."""
+        self.write_sources()
+        self.write_run()
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        commands = self.commands(self.store())
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db",
+                                commands=commands)
+        commands.take()
+        self.assertEqual(self.stored("session-loop")[1],
+                         "stops_unresolved:1:KK")
+        commands.apply(ifc.StateRequest(
+            request_id="%020d-r1" % 500, sid=loop_state.sid_for(
+                loop_state.loop_id_of(self.state_dir)), verb="loop_clear",
+            register_revision=0, requested_at=loop_state.utc_now(),
+            payload={"loop_id": loop_state.loop_id_of(self.state_dir),
+                     "key": "KK", "reason": "reviewed",
+                     "actor_role": "owner"}))
+        commands.publish()
+        self.assertTrue(self.stored("session-loop")[0])
+        self.back_to_files()
+        self.write_run(ahead=120_000)
+        self.assertFalse(loop_state.gate(root=self.loop_root,
+                                         session="session-loop")[0])
+        events = self.conn().execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("stops_unresolved", str(caught.exception))
+        self.assertTrue((self.state_dir / "installed.json").is_file())
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM events").fetchone()[0], events)
+
+
 class BoardRow(_Sources, _Rules):
     """B1 (review r8): only an UNFINISHED bind may stand in front of the board's
     row; a settled one is history. The reviewer's S1 scene is the test."""
@@ -2954,9 +3218,10 @@ class BoardRow(_Sources, _Rules):
         handle = ledger_module.Ledger.open(self.state / "control.db")
         self.addCleanup(handle.close)
         importer = loop_state._Importer(handle, self.store())
+        loop_id = loop_state.loop_id_of(self.state_dir)
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             with handle.unit(handle.connection()):
-                importer._same_answer(self.state_dir)
+                importer._same_answer(loop_id, self.state_dir)
         self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
         self.assertIn("files mode answered 'stops_unresolved:1:B1'",
                       str(caught.exception))
@@ -2989,6 +3254,24 @@ class BindRefused(_Rules):
         self.put(commands, "loop_bind", self.bind_payload("new"), 400)
         commands.take()
         self.assertEqual(self.gate(session="new"), (True, "ok"))
+
+    def test_c2_a_refused_first_bind_blocks_its_session_too(self):
+        """C2: the rule holds for every queue, so a refused bind for a loop the
+        board has never named blocks its session as well."""
+        commands = self.commands()
+        self.seeded(commands)               # dir a: old, clean
+        other = "C:/loop-not-in-the-board"
+        bad = {"loop_id": other,
+               "installed": dict(installed(self.state_dir, "new"),
+                                 job0_max_age_ms=2 ** 70),
+               "expected_revision": 0, "actor_role": "owner"}
+        rid = self.put(commands, "loop_bind", bad, 300,
+                       sid=loop_state.sid_for(other))
+        commands.take()
+        self.assertEqual(self.row_state(commands, rid), "refused")
+        self.assertEqual(self.gate(session="new"),
+                         (False, "bind_refused:request_invalid"))
+        self.assertEqual(self.gate(session="nobody"), (True, "not_bound"))
 
 
 class RuleI(_Rules):
@@ -3029,7 +3312,7 @@ class RuleI(_Rules):
                                     state_dirs=[self.state_dir],
                                     db=self.state / "control.db")
         self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
-        self.assertIn("not newer", str(caught.exception))
+        self.assertIn("is older", str(caught.exception))
         allowed, reason = self.gate(session="session-loop")
         self.assertFalse(allowed, reason)
         self.assertIn("stops_unresolved", reason)

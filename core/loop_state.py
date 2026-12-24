@@ -1618,6 +1618,21 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
             stranded = stranded if stranded is not None else one
     bound = False
     reason = "ok"
+    if asker:
+        # B2b, for every queue (C2): the newest bind of a folder that was
+        # refused blocks its own session with the code, named loop or not,
+        # until a newer bind applies
+        for sid in sorted({one["sid"] for one in entries}):
+            binds = [one for one in entries if one["sid"] == sid
+                     and one["verb"] == "loop_bind"]
+            if not binds:
+                continue
+            newest = max(binds, key=lambda one: (one["number"], one["name"]))
+            if (newest["kind"] == "settled" and newest["ok"] is False
+                    and newest.get("session")
+                    and str(newest["session"]).casefold() == asker):
+                return True, False, "bind_refused:%s" % (
+                    newest.get("code") or "refused")
     for key, entry in sorted((loops or {}).items()):
         if not isinstance(entry, dict):
             continue
@@ -1636,14 +1651,6 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
                           reverse=True):
             newest = one
             break
-        if (newest is not None and newest["kind"] == "settled"
-                and newest["ok"] is False):
-            # B2b: the newest bind of this queue was refused, so its session is
-            # not bound until a newer bind applies; the code names the refusal
-            if asker and newest.get("session") and \
-                    str(newest["session"]).casefold() == asker:
-                return True, False, "bind_refused:%s" % (newest.get("code")
-                                                        or "refused")
         binding = newest if newest is not None \
             and newest["kind"] != "settled" else None
         row_session = str(entry.get("session_id") or "")
@@ -2025,7 +2032,7 @@ def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
     _at_work(dirs, plan)
     handle = (ledger_module.Ledger.open(db) if db.exists()
               else ledger_module.Ledger.create(db))
-    importer = _Importer(handle, Store(MODE_CONTROL, root, db))
+    importer = _Importer(handle, Store(MODE_CONTROL, root, db), marker=marker)
     import_id = (marker["import_id"] if marker is not None
                  else uuid.uuid4().hex)
     try:
@@ -2263,17 +2270,36 @@ def _at_work(state_dirs, plan):
 class _Importer:
     """Every row of the crossing, on the one unit's connection."""
 
-    def __init__(self, ledger, store):
+    def __init__(self, ledger, store, marker=None):
         self._ledger = ledger
         self._conn = ledger.connection()
         self._store = store
+        self._marker = marker
         self._h = LoopHandlers()
 
     def write_all(self, plan):
-        fresh = set()               # the sources whose event this run wrote
+        self._refuse_busy(plan)     # A1: before any row of the crossing exists
+        # A marker at the start means store mode: a loop whose every source was
+        # imported before is a pure rename repeat, and only renames (N1). With
+        # no marker the files are the truth: every loop source is applied again,
+        # identical bytes or not, each with its own new event (C1 rule 1).
+        repeats = set()
+        if self._marker is not None:
+            groups = {}
+            for source in plan:
+                if source.entity_type == "loop":
+                    groups.setdefault(source.entity_id, []).append(source)
+            for loop_id, sources in groups.items():
+                if not any(self._fresh(source) for source in sources):
+                    repeats.add(loop_id)
+        fresh = set()               # (loop, kind) pairs applied by this run
         for source in plan:
-            if not self._event(source):
-                continue                # this file was imported by an earlier run
+            if source.entity_type == "loop":
+                if source.entity_id in repeats:
+                    continue            # a pure rename repeat writes nothing
+                self._event(source, unique=True)
+            elif not self._event(source):
+                continue                # a journal keeps its duplicate rule
             fresh.add((source.entity_id, source.kind))
             if source.kind == "installed":
                 unnamed = self._h.import_installed(
@@ -2299,11 +2325,6 @@ class _Importer:
                 source.unnamed = sorted(set(source.unnamed) | set(unnamed))
         directories = {source.entity_id: source.state_dir for source in plan
                        if source.kind != "journal"}
-        # only a run that read a binding NEW to the store can compare with files
-        # mode; a repeat that just finishes the renames has no such binding, and
-        # asks the store's gate nothing (N1)
-        binding = {entity_id for entity_id, kind in fresh
-                   if kind == "installed"}
         for loop_id in sorted({source.entity_id for source in plan
                                if source.entity_type == "loop"}):
             current = self._ledger.current_revision(self._conn, "loop", loop_id)
@@ -2311,29 +2332,110 @@ class _Importer:
                 "UPDATE loop_state SET revision=?, updated_at=? WHERE loop_id=?",
                 (current, utc_now(), loop_id))
             self._h._gate(self._conn, loop_id)
-            if loop_id in directories and loop_id in binding:
-                self._same_answer(Path(directories[loop_id]))
+            if loop_id in repeats:
+                continue                # N1: a pure rename repeat asks nothing
+            if loop_id in directories:
+                self._same_answer(loop_id, Path(directories[loop_id]))
 
-    def _same_answer(self, state_dir):
+    def _refuse_busy(self, plan):
+        """A1: an import that brings something new for a loop refuses while
+        that loop's queue is unfinished.
+
+        A bind that was claimed before its file went away (or one still
+        waiting) would be applied by the next tick over the newer rows this
+        import writes, and the session the files name would come out
+        `not_bound`. So the crossing waits until the loop's own folder holds
+        nothing unfinished — a request file, a live reserve, or a row with no
+        final answer — exactly as `_at_work` refuses a busy root. A repeat that
+        only finishes the renames brings nothing and asks nothing (N1).
+        """
+        entries, error = _spool_entries(self._store.spool,
+                                        _rows_from(self._conn))
+        if error:
+            _refuse("import", ifc.LOCK_HELD,
+                    f"{error}; the import cannot tell what is waiting, so it "
+                    f"changes nothing")
+        waiting = [one for one in entries if one["kind"] != "settled"]
+        if not waiting:
+            return
+        for loop_id in sorted({source.entity_id for source in plan
+                               if source.kind in ("installed", "job0")
+                               and self._fresh(source)}):
+            folder = sid_for(loop_id)
+            mine = [one for one in waiting
+                    if one["sid"] == folder
+                    or (one["loop_id"] and _same_loop(one["loop_id"], loop_id))]
+            if not mine:
+                continue
+            entry = min(mine, key=lambda one: (one["number"], one["name"]))
+            text = _unfinished(entry)
+            if entry["kind"] == "row":
+                _refuse("import", ifc.LOCK_HELD,
+                        f"{loop_id}: the queue is at work — {text}; "
+                        f"{way_out(text, store=str(self._store.db))}")
+            _refuse("import", ifc.LOCK_HELD,
+                    f"{loop_id}: the queue is at work — {text} is unfinished; "
+                    f"run `loopctl.py tick` until the queue is empty, then "
+                    f"import again")
+
+    @staticmethod
+    def _event_base(source):
+        """The event of these bytes at this path: the name a repeat is told by."""
+        return "import-%s-%s" % (hashlib.sha256(
+            ("%s|%s" % (source.entity_id, source.path)).encode("utf-8")
+        ).hexdigest()[:16], source.sha256[:8])
+
+    def _fresh(self, source):
+        """True when no event of these bytes at this path exists yet."""
+        return self._conn.execute(
+            "SELECT 1 FROM events WHERE id=? OR id LIKE ?",
+            (self._event_base(source), self._event_base(source) + "-%")
+        ).fetchone() is None
+
+    def _next_event_id(self, source):
+        """A new event for an applied source, whatever its bytes (C1 rule 2).
+
+        The same bytes applied a second time (a kill between commit and marker,
+        or an installed.json put back beside the store) is a new application,
+        never a duplicate: the first keeps its name, the next gets `-2`, `-3`.
+        """
+        base = self._event_base(source)
+        candidate, number = base, 1
+        while self._conn.execute("SELECT 1 FROM events WHERE id=?",
+                                 (candidate,)).fetchone() is not None:
+            number += 1
+            candidate = "%s-%d" % (base, number)
+        return candidate
+
+    def _same_answer(self, loop_id, state_dir):
         """I1: files mode's own answer before, the store's gate after.
 
-        The question is the hook's — the SESSION the files name, asked of the
-        gate the hook would ask — not the row's own facts alone (B1): a store
-        answer that differs from the files' (an unanswered request in the
-        queue, a refused bind, another loop bound to the session) refuses the
-        import instead of passing one the files would have blocked.
+        The question is the hook's (C1 rule 3): the session the files name, over
+        every loop of it — not the row's own facts alone (B1). An installed.json
+        without a session_id is judged for its own loop only, so another loop's
+        block never refuses that crossing. A pure rename repeat asks nothing
+        (N1).
         """
         status, document = _installed(state_dir)
         session = document.get("session_id") if status == "ok" else None
+        module = _loopctl_module()
         try:
-            was = _gate_files(self._store.loop_root, session)
+            if module is None:
+                was = (False, "files_decision_unavailable")
+            elif session:
+                was = _gate_files(self._store.loop_root, session)
+            else:
+                was = module.files_decision(state_dir)
         except Exception as exc:            # an exception there is blocked
             was = (False, "files_decision raised %s: %s"
                    % (type(exc).__name__, exc))
         loops = self._h.snapshot_part(self._conn).get("loops") or {}
+        mine = loops if session else (
+            {loop_id: loops[loop_id]} if loop_id in loops else {})
         rows = _rows_from(self._conn)
-        bound, ok, reason = _gate_loops(self._store.spool, loops, session,
-                                        None, rows, now_ms())
+        bound, ok, reason = _gate_loops(self._store.spool, mine, session,
+                                        None if session else loop_id, rows,
+                                        now_ms())
         now = (ok, reason) if bound else (True, "not_bound")
         if not was[0] and now[0]:
             # I1: blocked before, open after. The store may be stricter (its
@@ -2344,13 +2446,12 @@ class _Importer:
                     f"imported store answers {now[1]!r}; the import takes over "
                     f"what files mode used, or it refuses")
 
-    def _event(self, source):
+    def _event(self, source, unique=False):
         current = self._ledger.current_revision(self._conn, source.entity_type,
                                                 source.entity_id)
         event = ifc.Event(
-            event_id="import-%s-%s" % (hashlib.sha256(
-                ("%s|%s" % (source.entity_id, source.path)).encode("utf-8")
-            ).hexdigest()[:16], source.sha256[:8]),
+            event_id=(self._next_event_id(source) if unique
+                      else self._event_base(source)),
             kind="import", entity_type=source.entity_type,
             entity_id=source.entity_id, at=utc_now(), actor=GOVERNOR,
             actor_role=GOVERNOR, evidence_hash=source.sha256,
@@ -2694,14 +2795,14 @@ def _import_job0(self, conn, loop_id, run, current, state_dir=None):
         incoming = columns.get("finished_at")
         if not isinstance(incoming, (int, float)) \
                 or isinstance(incoming, bool) \
-                or incoming <= int(row["finished_at"]):
-            # I2: the store's run is newer; an older or equal file is not a
-            # second run but a stale copy, and the import refuses by name
+                or incoming < int(row["finished_at"]):
+            # I2: the store's run is newer; an OLDER file is not a second run
+            # but a stale copy, and the import refuses by name. Equal bytes
+            # put back are applied (C1, rule 1): the row keeps the same run.
             _refuse("import", ifc.REQUEST_INVALID,
                     f"{loop_id}: the store holds a run finished at "
-                    f"{row['finished_at']}, and this last_run.json is not "
-                    f"newer ({incoming!r}); an import never turns a newer run "
-                    f"back")
+                    f"{row['finished_at']}, and this last_run.json is older "
+                    f"({incoming!r}); an import never turns a newer run back")
     finished = columns.get("finished_at")
     if isinstance(finished, (int, float)) and not isinstance(finished, bool):
         columns["finished_at"] = int(min(finished, now_ms()))

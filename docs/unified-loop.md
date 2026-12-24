@@ -293,6 +293,23 @@ mode: the store's path, the import id, the time), then each file is renamed
 `store.json` refuses by name — a deleted marker must not make a moved loop look
 unbound.
 
+With no marker the files are the truth: every source of the plan is applied,
+byte-identical to an earlier import or not, and each application gets its own
+new event — a kill between the commit and the marker is finished by a repeat
+that appends events and leaves the same rows. With a marker, a loop whose
+sources were all imported before is a pure rename repeat and only renames; a
+loop with anything fresh has all of its sources applied (its `installed.json`
+included, identical or not). Journals keep their own rule: identical lines at
+identical positions are skipped. **Known limit:** with the marker present and
+every file put back unchanged, an interrupted rename cannot be told from a
+deliberate repeat — the store's state stands and only the renames finish.
+
+An import that brings something new for a loop refuses while that loop's queue
+holds anything unfinished (a request file, a live reserve, a row with no final
+answer): an older bind claimed before the crossing would otherwise land over
+the imported rows. The refusal names the entry and its way out — tick until the
+queue is empty, or, for a row whose file is away, `way_out`'s text.
+
 **Applications.** `python loopctl.py tick` applies what is spooled:
 `StateCommands.take()` with the loop's handlers, until the governor (S7a) runs it.
 A request it cannot answer stays in the spool; a caller is told `applied`,

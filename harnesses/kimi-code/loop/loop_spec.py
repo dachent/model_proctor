@@ -206,7 +206,8 @@ _SPEC_KEYS = {
 
 #: The spec's numeric fields that reach an INTEGER column of the store or a
 #: number files mode reads as one. A value outside a SQLite INTEGER is nothing a
-#: store can hold, and a float is nothing files mode and the store agree on.
+#: store can hold, and a non-integral number is nothing files mode and the store
+#: agree on; a float that IS whole (180.0, 5e6, 10.0) is taken and stored as int.
 WHOLE_NUMBER_FIELDS = ("cadence_minutes", "fire_budget_s", "job0_max_age_ms",
                        "job0_inline_max_bytes", "job0_inline_max_wires",
                        "max_output_lines", "template_version")
@@ -214,9 +215,27 @@ INTEGER_MAX = 2 ** 63 - 1
 
 
 def _whole_number(value):
-    """A whole number a store can hold: no bool, no float, no text, in range."""
-    return (isinstance(value, int) and not isinstance(value, bool)
-            and 0 <= value <= INTEGER_MAX)
+    """A whole number a store can hold: no bool, no text, in range (C3)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return 0 <= value <= INTEGER_MAX
+    if isinstance(value, float):
+        return value.is_integer() and 0 <= value <= INTEGER_MAX
+    return False
+
+
+def whole(spec):
+    """The spec with every whole float stored as the int it is (C3).
+
+    `LoopSpec` is frozen, so the ints are made once, here, before the document
+    is built: a store column of type INTEGER and a prompt that reads the number
+    never see 180.0 again.
+    """
+    changes = {name: int(getattr(spec, name)) for name in WHOLE_NUMBER_FIELDS
+               if isinstance(getattr(spec, name), float)
+               and _whole_number(getattr(spec, name))}
+    return replace(spec, **changes) if changes else spec
 
 
 def load_spec_dict(data):

@@ -338,6 +338,7 @@ def template_sha256(path):
 def bind(spec, workspace=None, bound_at=None, *, state_root=None,
          control_db=None, spec_path=None, wait_seconds=None):
     """Validate, render, record. Never creates the cron: only the agent can."""
+    spec = loop_spec.whole(spec)         # 180.0 is 180, stored as int (C3)
     problems = loop_spec.validate_spec(spec, workspace=workspace)
     if problems:
         raise SystemExit(json.dumps(

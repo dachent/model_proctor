@@ -170,8 +170,17 @@ class Side:
         return self._commands
 
     def tick(self):
-        if self.mode() == loop_state.MODE_CONTROL:
-            self.commands().take()
+        if self.mode() != loop_state.MODE_CONTROL:
+            return
+        # a tick that could not write its board names it; the next one writes
+        # the same board with nothing left to apply. Waiting for that is what an
+        # operator does, and it keeps a comparison off a board the store is
+        # already ahead of (A3: a sharing error on the snapshot's replace).
+        for _attempt in range(3):
+            answers, named = self.commands().take()
+            if not any("the snapshot was not written" in str(one.get("why"))
+                       for one in named):
+                return
 
     def close(self):
         if self._commands is not None:
@@ -240,7 +249,10 @@ def _draw(rng, bound):
         return {"kind": "old_write", "dir": rng.choice(DIRS),
                 "session": rng.choice(SESSIONS),
                 "max_age": rng.choice([600_000, 30_000]),
-                "keys": list(rng.choice([["K1"], ["K1", "K2"], ["K3"]]))}
+                "keys": list(rng.choice([["K1"], ["K1", "K2"], ["K3"]])),
+                # a fair share puts the IDENTICAL earlier installed.json back
+                # beside the store (C1), after whatever rebind happened since
+                "identical": rng.random() < 0.5}
     if roll < 0.96:
         return {"kind": "forward", "ms": rng.choice([1_000, 60_000, 650_000])}
     return {"kind": "tick"}
@@ -283,64 +295,104 @@ def _stored_run(side, name):
         return {}
 
 
-def _old_tool_write(side, name, session, max_age, run, clock):
-    """What a files-mode loopctl copy writes: installed.json and last_run.json.
+def _queue_holds(side, name):
+    """True when the store's queue for one dir holds anything unfinished (A1).
 
-    The same files the old tool writes beside a store: its own binding document
-    and a run record. Nothing else is touched, and no mode is asked.
+    A `received` row whose file is away gives a tick nothing to answer and
+    nothing to name, so the queue cannot be read from a tick's output: it is
+    asked the way the import asks it.
     """
-    state_dir = side.dirs[name]
-    spec = loop_spec.LoopSpec(session_id=session, state_dir=str(state_dir),
-                              job0_max_age_ms=max_age)
+    try:
+        rows, _why = loop_state._store_rows(side.db)
+        entries, error = loop_state._spool_entries(side.spool_root, rows)
+        if error:
+            return True
+        loop_id = loop_state.loop_id_of(side.dirs[name])
+        folder = loop_state.sid_for(loop_id)
+        return any(one["kind"] != "settled"
+                   and (one["sid"] == folder
+                        or (one["loop_id"]
+                            and loop_state._same_loop(one["loop_id"], loop_id)))
+                   for one in entries)
+    except Exception:
+        return True
+
+
+def _old_run(step, stamp):
+    """The run record an old loopctl copy writes: its verdict and its stops."""
+    return {"finished_at": stamp, "verdict": "ESCALATED", "reason": "twin",
+            "stops": len(step["keys"]), "stop_keys": list(step["keys"]),
+            "findings": len(step["keys"]), "wires": [], "wire_bytes": 0}
+
+
+def _old_document(side, step, clock, stored=None):
+    """The installed.json bytes an old loopctl copy writes for one dir."""
+    if stored is not None:
+        return stored
+    state_dir = side.dirs[step["dir"]]
+    spec = loop_spec.LoopSpec(session_id=step["session"],
+                              state_dir=str(state_dir),
+                              job0_max_age_ms=step["max_age"])
     prompt = loop_spec.render_prompt(spec)
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    document = loopctl._bind_document(spec, state_dir, None, clock.ms, prompt,
-                                      digest)
-    state_dir.mkdir(parents=True, exist_ok=True)
-    (state_dir / "installed.json").write_text(json.dumps(document),
-                                              encoding="utf-8")
-    (state_dir / "job0").mkdir(parents=True, exist_ok=True)
-    (state_dir / "job0" / "last_run.json").write_text(json.dumps(run),
+    return json.dumps(loopctl._bind_document(spec, state_dir, None, clock.ms,
+                                             prompt, digest))
+
+
+def _write_files(side, step, document, run):
+    """installed.json and last_run.json, as the old tool writes them."""
+    directory = side.dirs[step["dir"]]
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "installed.json").write_text(document, encoding="utf-8")
+    (directory / "job0").mkdir(parents=True, exist_ok=True)
+    (directory / "job0" / "last_run.json").write_text(json.dumps(run),
                                                       encoding="utf-8")
 
 
-def _old_write(a, b, step, clock):
-    """The old tool's write on both sides, then B's import of it (B1).
+def _old_write(a, b, step, clock, old_bytes=None):
+    """The old tool's write, B's import of it, and then the same on A (B1).
 
-    A files-mode root is written at once; a store-mode root takes the same
-    files through `loopctl import --state-dir`, which must accept them. The
-    step is applied only where the two sides already answer alike for the
-    session and no request is waiting: a busy root is a different question, and
-    the twin has covered it in the steps before.
+    B's files go down first and its crossing is asked; only when the import
+    takes them is A written with its own document, so a refusal (A1's busy
+    queue, or an answer B cannot take over, C1 rule 3) leaves A untouched and
+    is counted, never skipped silently. `future` says whether the stamp written
+    lies after the drawn clock, which is what the clamp excuses (A2).
     """
-    session = step["session"]
-    if not _quiet(b):
-        return
-    before = (a.gate(session=session), b.gate(session=session))
-    if before[0] != before[1]:
-        return
+    old_bytes = old_bytes if old_bytes is not None else {}
+    key_of = lambda side: (str(side.root), step["dir"])  # noqa: E731
+    _quiet(b)
     clock.ms += 1_000
     stored = _stored_run(b, step["dir"]).get("finished_at")
     stamp = clock.ms
     if isinstance(stored, int) and not isinstance(stored, bool) \
             and stored >= stamp:
         stamp = stored + 1_000            # a clock set back still writes later
-    run = {"finished_at": stamp, "verdict": "ESCALATED", "reason": "twin",
-           "stops": len(step["keys"]), "stop_keys": list(step["keys"]),
-           "findings": len(step["keys"]), "wires": [], "wire_bytes": 0}
-    for side in (a, b):
-        _old_tool_write(side, step["dir"], session, step["max_age"], run, clock)
+    run = _old_run(step, stamp)
+    directory = b.dirs[step["dir"]]
+    same = old_bytes.get(key_of(b)) if step.get("identical") else None
+    document = _old_document(b, step, clock, same)
+    _write_files(b, step, document, run)
     if b.mode() == loop_state.MODE_CONTROL:
         try:
             loopctl.import_files(state_root=str(b.root),
-                                 state_dirs=[str(b.dirs[step["dir"]])])
+                                 state_dirs=[str(directory)])
         except SystemExit as exc:
-            raise AssertionError("the import refused a quiet old write: %s"
-                                 % exc)
+            assert "import_refused" in str(exc), exc
+            for name in (Path("installed.json"), Path("job0") / "last_run.json"):
+                path = directory / name
+                if path.is_file():
+                    path.unlink()
+            return {"refused_old_write": True}
+    old_bytes[key_of(b)] = document
+    same_a = old_bytes.get(key_of(a)) if step.get("identical") else None
+    document_a = _old_document(a, step, clock, same_a)
+    _write_files(a, step, document_a, run)
+    old_bytes[key_of(a)] = document_a
     b.tick()
+    return {"future": stamp > clock.ms}
 
 
-def _apply(step, a, b, clock):
+def _apply(step, a, b, clock, old_bytes=None):
     """The same step on both sides; a tick is B's alone (A has none)."""
     kind = step["kind"]
     if kind in ("bind", "rebind", "second"):
@@ -354,7 +406,7 @@ def _apply(step, a, b, clock):
             except SystemExit:
                 pass
     elif kind == "old_write":
-        _old_write(a, b, step, clock)
+        return _old_write(a, b, step, clock, old_bytes)
     elif kind == "job0":
         run = _run_record(clock, step)
         for side in (a, b):
@@ -369,6 +421,7 @@ def _apply(step, a, b, clock):
         clock.ms += step["ms"]
     elif kind == "tick":
         b.tick()
+    return {}
 
 
 # ---------------------------------------------------------------------------
@@ -806,12 +859,15 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
     steps = STEPS if steps is None else steps
     out = {"seed": seed, "failure": failure, "compared": 0,
            "files_questions": 0, "not_files": [], "differences": 0,
-           "allowed": 0, "unknown": 0, "clamped": 0,
+           "allowed": 0, "unknown": 0, "clamped": 0, "refused_old_write": 0,
            "found": [],
            "allowed_found": [], "clamped_found": [],
            "log": []}
     #: dirs whose last written run claims a finish later than its write
     future = set()
+    #: the installed.json bytes the old tool wrote last, per dir (C1's identical
+    #: draw puts them back unchanged)
+    old_bytes = {}
     try:
         files_root, files_dirs, store_root, store_dirs, clock = _seed(base)
         db = base / "state" / "control.db"
@@ -970,14 +1026,21 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                         active.max_age = 600_000
                 if active is not None:
                     active.pre(step)
-                _apply(step, a, b, clock)
+                result = _apply(step, a, b, clock, old_bytes) or {}
                 if step["kind"] == "job0":
                     if step["offset"] > 0:
                         future.add(step["dir"])
                     else:
                         future.discard(step["dir"])
                 if step["kind"] == "old_write":
-                    future.add(step["dir"])
+                    # only a stamp written after the drawn clock is a lie the
+                    # clamp can excuse (A2)
+                    if result.get("future"):
+                        future.add(step["dir"])
+                    else:
+                        future.discard(step["dir"])
+                    if result.get("refused_old_write"):
+                        out["refused_old_write"] += 1
                 if active is not None:
                     active.post(step)
                 out["log"].append(str(step))
@@ -1036,7 +1099,7 @@ def _run(cmd, env, inp=None):
 class TwinTest(unittest.TestCase):
     def test_the_fixed_list_answers_the_same_at_the_end(self):
         compared = files = allowed = unknown = differences = 0
-        clamped = 0
+        clamped = busy = 0
         found = []
         started = time.monotonic()
         for seed, failure in FIXED:
@@ -1046,15 +1109,17 @@ class TwinTest(unittest.TestCase):
             allowed += out["allowed"]
             unknown += out["unknown"]
             clamped += out["clamped"]
+            busy += out["refused_old_write"]
             differences += out["differences"]
             found.extend(out["found"])
             self.assertEqual(out["not_files"], [],
                              "a gate question left files mode")
             self.assertEqual(differences, 0, out["found"][:3])
         print("twin fixed: %d sequences, %d comparisons (%d in files mode), "
-              "%d differences (%d allowed, %d unknown, %d clamped), %.1f s"
+              "%d differences (%d allowed, %d unknown, %d clamped), "
+              "%d old writes refused (busy queue or an answer B cannot take over), %.1f s"
               % (len(FIXED), compared, files, differences, allowed, unknown,
-                 clamped, time.monotonic() - started))
+                 clamped, busy, time.monotonic() - started))
         self.assertEqual(found, [], found[:3])
         self.assertEqual(files, compared)
 
@@ -1120,7 +1185,7 @@ if __name__ == "__main__":
     base_seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     draw_failures = bool(os.environ.get("TWIN_FAILURES"))
     total = {"compared": 0, "files": 0, "differences": 0, "allowed": 0,
-             "unknown": 0}
+             "unknown": 0, "busy": 0}
     bad = []
     for offset in range(SEQUENCES):
         seed = base_seed + offset
@@ -1133,6 +1198,7 @@ if __name__ == "__main__":
         total["differences"] += out["differences"]
         total["allowed"] += out["allowed"]
         total["unknown"] += out["unknown"]
+        total["busy"] += out["refused_old_write"]
         bad.extend(out["found"])
         if out["not_files"]:
             bad.append(("not files", out["not_files"][:1]))
@@ -1148,7 +1214,9 @@ if __name__ == "__main__":
                 print("   step", line)
             break
     print("twin: %d sequences, %d comparisons (%d in files mode), %d "
-          "differences (%d allowed, %d unknown)"
+          "differences (%d allowed, %d unknown), %d old writes refused (busy "
+          "queue or an answer B cannot take over)"
           % (SEQUENCES, total["compared"], total["files"],
-             total["differences"], total["allowed"], total["unknown"]))
+             total["differences"], total["allowed"], total["unknown"],
+             total["busy"]))
     raise SystemExit(1 if bad else 0)
