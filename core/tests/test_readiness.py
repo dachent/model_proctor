@@ -22,6 +22,7 @@ environment and the working directory are left as the module found them.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import datetime
 import json
 import os
 import shutil
@@ -349,20 +350,115 @@ class Record(_Store):
         self.assertEqual(answer.code, ifc.SCHEMA_REFUSED)
         self.assertIn("cycle", answer.payload.get("detail", ""))
 
+    def test_the_same_request_twice_is_one_event(self):
+        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
+        request = self.request({"project_id": "proj-fixture"})
+        first = commands.apply(request)
+        again = commands.apply(request)
+        self.assertTrue(first.ok and again.ok, (first, again))
+        self.assertEqual(first.payload["ready"], again.payload["ready"])
+        self.assertEqual(len(self.events()), 1)
+
+    def test_a_restart_still_answers_and_adds_no_event(self):
+        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
+        request = self.request({"project_id": "proj-fixture"})
+        self.assertTrue(commands.apply(request).ok)
+        commands.close()
+        # a new writer over the same store: the request is answered, not re-run
+        second = self.commands(FakeTracker([ticket("DEMO-2")]))
+        answer = second.apply(request)
+        self.assertTrue(answer.ok, answer)
+        self.assertEqual(answer.payload["ready"], ["DEMO-1"])
+        self.assertEqual(len(self.events()), 1)
+
+    def test_a_new_request_after_a_restart_is_the_next_revision(self):
+        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
+        self.assertTrue(commands.apply(self.request(
+            {"project_id": "proj-fixture"}, rid="00000000000000000001-r001")).ok)
+        commands.close()
+        second = self.commands(FakeTracker([ticket("DEMO-2")]))
+        self.assertTrue(second.apply(self.request(
+            {"project_id": "proj-fixture"}, rid="00000000000000000002-r002")).ok)
+        rows = self.events()
+        self.assertEqual([row.revision_after for row in rows], [1, 2])
+
+    def test_the_default_clock_writes_a_real_timestamp(self):
+        # no clock injected: the handler's event time is the machine's
+        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
+        self.assertTrue(commands.apply(self.request(
+            {"project_id": "proj-fixture"})).ok)
+        at = self.events()[0].at
+        parsed = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%S")
+        self.assertEqual(parsed.year, datetime.datetime.now().year)
+
+    def test_a_wrong_shaped_payload_is_a_refused_answer(self):
+        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
+        for payload in ({"project_id": 3},
+                        {"project_id": "proj-fixture", "query": []},
+                        {"project_id": "proj-fixture", "page_size": "5"}):
+            with self.subTest(payload=payload):
+                answer = commands.apply(self.request(payload))
+                self.assertFalse(answer.ok, answer)
+                self.assertIn(answer.code, (ifc.REQUEST_INVALID,
+                                            ifc.ARGUMENT_MISSING))
+
+
+class Shape(unittest.TestCase):
+    """A graph document that is not the shape is one typed refusal."""
+
+    CASES = (
+        ("not an object", ["DEMO-1"]),
+        ("tickets missing", {"schema": "bvh.readiness/v1"}),
+        ("tickets is an object", {"tickets": {"DEMO-1": []}}),
+        ("a ticket is a list", {"tickets": [["DEMO-1"]]}),
+        ("a ticket has no key", {"tickets": [{"dependencies": []}]}),
+        ("dependencies is text", {"tickets": [{"key": "DEMO-1",
+                                               "dependencies": "DEMO-2"}]}),
+        ("a dependency is a number", {"tickets": [{"key": "DEMO-1",
+                                                   "dependencies": [2]}]}),
+        ("revision is text", {"tickets": [{"key": "DEMO-1", "revision": "1"}]}),
+        ("an unknown ticket key", {"tickets": [{"key": "DEMO-1", "colour": 2}]}),
+        ("an unknown document key", {"tickets": [], "extra": 1}),
+        ("another schema", {"schema": "bvh.readiness/v2", "tickets": []}),
+    )
+
+    def test_every_wrong_graph_shape_is_one_typed_refusal(self):
+        for name, document in self.CASES:
+            with self.subTest(case=name):
+                with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                    readiness._tickets_from(document)
+                self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED, name)
+        self.assertEqual(len(self.CASES), 11)
+
+    def test_a_row_that_is_not_an_object_says_so(self):
+        # the row guard is what names the fault; the key check behind it would
+        # otherwise refuse the same row as an unknown key
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            readiness._tickets_from({"tickets": [["DEMO-1"]]})
+        self.assertIn("every ticket is an object", str(ctx.exception))
+
+    def test_the_declared_schema_is_checked_not_believed(self):
+        # no claim: read; a claim that is not this reader's: refused
+        self.assertEqual(readiness._tickets_from({"tickets": []}), [])
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            readiness._tickets_from({"schema": "bvh.readiness/v2", "tickets": []})
+        self.assertIn("bvh.readiness/v2", str(ctx.exception))
+
 
 class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="rd-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def run_cli(self, document):
-        path = self.tmp / "graph.json"
+    def run_cli(self, document, name="graph.json", cwd=None):
+        path = self.tmp / name
         path.write_text(json.dumps(document), encoding="utf-8")
-        return subprocess.run([sys.executable, str(CLI), "--graph", str(path)],
-                              capture_output=True, text=True, timeout=120)
+        return subprocess.run([sys.executable, str(CLI), "--graph", name],
+                              capture_output=True, text=True, timeout=120,
+                              cwd=str(cwd or self.tmp))
 
     def test_a_graph_answers_its_order(self):
-        done = self.run_cli({"tickets": [
+        done = self.run_cli({"schema": "bvh.readiness/v1", "tickets": [
             {"key": "DEMO-2", "dependencies": ["DEMO-1"]},
             {"key": "DEMO-1", "dependencies": []}]})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -376,6 +472,46 @@ class Cli(unittest.TestCase):
         report = json.loads(done.stdout)
         self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
         self.assertIn("cycle", report["detail"])
+
+    def test_the_entry_point_as_it_ships(self):
+        # the shipped CLI, a relative path from the folder the graph sits in,
+        # nothing injected: what a governor runs
+        here = os.getcwd()
+        try:
+            done = self.run_cli({"schema": "bvh.readiness/v1", "tickets": [
+                {"key": "DEMO-1", "dependencies": []}]}, name="graph.json",
+                cwd=self.tmp)
+        finally:
+            os.chdir(here)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        report = json.loads(done.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["ready"], ["DEMO-1"])
+
+    def test_every_wrong_graph_shape_exits_one_without_a_traceback(self):
+        # the reader refuses all eleven shapes; the shipped CLI is run on one of
+        # each kind, since each run is a process (the file's budget)
+        chosen = [case for case in Shape.CASES
+                  if case[0] in ("not an object", "tickets is an object",
+                                 "dependencies is text",
+                                 "another schema")]
+        self.assertEqual(len(chosen), 4)
+        for name, document in chosen:
+            with self.subTest(case=name):
+                done = self.run_cli(document)
+                self.assertEqual(done.returncode, 1, name + done.stdout)
+                report = json.loads(done.stdout)
+                self.assertIn(report["code"],
+                              (ifc.SCHEMA_REFUSED, "inputs_incomplete"), name)
+                self.assertNotIn("Traceback", done.stdout + done.stderr, name)
+
+    def test_a_missing_graph_file_refuses(self):
+        done = subprocess.run([sys.executable, str(CLI), "--graph", "absent.json"],
+                              capture_output=True, text=True, timeout=120,
+                              cwd=str(self.tmp))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(json.loads(done.stdout)["code"], "inputs_incomplete")
+        self.assertNotIn("Traceback", done.stderr)
 
 
 if __name__ == "__main__":

@@ -16,14 +16,14 @@
       ],
       "seed": {
         "files": {
-          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"tracker\": {\"kind\": \"fixture-tracker\"},\n  \"code\": {\"host\": \"fixture-host\"},\n  \"selection\": {\"keys\": [\"DEMO-1\"]},\n  \"plan_home\": {\"kind\": \"comment\"},\n  \"verification\": {\"trusted_commands\": [[\"python\", \"-m\", \"unittest\"]]},\n  \"policy\": {},\n  \"data_policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}\n}\n"
+          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"tracker\": {\n    \"kind\": \"fixture-tracker\"\n  },\n  \"code\": {\n    \"host\": \"fixture-host\"\n  },\n  \"selection\": {\n    \"keys\": [\n      \"DEMO-1\"\n    ]\n  },\n  \"plan_home\": {\n    \"kind\": \"comment\"\n  },\n  \"verification\": {\n    \"trusted_commands\": [\n      [\n        \"python\",\n        \"-m\",\n        \"unittest\"\n      ]\n    ]\n  },\n  \"policy\": {},\n  \"data_policy\": {\n    \"scan\": \"secret-engine/v1\",\n    \"fail_closed\": true\n  },\n  \"settings\": {\n    \"release_refs\": [\n      \"release/*\"\n    ]\n  }\n}\n"
         },
         "expect_exit": 1,
         "expect_code": "schema_refused"
       },
       "twin": {
         "files": {
-          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"project_id\": \"proj-fixture\",\n  \"tracker\": {\"kind\": \"fixture-tracker\"},\n  \"code\": {\"host\": \"fixture-host\"},\n  \"selection\": {\"keys\": [\"DEMO-1\"]},\n  \"plan_home\": {\"kind\": \"comment\"},\n  \"verification\": {\"trusted_commands\": [[\"python\", \"-m\", \"unittest\"]]},\n  \"policy\": {},\n  \"data_policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": true}\n}\n"
+          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"project_id\": \"proj-fixture\",\n  \"tracker\": {\n    \"kind\": \"fixture-tracker\"\n  },\n  \"code\": {\n    \"host\": \"fixture-host\"\n  },\n  \"selection\": {\n    \"keys\": [\n      \"DEMO-1\"\n    ]\n  },\n  \"plan_home\": {\n    \"kind\": \"comment\"\n  },\n  \"verification\": {\n    \"trusted_commands\": [\n      [\n        \"python\",\n        \"-m\",\n        \"unittest\"\n      ]\n    ]\n  },\n  \"policy\": {},\n  \"data_policy\": {\n    \"scan\": \"secret-engine/v1\",\n    \"fail_closed\": true\n  },\n  \"settings\": {\n    \"release_refs\": [\n      \"release/*\"\n    ]\n  }\n}\n"
         },
         "expect_exit": 0
       },

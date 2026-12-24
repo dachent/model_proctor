@@ -326,6 +326,12 @@ def _tickets_from(document):
     if unknown:
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
                                    "unknown key: %s" % unknown)
+    if "schema" in document and document["schema"] != SCHEMA:
+        # a document is not believed about what it is: the version it claims is
+        # the version this module reads, or it is refused
+        raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
+                                   "schema: the document says %r, this reader "
+                                   "reads %r" % (document["schema"], SCHEMA))
     rows = document.get("tickets")
     if not isinstance(rows, list):
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,

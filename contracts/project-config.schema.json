@@ -13,6 +13,7 @@
     "selection",
     "plan_home",
     "verification",
+    "settings",
     "policy",
     "data_policy"
   ],
@@ -145,6 +146,19 @@
           "description": "The profile that holds the issue-edit scope."
         }
       }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["release_refs"],
+      "properties": {
+        "release_refs": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "description": "CFG-2/MRG-4: the release refs (names or patterns) the settings preflight reads. Required and may be empty: a project that releases from no extra branch states that here. A ref no read answers is UNKNOWN and refuses dispatch."
+        }
+      },
+      "description": "The settings the project relies on, named by the project (lead ruling 2026-12-24, point 1)."
     },
     "policy": {
       "type": "object",
