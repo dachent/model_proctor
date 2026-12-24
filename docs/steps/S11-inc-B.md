@@ -40,16 +40,22 @@ Each rule sits in one place in the code: say it there, not twice.
    for its own step — an `added` id absent before the step, a `dropped` one gone
    after it, a `changed` one the step changed, and `renamed a b` only when `a` is
    gone and `b` is new (one `from` per `to`, both sides unique). A row that is not
-   true for its step, and not true of the net either, is `declared_change_missing`.
-   Then the net decides what else is needed: an undeclared step change counts only
-   when its item differs between base and head, and what two steps cancel out
-   needs nothing — no row is ever added up with another. Skips are seen only in
-   the results: `newly_skipped` needs that its step changed that file, and
-   `added` and `newly_skipped` on one id stand side by side. `declare` writes no
-   row this rule would refuse, and it reads test ids with `ast` the way unittest
-   collects them (a base imported from another module of the suite is followed; a
-   class inside a string is not one). A declaration file is late if anything
-   touched it after its PR's merge, whether or not it existed at the base.
+   true for its step is `declared_change_missing`; the net result is never a
+   second chance for it. Then the net decides what else is needed: an undeclared
+   step change counts only when its item differs between base and head, and what
+   two steps cancel out needs nothing — no row is ever added up with another, so
+   a step may lose what an earlier one added and no later row can declare what an
+   earlier one changed. A file that was dropped and re-added is the last word on
+   that path: an id the re-added file no longer brings is lost there. Skips are
+   seen only in the results: `newly_skipped` needs that its step changed that
+   file (or the test was skipped before this sprint), and a skip a later step
+   ends is still true for the step that made it; `added` and `newly_skipped` on
+   one id stand side by side. `declare` writes no row this rule would refuse, and
+   it reads test ids with `ast` the way unittest collects them (a base imported
+   from another module of the suite is followed; a class inside a string is not
+   one; a file that is not Python has no ids). A declaration file is late if
+   anything touched it after its PR's merge, whether or not it existed at the
+   base.
 4. **Who ran what (G4).** A, its repeat and B are three different
    `(run_id, attempt)`. B is a counted workflow's run in the host list, on the
    frozen head, and its report's `sha` is that head. A's tree must be the base's
@@ -130,7 +136,12 @@ paths, hashed again on every compare.
 ## The manifest — `docs/ab/manifest.json`
 
 Read at the base; a manifest the sprint itself brings is read at the head, and
-the brief says so. It names `suites`, `workflows` (the counted ones),
+the brief says so. Its suites are checked against the head's baseline: a suite
+the baseline counts and the head's manifest does not name is
+`manifest_incomplete`, in the sprint that causes the difference as well as in a
+sprint whose base left the gap (the base's own drift is reported, never excused);
+a suite the manifest names that the head's baseline no longer has is a retired
+suite, not a gap. It names `suites`, `workflows` (the counted ones),
 `test_steps` (the name of each workflow's test step), `commands`, and `outputs`
 (one path per replay fixture, relative to an arm's outputs folder). A base
 manifest written before `test_steps` existed is completed by the head's step
