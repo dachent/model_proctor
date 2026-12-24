@@ -160,17 +160,20 @@ class Base(unittest.TestCase):
 
     # -- fixtures ---------------------------------------------------------
     def prepare(self, branch=BRANCH, lane=LANE, session=SESSION):
-        """The ledger's own facts about the ticket: its branch and its lane."""
-        self.conn.execute("UPDATE tickets SET branch=? WHERE key=?",
-                          (branch, TICKET))
-        self.conn.execute(
-            "INSERT INTO runs(id, ticket_key, attempt_no, state, session_id, "
-            "created_at) VALUES('RUN-1', ?, 1, 'ACTIVE', ?, ?)",
-            (TICKET, session, NOW))
+        """The ledger's own facts about the ticket: its branch and its lane.
+
+        Written through `Ledger.bind_run` — the one producer of `runs.session_id`
+        and `tickets.branch` (the lead's round-2 decision) — and a slot lease for
+        the session, which the ledger has no call for.
+        """
+        self.ledger.open_run(self.conn, "RUN-1", TICKET, at=NOW)
+        self.ledger.bind_run(self.conn, "RUN-1", session or "S-1", branch, 1,
+                             at=NOW)
         if lane is not None:
             self.conn.execute(
                 "INSERT INTO slot_leases(id, lane, session_id, taken_at, state) "
-                "VALUES('SLOT-1', ?, ?, ?, 'held')", (lane, session, NOW))
+                "VALUES('SLOT-1', ?, ?, ?, 'held')",
+                (lane, session or "S-1", NOW))
 
     @property
     def repo(self):
@@ -224,8 +227,10 @@ class Base(unittest.TestCase):
 
     def check(self, **overrides):
         values = dict(conn=self.conn, ticket=TICKET, path=self.path,
-                      landed_commit=LANDED, host=Runs(),
-                      read_branch=lambda: (HEAD, HEAD, False, False))
+                      landed_commit=LANDED,
+                      read_branch=lambda: (HEAD, HEAD, False, False),
+                      read_runs=lambda: [view("RUN-OK", LANDED, "success",
+                                              ("suites",), NOW)])
         values.update(overrides)
         return closure_residual.check(**values)
 
@@ -368,15 +373,16 @@ class Unpushed(Base):
         (self.repo / "second.txt").write_text("more\n", encoding="utf-8")
         git(self.repo, "add", "second.txt")
         git(self.repo, "commit", "-q", "-m", "a commit no remote has")
-        result = self.check(repo=self.repo, read_branch=None)
+        result = self.check(read_branch=lambda: (HEAD, "b" * 40, False, False))
         self.assertFalse(result.usable)
         self.assertEqual([one.kind for one in result.residuals],
                          ["unpushed_commit"])
         self.assertIn("is at", result.residuals[0].detail)
 
     def test_the_pushed_twin_has_no_residual(self):
-        self.real(BRANCH)
-        result = self.check(repo=self.repo, read_branch=None)
+        head = self.real(BRANCH)
+        result = self.check(repo=self.repo, read_branch=None,
+                            landed_commit=head)
         self.assertEqual(result.residuals, ())
         self.assertTrue(result.usable)
         sources = {one.name: one for one in result.sources}
@@ -384,18 +390,21 @@ class Unpushed(Base):
         self.assertIn(BRANCH, sources["remote_branch"].detail)
 
     def test_uncommitted_work_is_a_residual(self):
-        self.real(BRANCH)
+        head = self.real(BRANCH)
         (self.repo / "scratch.txt").write_text("not committed\n", encoding="utf-8")
-        result = self.check(repo=self.repo, read_branch=None)
+        result = self.check(repo=self.repo, read_branch=None,
+                            landed_commit=head)
         self.assertFalse(result.usable)
         self.assertEqual([one.kind for one in result.residuals],
                          ["uncommitted_work"])
 
     def test_a_branch_deleted_after_its_merge_is_complete(self):
         head = self.real(BRANCH)
-        # the landed commit is the remote's head, and the branch is gone
-        self.conn.execute("UPDATE tickets SET branch='step/gone' WHERE key=?",
-                          (TICKET,))
+        # merged on the platform and the branch deleted there; the worktree still
+        # has it, and the landed commit contains its head
+        subprocess.run(["git", "-C", str(self.repo), "push", "-q", "origin",
+                        "--delete", BRANCH], check=True, capture_output=True,
+                       timeout=120)
         result = self.check(repo=self.repo, read_branch=None,
                             landed_commit=head)
         self.assertEqual(result.residuals, ())
@@ -405,81 +414,105 @@ class Unpushed(Base):
         result = self.check(read_branch=lambda: (HEAD, "", False, False))
         self.assertEqual([one.kind for one in result.residuals],
                          ["unpushed_commit"])
-        self.assertIn("on no remote", result.residuals[0].detail)
+        self.assertIn("does not contain", result.residuals[0].detail)
+
+    def test_a_landed_commit_we_do_not_have_is_cannot_tell(self):
+        # B3: git has no object for the landed commit, so the question cannot be
+        # answered; a failed source with the reason, never "not contained"
+        self.real(BRANCH)
+        exc = self.assertRefused("sources_incomplete", self.check,
+                                 repo=self.repo, read_branch=None,
+                                 landed_commit="e" * 40)
+        self.assertIn("cannot tell", str(exc))
 
     def test_the_read_back_is_the_ledger_s_branch_not_the_worktree_s(self):
-        self.real(BRANCH)
+        head = self.real(BRANCH)
+        # main moves on, so the worktree's HEAD is no longer the branch's head:
+        # a read of HEAD would answer a question nobody asked
         git(self.repo, "checkout", "-q", "main")
-        result = self.check(repo=self.repo, read_branch=None)
+        (self.repo / "later.txt").write_text("later\n", encoding="utf-8")
+        git(self.repo, "add", "later.txt")
+        git(self.repo, "commit", "-q", "-m", "main moves on")
+        result = self.check(repo=self.repo, read_branch=None,
+                            landed_commit=head)
         self.assertTrue(result.usable, result.refusals)   # still reads BRANCH
         sources = {one.name: one for one in result.sources}
         self.assertIn(BRANCH, sources["remote_branch"].detail)
 
     def test_a_landed_commit_that_is_not_a_commit_is_refused(self):
-        self.real(BRANCH)
+        head = self.real(BRANCH)
         exc = self.assertRefused("sources_not_given", self.check,
                                  repo=self.repo, read_branch=None,
                                  landed_commit="not-a-commit")
         self.assertIn("40 lower-case hex", str(exc))
+        self.assertIn("40 lower-case hex", str(exc))
 
 
 class Healed(Base):
+    def runs(self, *runs):
+        return lambda: list(runs)
+
     def test_a_red_check_of_the_landed_commit_is_read_without_a_claim(self):
-        host = Runs(view("RUN-RED", LANDED, "failed", ("suites",), NOW))
-        result = self.check(host=host)
+        result = self.check(read_runs=self.runs(
+            view("RUN-RED", LANDED, "failure", ("suites",), NOW)))
         self.assertFalse(result.usable)
         self.assertEqual([one.kind for one in result.residuals],
                          ["healed_check"])
 
     def test_a_later_green_run_on_the_same_tree_heals_it(self):
-        host = Runs(view("RUN-RED", LANDED, "failed", ("suites",), NOW),
-                    view("RUN-GREEN", LANDED, "success", ("suites",),
-                         "2026-12-24T09:00:00"))
-        result = self.check(host=host)
+        result = self.check(read_runs=self.runs(
+            view("RUN-RED", LANDED, "failure", ("suites",), NOW),
+            view("RUN-GREEN", LANDED, "success", ("suites",),
+                 "2026-12-24T09:00:00")))
         self.assertEqual(result.residuals, ())
         self.assertTrue(result.usable)
 
     def test_an_earlier_green_run_does_not_heal_a_later_failure(self):
-        host = Runs(view("RUN-GREEN", LANDED, "success", ("suites",),
-                         "2026-12-24T07:00:00"),
-                    view("RUN-RED", LANDED, "failed", ("suites",), NOW))
-        result = self.check(host=host)
+        result = self.check(read_runs=self.runs(
+            view("RUN-GREEN", LANDED, "success", ("suites",),
+                 "2026-12-24T07:00:00"),
+            view("RUN-RED", LANDED, "failure", ("suites",), NOW)))
         self.assertEqual([one.kind for one in result.residuals],
                          ["healed_check"])
-        self.assertIn("no later run", result.residuals[0].detail)
+        self.assertIn("no later green run", result.residuals[0].detail)
 
     def test_a_green_run_of_another_check_does_not_heal(self):
-        host = Runs(view("RUN-RED", LANDED, "failed", ("suites",), NOW),
-                    view("RUN-GREEN", LANDED, "success", ("lint",),
-                         "2026-12-24T09:00:00"))
-        result = self.check(host=host)
+        result = self.check(read_runs=self.runs(
+            view("RUN-RED", LANDED, "failure", ("suites",), NOW),
+            view("RUN-GREEN", LANDED, "success", ("lint",),
+                 "2026-12-24T09:00:00")))
         self.assertEqual(result.residuals[0].kind, "healed_check")
 
     def test_a_run_that_does_not_say_when_it_started_heals_nothing(self):
-        host = Runs(view("RUN-RED", LANDED, "failed", ("suites",), None),
-                    view("RUN-GREEN", LANDED, "success", ("suites",), None))
-        result = self.check(host=host)
+        result = self.check(read_runs=self.runs(
+            view("RUN-RED", LANDED, "failure", ("suites",), None),
+            view("RUN-GREEN", LANDED, "success", ("suites",), None)))
         self.assertEqual([one.kind for one in result.residuals],
                          ["healed_check"])
         self.assertIn("does not say when it started",
                       result.residuals[0].detail)
 
     def test_a_claim_on_a_green_run_is_refused(self):
-        host = Runs(view("RUN-GREEN", LANDED, "success", ("suites",), NOW))
-        result = self.check(host=host, claims=(("suites", "RUN-GREEN"),))
+        result = self.check(
+            read_runs=self.runs(view("RUN-GREEN", LANDED, "success",
+                                     ("suites",), NOW)),
+            claims=(("suites", "RUN-GREEN"),))
         self.assertEqual([one.kind for one in result.residuals],
                          ["healed_check"])
-        self.assertIn("not a failed run", result.residuals[0].detail)
+        self.assertIn("not a red run", result.residuals[0].detail)
 
     def test_a_claim_on_a_check_the_run_did_not_run_is_refused(self):
-        host = Runs(view("RUN-RED", LANDED, "failed", ("lint",), NOW))
-        result = self.check(host=host, claims=(("suites", "RUN-RED"),))
+        result = self.check(
+            read_runs=self.runs(view("RUN-RED", LANDED, "failure",
+                                     ("lint",), NOW)),
+            claims=(("suites", "RUN-RED"),))
         details = " ".join(one.detail for one in result.residuals)
         self.assertIn("did not run suites", details)
 
     def test_without_a_host_the_source_is_not_given(self):
-        exc = self.assertRefused("sources_not_given", self.check, host=None)
-        self.assertIn("healed", str(exc))
+        exc = self.assertRefused("sources_not_given", self.check,
+                                 read_runs=None, host=None)
+        self.assertIn("runs", str(exc))
 
 
 class Counts(Base):
@@ -541,6 +574,11 @@ class Shapes(Base):
 
 
 class Cli(Base):
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("UPDATE tickets SET branch='main' WHERE key=?", (TICKET,))
+        self.landed = git(self.repo, "rev-parse", "HEAD")
+
     def run_check(self, *args):
         from _support import run_module
         return run_module("closure_residual.py", "--db", str(self.path), *args)
@@ -549,16 +587,16 @@ class Cli(Base):
         # B6: without a code host the red checks are `not_given`, and not_given
         # is neither green nor red, so the CLI refuses and says which source
         self.finding("F-1", owner=UNKNOWN)
-        done = self.run_check("--ticket", TICKET, "--landed-commit", LANDED,
+        done = self.run_check("--ticket", TICKET, "--landed-commit", self.landed,
                               "--repo", str(self.repo))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         body = json.loads(done.stdout)
         self.assertFalse(body["ok"])
         self.assertEqual(body["code"], "sources_not_given")
-        self.assertIn("healed", body["detail"])
+        self.assertIn("runs", body["detail"])
 
     def test_the_cli_refuses_an_unknown_ticket(self):
-        done = self.run_check("--ticket", UNKNOWN, "--landed-commit", LANDED,
+        done = self.run_check("--ticket", UNKNOWN, "--landed-commit", self.landed,
                               "--repo", str(self.repo))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["code"], "ticket_unknown")
@@ -568,7 +606,7 @@ class Cli(Base):
         good.write_text('{"ok": true}', encoding="utf-8")
         bad = self.dir / "ci.json"
         bad.write_bytes(b"\xff\xfe not utf-8")
-        done = self.run_check("--ticket", TICKET, "--landed-commit", LANDED,
+        done = self.run_check("--ticket", TICKET, "--landed-commit", self.landed,
                               "--repo", str(self.repo),
                               "--evidence", "review=" + str(good),
                               "--evidence", "ci=" + str(bad))
@@ -588,7 +626,7 @@ class Cli(Base):
 
     def test_the_cli_reads_a_relative_path(self):
         done = run_in(self.dir, "closure_residual.py", "--db", "control.db",
-                      "--ticket", TICKET, "--landed-commit", LANDED,
+                      "--ticket", TICKET, "--landed-commit", self.landed,
                       "--repo", str(self.repo))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["code"], "sources_not_given")
@@ -612,3 +650,113 @@ class Ordinary(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Words(Base):
+    """Green is one word from core; every other word is not green (B1)."""
+
+    def test_the_hosts_red_word_is_read(self):
+        result = self.check(read_runs=lambda: [
+            view("RUN-1", LANDED, "failure", ("suites",), NOW)])
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["healed_check"])
+
+    def test_the_old_word_failed_is_not_red_any_more(self):
+        result = self.check(read_runs=lambda: [
+            view("RUN-1", LANDED, "failed", ("suites",), NOW)])
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["run_not_green"])
+        self.assertIn("neither", result.residuals[0].detail)
+
+    def test_a_word_nobody_knows_is_not_green(self):
+        for word in ("timed_out", "cancelled", "running", "unknown", "SUCCESS"):
+            result = self.check(read_runs=lambda w=word: [
+                view("RUN-1", LANDED, w, ("suites",), NOW)])
+            self.assertFalse(result.usable, word)
+            self.assertEqual([one.kind for one in result.residuals],
+                             ["run_not_green"], word)
+
+    def test_a_green_run_with_no_job_certifies_nothing(self):
+        result = self.check(read_runs=lambda: [
+            view("RUN-1", LANDED, "success", (), NOW)])
+        self.assertFalse(result.usable)
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["run_not_green"])
+
+    def test_a_red_run_with_no_job_is_not_a_clean_one(self):
+        result = self.check(read_runs=lambda: [
+            view("RUN-1", LANDED, "failure", (), NOW)])
+        self.assertFalse(result.usable)
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["run_not_green"])
+
+    def test_a_landed_commit_with_no_run_is_not_given(self):
+        exc = self.assertRefused("sources_not_given", self.check,
+                                 read_runs=lambda: [])
+        self.assertIn("no run of", str(exc))
+
+
+class Leases(Base):
+    """A lease is this lane's by scope **or** owner (B5)."""
+
+    def test_a_suite_lease_owned_by_the_session_refuses_close(self):
+        self.lease(scope="a-suite-folder", kind="suite")
+        self.conn.execute("UPDATE leases SET owner_id='S-1'")
+        result = self.check()
+        self.assertEqual([one.kind for one in result.residuals], ["lease"])
+
+    def test_a_ci_lease_owned_by_the_lane_refuses_close(self):
+        self.lease(scope="a-pipeline", kind="ci")
+        self.conn.execute("UPDATE leases SET owner_id=?", (LANE,))
+        result = self.check()
+        self.assertEqual([one.kind for one in result.residuals], ["lease"])
+
+    def test_a_session_in_other_letters_is_the_same_session(self):
+        result = self.check(read_branch=lambda: (HEAD, HEAD, False, False))
+        self.assertTrue(result.usable)
+        self.lease(scope="s-1", kind="session")
+        result = self.check()
+        self.assertEqual([one.kind for one in result.residuals], ["lease"])
+
+    def test_another_lane_s_lease_with_its_own_owner_does_not(self):
+        self.lease(scope="another-lane", kind="suite")
+        self.conn.execute("UPDATE leases SET owner_id='another-owner'")
+        result = self.check()
+        self.assertEqual(result.residuals, ())
+        self.assertTrue(result.usable)
+
+
+class LatestRun(Base):
+    def test_a_latest_run_without_a_session_never_borrows_an_older_lane(self):
+        # run 1 has the lane's session; run 2 (the latest) has none
+        self.ledger.open_run(self.conn, "RUN-2", TICKET, attempt_no=2, at=NOW)
+        exc = self.assertRefused("sources_not_given", self.check)
+        self.assertIn("incidents", str(exc))
+        self.assertIn("leases", str(exc))
+
+
+class Reads(Base):
+    """N2 and N7: two names for the repo, and each read made once."""
+
+    def test_the_host_is_asked_for_the_repository_it_is_named(self):
+        asked = []
+
+        class Host(Runs):
+            def runs_for_commit(self, repo, sha):
+                asked.append((repo, sha))
+                return []
+
+        exc = self.assertRefused("sources_not_given", self.check, host=Host(),
+                                 read_runs=None, run_repo="owner/name")
+        self.assertEqual(asked, [("owner/name", LANDED)])
+        self.assertIn("no run of", str(exc))
+
+    def test_the_branch_read_is_made_once(self):
+        calls = []
+
+        def reader():
+            calls.append(1)
+            return (HEAD, HEAD, False, False)
+
+        self.check(read_branch=reader)
+        self.assertEqual(len(calls), 1)
