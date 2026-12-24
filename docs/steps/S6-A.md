@@ -164,3 +164,92 @@ the sprint.
 - `packages/arguspilot/closure_verdict.py` (new, P04)
 - `packages/arguspilot/tests/test_closure_store.py`, `test_closure_verdict.py` (new)
 - `docs/steps/S6-A.md` (this file)
+
+## P03 — `packages/arguspilot/closure_residual.py`
+
+The residual set is read from the stores, never from the closer's list (CLO-3
+R11). Seven sources, each read through the module that owns it:
+
+| source | read through | residual |
+|---|---|---|
+| open incidents | `incidents_store.open_incidents` | one incident per row (STO-4: closed by the owner with a record) |
+| unsettled remote writes | `RemoteWriter.pending` | one intent in INTENDED / WRITTEN / OUTCOME_UNKNOWN (LED-4) |
+| held leases | `LeaseStore.held` | one lease (STO-2) |
+| an unaccepted restore | `resume.unaccepted_restore` | the drill id (LED-1) |
+| open findings | `closure_store.open_findings` | a finding with no open owning ticket (CLO-3) |
+| the lane's remote branch | `git status --branch` + `git ls-remote origin <branch>` | the last commit is not on the remote (CLO-2) |
+| a healed claim | `CodeHost.read_run` + `runs_for_commit` | a red check claimed green without a new run on **that** tree (CLO-5) |
+
+**Ownership.** A residual is owned only when it names a ticket that exists and is
+not `DONE`. An incident, a lease, an unaccepted restore, an unpushed commit and
+an unhealed claim name no such ticket, so **each one refuses the close on its
+own** (`residual_unowned`, one refusal row per residual). A finding closed by the
+lead with a reason is not a residual at all (CLO-3 R24).
+
+**Counts (CTL-2).** `found` / `read` / `failed` over the sources; a source that
+failed refuses with the counts (`sources_incomplete`), and a source that was not
+given refuses (`sources_not_given`) — a check that cannot read the run history or
+the remote branch cannot certify the set. Files the close request rests on are
+read through `gate_base.read_required`, so one readable file among unreadable ones
+fails with the counts.
+
+**What wave 2 may rely on:**
+
+```python
+closure_residual.check(conn, ticket, path, repo=None, host=None, claims=(),
+                       evidence=(), read_branch=None) -> Result
+closure_residual.remote_branch(repo)              # (head, branch, remote_sha)
+closure_residual.healed(host, repo, check, failed_run_id)  # (bool, run id)
+```
+
+`Result` carries `residuals`, `refusals` (one per unowned residual), `sources`
+and `counts`; `usable` is `not refusals`. `read_branch` is the remote read-back a
+caller that has already made it can hand in; the CLI makes it with git.
+
+**Known limits.** (1) Incidents are read for every lane: an incident blocks its
+lane, and this check has no lane for the ticket, so an incident anywhere refuses
+the close (fail-closed, named in the detail). (2) The healed leg runs for a claim
+the caller passes; a red check nobody claims is caught by the findings source, not
+by this leg. (3) `RemoteWriter.drift` (the remote listing) needs a tracker
+adapter, which P01 ships; it is not read here. (4) A branch that is not on the
+remote is a residual; whether the remote branch has an open PR at that commit is
+CLO-2's other half, read through `CodeHost.validate_delivery` at S5.
+
+**Acceptance (draft rows this package carries).** Row 14 (5 #9, CLO-5) is
+`Healed.test_a_healed_claim_without_the_same_check_rerun_is_refused`; row 19
+(5 #27, #28, CLO-3) is `Residual.test_an_unowned_residual_refuses_close`; row 26
+(5.1 Neon R24, CLO-2) is `Unpushed.test_a_lane_with_an_unpushed_last_commit_is_not_complete`;
+row 28 (5.1 Neon R24, CTL-2) is
+`Counts.test_one_readable_file_among_unreadable_ones_fails_with_the_counts`; row
+30 names rows 19, 26 and 28.
+
+Tests (`packages/arguspilot/tests/test_closure_residual.py`, 28 tests): `Residual.*`,
+`Unpushed.*`, `Healed.*`, `Counts.*`, `Cli.*`, `Ordinary.*`. Two tests read a real
+git repository with a bare origin (built once per process and copied per test);
+the others are injected through `read_branch` so a run does not pay a git process
+per case — on this machine a single git call costs about 1.5 s.
+
+Guard mutants (each broken once, each red; output kept in
+`C:/Dev/scratch/bvharness/lanes/s1/S6-A/probe/mutants-closure-residual.txt`): an
+unowned residual refuses, ownership is an open ticket, each of the seven sources is
+a residual, the remote read-back, a branch with no remote, healed needs the same
+tree, healed needs the same check, a failed source refuses with the counts, a
+source not given is not a pass, the evidence inputs are read.
+
+## Pending control rows the merge turn adds
+
+`docs/controls/pending.json` is S6-IF's in the draft's split; with S6-IF reduced,
+this lane does not write it and lists what it needs instead. Four rows, all
+`owner_step: "S6"`, all `state` implied pending:
+
+| id | requirement | module | codes | acceptance test |
+|---|---|---|---|---|
+| `s6-a-closure-store-record` | CLO-1 | `packages/arguspilot/closure_store.py` | `closure_argument_missing`, `closure_store_unreadable`, `record_stale`, `record_unissued`, `record_undecodable`, `record_incomplete` | `test_closure_store.py::Record::test_a_stale_revision_writes_nothing` |
+| `s6-a-closure-store-findings` | CLO-3 | `packages/arguspilot/closure_store.py` | `finding_exists`, `finding_unknown`, `finding_closed`, `finding_reason_missing` | `test_closure_store.py::Findings::test_a_finding_is_opened_and_closed_with_a_reason` |
+| `s6-a-closure-verdict` | AB-1 | `packages/arguspilot/closure_verdict.py` | `store_unreadable`, `verdict_missing`, `verdict_undecodable`, `manifest_missing`, `items_missing`, `item_not_compared`, `items_all_same`, `item_unwaived`, `item_undeclared_change`, `waiver_not_owner`, `incomplete_is_no_verdict` | `test_closure_verdict.py::Incomplete::test_incomplete_cannot_be_waived` |
+| `s6-a-closure-residual` | CLO-3 | `packages/arguspilot/closure_residual.py` | `store_unreadable`, `sources_incomplete`, `sources_not_given`, `residual_unowned` | `test_closure_residual.py::Residual::test_an_unowned_residual_refuses_close` |
+
+The reason for each is the same shape as the store-backed rows sprint 1 already
+carries: the module is a library and its shipped CLI reads a `control.db`, so a
+registry seed's file fixtures cannot build the store the refusal needs; the
+refusal is the code the row names, and the acceptance test above drives it.
