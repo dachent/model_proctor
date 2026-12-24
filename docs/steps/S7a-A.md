@@ -74,9 +74,10 @@ live one is skipped, `create` states the model, the stop waits before its
 read-back, `complete` without a child list is unknown, and an unreadable
 creation time is not alive.
 
-The mutant that was a MISS (a half last line) is not claimed any more: the
-reader tolerates a half line through its own JSON loop, so `half_line.split` is
-belt and braces there and has no mutant of its own.
+Every point of the table above has its guard removed once and its test red on
+the shipped path: 17 mutants, all red (`lanes/s1/S7a-A-mutants/p4-mutants-review1.txt`). The
+half-last-line reader has no mutant of its own: the JSON loop tolerates a half
+line by itself, so `half_line.split` is belt and braces there.
 
 ## Not done, not checked
 
