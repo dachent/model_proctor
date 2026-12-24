@@ -1,0 +1,77 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/launch_gate.py",
+  "controls": [
+    {
+      "id": "ctl-run-1-launch-gate",
+      "requirement": "RUN-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/launch_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/launch_gate.py",
+        "--config",
+        "{tree}/launch.json",
+        "--observed",
+        "{tree}/observed.json",
+        "--json"
+      ],
+      "seed": {
+        "files": {
+          "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
+          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"error\": \"the plugin manifest is unreadable: OSError\"},\n  \"gitleaks\": {\"version\": \"8.29.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n"
+        },
+        "expect_exit": 4,
+        "expect_code": "preflight_refused"
+      },
+      "twin": {
+        "files": {
+          "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
+          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Refusal::test_a_missing_component_is_named_and_the_exit_is_documented",
+      "note": "the lock and this machine's readings disagree: the launch is refused, exit 4, code preflight_refused, every problem named; matching readings pass"
+    },
+    {
+      "id": "ctl-run-1-surface-without-producer",
+      "requirement": "RUN-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/launch_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/launch_gate.py",
+        "--config",
+        "{tree}/launch.json",
+        "--observed",
+        "{tree}/observed.json",
+        "--json"
+      ],
+      "seed": {
+        "files": {
+          "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {\n    \"runner\": {\"enabled\": true, \"producer\": \"producer.py\"}\n  }\n}\n",
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
+          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n"
+        },
+        "expect_exit": 4,
+        "expect_code": "surface_without_producer"
+      },
+      "twin": {
+        "files": {
+          "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {\n    \"runner\": {\"enabled\": true, \"producer\": \"producer.py\"}\n  }\n}\n",
+          "producer.py": "# the surface's producer\n",
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
+          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Surfaces::test_an_enabled_surface_without_a_producer_refuses",
+      "note": "an enabled surface whose producer is absent stops the launch and the refusal names the surface and the path; with the producer on disk the same config passes"
+    }
+  ]
+}

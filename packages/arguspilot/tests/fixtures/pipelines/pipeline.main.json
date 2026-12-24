@@ -1,0 +1,9 @@
+{
+  "schema": "bvh.publish.pipeline/1",
+  "config_ref": "main",
+  "publish": {
+    "stage": "publish",
+    "credential": "PUBLISH_TOKEN",
+    "gates": ["suite", "counts", "replay"]
+  }
+}

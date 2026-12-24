@@ -1,0 +1,84 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/replay_outputs.py",
+  "controls": [
+    {
+      "id": "p06-corpus-missing",
+      "requirement": "AB-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/replay_outputs.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/replay_outputs.py",
+        "produce"
+      ],
+      "seed": {
+        "files": {
+          "keep.txt": ""
+        },
+        "args": [
+          "--corpus",
+          "no-such-corpus",
+          "--out",
+          "out"
+        ],
+        "expect_exit": 2,
+        "expect_code": "corpus_missing"
+      },
+      "twin": {
+        "files": {
+          "other.txt": ""
+        },
+        "args": [
+          "--corpus",
+          "{repo}/packages/arguspilot/replay_corpus/fixtures",
+          "--out",
+          "out"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_replay_outputs.py::Refusals::test_every_refusal_names_its_rule",
+      "note": "a corpus that is not there has no case to judge, so the producer refuses by name instead of writing four files that say nothing; the clean twin runs the shipped corpus and writes all four"
+    },
+    {
+      "id": "p06-outputs-unwritable",
+      "requirement": "AB-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/replay_outputs.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/replay_outputs.py",
+        "produce"
+      ],
+      "seed": {
+        "files": {
+          "blocked": "not a folder of mine"
+        },
+        "args": [
+          "--corpus",
+          "{repo}/packages/arguspilot/replay_corpus/fixtures",
+          "--out",
+          "blocked"
+        ],
+        "expect_exit": 2,
+        "expect_code": "outputs_unwritable"
+      },
+      "twin": {
+        "files": {
+          "other.txt": ""
+        },
+        "args": [
+          "--corpus",
+          "{repo}/packages/arguspilot/replay_corpus/fixtures",
+          "--out",
+          "out"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_replay_outputs.py::Abort::test_a_refused_run_does_not_truncate_what_is_there",
+      "note": "an outputs folder that cannot hold `replay/` refuses by name and leaves the path it found untouched; a half-written set of outputs would read to the compare as a corpus that moved"
+    }
+  ]
+}

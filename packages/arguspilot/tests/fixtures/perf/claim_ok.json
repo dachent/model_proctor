@@ -1,0 +1,23 @@
+{
+  "schema": "bvh.perf.claim/1",
+  "claim_id": "PC-1",
+  "statement": "the second arm finishes the same run in less time than the first",
+  "arms": ["arm-a", "arm-b"],
+  "measurement": {
+    "measurement_id": "M-6d1f0a2c9b7e4a51",
+    "definitional_id": "D-2",
+    "attempt_no": 2,
+    "script_path": "packages/arguspilot/tests/fixtures/perf/time_pair.py",
+    "script_sha256": "00000000000000000000000000000000000000000000000000000000000000a1",
+    "script_commit": "1c011f4fb183807f7821a0062c615c448f308283",
+    "run_by": "the measurement runner",
+    "started_at": "2026-12-24T09:00:00Z",
+    "ended_at": "2026-12-24T09:04:00Z",
+    "results": {
+      "arm-a": {"children": 2, "work": 9000000},
+      "arm-b": {"children": 2, "work": 2000000}
+    },
+    "discriminating": true,
+    "refused_reason": null
+  }
+}

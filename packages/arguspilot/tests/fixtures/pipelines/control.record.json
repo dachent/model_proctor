@@ -1,0 +1,13 @@
+{
+  "schema": "bvh.publish.record/1",
+  "run_id": "run-77",
+  "target": "staging",
+  "stage": "publish",
+  "artifact": {
+    "path": "dist/staging.json",
+    "sha256": "9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f"
+  },
+  "gates": {"suite": "pass", "counts": "pass", "replay": "pass"},
+  "credential": "PUBLISH_TOKEN",
+  "decided_at": "2026-12-19T23:00:00Z"
+}
