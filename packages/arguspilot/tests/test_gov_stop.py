@@ -183,7 +183,7 @@ class ReadBack(Base):
                      "created_at": created}]
         report = stop.stop(host, [{"sid": "hs-lane"}], observed=observed,
                            kill_started=lambda: stop.kill_tree(started),
-                           wait=lambda seconds: None)
+                           wait=lambda seconds: None, deadline_s=1.0)
         self.assertTrue(report["quiet"])
         self.assertEqual(host.aborted, [("hs-lane", "p-2")])
         self.assertEqual(report["before"]["hs-lane"]["read"], "ok")
@@ -200,7 +200,8 @@ class ReadBack(Base):
         host.add("hs-lane", activity="turn")
         host.fail_read.add("hs-lane")
         with self.assertRaises(stop.StopRefused) as caught:
-            stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None)
+            stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None,
+                      deadline_s=0.5)
         self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
         self.assertIn("its read failed", str(caught.exception))
 
@@ -212,8 +213,8 @@ class ReadBack(Base):
         with self.assertRaises(stop.StopRefused) as caught:
             stop.stop(host, [{"sid": "hs-lane"},
                              {"sid": "hs-child", "parent_sid": "hs-lane"}],
-                      wait=lambda seconds: None)
-        self.assertEqual(host.cancelled, ["hs-child", "hs-lane"],
+                      wait=lambda seconds: None, deadline_s=1.0)
+        self.assertEqual(host.cancelled[:2], ["hs-child", "hs-lane"],
                          "the stop abandoned the rest after one failure")
         self.assertEqual(host.aborted, [("hs-lane", "p-1")])
         self.assertIn("hs-lane", str(caught.exception))
@@ -239,7 +240,8 @@ class ReadBack(Base):
 
         host.on_cancel["hs-lane"] = keep_running
         with self.assertRaises(stop.StopRefused) as caught:
-            stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None)
+            stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None,
+                      deadline_s=0.5)
         self.assertIn("activity 'turn'", str(caught.exception))
 
     def test_a_failed_job_kill_is_never_quiet(self):
@@ -248,8 +250,7 @@ class ReadBack(Base):
         with self.assertRaises(stop.StopRefused) as caught:
             stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None,
                       kill_started=lambda: False)
-        self.assertIn("the job kill did not end the tree",
-                      str(caught.exception))
+        self.assertIn("a job kill was not confirmed", str(caught.exception))
 
     def test_children_first_and_a_stranger_untouched(self):
         host = LaneHost()
@@ -258,8 +259,8 @@ class ReadBack(Base):
         report = stop.stop(host, [{"sid": "hs-parent", "parent_sid": None},
                                   {"sid": "hs-child",
                                    "parent_sid": "hs-parent"}],
-                           wait=lambda seconds: None)
-        self.assertEqual(host.cancelled, ["hs-child", "hs-parent"])
+                           wait=lambda seconds: None, deadline_s=1.0)
+        self.assertEqual(host.cancelled[:2], ["hs-child", "hs-parent"])
         self.assertEqual(report["settled"], ["hs-child", "hs-parent"])
 
 

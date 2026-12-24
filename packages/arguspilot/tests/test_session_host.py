@@ -22,6 +22,7 @@ from _support import PKG, REPO_ROOT
 
 sys.path.insert(0, str(REPO_ROOT / "core"))
 sys.path.insert(0, str(PKG))
+sys.path.insert(0, str(PKG / "gov"))
 
 import fake_host  # noqa: E402
 import host_api_table  # noqa: E402
@@ -59,6 +60,10 @@ class Base(unittest.TestCase):
             conn=self.conn, slots=session_host.SlotGate(self.leases),
             pages=lambda kind, payload: self.pages.append((kind, payload)),
             wait=self.waits.append)
+
+    def tearDown(self):
+        self.assertEqual(getattr(self.fake, "invalid_answers", []), [],
+                         "the fake answered outside the host's own schemas")
 
     # -- helpers ----------------------------------------------------------
     def publish(self, fake, name="host.json", **over):
@@ -134,7 +139,7 @@ class Contract(Base):
         self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
 
     def test_the_deadline_is_one_limit_for_the_whole_call(self):
-        self.fake.slow = (6, 16)          # a body dripped for six seconds
+        self.fake.drip = (6, 16)          # a body dripped for six seconds
         started = time.monotonic()
         answer = session_host.HTTPTransport(limit=1.0)(
             self.host._instance(), "GET", "/api/v1/sessions", None,
@@ -220,17 +225,19 @@ class Bind(Base):
         self.assertEqual(self.leases.held_slots("s1/lane"), [])
         self.assertEqual(self.intents(bound.lease_id)[-1], "not_created")
 
-    def test_an_unknown_create_keeps_the_slot_and_creates_no_second_session(
-            self):
-        self.fake.lose_create_reply = True
+    def test_a_lost_create_reply_is_adopted_from_the_look_up(self):
+        """review 2 B6: the session that landed is adopted, slot and all."""
+        self.fake.lose_on = ("create", "after")
         self.fake.delay_listings = 0
         bound = self.bind(lane="s1/lane")
         self.assertEqual(bound.state, "done", bound.detail)
         self.assertTrue(bound.reconciled)
+        self.assertIsNotNone(bound.slot_id,
+                             "the adopted session has no slot")
         self.assertEqual(self.fake.creates, 1)
 
     def test_a_create_that_never_lands_is_unknown_and_holds_its_slot(self):
-        self.fake.lose_create_reply = True
+        self.fake.lose_on = ("create", "after")
         self.fake.delay_listings = 9
         bound = self.bind(lane="s1/lane")
         self.assertEqual(bound.state, "unknown")
@@ -239,13 +246,13 @@ class Bind(Base):
                          [bound.slot_id])
 
     def test_a_second_bind_on_one_lease_adopts_and_creates_nothing(self):
-        self.fake.lose_create_reply = True
+        self.fake.lose_on = ("create", "after")
         self.fake.delay_listings = 0
         held = self.lease("s1/lane")
         first = self.host.bind("s1/lane", held.lease_id, "s1/lane")
         self.assertEqual(first.state, "done")
         creates = self.fake.creates
-        self.fake.lose_create_reply = False
+        self.fake.lose_on = None
         again = self.host.bind("s1/lane", held.lease_id, "s1/lane")
         self.assertEqual(again.state, "done")
         self.assertEqual(self.fake.creates, creates,
@@ -293,10 +300,17 @@ class Guard(Base):
         self.conn.commit()
         before = len(self.fake.requests)
         sent = self.host.prompt(bound.session_id, "go", "p-1")
-        self.assertEqual(sent.state, "not_done")
-        self.assertEqual(sent.code, ifc.CHECK_REFUSED)
-        self.assertIn("srv-old", sent.detail or "")
-        self.assertEqual(len(self.fake.requests), before)
+        self.assertEqual(sent.state, "done",
+                         "the host has the session, so the row follows it")
+        self.assertEqual(self.row(bound.session_id)["host_instance_id"],
+                         "srv-a", "the row kept the old instance")
+        self.fake.delete(bound.session_id)
+        self.conn.execute("UPDATE sessions SET host_instance_id='srv-old' "
+                          "WHERE sid=?", (bound.session_id,))
+        self.conn.commit()
+        refused = self.host.prompt(bound.session_id, "go", "p-2")
+        self.assertEqual(refused.state, "not_done")
+        self.assertEqual(refused.code, ifc.CHECK_REFUSED)
 
     def test_an_abort_outside_the_table_is_refused(self):
         bound = self.bind()
@@ -492,7 +506,7 @@ class Row667(Base):
                                "s1/lane/c", parent_sid=first.session_id,
                                parent_title=">> s1/lane")
         self.assertEqual(child.title, ">> >> s1/lane")
-        self.fake.lose_create_reply = True
+        self.fake.lose_on = ("create", "after")
         lost = self.bind(lane="s1/other", scope="s1/other")
         self.assertTrue(lost.reconciled)
         self.assertEqual(len([one for one in self.fake.sessions.values()
@@ -541,3 +555,82 @@ class Instances(Base):
         record["heartbeat_at"] = int(time.time() * 1000) - 1000
         (self.root / "b.json").write_text(json.dumps(record), encoding="utf-8")
         self.assertEqual(self.instances.read().server_id, "srv-a")
+
+
+class Review2(Base):
+    """The scenes review 2 named, each one observation."""
+
+    def test_b4_a_look_up_pages_through_more_than_a_page_of_sessions(self):
+        for index in range(120):
+            self.fake.add("session_p%03d" % index, ">> s1/other",
+                          {"lease_id": "lease-p%03d" % index})
+        self.fake.page_size_cap = 100
+        held = self.lease("s1/lane")
+        bound = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(bound.state, "done", bound.detail)
+        self.assertEqual(self.fake.creates, 1,
+                         "the lease was not found behind the second page")
+        view = self.host.lane_view("s1/other")
+        self.assertEqual(view["state"], "unknown",
+                         "120 sessions with one title are not one session")
+
+    def test_b7_a_used_prompt_id_is_landed_not_refused(self):
+        bound = self.bind()
+        first = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(first.state, "done")
+        self.fake.swallow[bound.session_id] = 0
+        again = self.host.prompt(bound.session_id, "go again", "p-1")
+        self.assertEqual(again.state, "done",
+                         "40927 was read as a refusal")
+        self.assertIn("landed", again.detail)
+
+    def test_b5_a_lost_answer_before_the_act_is_unknown_and_keeps_the_slot(self):
+        bound = self.bind()
+        self.fake.lose_on = ("prompt", "before")
+        sent = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(sent.state, "unknown")
+        self.assertTrue(sent.holds_slot)
+        self.assertFalse(self.fake.prompts_seen("p-1"),
+                         "nothing was sent, so nothing landed")
+
+    def test_b1_an_idle_session_answers_cancelled_false_and_the_stop_is_quiet(
+            self):
+        import stop as stop_module
+        bound = self.bind()
+        report = stop_module.stop(self.host, [{"sid": bound.session_id}],
+                                  wait=lambda seconds: None, deadline_s=1.0)
+        self.assertTrue(report["quiet"])
+        self.assertEqual(report["notes"], [])
+
+    def test_b3_a_process_with_no_readable_creation_time_is_never_quiet(self):
+        import stop as stop_module
+        bound = self.bind()
+        observed = [{"sid": bound.session_id, "pid": os.getpid(),
+                     "created_at": None}]
+        self.assertFalse(stop_module.alive(ifc.ProcessIdentity(os.getpid(),
+                                                              None)))
+
+    def test_the_lane_view_is_found_absent_or_unknown(self):
+        bound = self.bind(lane="s1/lane")
+        found = self.host.lane_view("s1/lane")
+        self.assertEqual(found["state"], "found")
+        self.assertEqual(found["session_id"], bound.session_id)
+        self.assertEqual(found["activity"], "idle")
+        self.assertFalse(found["has_queue"])
+        self.assertIsNone(found["model"],
+                          "the description gives no model on a session")
+        self.assertEqual(self.host.lane_view("s1/nothere")["state"], "absent")
+        self.fake.outage = True
+        self.assertEqual(self.host.lane_view("s1/lane")["state"], "unknown")
+
+
+class PageOver(Base):
+    def test_a_listing_over_a_page_finds_a_session_on_the_second_page(self):
+        for index in range(105):
+            self.fake.add("session_a%03d" % index, ">> s1/bulk")
+        self.fake.page_size_cap = 100
+        late = self.fake.add("session_late", ">> s1/late",
+                             {"lease_id": "lease-late"})
+        items = self.host.list_sessions()
+        self.assertEqual(len(items), 106, "the listing stopped at one page")
+        self.assertIn(late, [one.session_id for one in items])
