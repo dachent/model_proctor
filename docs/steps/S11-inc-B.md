@@ -289,6 +289,12 @@ the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
   merge is opened: `declare --repo . --base <the integration head the branch was
   cut from> --head <the branch head> --pr <n> --write`. The base is the PR's
   base, not the sprint's starting point; a row written after the merge is late.
+- **Two PRs that move the same file, one nested in the other.** `declare` reads
+  one diff against one base; when a PR merged inside another's branch moves a
+  file the outer PR's base does not have, its own `declare` writes a file move
+  the outer merge then repeats. Write the outer row by hand as a true
+  `dropped` and `added` pair for the ids that moved, and read the brief: the
+  step that moved it is the one the row must be true for.
 - **After a FAIL or a NOT_MEASURED.** Read the brief's `## The line that would
   declare each of these`; fix the code or add the row in the same PR (a late row
   cannot repair it). For a NOT_MEASURED the owner may waive the named items:
