@@ -102,6 +102,18 @@ def _refused(exc, report=None):
     return RunRefused(exc.code, exc.detail, report)
 
 
+def _release_quietly(held, lease_id, owner, reason):
+    """Give the lease back on a path that is already refusing.
+
+    A store that refuses here must not hide the refusal that sent us down this
+    path: the lease then stays held and the lease rules end it.
+    """
+    try:
+        held.release(lease_id, owner, reason=reason)
+    except ifc.InterfaceRefused:
+        pass
+
+
 def _brief_from(text, out, session_id, output_file, limits):
     """The brief, written into the run's own output folder."""
     if out is None:
@@ -133,7 +145,7 @@ def start(argv, *, kind, owner, config=None, db=None, tree=None, scope=None,
                                                 "problems": exc.problems}) from None
 
     cfg = config if isinstance(config, launch_gate.LaunchConfig) else (
-        launch_gate.load_config(config) if config else launch_gate.load_config())
+        launch_gate.load_config(config))
     path = store_path(cfg, db, environ)
     scope_key = scope_of(tree_path, scope)
     report = {"kind": kind, "owner": owner, "tree": str(tree_path),
@@ -158,7 +170,7 @@ def start(argv, *, kind, owner, config=None, db=None, tree=None, scope=None,
         try:
             written = _brief_from(brief_text, out, session_id, output_file, limits)
         except RunRefused:
-            held.release(lease.lease_id, owner, reason="brief refused")
+            _release_quietly(held, lease.lease_id, owner, "brief refused")
             if owns_store:
                 held.close()
             raise
@@ -168,7 +180,7 @@ def start(argv, *, kind, owner, config=None, db=None, tree=None, scope=None,
     try:
         argv_list = _child_argv(written, argv)
     except RunRefused:
-        held.release(lease.lease_id, owner, reason="argv refused")
+        _release_quietly(held, lease.lease_id, owner, "argv refused")
         if owns_store:
             held.close()
         raise
@@ -176,7 +188,8 @@ def start(argv, *, kind, owner, config=None, db=None, tree=None, scope=None,
     try:
         child = subprocess.Popen(argv_list, cwd=str(tree_path))
     except OSError as exc:
-        held.release(lease.lease_id, owner, reason=f"spawn failed: {type(exc).__name__}")
+        _release_quietly(held, lease.lease_id, owner,
+                         f"spawn failed: {type(exc).__name__}")
         if owns_store:
             held.close()
         raise RunRefused("spawn_failed", f"{type(exc).__name__}: {exc}",
@@ -188,10 +201,8 @@ def start(argv, *, kind, owner, config=None, db=None, tree=None, scope=None,
         # A child the lease cannot name is a child nobody can reclaim: end it.
         child.kill()
         child.wait()
-        try:
-            held.release(lease.lease_id, owner, reason=f"unrecorded child: {exc.code}")
-        except ifc.InterfaceRefused:
-            pass
+        _release_quietly(held, lease.lease_id, owner,
+                         f"unrecorded child: {exc.code}")
         if owns_store:
             held.close()
         raise RunRefused(exc.code, f"the child could not be recorded: {exc.detail}",
