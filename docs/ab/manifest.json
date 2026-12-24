@@ -1,0 +1,29 @@
+{
+  "schema": "bvh.ab.manifest/1",
+  "suites": [
+    "packages/arguspilot/tests",
+    "harnesses/kimi-code/delegate/tests",
+    "harnesses/kimi-code/runner/tests",
+    "harnesses/kimi-code/replay/tests",
+    "harnesses/kimi-code/wirewatch/tests",
+    "harnesses/kimi-code/loop/tests",
+    "core/tests",
+    "scripts/tests",
+    "evals/tests"
+  ],
+  "workflows": [
+    "CI",
+    "Pinned check"
+  ],
+  "commands": [
+    "python -m unittest discover -s <suite>",
+    "python scripts/check_baseline.py --baseline docs/baseline/baseline.json"
+  ],
+  "outputs": [
+    "replay/r1.json",
+    "replay/r3.json",
+    "replay/r4.json",
+    "replay/r12.json"
+  ],
+  "note": "the nine suites of .github/workflows/ci.yml, the two workflows whose runs on the frozen head are the attempts, and one result file per replay fixture (AB-1 R17: the full suite plus the replay fixtures), each path relative to the arm's outputs folder. No producer exists yet: S10 writes these four files in the run-report format described in docs/steps/S11-inc-B.md. Until it does, all four are `missing` in both arms and the verdict is NOT_MEASURED."
+}
