@@ -4,323 +4,335 @@
     "kind": "changed"
   },
   {
-    "test": "core/tests/test_incidents.py::AppearingStoreTest::test_a_close_the_import_carried_counts_as_this_close",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::AppearingStoreTest::test_a_closed_row_with_this_id_opens_a_new_incident",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::AppearingStoreTest::test_a_row_the_import_carried_is_not_written_twice",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::AppearingStoreTest::test_a_store_appearing_after_the_json_write_records_the_same_incident",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::AppearingStoreTest::test_another_close_on_the_carried_row_stays_already_closed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::AppearingStoreTest::test_follow_close_accepts_only_this_record_and_source",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::ConcurrencyTest::test_two_closes_at_once_exactly_one_wins",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::ConcurrencyTest::test_two_opens_at_once_leave_one_row_and_one_incident",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::CrashTest::test_a_kill_anywhere_in_open_or_close_leaves_both_or_neither",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::JsonFileTest::test_a_non_utf8_json_is_typed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::JsonFileTest::test_a_replace_that_never_succeeds_is_a_typed_refusal",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::JsonFileTest::test_a_row_that_is_no_object_is_typed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::JsonFileTest::test_a_sharing_error_on_replace_is_retried",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::JsonFileTest::test_a_state_dir_that_is_a_file_is_typed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::JsonLockTest::test_a_second_writer_is_refused_lock_held",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::JsonLockTest::test_many_writers_at_once_keep_every_row",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::LedgerEventTest::test_a_repeat_open_keeps_one_row_and_merges_a_new_rule",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::LedgerEventTest::test_an_open_and_a_close_each_write_one_incident_event",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::LedgerEventTest::test_no_event_carries_the_matched_text_or_the_record_text",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::MarkerTest::test_a_locked_store_refuses_the_writer_and_a_gate_reads_the_store",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::MarkerTest::test_a_migrated_store_answers_from_control_db",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::MarkerTest::test_a_missing_store_refuses_every_gate_and_keeps_the_hit",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::MarkerTest::test_a_store_of_another_schema_refuses",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::MarkerTest::test_an_unreadable_store_refuses_and_the_writer_writes_no_json",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::MarkerTest::test_the_unmigrated_marker_refuses_every_gate_and_keeps_the_hit",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::NoSecretTextTest::test_the_secret_is_in_neither_the_store_nor_its_events_nor_the_json",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::NoSecretTextTest::test_the_unmigrated_json_holds_no_secret_text",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OneStoreTest::test_a_hit_after_the_import_is_in_control_db",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OneStoreTest::test_the_json_store_changed_after_the_import_changes_nothing",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OneStoreTest::test_the_json_store_deleted_after_the_import_changes_nothing",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_close_of_an_orphan_works",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_close_this_call_made_in_the_json_is_success_when_the_store_returns",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_closed_row_the_store_lacks_changes_nothing",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_deeply_nested_json_is_malformed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_json_open_row_without_its_opened_at_is_malformed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_json_store_with_another_schema_refuses",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_malformed_json_names_the_file_as_the_cure",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_store_in_memory_has_no_orphans",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_surrogate_in_the_close_record_is_typed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_takeover_between_the_two_looks_is_still_seen",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_a_writer_takes_the_orphan_over_with_its_own_id_and_event",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_an_empty_or_missing_lane_or_target_is_refused_before_a_write",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_an_interrupt_passes_through_after_the_rollback",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_an_orphan_is_an_open_incident_for_its_own_lane_only",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_an_orphan_on_a_pair_already_open_waits_for_that_one",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_an_orphan_without_a_lane_or_a_target_is_malformed",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_an_unknown_status_word_counts_as_open",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_closing_an_open_row_the_store_cannot_hold_names_the_file",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_closing_the_orphan_that_waits_names_the_one_to_close_first",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_no_json_file_is_no_orphans",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_one_bad_orphan_does_not_stop_another_lane",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::OrphanTest::test_two_rows_of_one_id_in_the_json_refuse",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::RepeatHitTest::test_a_repeat_hit_while_the_store_is_away_survives_the_restore",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::RepeatHitTest::test_a_repeat_on_a_pair_the_store_holds_open_keeps_the_rules",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::RepeatHitTest::test_an_import_then_a_close_leaves_no_orphan",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::RepeatHitTest::test_two_repeats_in_one_absence_leave_the_last_one",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::RulesAndEventTest::test_a_plain_text_rules_value_comes_back_as_one_item",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::RulesAndEventTest::test_a_repeat_open_that_changes_nothing_writes_no_event",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::StoreFailClosedTest::test_a_missing_store_blocks_and_refuses",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::SurvivedMutantTest::test_the_json_store_merges_a_new_rule_and_keeps_the_hit_id",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::SurvivedMutantTest::test_the_unmigrated_json_write_holds_the_file_lock",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::SurvivedMutantTest::test_two_spellings_of_one_target_are_one_incident",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::TextTest::test_a_lone_surrogate_is_refused_before_anything_is_written",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::TextTest::test_a_refusal_after_the_json_row_says_where_the_row_is",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::TextTest::test_a_surrogate_lane_refuses_a_scan_too",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::VisibleToTheGateTest::test_a_hit_after_the_import_is_seen_by_the_gate_the_snapshot_and_custody",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents.py::StoreFailClosedTest::test_a_missing_store_is_empty_and_blocks_nothing",
-    "kind": "dropped"
+    "test": "core/tests/test_incidents_migrate.py",
+    "kind": "changed"
   },
   {
     "test": "core/tests/test_incidents_store.py",
     "kind": "changed"
   },
   {
-    "test": "core/tests/test_incidents_store.py::WriterTest::test_a_repeat_open_merges_the_rule_and_writes_one_event_per_call",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents_store.py::WriterTest::test_the_close_writer_sets_the_record_and_writes_its_event",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents_store.py::WriterTest::test_the_frozen_status_check_refuses_a_close_without_its_record",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents_store.py::WriterTest::test_the_row_and_its_event_land_together_or_not_at_all",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents_store.py::WriterTest::test_the_writer_refuses_an_unmigrated_store",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents_migrate.py",
-    "kind": "changed"
-  },
-  {
-    "test": "core/tests/test_incidents_migrate.py::CallSiteRace::test_a_hit_recorded_before_the_import_is_carried_by_it",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents_migrate.py::CallSiteRace::test_an_import_and_an_open_at_once_never_lose_and_never_double",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_incidents_migrate.py::PairClosed::test_the_duplicate_pair_is_closed_through_incidents_close_then_imported",
-    "kind": "added"
-  },
-  {
     "test": "core/tests/test_step_plan.py",
     "kind": "changed"
   },
   {
-    "test": "core/tests/test_step_plan.py::PlanShapeTest::test_no_package_is_held_and_a_held_one_would_say_why",
+    "test": "core/tests/test_incidents.py::StoreFailClosedTest.test_a_missing_store_is_empty_and_blocks_nothing",
+    "kind": "dropped"
+  },
+  {
+    "test": "core/tests/test_step_plan.py::PlanShapeTest.test_the_held_package_says_why",
+    "kind": "dropped"
+  },
+  {
+    "test": "core/tests/test_incidents.py::AppearingStoreTest.test_a_close_the_import_carried_counts_as_this_close",
     "kind": "added"
   },
   {
-    "test": "core/tests/test_step_plan.py::PlanShapeTest::test_the_held_package_says_why",
-    "kind": "dropped"
+    "test": "core/tests/test_incidents.py::AppearingStoreTest.test_a_closed_row_with_this_id_opens_a_new_incident",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::AppearingStoreTest.test_a_row_the_import_carried_is_not_written_twice",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::AppearingStoreTest.test_a_store_appearing_after_the_json_write_records_the_same_incident",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::AppearingStoreTest.test_another_close_on_the_carried_row_stays_already_closed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::AppearingStoreTest.test_follow_close_accepts_only_this_record_and_source",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::ConcurrencyTest.test_two_closes_at_once_exactly_one_wins",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::ConcurrencyTest.test_two_opens_at_once_leave_one_row_and_one_incident",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::CrashTest.test_a_kill_anywhere_in_open_or_close_leaves_both_or_neither",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::JsonFileTest.test_a_non_utf8_json_is_typed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::JsonFileTest.test_a_replace_that_never_succeeds_is_a_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::JsonFileTest.test_a_row_that_is_no_object_is_typed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::JsonFileTest.test_a_sharing_error_on_replace_is_retried",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::JsonFileTest.test_a_state_dir_that_is_a_file_is_typed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::JsonLockTest.test_a_second_writer_is_refused_lock_held",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::JsonLockTest.test_many_writers_at_once_keep_every_row",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::LedgerEventTest.test_a_repeat_open_keeps_one_row_and_merges_a_new_rule",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::LedgerEventTest.test_an_open_and_a_close_each_write_one_incident_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::LedgerEventTest.test_no_event_carries_the_matched_text_or_the_record_text",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::MarkerTest.test_a_locked_store_refuses_the_writer_and_a_gate_reads_the_store",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::MarkerTest.test_a_migrated_store_answers_from_control_db",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::MarkerTest.test_a_missing_store_refuses_every_gate_and_keeps_the_hit",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::MarkerTest.test_a_store_of_another_schema_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::MarkerTest.test_an_unreadable_store_refuses_and_the_writer_writes_no_json",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::MarkerTest.test_the_unmigrated_marker_refuses_every_gate_and_keeps_the_hit",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::NoSecretTextTest.test_the_secret_is_in_neither_the_store_nor_its_events_nor_the_json",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::NoSecretTextTest.test_the_unmigrated_json_holds_no_secret_text",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OneStoreTest.test_a_hit_after_the_import_is_in_control_db",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OneStoreTest.test_the_json_store_changed_after_the_import_changes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OneStoreTest.test_the_json_store_deleted_after_the_import_changes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_close_of_an_orphan_works",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_close_this_call_made_in_the_json_is_success_when_the_store_returns",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_closed_row_the_store_lacks_changes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_deeply_nested_json_is_malformed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_held_json_row_and_three_kinds_of_row_cost_the_same",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_json_open_row_without_its_opened_at_is_malformed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_json_store_with_another_schema_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_malformed_json_names_the_file_as_the_cure",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_store_in_memory_has_no_orphans",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_surrogate_in_the_close_record_is_typed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_takeover_between_the_two_looks_is_still_seen",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_a_writer_takes_the_orphan_over_with_its_own_id_and_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_an_empty_or_missing_lane_or_target_is_refused_before_a_write",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_an_interrupt_passes_through_after_the_rollback",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_an_orphan_is_an_open_incident_for_its_own_lane_only",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_an_orphan_on_a_pair_already_open_waits_for_that_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_an_orphan_without_a_lane_or_a_target_is_malformed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_an_unknown_status_word_counts_as_open",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_closing_an_open_row_the_store_cannot_hold_names_the_file",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_closing_the_orphan_that_waits_names_the_one_to_close_first",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_no_json_file_is_no_orphans",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_odd_ids_come_out_equal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_one_bad_orphan_does_not_stop_another_lane",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_the_store_is_read_by_key_only",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest.test_two_rows_of_one_id_in_the_json_refuse",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::RepeatHitTest.test_a_repeat_hit_while_the_store_is_away_survives_the_restore",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::RepeatHitTest.test_a_repeat_on_a_pair_the_store_holds_open_keeps_the_rules",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::RepeatHitTest.test_an_import_then_a_close_leaves_no_orphan",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::RepeatHitTest.test_two_repeats_in_one_absence_leave_the_last_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::RulesAndEventTest.test_a_plain_text_rules_value_comes_back_as_one_item",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::RulesAndEventTest.test_a_repeat_open_that_changes_nothing_writes_no_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::StoreFailClosedTest.test_a_missing_store_blocks_and_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::SurvivedMutantTest.test_the_json_store_merges_a_new_rule_and_keeps_the_hit_id",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::SurvivedMutantTest.test_the_unmigrated_json_write_holds_the_file_lock",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::SurvivedMutantTest.test_two_spellings_of_one_target_are_one_incident",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::TextTest.test_a_lone_surrogate_is_refused_before_anything_is_written",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::TextTest.test_a_refusal_after_the_json_row_says_where_the_row_is",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::TextTest.test_a_surrogate_lane_refuses_a_scan_too",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::VisibleToTheGateTest.test_a_hit_after_the_import_is_seen_by_the_gate_the_snapshot_and_custody",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_migrate.py::CallSiteRace.test_a_hit_recorded_before_the_import_is_carried_by_it",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_migrate.py::CallSiteRace.test_an_import_and_an_open_at_once_never_lose_and_never_double",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_migrate.py::PairClosed.test_the_duplicate_pair_is_closed_through_incidents_close_then_imported",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_store.py::WriterTest.test_a_repeat_open_merges_the_rule_and_writes_one_event_per_call",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_store.py::WriterTest.test_the_close_writer_sets_the_record_and_writes_its_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_store.py::WriterTest.test_the_frozen_status_check_refuses_a_close_without_its_record",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_store.py::WriterTest.test_the_row_and_its_event_land_together_or_not_at_all",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents_store.py::WriterTest.test_the_writer_refuses_an_unmigrated_store",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_step_plan.py::PlanShapeTest.test_no_package_is_held_and_a_held_one_would_say_why",
+    "kind": "added"
   }
 ]
