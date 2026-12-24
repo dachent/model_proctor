@@ -36,8 +36,9 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import sys
-import tempfile
+import uuid
 from pathlib import Path
 
 _HERE = Path(__file__).resolve()
@@ -147,6 +148,7 @@ def _document(family: str, digest: str, detail: dict) -> dict:
         "schema": SCHEMA,
         "family": family,
         "path": OUTPUT_PATHS[family],
+        "run_id": detail.get("run_id", ""),
         "corpus_sha256": digest,
         "verdict": verdict,
         "owner_step": replay_suite.OWNER_STEPS.get(family),
@@ -203,6 +205,7 @@ def _judge(family: str, corpus: Path, decide, label: str, expectations) -> dict:
 def produce(corpus, out, detectors=None, expectations=None,
             families=None, detector_dirs=()) -> list:
     """Judge each family and write its file into `out`; return the documents."""
+    run_id = uuid.uuid4().hex[:16]
     corpus = Path(corpus)
     if not corpus.is_dir():
         raise OutputsRefused("corpus_missing", str(corpus))
@@ -231,6 +234,12 @@ def produce(corpus, out, detectors=None, expectations=None,
                                  "%s: %s" % (expectations,
                                              type(exc).__name__)) from None
     detectors = dict(detectors or {})
+
+    # One run is one result: the folder this run writes is cleared first, so a
+    # file of an earlier run can never be read as this one's -- not after a
+    # refusal either. The new folder is built whole beside it and put in place.
+    out = Path(out)
+    _clear_replay(out)
 
     # phase one: every family judged, every file built. A refusal here leaves
     # nothing behind.
@@ -263,39 +272,47 @@ def produce(corpus, out, detectors=None, expectations=None,
                 raise OutputsRefused(exc.code, exc.detail) from None
             detail["expectations_sha256"] = expectations_sha
         detail["sidecars"] = sidecars.get(family, [])
+        detail["run_id"] = run_id
         documents.append(_document(family, digest, detail))
 
     # phase two: write them. Every file is complete before the first lands.
-    _write_documents(Path(out), documents)
+    _write_documents(out, documents, run_id)
     return documents
 
 
-def _write_documents(out: Path, documents) -> None:
-    """Write every document under `<out>/replay`, each one whole or not at all."""
-    folder = Path(out) / "replay"
+def _clear_replay(out: Path) -> None:
+    """Take the folder of an earlier run away, whole, before this run writes."""
+    folder = out / "replay"
+    if not folder.exists():
+        return
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_dir():
+            shutil.rmtree(folder)
+        else:
+            folder.unlink()
     except OSError as exc:
         raise OutputsRefused("outputs_unwritable",
-                             f"{folder}: {type(exc).__name__}") from None
-    pending = []
+                             "%s: %s" % (folder, type(exc).__name__)) from None
+
+
+def _write_documents(out: Path, documents, run_id: str) -> None:
+    """Build the whole folder beside the old one, then put it in place at once."""
+    folder = Path(out) / "replay"
+    staged = Path(out) / (".replay-" + run_id)
+    try:
+        staged.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise OutputsRefused("outputs_unwritable",
+                             f"{staged}: {type(exc).__name__}") from None
     try:
         for document in documents:
-            target = folder / Path(document["path"]).name
-            handle, temp = tempfile.mkstemp(prefix="." + target.name + ".",
-                                            dir=str(folder))
-            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            target = staged / Path(document["path"]).name
+            with open(target, "w", encoding="utf-8", newline="\n") as stream:
                 json.dump(document, stream, indent=2, sort_keys=True)
                 stream.write("\n")
-            pending.append((temp, target))
-        for temp, target in pending:
-            os.replace(temp, target)
+        os.replace(staged, folder)
     except OSError as exc:
-        for temp, _ in pending:
-            try:
-                os.unlink(temp)
-            except OSError:
-                pass
+        shutil.rmtree(staged, ignore_errors=True)
         raise OutputsRefused("outputs_unwritable",
                              f"{folder}: {type(exc).__name__}") from None
 

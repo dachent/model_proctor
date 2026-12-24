@@ -187,6 +187,53 @@ class Judged(unittest.TestCase):
         self.assertIn("no verdict fired", case["detail"])
 
 
+class OneRun(unittest.TestCase):
+    # Red: files of an earlier run stay and read as this run's -- a run with
+    # --family R1 leaves the old r3.json saying PASS beside it.
+    def test_a_second_run_leaves_only_its_own_files(self):
+        with tempfile.TemporaryDirectory(prefix="replay-run-") as scratch:
+            out = Path(scratch) / "out"
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            replay_outputs.produce(corpus, out,
+                                   detectors={"R3": "detectors:fires"},
+                                   detector_dirs=[str(FIXTURES)])
+            first = json.loads((out / "replay" / "r3.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(first["verdict"], "PASS")
+            second = replay_outputs.produce(corpus, out, families=["R1"])
+            self.assertEqual([path.name for path in (out / "replay").iterdir()],
+                             ["r1.json"])
+            self.assertNotEqual(second[0]["run_id"], first["run_id"])
+            self.assertEqual(sorted(path.name for path in out.iterdir()),
+                             ["replay"], "a staged folder was left behind")
+
+    def test_a_refused_run_leaves_no_file_of_the_run_before(self):
+        with tempfile.TemporaryDirectory(prefix="replay-run-") as scratch:
+            out = Path(scratch) / "out"
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            replay_outputs.produce(corpus, out)
+            self.assertTrue((out / "replay").is_dir())
+            with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                replay_outputs.produce(corpus, out,
+                                       detectors={"R1": "no_such_module:fires"},
+                                       detector_dirs=[str(FIXTURES)])
+            self.assertEqual(caught.exception.code, "detector_missing")
+            self.assertFalse((out / "replay").exists(),
+                             "a file of the run before survived a refusal")
+
+    def test_every_file_names_its_run_and_its_corpus(self):
+        with tempfile.TemporaryDirectory(prefix="replay-run-") as scratch:
+            documents = replay_outputs.produce(CORPUS, Path(scratch) / "out")
+        runs = {document["run_id"] for document in documents}
+        self.assertEqual(len(runs), 1, runs)
+        self.assertRegex(runs.pop(), "^[0-9a-f]{16}$")
+        digests = {document["corpus_sha256"] for document in documents}
+        self.assertEqual(len(digests), 1, digests)
+        self.assertEqual(digests.pop(), replay_outputs.corpus_digest(CORPUS))
+
+
 class Abort(unittest.TestCase):
     def test_an_aborted_run_leaves_no_partial_file(self):
         """R1 is judged first and passes; R3's detector does not exist, and the
@@ -205,19 +252,19 @@ class Abort(unittest.TestCase):
             self.assertEqual(caught.exception.code, "detector_missing")
             self.assertEqual(list(out.rglob("*")), [])
 
-    def test_a_refused_run_does_not_truncate_what_is_there(self):
+    def test_a_path_where_the_folder_belongs_is_taken_away_whole(self):
+        """An earlier run's place is cleared, not written around."""
         with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
             corpus = _corpus.write(Path(scratch) / "corpus",
                                    expectations=_corpus.expectations())
-            replay_outputs.produce(corpus, Path(scratch) / "out")
-            blocker = Path(scratch) / "blocked"
-            blocker.mkdir()
-            (blocker / "replay").write_text("not a folder of mine", encoding="utf-8")
-            with self.assertRaises(replay_outputs.OutputsRefused) as caught:
-                replay_outputs.produce(corpus, blocker)
-            self.assertEqual(caught.exception.code, "outputs_unwritable")
-            self.assertEqual((blocker / "replay").read_text(encoding="utf-8"),
-                             "not a folder of mine")
+            blocked = Path(scratch) / "blocked"
+            blocked.mkdir()
+            (blocked / "replay").write_text("not a folder of mine", encoding="utf-8")
+            replay_outputs.produce(corpus, blocked)
+            self.assertTrue((blocked / "replay").is_dir())
+            self.assertEqual(sorted(path.name for path in
+                                    (blocked / "replay").iterdir()),
+                             ["r1.json", "r12.json", "r3.json", "r4.json"])
 
 
 class Refusals(unittest.TestCase):
