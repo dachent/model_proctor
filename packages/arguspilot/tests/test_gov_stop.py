@@ -27,16 +27,22 @@ import stop  # noqa: E402
 
 PY = sys.executable
 SLEEP = "import time; time.sleep(30)"
-#: A governor-started tree: waits, then starts a child and records its id.
-TREE = ("import subprocess,sys,time\n"
-        "time.sleep(0.8)\n"
+#: A governor-started tree: waits for the test's go file, starts a child, and
+#: records its id. The wait is a file, not a nap, so the job join is always
+#: first and a loaded machine cannot reorder them.
+TREE = ("import os,subprocess,sys,time\n"
+        "go = sys.argv[2]\n"
+        "while not os.path.exists(go):\n"
+        "    time.sleep(0.01)\n"
         "child = subprocess.Popen([sys.executable,'-c','import time; "
         "time.sleep(30)'])\n"
         "open(sys.argv[1],'w').write(str(child.pid))\n"
-        "time.sleep(30)\n")
-#: A child of a governed process that tries to leave its job.
-BREAKAWAY = ("import subprocess,sys,time\n"
-             "time.sleep(0.8)\n"
+        "time.sleep(60)\n")
+#: A child of a governed process that tries to leave its job, after the join.
+BREAKAWAY = ("import os,subprocess,sys,time\n"
+             "go = sys.argv[2]\n"
+             "while not os.path.exists(go):\n"
+             "    time.sleep(0.01)\n"
              "try:\n"
              "    subprocess.Popen([sys.executable,'-c','import time; "
              "time.sleep(30)'], creationflags=0x01000000)\n"
@@ -45,7 +51,7 @@ BREAKAWAY = ("import subprocess,sys,time\n"
              "getattr(exc, 'winerror', None))\n"
              "else:\n"
              "    open(sys.argv[1],'w').write('allowed')\n"
-             "time.sleep(10)\n")
+             "time.sleep(30)\n")
 
 
 class Activity:
@@ -101,17 +107,23 @@ class LaneHost:
         return {"session_id": sid, "cancelled": True}
 
 
-def _wait_for(path, timeout=10.0):
+def _wait_for(path, timeout=30.0):
     end = time.time() + timeout
     while time.time() < end:
         if path.exists() and path.read_text().strip():
             return path.read_text().strip()
-        time.sleep(0.1)
+        time.sleep(0.05)
     raise AssertionError(f"{path.name} was never written")
 
 
-def _dead(pid, created):
-    return not stop.alive(ifc.ProcessIdentity(pid, created))
+def _dead(pid, created, timeout=10.0):
+    """Wait, bounded, until the process is gone; a job's kill is not instant."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if not stop.alive(ifc.ProcessIdentity(pid, created)):
+            return True
+        time.sleep(0.05)
+    return False
 
 
 class ReadBack(unittest.TestCase):
@@ -131,9 +143,11 @@ class ReadBack(unittest.TestCase):
 
     def start_tree(self, script=TREE, name="child.pid"):
         marker = self.tmp / name
-        process = subprocess.Popen([PY, "-c", script, str(marker)])
+        go = self.tmp / (name + ".go")
+        process = subprocess.Popen([PY, "-c", script, str(marker), str(go)])
         self.started.append(process)
         stop.start(process)
+        go.write_text("go", encoding="utf-8")
         return process, marker
 
     def test_a_lane_and_a_started_process_leave_nothing(self):
@@ -158,8 +172,8 @@ class ReadBack(unittest.TestCase):
                          "cancel")
         self.assertEqual(host.cancelled, ["hs-lane"])
         self.assertTrue(_dead(helper.pid, created), "the lane's helper survived")
-        self.assertIsNone(ifc.process_creation_time(child_pid),
-                          "a child of the started tree survived")
+        self.assertTrue(_dead(child_pid, child_created),
+                        "a child of the started tree survived")
         self.assertEqual(host.sessions["hs-bystander"]["turn"],
                          {"turn_id": "t9", "prompt_id": "p-9"},
                          "the unrelated session was stopped too")
@@ -239,20 +253,25 @@ class Job(unittest.TestCase):
 
     def test_a_started_tree_is_killed_and_breakaway_is_refused(self):
         marker = self.tmp / "child.pid"
-        parent = subprocess.Popen([PY, "-c", TREE, str(marker)])
+        go = self.tmp / "child.go"
+        parent = subprocess.Popen([PY, "-c", TREE, str(marker), str(go)])
         self.started.append(parent)
         stop.start(parent)
+        go.write_text("go", encoding="utf-8")
         child_pid = int(_wait_for(marker))
         child_created = ifc.process_creation_time(child_pid)
         self.assertTrue(stop.kill_tree(parent), "the job object was not created")
-        self.assertIsNone(ifc.process_creation_time(child_pid),
-                          "a child of the started tree survived the job kill")
+        self.assertTrue(_dead(child_pid, child_created),
+                        "a child of the started tree survived the job kill")
         self.assertFalse(stop.alive(ifc.ProcessIdentity(child_pid,
                                                         child_created)))
         out = self.tmp / "breakaway.txt"
-        governed = subprocess.Popen([PY, "-c", BREAKAWAY, str(out)])
+        breakaway_go = self.tmp / "breakaway.go"
+        governed = subprocess.Popen([PY, "-c", BREAKAWAY, str(out),
+                                     str(breakaway_go)])
         self.started.append(governed)
         stop.start(governed)
+        breakaway_go.write_text("go", encoding="utf-8")
         answer = _wait_for(out)
         self.assertTrue(answer.startswith("refused"),
                         f"a child of a governed process left its job: {answer}")
