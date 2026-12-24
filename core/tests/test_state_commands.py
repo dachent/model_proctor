@@ -425,6 +425,20 @@ class TrackerUnreadable(_Base):
                                                     tracker=Down()))
         self.assertFalse(answer.payload["complete"])
 
+    def test_an_unreadable_writer_is_named_and_not_settled(self):
+        class Writer:
+            def reconcile(self, adapter):
+                raise OSError("the writer cannot sweep")
+
+        answer = self.ask(verb="reconcile", payload={"tickets": ["P-1"]},
+                          commands=self.commands_on(writer=Writer(),
+                                                    adapter=object()))
+        self.assertEqual(answer.payload["intents"]["state"], "unreadable")
+        self.assertEqual(answer.payload["intents"]["code"], "adapter_unknown")
+        self.assertFalse(answer.payload["settled"])
+        self.assertIn("OSError", answer.payload["detail"])
+        self.assertFalse(answer.payload["complete"])
+
 
 class Values(_Base):
     """Point 1/3: a value no store can hold is refused, and named."""
@@ -760,7 +774,7 @@ class Revisions(_Base):
 
     def test_a_request_after_a_resume_carries_its_hash(self):
         pack = resume.build(self.conn, register=self.register,
-                            session_sid="S-1")
+                            session_sid="S-1", ledger=self.ledger)
         self.assertEqual(self.answered_of(self.put(rid="R-none")),
                          "stale_revision")
         self.assertEqual(self.answered_of(

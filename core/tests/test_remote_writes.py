@@ -635,16 +635,30 @@ class DoubtMessagesTest(_Base):
         self.assertEqual([found.kind for found in findings],
                          ["listing:not-checked"])
 
-    def test_an_empty_listing_is_not_checked(self):
+    def test_an_empty_listing_is_read_unless_a_row_contradicts_it(self):
+        # R11 (S2-P01-B, rule 3): an empty listing is an honest ticket with no
+        # comments and counts as read; the store's own written row contradicts
+        # it, and then it is not read — the two are told apart, not merged
         class Empty(Remote):
             def read_comments(self, ticket):
                 return []
 
-        findings = self.project.writer.drift(
-            self.project.gate.gated_tracker(Empty(self.project.remote_path)),
-            "PROJ-1")
+        writer = self.project.writer
+        gate = self.project.gate
+        self.assertEqual(
+            writer.drift(gate.gated_tracker(Empty(self.project.remote_path)),
+                         "PROJ-1"), [])
+        adapter = gate.gated_tracker(Empty(self.project.remote_path))
+        writer.send(adapter,
+                    lambda gated, key: gated.comment(
+                        "PROJ-1", remote_writes.body_with_key("a note", key),
+                        key),
+                    kind="comment", target="PROJ-1", body="a note",
+                    ticket_key="PROJ-1")
+        findings = writer.drift(
+            gate.gated_tracker(Empty(self.project.remote_path)), "PROJ-1")
         self.assertEqual([found.kind for found in findings],
-                         ["listing:not-checked"])
+                         ["listing:emptied"])
 
 
 class Drift(_Base):
@@ -656,6 +670,17 @@ class Drift(_Base):
         keys = [found.key for found in findings]
         self.assertIn(raw_key, keys)
         self.assertNotIn(honest.intent.key, keys)
+
+    def test_adopt_refuses_an_object_whose_hash_was_not_read(self):
+        remote = Remote(self.project.remote_path, give_hash=False)
+        adapter = self.project.gate.gated_tracker(remote)
+        remote.comment("PROJ-1", "raw\nbvh:rw-nohash", "bvh:rw-nohash")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            self.project.writer.adopt(adapter, "bvh:rw-nohash", "PROJ-1",
+                                      "the-owner", "a drill")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+        self.assertIn("content hash was not read", str(caught.exception))
+        self.assertIsNone(self.project.writer.intent_by_key("bvh:rw-nohash"))
 
     def test_two_objects_with_one_key_are_reported(self):
         key = "bvh:dd"
