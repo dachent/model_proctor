@@ -320,10 +320,9 @@ class StateCommands:
                 entry = queues[sid][position[sid]]
                 if entry[0] == "reserve":
                     # a live reserve: its writer is mid-write, so the queue
-                    # ends here and nothing behind it is touched (Q2, Q3)
-                    named.append({"path": "%s/%s" % (sid, entry[2]),
-                                  "why": "a writer holds the number; the queue "
-                                         "waits for it (60 s)"})
+                    # ends here and nothing behind it is touched (Q2, Q3). It
+                    # is not named: a writer at work is not a fault, and only a
+                    # crashed reserve (removed in the scan) is named
                     stuck.add(sid)
                     continue
                 key = (sid, entry[1])
