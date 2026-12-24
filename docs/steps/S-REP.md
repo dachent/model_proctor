@@ -1,13 +1,13 @@
 # S-REP: the per-test report of a run, and the joined report of an arm
 
-`scripts/run_report.py` writes the input the sprint A/B compare reads and nothing
-writes today (the page `docs/steps/S11-inc-B.md` describes the format; CI printed
-totals only). Two commands, one file each:
+`scripts/run_report.py` writes the input the sprint A/B compare reads (the format
+on the page `docs/steps/S11-inc-B.md`); CI printed totals only. Two commands, one
+file each:
 
 - `run` — one suite, run exactly as `python -m unittest discover -s <suite>` runs
-  it, plus one row per test;
+  it, plus one row per test and a statement of what was measured;
 - `join` — one report for a whole arm: every suite of `docs/ab/manifest.json`,
-  with the tree and the manifest hash computed from git and from the file.
+  with the tree and the manifest's blob read from git.
 
 ## The run
 
@@ -17,116 +17,111 @@ python scripts/run_report.py run --root <another tree> --suite core/tests --out 
 ```
 
 `run` builds and runs the suite through `unittest`'s own `TestProgram` with
-`argv = [..., "discover", "-s", <suite>]`, so the discovery rule, the order, the
-text, the streams (dots and errors on stderr) and the exit code are unittest's
-own; a recorder subclass of `TextTestResult` writes the rows beside the text and
-never replaces it. `scripts/tests/test_run_report.py` compares both runs of the
-same throw-away suite character for character, apart from the elapsed time on
-the `Ran N tests in ...` line.
+`argv = [..., "discover", "-s", <suite>]`, a `TestLoader` subclass that remembers
+which module collected each test, and a `TextTestResult` subclass that writes the
+rows beside the text. The suite, the order, `sys.argv`, the text, the streams and
+the exit code are unittest's own; `scripts/tests/test_run_report.py` compares both
+runs of the same throw-away suite character for character, apart from the elapsed
+time on the `Ran N tests in ...` line.
 
-A row is `<path>::<Class>.<method>` — the path relative to the tree that ran, the
-concrete class (an inherited test names the class that ran, and its file), and
-the method — with `result` one of `pass`, `fail`, `error`, `skipped` and its
-`seconds`. A failing subTest makes its test fail, an error in a subTest makes it
-an error and a skip in a subTest skips the test that ran it: every answer names
-the test case, never unittest's `_SubTest` wrapper. An expected failure passes
-and an unexpected success fails. A module that will not load keeps a row
-`path::<module>`; a failing `setUpModule` or `setUpClass` keeps
-`path::<module>.<hook>` or `path::<Class>.<hook>`; an error in a tearDown keeps
-the test's own row. A test that fails and then passes in a subtest keeps the
-worse answer. Every test `startTest` saw has a row at the end; one that none of
-the answers named is written `error`, so a result class that loses an answer
-still leaves the test in the file. A test whose file lies outside the tree has
-no honest id: it is not a row, `run` names it and refuses (`test_outside_root`,
-exit 2, the report `failed`).
+A row is `<path>::<Class>.<method>` — the file that **collected** the test (a
+class imported into two modules is a row in each; two classes of one name are
+`#2`, `#3`), the concrete class, the method — with `result` one of `pass`, `fail`,
+`error`, `skipped` and its `seconds`. A failing subTest fails its test, an error
+in one makes it an error, a skip in one skips the test that ran it: every answer
+names the test case, never unittest's `_SubTest`. An expected failure passes and
+an unexpected success fails. A module that will not load, a failing `setUpClass`
+or `setUpModule` or `tearDownClass`/`tearDownModule`, and a test that leaves the
+process (`sys.exit` in a fixture, `os._exit`) each keep their own row or their own
+`incomplete` file. A test whose file is outside the tree has no honest id: it is
+not a row, `run` names it and refuses (`test_outside_root`, exit 2).
 
-The report is `incomplete` from the first row on, rewritten through `<file>.tmp`
-and renamed, and `complete` with the exit code of the run only when the run
-ended. A run that dies (a kill, a crash, `Ctrl-C`) leaves the last written
-`incomplete` file behind, at most a fifth of a second behind the run; it is never
-counted as finished by `join`.
+The report names what it measured: `commit`, `tree` and `dirty` from git (a tree
+that is no repository is `not_a_repository`), and `run_id`/`attempt` from
+`GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` when the host sets them. It says `incomplete`
+before discovery starts, and `complete` with the run's exit code only if the run
+returned normally and the rows fit `testsRun` — the hook rows beside the test rows
+— so a lost or invented row is never complete. Progress is written at most every
+fifth of a second; a progress write that fails is silent, the last one decides,
+and a last one that fails makes the run red with the reason on stderr.
 
 ## The joined report
 
 ```
 python scripts/run_report.py join --manifest docs/ab/manifest.json --suites test-reports \
-    --outputs evals/replay/out --run-id <host run id> --attempt <n> --sha <commit> --out report.json
+    --outputs evals/replay/out --run-id <host run id> --attempt <n> --sha <commit> \
+    [--manifest-at <commit>] --out report.json
 ```
 
 One file per suite, named `<suite with / -> __>.json` — the name `run` writes and
-the only name `join` looks for. The joined file holds exactly the eight fields of
-the page (`run_id`, `attempt`, `sha`, `tree_sha`, `manifest_sha256`, `status`,
-`tests`, `outputs`): `sha` is the 40-hex commit `git rev-parse` resolves from what
-was given (a branch or `HEAD` is resolved, never written as typed), `tree_sha`
-its `^{tree}`, `manifest_sha256` the sha256 of the manifest's bytes, and
-`outputs` the folder with a trailing `/`. `status` is `complete` only when every
-suite of the manifest has a file that says `complete`; a missing file, an
-unfinished one or a suite in the manifest with no report leaves `incomplete`,
-exit 1, and names each one on stdout. `join` exits 2 with a refusal instead when
-it cannot answer at all: `argument_invalid`, `manifest_missing`,
-`manifest_invalid`, `report_invalid`, `report_suite_differs`, `outputs_missing`,
-`sha_invalid`, `git_failed` — printed as `{"refused": code, "code": code,
-"detail": ...}`, one code under both names for the sprint's reader and for the
-seed runner.
+the only name `join` looks for. The joined file holds `run_id`, `attempt`, `sha`,
+`tree_sha`, `manifest_sha256`, `status`, `tests`, `absent` and `outputs`:
+`sha`/`tree_sha` are resolved from git, `manifest_sha256` is the sha256 of the
+manifest's **blob** at `--sha` (or at `--manifest-at`, for an arm whose own tree
+has none) — the working copy is never read — and `outputs` is an absolute path.
 
-## The two arms
+A suite of the manifest that is not in the tree of `--sha` is finished with no
+test and listed in `absent`; a suite that is there and has no finished report
+leaves `incomplete`. Every suite report must name the same tree — which is how a
+pull request's merge checkout still matches, its commit differing while its tree
+is the base's — be not `dirty`, come from one run and one attempt, and agree with
+`--run-id`/`--attempt`. Refusals, exit 2, `{"refused": code, "code": code,
+"detail": ...}`: `argument_invalid`, `manifest_missing`, `manifest_invalid`,
+`report_invalid`, `report_suite_differs`, `outputs_missing`, `sha_invalid`,
+`git_failed`, `not_a_repository`, `run_elsewhere`, `run_dirty`, `run_mixed`,
+`run_id_differs`, `attempt_differs`, `test_outside_root`. An incomplete arm exits
+1 with its report written.
 
-The candidate arm (B) runs the script from its own tree, in the repository root,
-one call per suite; that is what CI does now. The reference arm (A) runs on
-`main`, which has no copy of this file: it runs the script from the candidate's
-tree against the other tree,
+## From a frozen head to three reports
+
+`<base>` is the frozen head (the base commit), `<head>` the merged candidate, `<R>`
+the host run id and `<A>` its attempt. Arm A runs the **base** tree with the
+**candidate's** script; arm B is the CI run's own reports.
 
 ```
-python <candidate>/scripts/run_report.py run --root <tree of main> --suite core/tests --out ...
+git worktree add --detach ../base <base>          # the base tree, beside the candidate's
+mkdir -p evals/replay/out test-reports            # outputs empty until S10 writes them
+for s in <the suites of docs/ab/manifest.json>; do
+  python scripts/run_report.py run --root ../base --suite "$s" \
+      --out "test-reports/${s//\//__}.json"        # arm A, reference
+done
+GITHUB_RUN_ID=<R> GITHUB_RUN_ATTEMPT=<A> python scripts/run_report.py join \
+    --manifest docs/ab/manifest.json --manifest-at <head> --suites test-reports \
+    --outputs evals/replay/out --run-id <R> --attempt <A> --sha <base> --out reference.json
 ```
 
-`--root` is the tree whose tests run: the script clears its own directory off
-`sys.path` first, enters the root, and puts the root in its place, so nothing of
-its own tree is imported and a test module of the measured tree that shadows one
-of its `scripts/` siblings resolves to the measured tree. `--suite` is resolved
-against the root, `--out` against the caller's directory. `scripts/tests` proves
-this by running a tree that has no copy of the script from a third directory,
-with a test asserting its own cwd, the root's own helper module and the absence
-of the script's directory from `sys.path`.
+The repeat is the same two commands in the pushed commit's second job
+(`.github/workflows/ab-arm-a.yml`, jobs `reference` and `repeat`, on an
+`ab/arm-a/**` branch whose `docs/ab/arm-a-base.txt` holds `<base>` on its first
+line; it is no required check). Arm B is CI's own run: its suite step writes
+`test-reports/<suite>.json` and the artifact `test-reports-<run id>-<attempt>`
+keeps them, so
 
-CI: the suite step of `ci.yml` calls `run` per suite instead of `python -m
-unittest discover`, keeps the order, the one-after-the-other loop, the
-`current-counts.json` parsed from the same text and the same exit code, and its
-last step uploads `test-reports/` and `current-counts.json` with `if: always()`
-after an action pinned by its full commit id. It stays serial (the parallel job
-was tried and rejected in PR #158); the work added per suite is the recorder and
-one JSON write per test, so the job's time is the same within the 20 s the step
-may cost more.
+```
+python scripts/run_report.py join --manifest docs/ab/manifest.json --suites test-reports \
+    --outputs evals/replay/out --run-id <R> --attempt <A> --sha <head> --out candidate.json
+```
+
+is the third report. A run outside a host sets `GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT`
+to the values the join is given, or the join refuses `run_id_differs`.
 
 ## Checks it carries
 
-`scripts/tests/test_run_report.py` (21 tests, about 19 s on a busy runner): every
-kind of result against unittest's own totals, text and exit code; a module that
-will not load; a `setUpModule` error; a skip inside a subTest keeping the test's
-own row; a started test no answer named written `error`; a test whose file is
-outside the tree refused by name; a run killed in the middle; an inherited test's
-concrete class; a tree run from outside with nothing of the script's tree
-imported; two suites with one class name keeping their own ids through `join`; a
-non-ASCII test on a `cp1252` console; the eight fields and the computed hashes;
-every refusal; one real suite whose ids equal the number `scripts/count_tests.py`
-reads; and the CI step. The control `s-rep-join-refuses-an-absent-manifest`
-(registry file `docs/controls/registry/scripts__run_report.json`) proves the
-refusal through the shipped entry point, with a clean twin.
+`scripts/tests/test_run_report.py` holds the cases above and one real suite whose
+ids equal the number `scripts/count_tests.py` reads. The control
+`s-rep-join-refuses-an-absent-manifest` (registry file
+`docs/controls/registry/scripts__run_report.json`) proves the refusal through the
+shipped entry point, with a clean twin.
 
 ## Limits
 
 - Whoever can change the tree can change the report: the recorder runs inside the
   process under test, so a test — or a module imported by one — can rewrite the
-  file, replace `unittest`'s result class, or exit before the end. The report is
-  evidence for Detect (two runs of the same tree that disagree), never proof of
-  its own honesty; the artifact is only as good as the run that wrote it.
-- One id is one row: two test modules that import the same base class both run
-  it, and its row merges under the base class's own file. That is also how
-  `count_tests` counts it for the class's module, so a suite's row count still
-  matches the loader's number.
+  file, replace `unittest`'s result class, or exit before the end. Detect, never
+  proof of the report's own honesty.
 - The rows are at most a fifth of a second behind the run; a killed run keeps the
-  tests it had finished, not the one it was in.
-- `join` reads results, not reasons: two arms that both fail are `same` to the
-  compare, and only the suite reports keep the text.
-- The manifest of the sprint is `docs/ab/manifest.json`, which arrives with the
-  sprint A/B compare; until then `join` refuses by name when it is not there.
+  tests it had finished.
+- `join` reads results, not reasons: two arms that both fail are `same`.
+- A report from a tree with tracked changes is refused, so an arm runs on a clean
+  checkout; `test-reports/` and `current-counts.json` are untracked and do not
+  count as changes.

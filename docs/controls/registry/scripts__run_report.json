@@ -14,6 +14,8 @@
         "join",
         "--root",
         "{repo}",
+        "--manifest",
+        "m.json",
         "--suites",
         "reports",
         "--outputs",
@@ -23,38 +25,29 @@
         "--attempt",
         "1",
         "--sha",
-        "HEAD"
+        "HEAD",
+        "--out",
+        "r.json"
       ],
       "seed": {
         "files": {
           "reports/.keep": ""
         },
-        "args": [
-          "--manifest",
-          "m.json",
-          "--out",
-          "r.json"
-        ],
         "expect_exit": 2,
         "expect_code": "manifest_missing"
       },
       "twin": {
         "files": {
-          "m.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"suites\": [\n    \"pkg/tests\"\n  ],\n  \"outputs\": [\n    \"r.json\"\n  ]\n}\n",
-          "reports/pkg__tests.json": "{\n  \"schema\": \"bvh.run.suite/1\",\n  \"suite\": \"pkg/tests\",\n  \"status\": \"complete\",\n  \"exit_code\": 0,\n  \"tests\": {\n    \"pkg/tests/test_a.py::A.test_a\": {\n      \"result\": \"pass\",\n      \"seconds\": 0.0\n    }\n  }\n}\n"
+          "m.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"suites\": [\n    \"no/such/tests\"\n  ],\n  \"outputs\": [\n    \"r.json\"\n  ]\n}\n",
+          "reports/.keep": ""
         },
         "dirs": [
           "out"
         ],
-        "args": [
-          "--manifest",
-          "m.json",
-          "--out",
-          "r.json"
-        ]
+        "expect_exit": 0
       },
       "acceptance_test": "scripts/tests/test_run_report.py::Join::test_an_absent_manifest_is_refused",
-      "note": "a joined report is never built from a manifest that is not there: the run is unmeasured, not clean"
+      "note": "a joined report is never built from a manifest that is not there; the clean twin joins a manifest whose one suite is absent at that commit"
     }
   ]
 }
