@@ -1,0 +1,83 @@
+# S-PLN-A — TRK-2: the conformance suite, the frozen read surface, the fake
+
+Sprint 2, build lane S-PLN-A. Basis: the S-PLN step plan (draft) package P2,
+enlarged by the lead ruling **R-S2-1** (the one frozen change of sprint 2), and
+the common rules `briefs/s2-common.txt`. Branch `step/S-PLN-A` cut from
+`integration/s1` = `1c011f4`.
+
+## What this lane delivers, in two commits
+
+### 1. The frozen interface change (lands first; the other lanes code against it)
+
+`core/interfaces.py`:
+
+| addition | why (plan row) |
+|---|---|
+| `TrackerAdapter.set_field(key, field, value, intent_key) -> Delivery` | PLN-4: one named ticket field written once per intent key; a key spent on another write is `DUPLICATE_EVENT`, so a replayed assignment is refused rather than applied twice |
+| `TrackerAdapter.read_settings() -> List[SettingView]` | CFG-2 / MRG-4: the tracker conditions ("Done restricted to the owner", automations off, smart commits off) as the tracker states them |
+| `CodeHost.read_settings(ref) -> List[SettingView]` | CFG-2 / MRG-4: one ref's branch restrictions, on `main`, `integration/*` and every configured `release/*` |
+| `SettingView(name, state, value)`, `SETTING_STATES` | R22: `present` / `absent` / `unknown`, where `unknown` (readable, outcome not shown) is neither of the other two and refuses dispatch at CFG-2 |
+
+`core/contract_suite.py` (the shared suite, so every adapter is checked the same
+way): four refusal cases and three success calls for the new methods, and five
+scenarios — every page read and nothing blocked offered, a cycle never ready, the
+tracker's conditions read with their state, a ref's restrictions read with their
+state, and a replayed field write refused. The seed contract gains the fixture
+declarations those four rules need (`ready_keys`, `cycle_keys`,
+`tracker_settings`, `host_settings`, `field_name`); a scenario that needs one and
+does not find it **fails**, never skips.
+
+`core/outbound_gate.py`: `set_field` is a gated write (every argument scanned,
+the lane's incidents checked, the `data_policy` applied); `read_settings` is a read
+and is passed through, on both proxies and on both interfaces.
+
+One leak fixed in the same change: `core/state_schema.py::_open_readonly` left its
+read-only connection open when the file is not a database. The freeze tool
+reports **no table or vocabulary definition moved** for it
+(`core/interface_freeze.py --check` names only the interface and suite
+definitions this change moves), so it is a source-only edit and needs no schema
+note. The change note
+`docs/baseline/interface-notes/20261224173739-…json` covers exactly the six gated
+definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
+`interface:CodeHost`, `refusals:CodeHost`, `dataclass:SettingView`,
+`suite:contract`.
+
+### 2. The fakes and the shipped entry point (TRK-2's P2 as the draft has it)
+
+| file | what it is |
+|---|---|
+| `core/conformance.py` | the shipped entry point: `--interface <Name> --adapter <path>:<Attr>`, one JSON answer, exit 0/1. Three refusals: `argument_missing`, `adapter_unknown`, `adapter_refused` |
+| `core/tests/fakes/fake_tracker.py` | the test-only `TrackerAdapter`: five tickets, three ready over two pages of two, a cyclic pair, three conditions one of them `unknown`, a field write one per intent key |
+| `core/tests/fakes/fake_code_host.py` | the test-only `CodeHost`: branches with ancestry, PRs, merges and approvals pinned, a run, and restrictions for `main`, `integration/s1` and `release/1.0` |
+| `core/tests/test_fake_adapters.py` | the fake passes the suite through `core/conformance.py`, and the entry point's three refusals |
+| `core/tests/test_no_fake_import.py` | no product module imports the fakes (a static walk, with a self-check) |
+| `docs/controls/registry/conformance.json` | `ctl-conformance-adapter-passes`: a refusing adapter is refused with its code, the shipped fake passes the same entry point |
+
+## The tests that carry the rows
+
+| row (plan 5 / 5.1) | test | red without it |
+|---|---|---|
+| 5.1 R092, D3, D13 (TRK-2) — the fake passes the suite | `test_fake_adapters.py::Suite::test_the_fake_passes_every_case` | the fake answers permissively or lacks a method: `check_interface` fails on a success call or a scenario |
+| TRK-1 complete pagination, cycle refused (the suite's half) | `test_fake_adapters.py::Pagination::test_every_page_is_read`, `::Cycle::…` | the fake reads one page (`pages_read` is 1, the count assertion fails); a cycle member is offered |
+| CFG-2's read surface (R22) | `test_fake_adapters.py::Settings::test_a_setting_whose_outcome_is_not_shown_reads_unknown`, `::test_a_ref_the_host_does_not_know_is_refused_not_unfettered` | the reference answers every ref, or reports `unknown` as `present` |
+| PLN-4's replay (the suite's half) | `test_fake_adapters.py::FieldWrite::test_a_replayed_assignment_is_refused_and_the_first_is_found` | the same intent key writes twice |
+| STO-6/STO-7 on the new write | `test_outbound_gate.py` sweeps (`TRACKER_WRITES` now includes `set_field`) | the proxy calls the inner adapter without `check_write`: ten subtests fail |
+| the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (nine negative controls) | any of the four rules is removed from a scenario |
+| the leak | `test_state_schema.py::VersionTest::test_a_file_that_is_not_a_database_leaves_no_connection_open` | the old `_open_readonly` leaves the handle open (the closed-check sees `file is not a database`) |
+| CTL-1 on the entry point | `docs/controls/registry/conformance.json`, run by `core/seed_runner.py --all` | a seed that passes, or a twin that fails |
+
+## What is not done here, and what the merge turn owes
+
+- **`docs/controls/pending.json`.** `core/conformance.py` raises three codes of
+  the closed list (`argument_missing`, `adapter_unknown`, `adapter_refused`) and
+  `core/tests/test_control_codes.py` requires a pending row naming them for the
+  module. That file is not this lane's, so the three rows are listed in the
+  lane's report for the merge turn; until they land, that one test is red for
+  this module and nothing else.
+- **`docs/baseline/baseline.json`.** `scripts/count_tests.py --check` reports
+  `core/tests: 3224 -> 3255` (+31). The baseline is the merge turn's, by the
+  count tool.
+- **`docs/steps/S-PLN.md`** (the lead's step document, with the four open-point
+  answers) is not this lane's file.
+- The real Jira and Bitbucket legs of TRK-2 are **not CI** (the draft's row 20):
+  they are a host receipt at S11f, and this step does not claim them.

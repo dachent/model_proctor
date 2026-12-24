@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""fake_tracker — TEST CODE ONLY: the one fake `TrackerAdapter` (TRK-2).
+
+The frozen suite runs against it (`core/tests/test_fake_adapters.py`, through
+`core/conformance.py`), and P3's readiness, P4's plan home and P8's preflight
+build their fixtures on it. It is not part of the product and must not be:
+`core/tests/test_no_fake_import.py` parses every product module and fails on an
+import of this file or of the `fakes` directory.
+
+What it is built to show, because the rules it stands in for are proved here:
+
+  * **More than one page.** `list_ready` reads its selection `page_size` keys at
+    a time and counts the pages it read (`pages_read`), so a conformance run that
+    drops the second page fails and a passing run is not one page dressed up as
+    a board (TRK-1 complete pagination).
+  * **A link in both directions.** PROJ-4 and PROJ-5 depend on each other: the
+    fixture's cycle. Neither is ever ready, and the suite's cycle scenario reads
+    the links back through `read_ticket` before it believes the claim.
+  * **Settings with their state.** The tracker states its three mandatory
+    conditions, one of them `unknown` (readable, outcome not shown), so a
+    consumer cannot pass by reading "all present" (CFG-2, R22).
+  * **A field write that is one per key.** `set_field` records the intent key it
+    spent; the same key with the same arguments returns the delivery it made, and
+    any other write under that key is `DUPLICATE_EVENT` (PLN-4's replay).
+
+No network, no policy, no clock: every value is invented and every state is in
+this file. Stdlib only, Python 3.10.
+"""
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_CORE = os.path.dirname(os.path.dirname(_HERE))     # core/tests/fakes -> core
+if _CORE not in sys.path:
+    sys.path.insert(0, _CORE)
+
+import interfaces as ifc  # noqa: E402
+
+PAGE_SIZE = 2
+TICKET = "PROJ-1"
+READY = (TICKET, "PROJ-7", "PROJ-8")
+CYCLE = ("PROJ-4", "PROJ-5")
+ASSIGNMENT_FIELD = "assignment"
+
+
+class FakeTracker:
+    """A tracker in memory: five tickets, three ready, two in a cycle."""
+
+    def __init__(self):
+        self.page_size = PAGE_SIZE
+        self.tickets = {
+            TICKET: ifc.TicketView(TICKET, "CODING", 2, title="the fixture ticket",
+                                   body="the ticket body"),
+            "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1),
+            "PROJ-8": ifc.TicketView("PROJ-8", "CODING", 1),
+            "PROJ-4": ifc.TicketView("PROJ-4", "CODING", 1,
+                                     dependencies=("PROJ-5",)),
+            "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 1,
+                                     dependencies=("PROJ-4",)),
+        }
+        self.settings = {"owner_only_done": ("present", "owner only"),
+                         "transition_automations_off": ("present", None),
+                         "smart_commits_off": ("unknown", None)}
+        self.comments = {}
+        self.plans = {TICKET: ifc.PlanView("comment:1", "d", "v1")}
+        self.fields = {}
+        self.keys = {}
+        self.pages_read = 0
+        self.writes = 0
+
+    def contract_seed(self):
+        return {"ticket_key": TICKET,
+                "ready_keys": READY,
+                "cycle_keys": CYCLE,
+                "field_name": ASSIGNMENT_FIELD,
+                "tracker_settings": {name: state
+                                     for name, (state, _value)
+                                     in self.settings.items()}}
+
+    # -- reads ------------------------------------------------------------
+    def read_ticket(self, key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                       ifc.ARGUMENT_MISSING)
+        if key not in self.tickets:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                       ifc.ADAPTER_UNKNOWN, key)
+        return self.tickets[key]
+
+    def list_ready(self, query):
+        """The ready tickets of the selection, read one page at a time."""
+        if not isinstance(query, dict) or not query.get("keys"):
+            raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "no selection in the query")
+        selected = [key for key in query["keys"] if key in self.tickets]
+        ready = []
+        for start in range(0, len(selected), self.page_size):
+            self.pages_read += 1
+            for key in selected[start:start + self.page_size]:
+                ticket = self.tickets[key]
+                blockers = [self.tickets.get(name) for name in ticket.dependencies]
+                if all(blocker is not None and blocker.state == "DONE"
+                       for blocker in blockers):
+                    ready.append(ticket)
+        return ready
+
+    def read_comments(self, key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
+                                       ifc.ARGUMENT_MISSING)
+        return list(self.comments.get(key, ()))
+
+    def read_plan(self, key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                       ifc.ARGUMENT_MISSING)
+        plan = self.plans.get(key)
+        if plan is None:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                       ifc.ADAPTER_UNKNOWN, key)
+        return plan
+
+    def read_settings(self):
+        return [ifc.SettingView(name, state, value)
+                for name, (state, value) in sorted(self.settings.items())]
+
+    def lookup_by_key(self, intent_key):
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.ARGUMENT_MISSING)
+        if intent_key not in self.keys:
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
+        return self.keys[intent_key]
+
+    def validate_delivery(self, key, expected):
+        if not key or expected is None:
+            raise ifc.InterfaceRefused("TrackerAdapter", "validate_delivery",
+                                       ifc.ARGUMENT_MISSING)
+        if expected.key:
+            found = self.lookup_by_key(expected.key)
+            if expected.remote_id and found.remote_id != expected.remote_id:
+                raise ifc.InterfaceRefused("TrackerAdapter", "validate_delivery",
+                                           ifc.ADAPTER_UNKNOWN, key)
+        return expected
+
+    # -- writes -----------------------------------------------------------
+    def comment(self, key, body, intent_key):
+        if not key or not body:
+            raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                       ifc.INTENT_KEY_REQUIRED)
+        self.read_ticket(key)
+        self.writes += 1
+        comment = ifc.Comment("c-%d" % self.writes, "author-1",
+                              "2026-12-24T00:00:00", body=body, key=key)
+        self.comments.setdefault(key, []).append(comment)
+        self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
+                                          "comment")
+        return ifc.Delivery("read_back", key=intent_key,
+                            remote_id=comment.comment_id, read_back=body)
+
+    def transition(self, key, state, source_id, intent_key):
+        if not key or not source_id:
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.INTENT_KEY_REQUIRED)
+        ticket = self.read_ticket(key)
+        if state not in ifc.TICKET_STATES:
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ILLEGAL_TRANSITION, state)
+        self.tickets[key] = ifc.TicketView(
+            ticket.key, state, ticket.revision + 1, title=ticket.title,
+            body=ticket.body, dependencies=ticket.dependencies,
+            plan_locator=ticket.plan_locator, plan_digest=ticket.plan_digest)
+        self.keys[intent_key] = ifc.Found(intent_key, "transition-" + key,
+                                          "transition")
+        return ifc.Delivery("read_back", key=intent_key, read_back=state)
+
+    def publish_plan(self, key, plan, expected_version, intent_key):
+        if not key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
+                                       ifc.INTENT_KEY_REQUIRED)
+        self.read_ticket(key)
+        current = self.plans.get(key)
+        if current is not None and current.version != expected_version:
+            raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
+                                       ifc.VERSION_CONFLICT,
+                                       f"the tracker is at {current.version}")
+        self.plans[key] = plan
+        self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
+        return ifc.Delivery("read_back", key=intent_key,
+                            read_back=plan.digest)
+
+    def set_field(self, key, field, value, intent_key):
+        if not key or not field or not value:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.INTENT_KEY_REQUIRED)
+        self.read_ticket(key)
+        if field != ASSIGNMENT_FIELD:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.ADAPTER_REFUSED, field)
+        spent = self.fields.get(intent_key)
+        if spent is not None and spent != (key, field, value):
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.DUPLICATE_EVENT,
+                                       f"{intent_key} already wrote another")
+        self.fields[intent_key] = (key, field, value)
+        remote_id = "field:%s:%s" % (key, field)
+        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field")
+        return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
+                            read_back=value)
