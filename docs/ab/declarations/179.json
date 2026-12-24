@@ -52,6 +52,10 @@
     "kind": "added"
   },
   {
+    "test": "core/tests/test_loop_state.py::BindRefused.test_c2_a_refused_first_bind_blocks_its_session_too",
+    "kind": "added"
+  },
+  {
     "test": "core/tests/test_loop_state.py::BindTest.test_a_bind_is_a_row_a_job_table_and_a_ledger_event",
     "kind": "added"
   },
@@ -137,6 +141,38 @@
   },
   {
     "test": "core/tests/test_loop_state.py::HandlerNames.test_the_handlers_are_the_closed_set",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_claimed_bind_whose_file_is_away_blocks_the_import",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_detached_job0_or_an_open_dispatch_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_rerun_finishes_what_a_kill_left",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_root_at_work_is_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_state_dir_without_a_binding_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_waiting_bind_blocks_the_import_until_it_is_ticked",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_every_field_of_the_files_is_a_row_or_a_named_key",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::ImportBusy.test_the_old_files_are_renamed_and_the_store_holds_the_loop",
     "kind": "added"
   },
   {
@@ -436,6 +472,22 @@
     "kind": "added"
   },
   {
+    "test": "core/tests/test_loop_state.py::Reimport.test_a_clear_in_the_store_never_lets_a_returning_stop_open",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::Reimport.test_a_no_marker_the_files_are_the_truth",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::Reimport.test_b_a_fresh_run_applies_the_identical_binding_beside_the_marker",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::Reimport.test_rule1_a_repeat_after_the_marker_kill_is_the_same_state",
+    "kind": "added"
+  },
+  {
     "test": "core/tests/test_loop_state.py::RestoreAfterPR178.test_gate_blocks_when_the_board_names_an_unaccepted_restore",
     "kind": "added"
   },
@@ -721,6 +773,14 @@
   },
   {
     "test": "harnesses/kimi-code/loop/tests/test_control_db_state.py::StoreModeRefusals.test_the_gate_cost_does_not_grow_with_answered_requests",
+    "kind": "added"
+  },
+  {
+    "test": "harnesses/kimi-code/loop/tests/test_loop.py::WholeFloatTestCase.test_a_whole_float_is_taken_and_stored_as_an_int",
+    "kind": "added"
+  },
+  {
+    "test": "harnesses/kimi-code/loop/tests/test_loop.py::WholeFloatTestCase.test_none_and_minus_one_are_still_refused",
     "kind": "added"
   },
   {
