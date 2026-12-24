@@ -19,6 +19,8 @@ the common rules `briefs/s2-common.txt`. Branch `step/S-PLN-A` cut from
 | `SettingView(name, state, value)`, `SETTING_STATES` | R22: `present` / `absent` / `unknown`, where `unknown` (readable, outcome not shown) is neither of the other two and refuses dispatch at CFG-2 |
 | `read_plan` (text) | PLN-2: a home that was read and holds no plan is an **answer** — `PlanView(locator="", digest="", version=<the first publish's expected_version>, body=None)` — and every refusal means "not known" (no draft, no dispatch); an unknown ticket stays `ADAPTER_UNKNOWN`, a half-empty view is a refusal |
 | `RunView.started_at: Optional[str] = None` | MRG-1: the host's own start time, UTC with `Z`; `None` is "the host does not say" and a consumer that needs an order refuses; two runs of one commit keep the host's order |
+| `REMOTE_WRITE_KINDS` += `field_write`, `KIND_TABLE` row, `CONTROL_VERSION` 3 | LED-4: a field write is a remote write; the tracker answers `Found(kind="field")` and no comment listing decides; the intent table's closed `CHECK` is widened by a rebuild migration (create `_new`, copy, drop, rename, re-run the objects) — a v2 store is migrated by `upgrade_with_copy` with every row kept, or refused `upgrade_required` |
+| `publish_plan` (text) | PLN-3: the tracker gives a published plan **its own locator**; an outbound `PlanView` may carry `locator=""` and the read-back still names one, so a published plan never reads as an empty home |
 
 `core/contract_suite.py` (the shared suite, so every adapter is checked the same
 way): four refusal cases and three success calls for the new methods, and six
@@ -82,6 +84,8 @@ definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
 | the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (twenty-nine negative controls) | any of the rules is removed from a scenario |
 | the entry point as it ships | `test_fake_adapters.py::Refusals::test_the_entry_point_runs_as_it_ships` (relative paths, the real clock, the shipped fake), `::test_every_failing_point_is_named_not_only_the_first`, `::test_the_cli_refuses_its_own_wrong_shape_with_a_code`, `::test_a_constructor_that_raises_is_one_refusal_without_a_traceback` | `conform` swallowing the result, or a wrong shape answered with a traceback or with exit 0 |
 | the leak | `test_state_schema.py::VersionTest::test_a_file_that_is_not_a_database_leaves_no_connection_open` | the old `_open_readonly` leaves the handle open (the closed-check sees `file is not a database`) |
+| LED-4 `field_write`, the migration both ways | `test_state_schema.py::FieldWriteMigrationTest` (3), `test_outbound_gate.py::FieldWriteThroughRemoteWriterTest` | the fixture's v2 store refuses a `field_write` row and the upgraded one takes it; with an empty migration the upgrade errors (the old `CHECK` stays); a lost reply makes a second object |
+| PLN-3 the published plan keeps a locator | scenario `a planless home is answered…` (second publish never empties the locator) | the fake stores the outbound `locator=""` and the home reads as empty |
 | CTL-1 on the entry point | `docs/controls/registry/conformance.json`, run by `core/seed_runner.py --all` | a seed that passes, or a twin that fails |
 
 ## What is not done here, and what the merge turn owes

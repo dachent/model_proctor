@@ -53,14 +53,16 @@ SEED_DEFAULTS = {"base_ref": "integration/s1", "ticket_key": "PROJ-1",
 # The optional half of the seed, for the rules a fixture has to have a shape for
 # (PLN-2, TRK-1, CFG-2, MRG-1, PLN-4): `planless_key` (a ticket whose home holds
 # no plan: read_plan answers it empty, and the first publish uses that version),
-# `ready_keys` (the tickets the fixture has ready, more than one page for an
-# adapter that pages), `cycle_keys` (two or more tickets whose dependencies close
-# a cycle), `tracker_settings` and `host_settings` ({name: state}, and
-# {ref: {name: state}}) the platform states, `field_name` (the ticket field
-# `set_field` writes; "assignment" when absent), and `run_ids`/`run_commit` (two
-# or more runs of one commit, in the order the host answers them). A scenario that
-# needs one of them and does not find it fails, never skips: a conformance run that
-# proves nothing is the failure this suite exists to prevent.
+# `board_keys` and `open_keys` (a selection that mixes finished tickets between
+# the open ones, and the keys among them that are not finished: the board the
+# adapter offers, filter before paging), `cycle_keys` (two or more tickets whose
+# dependencies close a cycle, which the board offers and readiness refuses),
+# `tracker_settings` and `host_settings` ({name: state}, and {ref: {name: state}})
+# the platform states, `field_name` (the ticket field `set_field` writes;
+# "assignment" when absent), and `run_ids`/`run_commit` (two or more runs of one
+# commit, in the order the host answers them). A scenario that needs one of them
+# and does not find it fails, never skips: a conformance run that proves nothing is
+# the failure this suite exists to prevent.
 #
 # A selection is read page by page: the query carries `page` (from 1) and
 # `page_size`, and the reader goes on until a page comes back **empty**. A short
@@ -1009,51 +1011,66 @@ def _read_board(impl, selection, page_size=3):
                         "end is not a board")
 
 
-def _scenario_readiness_pages(impl):
-    """TRK-1: every page is read until an empty one, and nothing blocked is ready."""
+def _scenario_board(impl):
+    """TRK-1: the board is offered whole — every page, nothing judged here.
+
+    The adapter lists what the selection holds and is not finished, with each
+    ticket's state and dependencies; ready, blocked and cyclic are
+    `core/readiness.py`'s calls, so the adapter must neither drop a blocked
+    ticket nor one in a cycle. The selection is read page by page until an empty
+    page, and it mixes finished tickets between the open ones: a server that
+    paged **before** filtering would hand back a finished ticket, and one that
+    filtered after an empty page would come up in the middle of the read.
+    """
     seeds = seed_values(impl)
-    ready = list(seeds.get("ready_keys") or ())
-    cycle = list(seeds.get("cycle_keys") or ())
-    selection = (ready + cycle) or [seeds["ticket_key"]]
-    order = _read_board(impl, selection)
-    offered = [ticket.key for ticket in order]
-    if ready:
-        missing = [key for key in ready if key not in set(offered)]
-        if missing:
+    selection = list(seeds.get("board_keys") or ())
+    open_keys = list(seeds.get("open_keys") or ())
+    if not selection or not open_keys:
+        raise SkipCall("the fixture declares no board (`board_keys` and "
+                       "`open_keys` in contract_seed())")
+    offered = _read_board(impl, selection)
+    keys = [ticket.key for ticket in offered]
+    missing = [key for key in open_keys if key not in set(keys)]
+    if missing:
+        raise ContractError(f"list_ready did not offer {missing}: every ticket "
+                            f"of the selection that is not finished is on the "
+                            f"board ({keys} were offered)")
+    extra = [key for key in keys if key not in set(open_keys)]
+    if extra:
+        raise ContractError(f"list_ready offered {extra}, which are finished or "
+                            "not in the selection")
+    if len(keys) != len(set(keys)):
+        raise ContractError(f"list_ready offered {keys}: a ticket twice")
+    for ticket in offered:
+        current = impl.read_ticket(ticket.key)
+        if (ticket.state, tuple(ticket.dependencies)) != (
+                current.state, tuple(current.dependencies)):
             raise ContractError(
-                f"list_ready did not read every page: {missing} of the "
-                f"{len(ready)} keys the fixture has ready are missing from "
-                f"{offered}")
-    # readiness, one ticket at a time: a blocker that is not done is not ready
-    for ticket in order:
-        for blocker in ticket.dependencies:
-            if blocker in offered:
-                raise ContractError(
-                    f"{ticket.key} is offered beside {blocker}, which it "
-                    f"depends on; {offered} is not an order at all")
-            try:
-                state = impl.read_ticket(blocker).state
-            except ifc.InterfaceRefused:
-                state = None
-            if state != "DONE":
-                raise ContractError(
-                    f"{ticket.key} is offered as ready while {blocker} reads "
-                    f"back {state!r}, not 'DONE'")
-    if ready:
-        extra = [key for key in offered if key not in set(ready)]
-        if extra:
-            raise ContractError(f"list_ready offered {extra}, which the fixture "
-                                "does not have ready")
+                f"{ticket.key} came back as {ticket.state!r} with "
+                f"{list(ticket.dependencies)} where the tracker holds "
+                f"{current.state!r} with {list(current.dependencies)}: the board "
+                "carries the state and the dependencies it read")
 
 
-def _scenario_readiness_cycle(impl):
-    """TRK-1: a cycle is refused — no member of one is ever offered as ready."""
+def _scenario_cycle_offered(impl):
+    """TRK-1: a cycle is offered as it is; refusals belong to readiness.
+
+    Both members come back with the link that closes the cycle, because the
+    adapter judges nothing. A board that hides them would leave the readiness
+    check with nothing to refuse, and a cycle would read as a quiet board.
+    """
     seeds = seed_values(impl)
     cycle = list(seeds.get("cycle_keys") or ())
     if len(cycle) < 2:
         raise SkipCall("the fixture declares no dependency cycle (`cycle_keys` "
                        "in contract_seed()), so the cycle rule would be proved "
                        "on a graph that has none")
+    offered = [ticket.key for ticket in _read_board(impl, cycle)]
+    missing = [key for key in cycle if key not in set(offered)]
+    if missing:
+        raise ContractError(f"list_ready did not offer {missing} of the cycle "
+                            f"{cycle}: the adapter offers the board and judges "
+                            "nothing, and a cycle is readiness's to refuse")
     for index, key in enumerate(cycle):
         view = impl.read_ticket(key)
         blocker = cycle[(index + 1) % len(cycle)]
@@ -1061,11 +1078,6 @@ def _scenario_readiness_cycle(impl):
             raise ContractError(
                 f"the fixture calls {cycle} a cycle, but {key} depends on "
                 f"{list(view.dependencies)}, not on {blocker}")
-    offered = [ticket.key for ticket in _read_board(impl, cycle)]
-    if offered:
-        raise ContractError(f"list_ready offered {offered} out of the cycle "
-                            f"{cycle}: no member of a cycle is ready, and an "
-                            "order that holds one is the order TRK-1 refuses")
 
 
 def _check_done_statuses(stated):
@@ -1150,16 +1162,24 @@ def _scenario_missing_plan(impl):
     if not current.locator or not current.digest:
         raise ContractError(f"after a first publish read_plan still holds no "
                             f"plan: {current!r}")
+    second = impl.publish_plan(key, _plan(locator="", digest="d2", version="v2"),
+                               current.version, "bvh:suite-second-plan")
+    if not isinstance(second, ifc.Delivery):
+        raise ContractError(f"the second publish returned {second!r}")
+    again = impl.read_plan(key)
+    if not again.locator:
+        raise ContractError("a second publish emptied the plan's locator: the "
+                            "home reads as empty, and a planner lane would draft "
+                            "over a plan that exists")
     try:
-        impl.publish_plan(key, _plan(version="v2"), empty.version,
-                          "bvh:suite-second-plan")
+        impl.publish_plan(key, _plan(version="v3"), empty.version,
+                          "bvh:suite-stale-plan")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.VERSION_CONFLICT:
-            raise ContractError(f"a second publish at the first publish's "
-                                f"version refused as {exc.code}")
+            raise ContractError(f"a publish at the first publish's version "
+                                f"refused as {exc.code}")
     else:
-        raise ContractError("two plans were published at the version a first "
-                            "publish uses")
+        raise ContractError("the version a first publish used still publishes")
 
 
 def _scenario_host_settings(impl):
@@ -1188,6 +1208,9 @@ def _scenario_assignment_replay(impl):
     found = impl.lookup_by_key("bvh:suite-assign-1")
     if not isinstance(found, ifc.Found) or found.remote_id != first.remote_id:
         raise ContractError(f"the field write is not found by its key: {found!r}")
+    if found.kind != "field":
+        raise ContractError(f"the field write is found as kind {found.kind!r}: a "
+                            "field write is `field` (LED-4's field_write)")
     try:
         impl.set_field(key, field, "arguspilot.assignment/v1:nonce-2",
                        "bvh:suite-assign-1")
@@ -1516,10 +1539,10 @@ SCENARIOS: Tuple[Scenario, ...] = (
              (ifc.LEASE_NOT_EXPIRED, ifc.LEASE_NOT_HELD)),
     Scenario("TrackerAdapter", "a plan edit race loses nothing",
              _scenario_plan_version, (ifc.VERSION_CONFLICT,)),
-    Scenario("TrackerAdapter", "every page is read, and nothing blocked is offered",
-             _scenario_readiness_pages, ()),
-    Scenario("TrackerAdapter", "a cycle is never offered as ready",
-             _scenario_readiness_cycle, ()),
+    Scenario("TrackerAdapter", "every page of the board is offered, nothing judged",
+             _scenario_board, ()),
+    Scenario("TrackerAdapter", "a cycle is offered as it is, not hidden",
+             _scenario_cycle_offered, ()),
     Scenario("TrackerAdapter", "the tracker conditions are read with their state",
              _scenario_tracker_settings, ()),
     Scenario("TrackerAdapter", "a planless home is answered, and a first publish "

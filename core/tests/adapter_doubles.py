@@ -354,10 +354,10 @@ class StrictCodeHost:
 class StrictTracker:
     """A tracker whose only preloaded rows are the seeded tickets.
 
-    Four tickets besides the seeded one: two more that are ready (the suite reads
-    more than one page of them where an adapter pages) and a pair that closes a
-    dependency cycle. The cycle is a fixture, declared in `contract_seed()`, and
-    nothing about it is ready (`TRK-1`).
+    Six tickets besides the seeded one: three more open ones, two that close a
+    dependency cycle (declared as the fixture's cycle in `contract_seed()`), and
+    two finished ones that a board read must leave out. The tracker judges
+    nothing: a blocked ticket and a cycle member come back like any other.
     """
 
     def __init__(self):
@@ -370,9 +370,12 @@ class StrictTracker:
                                      dependencies=("PROJ-5",)),
             "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 0,
                                      dependencies=("PROJ-4",)),
+            "PROJ-6": ifc.TicketView("PROJ-6", "DONE", 3),
+            "PROJ-8": ifc.TicketView("PROJ-8", "DONE", 3),
         }
         self.comments = {}
-        self.plans = {}
+        self.plans = {TICKET: ifc.PlanView("comment:1", "d", "v1")}
+        self._plan_writes = 0
         self.fields = {}
         self.keys = {}
         self._comment = 0
@@ -380,7 +383,9 @@ class StrictTracker:
     def contract_seed(self):
         return {"ticket_key": TICKET,
                 "planless_key": "PROJ-2",
-                "ready_keys": (TICKET, "PROJ-2", "PROJ-3"),
+                "board_keys": ("PROJ-1", "PROJ-6", "PROJ-3", "PROJ-8",
+                               "PROJ-4", "PROJ-5"),
+                "open_keys": ("PROJ-1", "PROJ-3", "PROJ-4", "PROJ-5"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
@@ -408,12 +413,9 @@ class StrictTracker:
                                        "no selection in the query")
         page = query.get("page") or 1
         size = query.get("page_size") or 50
-        done = {key for key, view in self.tickets.items() if view.state == "DONE"}
-        ready = [self.tickets[key] for key in query["keys"]
-                 if key in self.tickets
-                 and all(blocker in done
-                         for blocker in self.tickets[key].dependencies)]
-        return ready[(page - 1) * size:page * size]
+        board = [self.tickets[key] for key in query["keys"]
+                 if key in self.tickets and self.tickets[key].state != "DONE"]
+        return board[(page - 1) * size:page * size]
 
     def read_settings(self):
         stated = self.contract_seed()["tracker_settings"]
@@ -511,10 +513,18 @@ class StrictTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
                                        f"the tracker is at {version!r}")
-        self.plans[key] = plan
+        self.plans[key] = self._stored_plan(key, plan)
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,
                             read_back=plan.digest)
+
+    def _stored_plan(self, key, plan):
+        """A published plan names a locator, as a platform ids what it created."""
+        if plan.locator:
+            return plan
+        self._plan_writes += 1
+        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
+                            plan.digest, plan.version, plan.body)
 
     def read_plan(self, key):
         if not key:

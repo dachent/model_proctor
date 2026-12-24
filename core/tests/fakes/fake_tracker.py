@@ -9,12 +9,13 @@ import of this file or of the `fakes` directory.
 
 What it is built to show, because the rules it stands in for are proved here:
 
-  * **More than one page, and a cap on the size.** `list_ready` answers one page
-    of the selection per call, from the query's `page` and `page_size`, and it
-    caps the size at two however much a reader asks for — a server may do that,
-    so a reader that treats a short page as the end loses the rest in silence.
-    It counts the pages it served (`pages_read`, `pages_served`), so a
-    conformance run that reads a part and calls it a board fails (TRK-1).
+  * **The board, filtered before it is paged.** `list_ready` answers one page of
+    the selection's unfinished tickets per call, from the query's `page` and
+    `page_size`; it caps the size at two however much a reader asks for, so a
+    reader that treats a short page as the end loses the rest in silence. It
+    judges nothing — a blocked ticket and a cycle member are offered like any
+    other — and it counts the pages it served (`pages_read`, `pages_served`), so
+    a conformance run that reads a part and calls it a board fails (TRK-1).
   * **A link in both directions.** PROJ-4 and PROJ-5 depend on each other: the
     fixture's cycle. Neither is ever ready, and the suite's cycle scenario reads
     the links back through `read_ticket` before it believes the claim.
@@ -48,8 +49,14 @@ ASSIGNMENT_FIELD = "assignment"
 FIRST_VERSION = ""
 
 
+def _open(tickets, keys):
+    """The board: the selection's tickets that are not finished."""
+    return [tickets[key] for key in keys
+            if key in tickets and tickets[key].state != "DONE"]
+
+
 class FakeTracker:
-    """A tracker in memory: five tickets, three ready, two in a cycle."""
+    """A tracker in memory: five open tickets, two finished, a cycle, a board."""
 
     def __init__(self):
         self.page_size = PAGE_CAP
@@ -63,6 +70,8 @@ class FakeTracker:
                                      dependencies=("PROJ-5",)),
             "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 1,
                                      dependencies=("PROJ-4",)),
+            "PROJ-2": ifc.TicketView("PROJ-2", "DONE", 3),
+            "PROJ-3": ifc.TicketView("PROJ-3", "DONE", 3),
         }
         self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
                          "owner_only:Done": ("present", "owner only"),
@@ -75,11 +84,14 @@ class FakeTracker:
         self.keys = {}
         self.pages_read = 0
         self.writes = 0
+        self._plan_writes = 0
 
     def contract_seed(self):
         return {"ticket_key": TICKET,
                 "planless_key": "PROJ-7",
-                "ready_keys": READY,
+                "board_keys": ("PROJ-1", "PROJ-2", "PROJ-3", "PROJ-7",
+                               "PROJ-4", "PROJ-8"),
+                "open_keys": ("PROJ-1", "PROJ-7", "PROJ-4", "PROJ-8"),
                 "cycle_keys": CYCLE,
                 "field_name": ASSIGNMENT_FIELD,
                 "tracker_settings": {name: state
@@ -97,7 +109,11 @@ class FakeTracker:
         return self.tickets[key]
 
     def list_ready(self, query):
-        """The ready tickets of one page; the reader asks until an empty one."""
+        """One page of the board: the selection's unfinished tickets, then a page.
+
+        The filter runs before the paging, so a page before the last one is never
+        empty; the server caps the size at two whatever a reader asks for.
+        """
         if not isinstance(query, dict) or not query.get("keys"):
             raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
@@ -110,14 +126,8 @@ class FakeTracker:
                                        "page and page_size are positive integers")
         # the server caps the size below what a reader may ask for
         size = min(size, PAGE_CAP)
-        selected = [key for key in query["keys"] if key in self.tickets]
-        ready = []
-        for key in selected[(page - 1) * size:page * size]:
-            ticket = self.tickets[key]
-            blockers = [self.tickets.get(name) for name in ticket.dependencies]
-            if all(blocker is not None and blocker.state == "DONE"
-                   for blocker in blockers):
-                ready.append(ticket)
+        board = _open(self.tickets, query["keys"])
+        ready = board[(page - 1) * size:page * size]
         self.pages_read += 1
         self.pages_served.append([ticket.key for ticket in ready])
         return ready
@@ -216,10 +226,23 @@ class FakeTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
                                        f"the tracker is at {version!r}")
-        self.plans[key] = plan
+        self.plans[key] = self._stored_plan(key, plan)
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,
                             read_back=plan.digest)
+
+    def _stored_plan(self, key, plan):
+        """The plan as the tracker holds it: a published plan names a locator.
+
+        An outbound plan may carry `locator=""`; a platform gives the object it
+        created its own id, and a home whose locator reads back empty is
+        indistinguishable from a home with no plan.
+        """
+        if plan.locator:
+            return plan
+        self._plan_writes += 1
+        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
+                            plan.digest, plan.version, plan.body)
 
     def set_field(self, key, field, value, intent_key):
         if not key or not field or not value:

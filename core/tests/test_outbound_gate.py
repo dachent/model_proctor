@@ -1682,6 +1682,59 @@ class GatedContractTest(_Base):
                 self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
 
 
+class FieldWriteThroughRemoteWriterTest(unittest.TestCase):
+    """LED-4: the field write is a remote write, and a lost reply leaves one object.
+
+    The write goes through `RemoteWriter` with kind `field_write`, and the gate in
+    front of the adapter. The adapter lands the field and then loses its reply;
+    the writer's lookup decides, so the store ends with one object found by its
+    key rather than a retry that would write a second one.
+    """
+
+    def setUp(self):
+        import test_remote_writes as p03
+        p03.remote_writes._CALLS.clear()
+        p03.remote_writes._LEFTOVERS.clear()
+        self.p03 = p03
+        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-field-write-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = p03.Project(self.tmp)
+        self.addCleanup(self.project.close)
+
+    def test_a_field_write_lands_once_and_a_lost_reply_settles_by_its_key(self):
+        p03 = self.p03
+        remote_writes = p03.remote_writes
+
+        class LostReply(p03.Remote):
+            """Lands the field, then the reply is lost."""
+
+            def set_field(self, key, field, value, intent_key):
+                objects = self._load()
+                objects["F-1"] = {"remote_id": "F-1", "key": intent_key,
+                                  "ticket": key, "field": field,
+                                  "body": remote_writes.body_with_key(
+                                      value, intent_key),
+                                  "kind": "field"}
+                self._save(objects)
+                raise RuntimeError("the reply was lost")
+
+        remote = LostReply(self.project.remote_path, kind="field")
+        gated = self.project.gate.gated_tracker(remote)
+
+        def call(watched, intent_key):
+            return watched.set_field("PROJ-1", "assignment", "permit-9",
+                                     intent_key)
+
+        outcome = self.project.writer.send(gated, call, kind="field_write",
+                                           target="PROJ-1", body="permit-9",
+                                           key="bvh:field-1")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(outcome.result.outcome, "LANDED", outcome.why)
+        self.assertEqual(list(remote.objects()), ["F-1"],
+                         "a lost reply made a second object")
+        self.assertEqual(remote.lookup_by_key("bvh:field-1").kind, "field")
+
+
 class WatchedStoreTest(_WriteCase):
     """SF1: SQLite's own schema cookie, read with the incident check.
 
