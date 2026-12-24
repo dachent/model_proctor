@@ -56,19 +56,33 @@ class RetryRefused(RuntimeError):
 
 
 def classify(failure):
-    """One class from the closed list, from the failure's own facts."""
+    """One class from the closed list. **The status decides first**; the words
+    only where the failure carries no status, because a message can hold any
+    word (a 401 whose text says "429" is an authentication failure)."""
     if not isinstance(failure, dict):
         raise RetryRefused("classify", ifc.REQUEST_INVALID,
                            "a failure record is an object")
     status = failure.get("status")
+    if isinstance(status, bool) or not isinstance(status, int):
+        status = None
+    if status is not None:
+        if status == 429:
+            return "rate_limited"
+        if 500 <= status <= 599:
+            return "transient"
+        if 200 <= status <= 399:
+            return "permanent"          # not a failure at all: never retried
+        if 400 <= status <= 499:
+            return "permanent"
+        return "unclassified"
     reason = str(failure.get("reason") or "").strip().lower()
     text = str(failure.get("text") or "")
-    if status == 429 or RATE_WORDS.search(reason) or RATE_WORDS.search(text):
-        return "rate_limited"
-    if status in TRANSIENT_STATUSES or reason in TRANSIENT_WORDS:
-        return "transient"
-    if status in PERMANENT_STATUSES or reason in PERMANENT_WORDS:
+    if any(word in reason for word in PERMANENT_WORDS):
         return "permanent"
+    if reason in TRANSIENT_WORDS:
+        return "transient"
+    if RATE_WORDS.search(reason) or RATE_WORDS.search(text):
+        return "rate_limited"
     return "unclassified"
 
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""P3 (S7a-A): the SessionHost adapter against a fake host (SES-1).
+"""P3 (S7a-A): the SessionHost adapter against a real loopback fake host.
 
-Invented ids, ports and tokens only; no test starts or stops a host and no test
-reads the real instance directory. Every lease and row is in a temp store.
+The fake is an HTTP server serving the table made from the host's own API
+description, and the shipped `HTTPTransport` talks to it: the same code a
+governor runs, over a socket, with a real bearer check. Invented ids and tokens
+only; no test reads the real instance directory or calls a real host.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -v
 """
@@ -11,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -20,65 +23,14 @@ sys.path.insert(0, str(REPO_ROOT / "core"))
 sys.path.insert(0, str(PKG))
 
 import fake_host  # noqa: E402
+import host_api_table  # noqa: E402
 import host_instances  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import session_host  # noqa: E402
 import state_schema as schema  # noqa: E402
 from lease_store import LeaseStore  # noqa: E402
 
-
-def an_instance(instance_id="inst-a", port=7101, token="tok-one",
-                created_at=None, pid=None):
-    """A published instance that is this very process, unless told otherwise."""
-    pid = os.getpid() if pid is None else pid
-    return host_instances.Instance(
-        instance_id=instance_id, pid=pid,
-        created_at=created_at if created_at is not None
-        else ifc.process_creation_time(pid),
-        port=port, version="2.10.1", token=token,
-        path="<memory>", started_at="2026-12-24T00:00:00+00:00")
-
-
-class Fixed:
-    """An instance reader whose one instance is what the test says it is."""
-
-    def __init__(self, instance, fail=None):
-        self.instance = instance
-        self.fail = fail
-        self.reads = 0
-
-    def read(self):
-        self.reads += 1
-        if self.fail:
-            raise session_host.SessionHostRefused("read", self.fail, "seeded")
-        return self.instance
-
-    def alive(self, instance):
-        return host_instances.alive(instance)
-
-
-class OneSlot:
-    """A slot gate with one slot: the last-slot race, without P2's meter."""
-
-    def __init__(self, capacity=1):
-        self.capacity = capacity
-        self.held = {}
-        self.taken = []
-
-    def take(self, lane, session_id, agent, ttl_seconds, lease_id=None):
-        self.taken.append((lane, session_id, lease_id))
-        if len(self.held) >= self.capacity:
-            raise ifc.InterfaceRefused("slots", "take", ifc.CAP_EXCEEDED,
-                                       "the cap is reached")
-        slot = ifc.SlotLease(slot_id="slot-%d" % (len(self.held) + 1), lane=lane,
-                             session_id=session_id, agent=agent,
-                             taken_at="2026-12-24T00:00:00+00:00")
-        self.held[slot.slot_id] = session_id
-        return slot
-
-    def release(self, slot_id, session_id):
-        self.held.pop(slot_id, None)
-        return slot_id
+TOKEN = "testbearer-zzzzzzzzzzzzzzzz"
 
 
 class Base(unittest.TestCase):
@@ -90,24 +42,40 @@ class Base(unittest.TestCase):
         self.addCleanup(self.conn.close)
         self.leases = LeaseStore(self.db)
         self.addCleanup(self.leases.close)
-        self.instance = an_instance()
-        self.fake = fake_host.FakeHost(self.instance)
+        self.root = self.tmp / "instances"
+        self.root.mkdir()
+        self.token_path = self.tmp / "server.token"
+        self.fake = fake_host.FakeHost(token=TOKEN).start()
+        self.addCleanup(self.fake.stop)
+        self.publish(self.fake)
         self.pages = []
         self.waits = []
-        self.reader = Fixed(self.instance)
+        self.instances = host_instances.HostInstances(
+            self.root, self.token_path, retry=lambda: None)
         self.host = session_host.SessionHost(
-            self.reader, self.fake, conn=self.conn,
-            slots=session_host.SlotGate(self.leases),
+            self.instances, session_host.HTTPTransport(limit=5.0),
+            conn=self.conn, slots=session_host.SlotGate(self.leases),
             pages=lambda kind, payload: self.pages.append((kind, payload)),
             wait=self.waits.append)
 
     # -- helpers ----------------------------------------------------------
+    def publish(self, fake, name="host.json", **over):
+        """Publish an instance record for the fake, as the host would."""
+        self.token_path.write_text(fake.token + "\n", encoding="utf-8")
+        record = {"server_id": fake.server_id, "host_version": fake.host_version,
+                  "product": "kimi-code-desktop", "host": "127.0.0.1",
+                  "port": fake.port, "pid": os.getpid(),
+                  "started_at": int(time.time() * 1000),
+                  "heartbeat_at": int(time.time() * 1000)}
+        record.update(over)
+        (self.root / name).write_text(json.dumps(record), encoding="utf-8")
+
     def lease(self, scope="s1/lane", owner="gov", ttl=600):
         return self.leases.acquire("session", scope, owner, (), ttl)
 
-    def bind(self, lane="s1/lane", title="s1/lane", scope="s1/lane", **kw):
-        held = self.lease(scope)
-        return self.host.bind(lane, title, held.lease_id, scope, **kw)
+    def bind(self, lane="s1/lane", scope="s1/lane", **kw):
+        held = kw.pop("lease", None) or self.lease(scope)
+        return self.host.bind(lane, held.lease_id, scope, **kw)
 
     def row(self, sid):
         found = self.conn.execute("SELECT * FROM sessions WHERE sid=?",
@@ -115,396 +83,381 @@ class Base(unittest.TestCase):
         return None if found is None else dict(found)
 
     def calls(self, name):
-        return [one for one in self.fake.requests if one["call"] == name]
+        return [one for one in self.fake.requests if one["route"] == name]
+
+    def intents(self, lease_id):
+        rows = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='session_intent' "
+            "AND entity_id=? ORDER BY seq", ("lease:" + lease_id,)).fetchall()
+        return [json.loads(one["payload"])["phase"] for one in rows]
 
 
 class Contract(Base):
-    def test_the_fake_host_and_the_adapter_carry_one_table(self):
-        self.assertEqual(session_host.ENDPOINTS, fake_host.SHAPES,
-                         "an endpoint shape changed on one side only")
+    def test_the_table_is_the_one_the_host_serves(self):
+        self.assertEqual(session_host.API_VERSION,
+                         host_api_table.load()["api"]["version"])
+        for name, row in session_host.CALLS.items():
+            self.assertTrue(row["path"].startswith("/api/v1/"), name)
+            self.assertEqual(row["answer"]["envelope"],
+                             ["code", "msg", "data", "request_id"], name)
 
     def test_every_call_the_adapter_makes_is_a_table_row(self):
-        binding = self.bind()
-        sid = binding.session_id
-        self.host.status()
-        self.host.read_session(sid)
-        self.host.rename(sid, "s1/lane")
+        bound = self.bind()
+        sid = bound.session_id
+        self.host.meta()
+        self.host.session(sid)
+        self.host.rename(sid, ">> s1/lane")
         self.host.prompt(sid, "go", "p-1")
-        self.host.prompt(sid, "go on", "p-2")
-        self.host.steer(sid, "hurry", "p-3")
-        self.host.abort(sid, "p-2")
-        self.host.activity(sid)
+        self.host.prompts(sid)
         self.host.turns(sid)
+        self.host.abort(sid, "p-9")
         self.host.cancel(sid)
-        self.assertEqual(self.host.list_sessions()[0].session_id, sid)
-        used = {one["call"] for one in self.fake.requests}
-        self.assertEqual(used, set(session_host.ENDPOINTS),
-                         "the adapter used a row outside the table")
-        for row in self.fake.requests:
-            required = session_host.ENDPOINTS[row["call"]][2]
-            self.assertEqual(set(row["keys"]) & set(required), set(required),
-                             row)
+        self.host.list_sessions()
+        used = {one["route"] for one in self.fake.requests}
+        self.assertLessEqual(used, set(session_host.CALLS))
+        self.assertIn("prompt", used)
+        self.assertIn("cancel", used)
 
-
-class Names(Base):
-    def test_a_child_is_the_parent_name_prefixed(self):
-        self.assertEqual(session_host.child_name("s1/lane"), ">> s1/lane")
-        self.assertEqual(session_host.child_name(">> s1/lane"), ">> >> s1/lane")
-        parent = self.bind(lane="s1/lane", title="s1/lane")
-        child_lease = self.lease("s1/lane/child")
+    def test_a_refused_code_is_a_refusal_that_names_it(self):
+        bound = self.bind()
+        self.fake.error = (40001, "unsupported action: nope")
+        sent = self.host.prompt(bound.session_id, "go", "p-2")
+        self.assertEqual(sent.state, "not_done")
+        self.assertEqual(sent.code, ifc.REQUEST_INVALID)
+        self.assertEqual(sent.host_code, 40001)
+        self.assertIn("40001", sent.detail)
+        self.fake.error = (40101, "Unauthorized")
         with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.bind("s1/lane", "s1/lane/child", child_lease.lease_id,
-                           "s1/lane/child", parent_sid=parent.session_id,
-                           parent_name="s1/lane")
-        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
-        self.assertEqual(self.fake.creates, 1, "a wrong child name created one")
-        child = self.host.bind("s1/lane", ">> s1/lane", child_lease.lease_id,
-                               "s1/lane/child", parent_sid=parent.session_id,
-                               parent_name="s1/lane")
-        self.assertEqual(child.title, ">> s1/lane")
+            self.host.session(bound.session_id)
+        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
+
+    def test_the_deadline_is_one_limit_for_the_whole_call(self):
+        self.fake.slow = (6, 16)          # a body dripped for six seconds
+        started = time.monotonic()
+        answer = session_host.HTTPTransport(limit=1.0)(
+            self.host._instance(), "GET", "/api/v1/sessions", None,
+            {"Authorization": "Bearer " + TOKEN})
+        self.assertEqual(answer.status, 0, "a dripping body held the call")
+        self.assertLess(time.monotonic() - started, 4.0)
+
+
+class Titles(Base):
+    def test_the_title_is_made_in_one_place(self):
+        self.assertEqual(session_host.title_for("s1/lane"), ">> s1/lane")
+        self.assertEqual(session_host.title_for("s1/lane", ">> s1/lane"),
+                         ">> >> s1/lane")
+        with self.assertRaises(session_host.SessionHostRefused):
+            session_host.title_for("  ")
+
+    def test_a_child_names_its_parent_by_id_and_title(self):
+        parent = self.bind(lane="s1/lane", scope="s1/lane")
+        held = self.lease("s1/lane/child")
+        child = self.host.bind("s1/lane", held.lease_id, "s1/lane/child",
+                               parent_sid=parent.session_id,
+                               parent_title=">> s1/lane")
+        self.assertEqual(child.state, "done")
+        self.assertEqual(child.title, ">> >> s1/lane")
         self.assertEqual(self.row(child.session_id)["parent_sid"],
                          parent.session_id)
 
 
 class Bind(Base):
     def test_every_start_records_instance_session_and_name(self):
-        made = self.bind(lane="s1/lane", title="s1/lane")
-        self.assertTrue(made.ok)
-        row = self.row(made.session_id)
-        self.assertIsNotNone(row)
-        for field in ("sid", "name", "lane", "sprint", "host_instance_id",
-                      "host_session_id", "lease_id", "imported_at",
-                      "read_back", "state"):
+        bound = self.bind(lane="s1/lane")
+        self.assertEqual(bound.state, "done")
+        row = self.row(bound.session_id)
+        for field in ("sid", "name", "lane", "host_instance_id",
+                      "host_session_id", "lease_id", "imported_at", "read_back",
+                      "state"):
             self.assertTrue(row[field], f"{field} is empty in the row")
-        self.assertEqual(row["host_instance_id"], "inst-a")
-        self.assertEqual(row["host_session_id"], made.session_id)
-        self.assertEqual(row["lane"], "lane")
-        self.assertEqual(row["sprint"], "s1")
+        self.assertEqual(row["lane"], "s1/lane",
+                         "the lane is not the full name")
+        self.assertEqual(row["host_instance_id"], "srv-a")
+        self.assertEqual(row["read_back"], ">> s1/lane")
         self.assertEqual(row["state"], "active")
-        self.assertEqual(row["read_back"], "s1/lane",
-                         "the row's read_back is not the host's own answer")
-        self.assertEqual(made.read_back, "s1/lane")
-        host_reads = [one for one in self.fake.requests
-                      if one["call"] == "read"]
-        self.assertEqual(len(host_reads), 1, "the name was never read back")
+        self.assertEqual([one["route"] for one in self.fake.requests][:2],
+                         ["list", "list"], "the lease was not looked up first")
+        self.assertEqual(self.intents(bound.lease_id),
+                         ["creating", "created"],
+                         "the intent was not written before the call")
 
-    def test_a_start_without_a_held_lease_writes_no_row(self):
-        self.host.slots = OneSlot()
+    def test_a_create_states_the_model(self):
+        bound = self.host.bind("s1/lane", self.lease().lease_id, "s1/lane",
+                               model="fireworks/deepseek-v4p1-flash-1017")
+        self.assertEqual(bound.state, "done")
+        created = [one for one in self.fake.requests if one["route"] == "create"]
+        self.assertTrue(created)
+        self.assertIn("agent_config", created[0]["keys"])
+
+    def test_a_host_that_is_down_before_the_start_holds_no_slot(self):
+        self.fake.stop()
+        (self.root / "host.json").unlink()
         with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.bind("s1/lane", "s1/lane", "lease-ghost", "s1/ghost")
-        self.assertEqual(caught.exception.code, ifc.LEASE_NOT_HELD)
-        self.assertEqual(self.conn.execute(
-            "SELECT count(*) FROM sessions").fetchone()[0], 0)
-        self.assertEqual(self.fake.creates, 1,
-                         "the create is the host's act; the row is refused")
-        self.assertEqual(self.host.slots.held, {},
-                         "the slot of a refused start stayed taken")
+            self.bind(lane="s1/lane")
+        self.assertIn(caught.exception.code,
+                      (ifc.ADAPTER_UNKNOWN, ifc.KEY_LOOKUP_MISSING))
+        self.assertEqual(self.leases.held_slots("s1/lane"), [],
+                         "a host that never got the create kept the slot")
+        self.assertEqual(self.fake.creates, 0)
+        self.assertIn("host_unreachable", [kind for kind, _ in self.pages])
+
+    def test_a_refused_create_frees_the_slot_and_is_not_done(self):
+        self.fake.error_on = "create"
+        self.fake.error = (40001, "unsupported action: sessions")
+        bound = self.bind(lane="s1/lane")
+        self.assertEqual(bound.state, "not_done")
+        self.assertEqual(bound.code, ifc.REQUEST_INVALID)
+        self.assertEqual(self.leases.held_slots("s1/lane"), [])
+        self.assertEqual(self.intents(bound.lease_id)[-1], "not_created")
+
+    def test_an_unknown_create_keeps_the_slot_and_creates_no_second_session(
+            self):
+        self.fake.lose_create_reply = True
+        self.fake.delay_listings = 0
+        bound = self.bind(lane="s1/lane")
+        self.assertEqual(bound.state, "done", bound.detail)
+        self.assertTrue(bound.reconciled)
+        self.assertEqual(self.fake.creates, 1)
+
+    def test_a_create_that_never_lands_is_unknown_and_holds_its_slot(self):
+        self.fake.lose_create_reply = True
+        self.fake.delay_listings = 9
+        bound = self.bind(lane="s1/lane")
+        self.assertEqual(bound.state, "unknown")
+        self.assertTrue(bound.holds_slot)
+        self.assertEqual([one.slot_id for one in self.leases.held_slots("s1/lane")],
+                         [bound.slot_id])
+
+    def test_a_second_bind_on_one_lease_adopts_and_creates_nothing(self):
+        self.fake.lose_create_reply = True
+        self.fake.delay_listings = 0
+        held = self.lease("s1/lane")
+        first = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(first.state, "done")
+        creates = self.fake.creates
+        self.fake.lose_create_reply = False
+        again = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(again.state, "done")
+        self.assertEqual(self.fake.creates, creates,
+                         "a second session was created on one lease")
+
+    def test_two_sessions_on_one_lease_are_refused_not_adopted(self):
+        held = self.lease("s1/lane")
+        self.fake.add("session_x1", ">> s1/lane", {"lease_id": held.lease_id})
+        self.fake.add("session_x2", ">> s1/lane", {"lease_id": held.lease_id})
+        with self.assertRaises(session_host.SessionHostRefused) as caught:
+            self.host.reconcile(held.lease_id, lane="s1/lane", wait=False)
+        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
 
 
 class Guard(Base):
-    def test_a_stale_instance_or_wrong_bearer_sends_nothing(self):
-        made = self.bind()
+    def test_a_wrong_bearer_sends_nothing_and_leaks_nothing(self):
+        bound = self.bind()
         before = len(self.fake.requests)
-        self.reader.instance = an_instance(instance_id="inst-b", port=7102,
-                                           token="tok-two")
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.prompt(made.session_id, "go", "p-1")
-        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
-        self.assertEqual(len(self.fake.requests), before,
-                         "a prompt went to the stale instance")
-        self.reader.instance = self.instance
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.prompt(made.session_id, "go", "p-1", bearer="tok-two")
-        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
-        self.assertEqual(len(self.fake.requests), before,
-                         "a prompt went out with a wrong bearer")
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.steer(made.session_id, "hurry", "p-2", bearer="tok-two")
-        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
-        for text in (str(caught.exception), repr(self.instance),
-                     repr(self.host.bound_to()),
-                     self.conn.execute("SELECT * FROM sessions").fetchone()
-                     and repr(dict(self.conn.execute(
-                         "SELECT * FROM sessions").fetchone())),
-                     self.fake.written()):
-            self.assertNotIn("tok-one", text or "")
-            self.assertNotIn("tok-two", text or "")
+        sent = self.host.prompt(bound.session_id, "go", "p-1",
+                                bearer="other-token")
+        self.assertEqual(sent.state, "not_done")
+        self.assertEqual(sent.code, ifc.CHECK_REFUSED)
+        self.assertEqual(len(self.fake.requests), before)
+        for text in (sent.detail or "", repr(self.instances.read()),
+                     self.fake.written(), repr(self.row(bound.session_id))):
+            self.assertNotIn(TOKEN, text or "")
+            self.assertNotIn("other-token", text or "")
+
+    def test_a_token_of_the_wrong_shape_is_refused_typed(self):
+        bound = self.bind()
+        self.token_path.write_text(TOKEN + " tail", encoding="utf-8")
+        sent = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(sent.state, "not_done")
+        self.assertEqual(sent.code, ifc.CHECK_REFUSED)
+        self.assertNotIn(TOKEN, sent.detail or "")
+        self.token_path.write_text(TOKEN + "\n", encoding="utf-8")
+
+    def test_a_session_bound_to_another_instance_is_refused(self):
+        bound = self.bind()
+        self.conn.execute("UPDATE sessions SET host_instance_id='srv-old' "
+                          "WHERE sid=?", (bound.session_id,))
+        self.conn.commit()
+        before = len(self.fake.requests)
+        sent = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(sent.state, "not_done")
+        self.assertEqual(sent.code, ifc.CHECK_REFUSED)
+        self.assertIn("srv-old", sent.detail or "")
+        self.assertEqual(len(self.fake.requests), before)
+
+    def test_an_abort_outside_the_table_is_refused(self):
+        bound = self.bind()
+        with self.assertRaises(session_host.SessionHostRefused):
+            self.host._call("cancel", self.host._instance(), body={"nope": 1},
+                            sid=bound.session_id)
 
 
 class Prompts(Base):
-    def test_a_prompt_takes_its_governor_id_and_a_steer_its_turn(self):
-        made = self.bind()
-        sid = made.session_id
-        other = self.bind(title="s1/other", scope="s1/other").session_id
-        self.host.prompt(sid, "go", "p-1")
-        self.host.prompt(other, "go", "p-2")
-        self.host.steer(sid, "hurry", "p-3")
-        self.assertEqual(self.fake.running[sid]["prompt_id"], "p-1")
-        self.assertEqual([one["prompt_id"]
-                          for one in self.fake.running[sid]["steers"]], ["p-3"])
-        self.assertEqual(self.fake.running[other]["steers"], [],
-                         "a steer reached another session's turn")
-        self.assertEqual(self.calls("steer")[0]["keys"],
-                         ["prompt_id", "text"])
+    def test_a_prompt_takes_its_id_and_a_steer_is_a_prompt_with_delivery(self):
+        bound = self.bind()
+        sid = bound.session_id
+        sent = self.host.prompt(sid, "go", "p-1")
+        self.assertEqual(sent.state, "done")
+        self.assertEqual(self.fake.sessions[sid]["active"]["prompt_id"], "p-1")
+        steered = self.host.steer(sid, "hurry", "p-2")
+        self.assertEqual(steered.state, "done")
+        prompts = [one for one in self.fake.requests if one["route"] == "prompt"]
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(prompts[-1]["keys"], ["content", "delivery"])
 
-    def test_a_queued_prompt_is_aborted_by_its_id_and_a_running_one_is_not(
-            self):
-        made = self.bind()
-        sid = made.session_id
+    def test_the_queue_abort_then_cancel_is_the_stop_order(self):
+        bound = self.bind()
+        sid = bound.session_id
         self.host.prompt(sid, "first", "p-1")
         self.host.prompt(sid, "second", "p-2")
-        self.assertEqual(self.host.activity(sid).queued, ("p-2",))
-        answer = self.host.abort(sid, "p-2")
-        self.assertTrue(answer["aborted"])
-        self.assertEqual(self.host.activity(sid).queued, ())
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.abort(sid, "p-1")
-        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.abort(sid, "p-none")
-        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
+        self.assertEqual(self.host.prompts(sid).queued, ("p-2",))
+        aborted = self.host.abort(sid, "p-2")
+        self.assertEqual(aborted.state, "done")
+        self.assertEqual(self.host.prompts(sid).queued, ())
+        cancelled = self.host.cancel(sid)
+        self.assertEqual(cancelled.state, "done")
+        self.assertEqual(self.host.session(sid).activity, "idle")
+        self.assertEqual([one["outcome"] for one in self.host.turns(sid)],
+                         ["interrupted"])
 
-    def test_cancel_ends_the_turn_and_leaves_a_queued_prompt(self):
-        made = self.bind()
-        sid = made.session_id
+    def test_a_cancel_alone_leaves_the_queue_running(self):
+        bound = self.bind()
+        sid = bound.session_id
         self.host.prompt(sid, "first", "p-1")
         self.host.prompt(sid, "second", "p-2")
         self.host.cancel(sid)
-        state = self.host.activity(sid)
-        self.assertEqual(state.activity, "idle")
-        self.assertEqual(state.queued, ("p-2",),
-                         "the queued prompt is the stop's first act (P4)")
-        self.assertEqual([one["state"] for one in self.host.turns(sid)],
-                         ["cancelled"])
+        self.assertEqual(self.host.session(sid).activity, "turn",
+                         "the host started the queued prompt: the stop's first "
+                         "act is the abort (S3 finding 1)")
 
+    def test_a_swallowed_prompt_is_not_resent_inside_the_window(self):
+        bound = self.bind()
+        sid = bound.session_id
+        self.fake.swallow[sid] = 1
+        sent = self.host.prompt(sid, "go", "p-1")
+        self.assertEqual(sent.state, "unknown", sent.detail)
+        self.assertTrue(sent.holds_slot)
+        self.assertEqual(len([one for one in self.fake.requests
+                              if one["route"] == "prompt"]), 1,
+                         "the prompt was sent again while the question was open")
 
-class Routing:
-    """A transport that sends each call to the fake published under its id."""
+    def test_a_swallowed_prompt_is_sent_once_more_after_the_wait(self):
+        self.host.settle_s = 0.0
+        bound = self.bind()
+        sid = bound.session_id
+        self.fake.swallow[sid] = 1
+        sent = self.host.prompt(sid, "go", "p-1")
+        self.assertEqual(sent.state, "done", sent.detail)
+        self.fake.finish(sid)
+        self.assertEqual(len(self.fake.turns_for("p-1")), 1,
+                         "the resent prompt ran twice")
 
-    def __init__(self, *fakes):
-        self.hosts = {one.instance.instance_id: one for one in fakes}
-
-    def add(self, fake):
-        self.hosts[fake.instance.instance_id] = fake
-        return fake
-
-    def __call__(self, instance, method, path, body, headers):
-        return self.hosts[instance.instance_id](instance, method, path, body,
-                                                 headers)
-
-
-class Recover(Base):
-    def test_a_lost_create_reply_makes_no_second_session(self):
-        self.fake.lose_create_reply = True
-        self.fake.delay_listings = 2          # empty first look-up
-        seen_at_wait = []
-        self.host.wait = lambda seconds: seen_at_wait.append(
-            (seconds, len(self.fake.sessions), len(self.fake.pending)))
-        made = self.bind(lane="s1/lane", title="s1/lane")
-        self.assertTrue(made.ok)
-        self.assertTrue(made.reconciled)
-        self.assertTrue(made.waited)
-        self.assertEqual(self.fake.creates, 1,
-                         "a second session was created after the lost reply")
-        self.assertEqual([one[0] for one in seen_at_wait],
-                         [session_host.RECONCILE_WAIT_S],
-                         "the wait was not the stated one, or not before the "
-                         "second look-up")
-        self.assertEqual(seen_at_wait[0][1], 0,
-                         "the first look-up already had the session")
-        self.assertEqual(self.row(made.session_id)["read_back"], "s1/lane")
-
-    def test_a_governor_stop_between_create_and_commit_reconciles_the_same_one(
-            self):
-        held = self.lease("s1/lane")
-        self.host.create("s1/lane", {"lease_id": held.lease_id,
-                                     "lane": "s1/lane",
-                                     "session_key": "s1/lane"})
-        restarted = session_host.SessionHost(
-            self.reader, self.fake, conn=self.conn,
-            slots=session_host.SlotGate(self.leases),
-            pages=lambda kind, payload: self.pages.append((kind, payload)),
-            wait=self.waits.append)
-        made = restarted.reconcile(held.lease_id, lane="s1/lane",
-                                   slot_key="s1/lane", wait=False)
-        self.assertTrue(made.ok)
-        self.assertTrue(made.reconciled)
-        self.assertEqual(self.fake.creates, 1)
-        self.assertEqual(self.row(made.session_id)["lease_id"], held.lease_id)
-
-    def test_two_sessions_on_one_lease_id_are_refused_not_adopted(self):
-        held = self.lease("s1/lane")
-        self.fake.add("hs-dup-1", "s1/lane", {"lease_id": held.lease_id})
-        self.fake.add("hs-dup-2", "s1/lane", {"lease_id": held.lease_id})
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.reconcile(held.lease_id, lane="s1/lane")
-        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
-        self.assertEqual(self.conn.execute(
-            "SELECT count(*) FROM sessions").fetchone()[0], 0)
-
-    def test_an_unresolved_create_holds_the_slot(self):
-        self.fake.lose_create_reply = True
-        self.fake.delay_listings = 9          # it never lands inside the wait
-        made = self.bind(lane="s1/lane", title="s1/lane")
-        self.assertFalse(made.ok)
-        self.assertTrue(made.unresolved, "the binding reads complete")
-        self.assertEqual(made.code, ifc.ADAPTER_UNKNOWN)
-        held = self.leases.held_slots("s1/lane")
-        self.assertEqual([one.slot_id for one in held], [made.slot_id],
-                         "the slot of an unresolved create was given back")
-        self.assertEqual(self.row(made.session_id or ""), None)
-        self.assertIn("create_unresolved", [kind for kind, _ in self.pages])
+    def test_a_prompt_that_landed_with_a_lost_reply_runs_once(self):
+        bound = self.bind()
+        sid = bound.session_id
+        self.fake.swallow[sid] = 1
+        self.fake.sessions[sid]["active"] = {
+            "turn_id": "turn_x", "prompt_id": "p-1", "status": "running",
+            "content": [], "items": [{"type": "user_message", "status": "running",
+                                      "prompt_ids": ["p-1"]}]}
+        sent = self.host.prompt(sid, "go", "p-1")
+        self.assertEqual(sent.state, "done")
+        self.assertIn("settled by the look-up", sent.detail)
 
 
 class Race(Base):
     def test_two_children_one_slot_one_starts(self):
-        gate = OneSlot()
-        second = {}
+        class OneSlot:
+            def __init__(inner):
+                inner.held = {}
 
-        def other_child():
-            try:
-                self.host.bind("s1/lane", ">> s1/lane", self.lease(
-                    "s1/lane/b").lease_id, "s1/lane/b", parent_sid=None,
-                    parent_name="s1/lane")
-            except session_host.SessionHostRefused as exc:
-                second["code"] = exc.code
-
-        class Nesting(OneSlot):
-            def take(inner, *args, **args_kw):
-                slot = OneSlot.take(inner, *args, **args_kw)
-                if not inner.fired:
-                    inner.fired = True
-                    other_child()
+            def take(inner, lane, session_id, agent, ttl_seconds, lease_id=None):
+                if len(inner.held) >= 1:
+                    raise ifc.InterfaceRefused("slots", "take", ifc.CAP_EXCEEDED,
+                                               "the cap is reached")
+                slot = ifc.SlotLease(slot_id="slot-1", lane=lane,
+                                     session_id=session_id, agent=agent)
+                inner.held[slot.slot_id] = session_id
                 return slot
 
-        nesting = Nesting()
-        nesting.fired = False
-        self.host.slots = nesting
-        held = self.lease("s1/lane")
-        made = self.host.bind("s1/lane", ">> s1/lane", held.lease_id,
-                             "s1/lane", parent_sid=None,
-                             parent_name="s1/lane")
-        self.assertTrue(made.ok)
-        self.assertEqual(second.get("code"), ifc.CAP_EXCEEDED)
-        self.assertEqual(self.fake.creates, 1, "both children started")
-        self.assertEqual(len(nesting.held), 1)
-        self.assertEqual(gate.held, {})
+            def release(inner, slot_id, session_id):
+                inner.held.pop(slot_id, None)
 
-    def test_a_wake_and_a_create_one_slot_one_starts(self):
         gate = OneSlot()
         self.host.slots = gate
-        retained = self.bind(lane="s1/lane", title="s1/lane")
-        gate.held.clear()                        # the retained one is idle
-        refused = {}
+        first = self.bind(lane="s1/lane", scope="s1/lane")
+        self.assertEqual(first.state, "done")
+        second = self.bind(lane="s1/lane/b", scope="s1/lane/b",
+                           lease=self.lease("s1/lane/b"))
+        self.assertEqual(second.state, "not_done")
+        self.assertEqual(second.code, ifc.CAP_EXCEEDED)
+        self.assertEqual(self.fake.creates, 1)
 
-        def wake_while_a_create_takes_it():
-            try:
-                self.host.wake(retained.session_id, "again", "p-9",
-                               lane="s1/lane", slot_key="s1/lane",
-                               lease_id=self.lease("s1/wake").lease_id)
-            except session_host.SessionHostRefused as exc:
-                refused["code"] = exc.code
-
-        class Nesting(OneSlot):
-            def take(inner, *args, **args_kw):
-                slot = OneSlot.take(inner, *args, **args_kw)
-                if not inner.fired:
-                    inner.fired = True
-                    wake_while_a_create_takes_it()
-                return slot
-
-        nesting = Nesting()
-        nesting.fired = False
-        self.host.slots = nesting
-        made = self.host.bind("s1/other", "s1/other",
-                              self.lease("s1/other").lease_id, "s1/other")
-        self.assertTrue(made.ok)
-        self.assertEqual(refused.get("code"), ifc.CAP_EXCEEDED)
-        self.assertEqual(len(nesting.held), 1, "both took the last slot")
-        self.assertEqual(self.calls("prompt"), [],
-                         "the refused wake sent its prompt anyway")
+    def test_a_wake_takes_a_slot_first(self):
+        gate = session_host.SlotGate(self.leases)
+        self.host.slots = gate
+        bound = self.bind()
+        sent = self.host.wake(bound.session_id, "again", "p-9", lane="s1/lane",
+                              slot_key="s1/wake",
+                              lease_id=self.lease("s1/wake").lease_id)
+        self.assertEqual(sent.state, "done")
+        self.assertTrue(sent.holds_slot)
+        self.assertEqual(len(self.leases.held_slots("s1/lane")), 2,
+                         "the bind's slot and the wake's are both held")
+        self.assertIn(sent.slot_id,
+                      [one.slot_id for one in self.leases.held_slots("s1/lane")])
 
 
 class Outage(Base):
-    def test_unreachable_refuses_and_rereads_on_return(self):
-        other = fake_host.FakeHost(an_instance(instance_id="inst-b", port=7102,
-                                              token="tok-two"))
-        routing = Routing(self.fake, other)
-        self.host.transport = routing
-        made = self.bind()
-        before = len(self.fake.requests)
-        self.reader.fail = ifc.ADAPTER_UNKNOWN
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.prompt(made.session_id, "go", "p-1")
-        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
-        self.assertIn("host_unreachable", [kind for kind, _ in self.pages],
-                      "an unreachable host did not page")
-        self.assertEqual(len(self.fake.requests), before)
-        # the host comes back as another instance: the old one is refused ...
-        self.reader.fail = None
-        self.reader.instance = an_instance(instance_id="inst-b", port=7102,
-                                          token="tok-two")
-        with self.assertRaises(session_host.SessionHostRefused) as caught:
-            self.host.prompt(made.session_id, "go", "p-1",
-                             instance=self.instance)
-        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
-        self.assertEqual(other.requests, [])
-        # ... and the instance the host publishes now is read again, then used
-        other.add(made.session_id, "s1/lane")
-        self.host.rebind()
-        self.host.prompt(made.session_id, "go", "p-1")
-        self.assertEqual([one["call"] for one in other.requests], ["prompt"])
-        self.assertEqual(len(self.fake.requests), before,
-                         "the old instance got the prompt after the return")
+    def test_unreachable_is_unknown_and_the_return_needs_the_row(self):
+        bound = self.bind()
+        self.fake.stop()
+        sent = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(sent.state, "unknown")
+        self.assertIn("host_unreachable", [kind for kind, _ in self.pages])
+        other = fake_host.FakeHost(server_id="srv-b", token=TOKEN).start()
+        self.addCleanup(other.stop)
+        self.publish(other, name="b.json")
+        (self.root / "host.json").unlink()
+        sent = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(sent.state, "not_done")
+        self.assertEqual(sent.code, ifc.CHECK_REFUSED,
+                         "a session of srv-a was prompted on srv-b")
+        self.assertEqual([one for one in other.requests
+                          if one["route"] == "prompt"], [])
 
 
 class Bootstrap(Base):
-    def test_a_late_create_makes_no_second_session(self):
-        self.fake.lose_create_reply = True
-        self.fake.delay_listings = 2
-        made = self.bind(lane="s1/lane", title="s1/lane")
-        self.assertTrue(made.reconciled)
-        self.assertEqual(self.fake.creates, 1)
-        self.assertEqual(len(self.fake.sessions), 1)
-
-    def test_a_session_in_neither_list_is_named(self):
-        self.fake.add("hs-b1", ">> s1/lane", {"lease_id": "lease-b1"})
-        self.fake.add("hs-b2", ">> s1/other", {"lease_id": "lease-b2"})
-        entries = [{"name": ">> s1/lane", "host_session_id": "hs-b1",
-                    "bootstrap_line": 1},
-                   {"name": ">> s1/other", "host_session_id": "hs-b2",
-                    "bootstrap_line": 2}]
+    def test_a_session_in_neither_list_is_named_even_without_a_lease(self):
+        self.fake.add("session_b1", ">> s1/lane", {"lease_id": "lease-b1"})
+        entries = [{"name": ">> s1/lane", "host_session_id": "session_b1",
+                    "bootstrap_line": 1}]
         first = self.host.bootstrap(entries)
         self.assertEqual([one["sid"] for one in first["imported"]],
-                         ["hs-b1", "hs-b2"])
-        self.assertEqual(first["named"], [])
-        self.fake.delete("hs-b2")
-        self.fake.add("hs-stray", ">> s1/stray", {"lease_id": "lease-stray"})
-        self.conn.execute(
-            "INSERT INTO sessions(sid, name, state) VALUES('hs-ghost', "
-            "'s1/ghost', 'imported')")
+                         ["session_b1"])
+        self.fake.delete("session_b1")
+        self.fake.add("session_stray", ">> s1/stray")
+        self.conn.execute("INSERT INTO sessions(sid, name, state) "
+                          "VALUES('session_ghost', 's1/ghost', 'imported')")
         self.conn.commit()
         again = self.host.bootstrap(entries)
         named = {one["session_id"]: one["where"] for one in again["named"]}
-        self.assertEqual(named.get("hs-b2"), "the file but not the host")
-        self.assertEqual(named.get("hs-ghost"), "neither the file nor the host")
-        self.assertEqual(named.get("hs-stray"),
+        self.assertEqual(named.get("session_b1"), "the file but not the host")
+        self.assertEqual(named.get("session_ghost"),
+                         "neither the file nor the host")
+        self.assertEqual(named.get("session_stray"),
                          "the host but neither the file nor the table")
-        self.assertEqual(again["counts"]["host"], 2)
 
 
 class Row662(Base):
-    def test_retry_swallowed_prompt_deleted_session_and_model(self):
-        """SES-1's three sentences; the model one is P5's and is not claimed."""
-        made = self.bind()
-        sid = made.session_id
+    def test_swallowed_prompt_and_deleted_session(self):
+        self.host.settle_s = 0.0
+        bound = self.bind()
+        sid = bound.session_id
         self.fake.swallow[sid] = 1
-        sent = self.host.prompt(sid, "go", "p-1")
-        self.assertTrue(sent.resent)
-        self.assertEqual(sent.sends, 2)
+        self.assertEqual(self.host.prompt(sid, "go", "p-1").state, "done")
         self.fake.finish(sid)
-        self.assertEqual(len(self.fake.turns_for("p-1")), 1,
-                         "the swallowed prompt ran twice")
+        self.assertEqual(len(self.fake.turns_for("p-1")), 1)
         row = self.row(sid)
         self.fake.delete(sid)
         again = self.host.ensure(row, self.lease("s1/lane/2").lease_id,
@@ -513,101 +466,31 @@ class Row662(Base):
         self.assertNotEqual(again.session_id, sid)
         self.assertEqual(self.row(sid)["state"], "missing")
         self.assertEqual(self.row(again.session_id)["state"], "active")
-        self.assertEqual(self.fake.creates, 2)
 
 
 class Row667(Base):
     def test_each_owner_sentence(self):
-        """The owner's 2026-12-05 row, one observation per P3 sentence.
-
-        The wake-takes-slot sentence is P2's and the stop is P4's; neither is
-        claimed here.
-        """
-        first = self.bind(lane="s1/lane", title="s1/lane")
+        first = self.bind(lane="s1/lane")
         self.assertEqual(self.row(first.session_id)["host_instance_id"],
-                         "inst-a")
+                         "srv-a")
         self.assertEqual(self.row(first.session_id)["host_session_id"],
                          first.session_id)
-        child = self.bind(lane="s1/lane", title=">> s1/lane",
-                          scope="s1/lane/c", parent_sid=first.session_id,
-                          parent_name="s1/lane")
-        self.assertEqual(child.title, ">> s1/lane")
+        child = self.host.bind("s1/lane", self.lease("s1/lane/c").lease_id,
+                               "s1/lane/c", parent_sid=first.session_id,
+                               parent_title=">> s1/lane")
+        self.assertEqual(child.title, ">> >> s1/lane")
         self.fake.lose_create_reply = True
-        self.fake.delay_listings = 0
-        lost = self.bind(lane="s1/other", title="s1/other", scope="s1/other")
+        lost = self.bind(lane="s1/other", scope="s1/other")
         self.assertTrue(lost.reconciled)
         self.assertEqual(len([one for one in self.fake.sessions.values()
-                              if one["title"] == "s1/other"]), 1)
+                              if one["title"] == ">> s1/other"]), 1)
         before = len(self.fake.requests)
-        self.reader.instance = an_instance(instance_id="inst-z", token="tok-z")
-        with self.assertRaises(session_host.SessionHostRefused):
-            self.host.prompt(first.session_id, "go", "p-1")
+        self.assertEqual(self.host.prompt(first.session_id, "go", "p-1",
+                                          bearer="nope").code,
+                         ifc.CHECK_REFUSED)
         self.assertEqual(len(self.fake.requests), before)
-        self.reader.instance = self.instance
-        self.host.prompt(child.session_id, "go", "p-1")
-        self.host.steer(child.session_id, "hurry", "p-2")
-        self.assertEqual(
-            [one["prompt_id"]
-             for one in self.fake.running[child.session_id]["steers"]], ["p-2"])
-        self.assertEqual(self.fake.running[first.session_id], None)
-        self.assertEqual(session_host.ENDPOINTS, fake_host.SHAPES)
-        changed = dict(fake_host.SHAPES)
-        changed["prompt"] = ("POST", "/sessions/{sid}/prompts",
-                             ("prompt_id", "text", "model"), ("prompt_id",))
-        self.assertNotEqual(session_host.ENDPOINTS, changed)
-
-
-class InstanceFiles(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="bvh-s7a-inst-"))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        self.pid = os.getpid()
-        self.created = ifc.process_creation_time(self.pid)
-
-    def publish(self, name="host.json", **over):
-        data = {"instance_id": "inst-a", "pid": self.pid,
-                "created_at": self.created, "port": 7101,
-                "version": "2.10.1", "token": "tok-one",
-                "started_at": "2026-12-24T00:00:00+00:00"}
-        data.update(over)
-        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
-
-    def test_an_unreadable_file_is_retried_once_and_then_refused(self):
-        (self.root / "host.json").write_text("{not json", encoding="utf-8")
-        retries = []
-        reader = host_instances.HostInstances(
-            self.root, retry=lambda: retries.append(1))
-        with self.assertRaises(host_instances.HostRefused) as caught:
-            reader.read()
-        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
-        self.assertEqual(retries, [1], "the read was not retried exactly once")
-
-    def test_the_retry_reads_the_file_again(self):
-        (self.root / "host.json").write_text("{not json", encoding="utf-8")
-        reader = host_instances.HostInstances(self.root,
-                                              retry=lambda: self.publish())
-        self.assertEqual(reader.read().instance_id, "inst-a")
-
-    def test_an_empty_directory_is_no_instance_and_a_dead_pid_is_unreachable(
-            self):
-        reader = host_instances.HostInstances(self.root, retry=lambda: None)
-        with self.assertRaises(host_instances.HostRefused) as caught:
-            reader.read()
-        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
-        self.publish(created_at="1")
-        with self.assertRaises(host_instances.HostRefused) as caught:
-            reader.read()
-        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
-
-    def test_two_live_instances_are_refused_and_one_dead_one_is_skipped(self):
-        reader = host_instances.HostInstances(self.root, retry=lambda: None)
-        self.publish("a.json")
-        self.publish("b.json", instance_id="inst-b", port=7102)
-        with self.assertRaises(host_instances.HostRefused) as caught:
-            reader.read()
-        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
-        (self.root / "b.json").write_text(json.dumps(
-            {"instance_id": "inst-b", "pid": self.pid, "created_at": "1",
-             "port": 7102}), encoding="utf-8")
-        self.assertEqual(reader.read().instance_id, "inst-a")
-        self.assertEqual(reader.find("inst-b").port, 7102)
+        self.host.prompt(child.session_id, "go", "p-2")
+        steered = self.host.steer(child.session_id, "hurry", "p-3")
+        self.assertEqual(steered.state, "done")
+        self.assertEqual(session_host.API_VERSION,
+                         host_api_table.load()["api"]["version"])

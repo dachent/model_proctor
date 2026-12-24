@@ -31,7 +31,7 @@ class Retry(unittest.TestCase):
 
     def test_only_a_classified_failure_is_retried(self):
         self.assertTrue(retry.decide({"status": 503}, 0)["retry"])
-        unclassified = retry.decide({"status": 418, "reason": "teapot"}, 0)
+        unclassified = retry.decide({"reason": "teapot"}, 0)
         self.assertEqual(unclassified["class"], "unclassified")
         self.assertFalse(unclassified["retry"],
                          "an unclassified failure was retried")
@@ -46,6 +46,15 @@ class Retry(unittest.TestCase):
                          "unclassified")
         self.assertEqual(retry.classify({"text": "HTTP 429 from provider"}),
                          "rate_limited")
+        self.assertEqual(retry.classify({"status": 401,
+                                         "text": "429 tokens used"}),
+                         "permanent", "a status lost to a word in the text")
+        self.assertEqual(retry.classify({"status": 200,
+                                         "text": "no rate limit"}),
+                         "permanent", "a 200 was read as a rate limit")
+        self.assertEqual(retry.classify({"status": 400,
+                                         "text": "line 429: invalid"}),
+                         "permanent")
 
 
 class R096(unittest.TestCase):

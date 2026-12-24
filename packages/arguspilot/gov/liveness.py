@@ -96,11 +96,17 @@ def flag(turn, now):
             "window_s": WINDOW_S}
 
 
-def complete(turn, alive_children=()):
-    """True only for an ended turn with no living child (GOV-2's wrapper)."""
+def complete(turn, alive_children=None):
+    """True only for an ended turn with no living child (GOV-2's wrapper).
+
+    `None` means the caller did not look the children up: that is UNKNOWN, and
+    unknown is never "complete".
+    """
+    if alive_children is None:
+        return None
     if turn.state != "ended":
         return False
-    return not [one for one in (alive_children or ()) if one]
+    return not [one for one in alive_children if one]
 
 
 def require_artifact(claim, artifacts):

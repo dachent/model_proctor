@@ -65,7 +65,7 @@ class FakeHost:
     """One host process: sessions, queues, turns, and a server on its own port."""
 
     def __init__(self, server_id="srv-a", host_version="2.10.2",
-                 token="tok-fake-0123456789"):
+                 token="testbearer-yyyyyyyyyyyyyyyy"):
         self.server_id = server_id
         self.host_version = host_version
         self.token = token
@@ -81,6 +81,7 @@ class FakeHost:
         self.slow = None
         self.error = None
         self.drop_queue_on_cancel = False
+        self.error_on = None
         self._seq = 0
         self._lock = threading.Lock()
         self.server = None
@@ -223,7 +224,7 @@ class FakeHost:
             self._answer(handler, 200, 40001,
                          f"unsupported query: {unknown_query}")
             return
-        if self.error is not None:
+        if self.error is not None and self.error_on in (None, name):
             code, msg = self.error
             self.error = None
             self._answer(handler, 200, code, msg)
@@ -355,7 +356,6 @@ class FakeHost:
             had = one["active"] is not None
             if had:
                 self.finish(sid, "interrupted")
-                one["activity"] = "idle"
             if self.drop_queue_on_cancel:
                 one["queued"] = []
             else:
