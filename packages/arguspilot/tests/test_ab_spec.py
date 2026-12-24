@@ -238,6 +238,15 @@ class Shapes(unittest.TestCase):
         self.assertFalse(answer.ok)
         self.assertEqual(answer.codes(), ["ab_spec_invalid"])
 
+    def test_a_host_file_that_cannot_be_read_is_a_counted_refusal(self):
+        # CTL-2 through one reader: an unreadable input is refused, not raised.
+        _line, spec = honest_spec()
+        gone = Path(shop().dir, "no-such-pulls.json")
+        spec["host"]["pull_requests"] = str(gone)
+        answer = ab_spec.check(spec, stage="before_b")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["inputs_incomplete"])
+
 
 class LastRuns(unittest.TestCase):
     def test_last_runs_never_ended_well_is_named_before_the_sprint(self):

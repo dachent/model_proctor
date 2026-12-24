@@ -389,6 +389,10 @@ def check(spec, policy=None, stage="before_compare", history=None,
                               "%s's last runs never ended well; that is reported "
                               "before the sprint starts, not at admission"
                               % (project or "the project"))
+    except gate_base.InputRefused as exc:
+        # an unreadable host or policy file is gate_base's counted refusal (CTL-2),
+        # never an exception out of the gate: the CLI prints its code and counts
+        decision.refusals.append((exc.code, str(exc)))
     except Refused as exc:
         decision.refusals.append((exc.code, exc.detail))
     return decision
