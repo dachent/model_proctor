@@ -85,33 +85,39 @@ def build(family, *, conn=None, leases=None, config=None, wait=None):
 
 
 def _fake(*, conn=None, leases=None, config=None, wait=None):
-    """The test family: the shipped wiring over the repository's own doubles."""
+    """The test family: the shipped wiring over the repository's own doubles.
+
+    The fake host is S7a-A's loopback server; the adapter speaks to it through
+    the shipped `HTTPTransport`, so the path under test is the shipped one.
+    """
     import adapter_doubles
     import fake_host
     import host_instances
     import session_host
 
+    token = "tok-fake-0123456789"
+    fake = fake_host.FakeHost(server_id=config.get("instance_id") or "srv-fake",
+                              host_version="2.10.2", token=token)
+    fake.start()
     instance = host_instances.Instance(
-        instance_id=config.get("instance_id") or "inst-fake",
-        pid=os.getpid(),
-        created_at=ifc.process_creation_time(os.getpid()),
-        port=7101, version="fake-2.10.1", token="token-not-stored",
-        path="<memory>", started_at="2026-01-01T00:00:00+00:00")
-    host = fake_host.FakeHost(instance)
+        server_id=fake.server_id if hasattr(fake, "server_id") else "srv-fake",
+        host="127.0.0.1", port=fake.port, pid=os.getpid(),
+        token=token, host_version="2.10.2", started_at=0.0,
+        path="<memory>")
 
     class Fixed:
         def read(self):
             return instance
 
         def alive(self, one):
-            return host_instances.alive(one)
+            return True
 
-    gate = session_host.SlotGate(leases) if leases is not None else None
-    host_pages = config.get("host_pages")
     adapter = session_host.SessionHost(
-        Fixed(), transport=host, conn=conn, slots=gate, pages=host_pages,
+        Fixed(), transport=session_host.HTTPTransport(), conn=conn,
+        slots=getattr(session_host, "SlotGate")(leases) if leases is not None
+        else None, pages=config.get("host_pages"),
         wait=wait or (lambda seconds: None))
-    adapter.fake = host
+    adapter.fake = fake
     adapter.instance = instance
     return Adapters("fake", adapter_doubles.StrictTracker(),
                     adapter_doubles.StrictCodeHost(), adapter)

@@ -308,6 +308,12 @@ class Governor:
             else None
 
     def close(self):
+        fake = getattr(self.host, "fake", None)
+        if fake is not None:
+            try:
+                fake.stop()
+            except Exception:
+                pass
         for handle in (self._meter, self._leases, self._register, self._writer):
             try:
                 if handle is not None:

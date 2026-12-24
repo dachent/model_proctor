@@ -206,7 +206,17 @@ class GovCase(unittest.TestCase):
             sys.pycache_prefix = self.saved_prefix
 
     def governor(self, **over):
-        """The governor, started the way it ships, on the fake adapter family."""
+        """The governor, started the way it ships, on the fake adapter family.
+
+        S7a-C's seat verdict is a seam: unless a test registers its own, this one
+        stands in for `gov/seats.py` and names the first model of the roster, so
+        the driver can show a start with a model the way the shipped path will.
+        """
+        import gov
+        if over.pop("seats", True):
+            gov.register("seats", lambda target, models=None: {
+                "ok": True, "model": (models or ["fake/one"])[0],
+                "state": "passed", "reason": "the kit's stand-in for S7a-C"})
         body = self.roots.config(**over)
         governor = tick.Governor(body)
         self.addCleanup(governor.close)

@@ -61,6 +61,16 @@ class SlotGate:
 
     def take(self, lane, session_id, agent=None, ttl_seconds=DEFAULT_SLOT_TTL,
              lease_id=None):
+        """A start takes a slot; a wake reuses the one its session already holds."""
+        for slot in self.meter._leases.held_slots():
+            if str(slot.session_id).casefold() == str(session_id).casefold():
+                return slot
+            if lease_id:
+                row = self.meter._leases._conn.execute(
+                    "SELECT lease_id FROM slot_leases WHERE id=?",
+                    (slot.slot_id,)).fetchone()
+                if row is not None and row["lease_id"] == lease_id:
+                    return slot
         try:
             return self.meter.request_slot(lane, session_id, agent,
                                            ttl_seconds)
