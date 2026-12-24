@@ -128,6 +128,10 @@
     "kind": "added"
   },
   {
+    "test": "core/tests/test_incidents.py::OrphanTest::test_a_close_this_call_made_in_the_json_is_success_when_the_store_returns",
+    "kind": "added"
+  },
+  {
     "test": "core/tests/test_incidents.py::OrphanTest::test_a_closed_row_the_store_lacks_changes_nothing",
     "kind": "added"
   },
@@ -185,6 +189,10 @@
   },
   {
     "test": "core/tests/test_incidents.py::OrphanTest::test_an_unknown_status_word_counts_as_open",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_incidents.py::OrphanTest::test_closing_an_open_row_the_store_cannot_hold_names_the_file",
     "kind": "added"
   },
   {
