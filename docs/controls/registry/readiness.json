@@ -16,14 +16,14 @@
       ],
       "seed": {
         "files": {
-          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"tickets\": [\n    {\"key\": \"DEMO-1\", \"state\": \"BLOCKED\", \"dependencies\": []},\n    {\"key\": \"DEMO-2\", \"state\": \"CODING\", \"dependencies\": [\"DEMO-1\"]}\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"BLOCKED\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
         },
         "expect_exit": 3,
         "expect_code": "no_ready_work"
       },
       "twin": {
         "files": {
-          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"tickets\": [\n    {\"key\": \"DEMO-1\", \"state\": \"CODING\", \"dependencies\": []},\n    {\"key\": \"DEMO-2\", \"state\": \"CODING\", \"dependencies\": [\"DEMO-1\"]}\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"CODING\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
         },
         "expect_exit": 0
       },

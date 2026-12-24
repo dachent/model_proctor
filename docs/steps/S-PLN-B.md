@@ -57,13 +57,16 @@ them is P6's.
 
 ### A24 — dependency direction
 
-One direction in the interface. The project's config declares which link means
-"blocks" as `tracker.blocks_link`, default `is blocked by` (the provider's inward
-link), and every adapter normalises into `TicketView.dependencies` = the keys
-that must be complete before this one. A link an adapter cannot classify is not a
-dependency and is reported; two links between one pair in opposite directions is
-a T3 finding and refuses readiness. P1 validates and defaults the key name; P3
-reads the normalised edges and takes the default from there.
+One meaning, everywhere: `TicketView.dependencies` is the set of keys that must
+be **complete first** — the adapter normalises, readiness never reverses an edge,
+and both directions of one pair are a cycle like any other. The project's config
+says which of the tracker's own link names that is and in which direction, as
+`tracker.blocks_link` (closed list: `is blocked by` inward, `blocks` outward),
+and **one public function** hands it to the adapter: `project_config.adapter_link
+(config)` returns `{"name": ..., "direction": "inward"|"outward"}`. Readiness
+takes no link name at all: it reads the dependencies a normalised view carries.
+P1 validates and publishes the key; the adapter reads the function; P3 consumes
+the normalised view.
 
 ## P1 — CFG-1: one config, one validator, one policy
 
@@ -101,8 +104,9 @@ floor is read from the module that owns it, never repeated as a literal:
 | `verification.lanes` | `decisions.LANES` | a subset, never a lane the plan does not have |
 
 `settings.release_refs` is the one key the CFG-2/MRG-4 ruling of 2026-12-24
-(point 1) adds here: the release refs a project's settings are read on, as names
-or patterns, **required** and allowed to be empty — a project that releases from
+(point 1) adds here: the release refs a project's settings are read on, as full
+`refs/heads/...` names by git's own rules with at most one trailing `*`
+(`release/v1+hotfix` is legal), **required** and allowed to be empty — a project that releases from
 no extra branch states that. S-PLN-D reads the list from this config; a ref no
 read answers is UNKNOWN and refuses dispatch. A ref with a space, or the same ref
 twice, is refused: a pattern that matches nothing would leave a branch unread in
@@ -116,44 +120,44 @@ where"; an unknown key is still `unknown_key`, and the key is validated in
 means nothing beyond what the scan already permits: no surface is opened by
 omission.
 
-## P3 — TRK-1: the board, judged
+## P3 — TRK-1: the board, judged by the project's config
 
-The adapter offers the **board**: every ticket of the selection that is not
-finished, with its state and its links, the members of a cycle included. This
-module alone judges it (lead ruling 2026-12-24, points 1-3, and the first
-review's scenes):
+The adapter offers the **board**; `core/readiness.py` judges it, and every rule it
+judges by comes from the project's validated config (second review, R1-R4):
 
-- **ready** = the ticket's own state lets work begin or go on, *and* every
-  blocker is complete. Everything else is in `blocked`, one entry per ticket,
-  with the reason and the blocker named;
-- a blocker on no page is read with `read_ticket`; one that cannot be read leaves
-  its dependent `blocker_unknown`. **Complete** = the tracker says done and, where
-  our ledger knows the blocker, its ledger state is DONE too (`not_landed`
-  otherwise);
-- a **cycle** blocks its members and whatever hangs on them, each named with the
-  cycle, and the rest of the board stays ready — one event records it all;
-- **EMPTY** is an honest empty board (exit 0); **BLOCKED** is work that exists and
-  cannot start (exit 3), never `[]` that reads as "nothing to do" (D4);
-- keys are compared exactly: a ticket whose links are unusable is `unreadable`,
-  one whose own key is unusable stops the scan.
+- **Your own statuses** (R1): `tracker.statuses` names `workable`, `done` and
+  `held`, each a closed list, workable and done never empty, no text in two lists,
+  compared exactly. Ready means the state is a `workable` word and every blocker
+  is a `done` word that our ledger has landed; any other word, or none, is blocked
+  with `state_unknown` and the text named.
+- **One link meaning** (R2): the view's dependencies are always "must be complete
+  first"; readiness never reverses them, and both directions of one pair are a
+  cycle. The adapter gets its direction from `project_config.adapter_link`.
+- **A validated config, or nothing** (R3): `scan(adapter, config)` takes the value
+  `project_config.validate` makes and no loose parameters; the selection, the
+  statuses, the link and the off-board bound (`tracker.blocker_wait`) all come
+  from it.
+- **The selection is part of the read** (R4): every selected key is on the board,
+  read singly, or named `selected_key_missing`; the selection is in the read, the
+  digest and the event. An empty board is EMPTY only for an epic or milestone
+  selection that answered nothing twice.
+- **Nothing is guessed** (R5, R6, R11): one normaliser turns each raw ticket into
+  a well-shaped row or an `unreadable` one with its cause; the duplicate check runs
+  first, unreadable rows included; two differing copies make the read unstable; a
+  `read_ticket` answer with another key is unreadable; keys have the provider's
+  shape and are compared exactly.
+- **The record cannot be fooled** (R7, R8): the command carries the finished read,
+  the handler re-derives the digest from the document itself, requires two
+  agreeing board reads or a named fault, and refuses the record when the ledger
+  read fails. Whatever `scan` can answer, the handler records.
+- Faults — a 403, a timeout, a page that is not a page, paging that cannot be shown
+  complete, a board that will not settle — are BLOCKED with their page and reason.
+  The CLI exits 0 (READY or an honest empty board), 3 (BLOCKED) and 2 (refused).
 
-`scan()` is the read and nothing else: it runs outside every transaction, reads
-until two reads in a row agree in keys, states and links (at most three; else
-`board_moving`), then reads the off-board blockers. Any fault of the read — a
-403, a timeout, a page that is not a page, paging that cannot be shown complete
-— is BLOCKED with its page and reason, recorded. `judge()` is pure, and the
-scan's digest is the hash of what was read.
-
-The record is one `decision` event written through
-`state_commands.StateCommands.apply` with a `StateRequest` for the module's own
-handler verb `readiness_scan`: **the command carries the finished read**, the
-handler re-derives its digest and refuses a mismatch, reads our ledger's ticket
-states inside its own unit, and does no network work — so a second scan meets no
-lock, which two processes prove. A24's `tracker.blocks_link` is read from the
-config and a board in both directions between one pair is a cycle of two.
-
-The adapter in this lane's tests is a local fake: S-PLN-A's `core/tests/fakes/`
-is not on this branch, and the report says so.
+The one property test (R12) builds 1,000 random boards from a fixed seed and
+compares the answer with a plain second calculation in the test: every selected key
+accounted for once, no open ticket called ready, the same answer for any page size,
+and every answer round-trips into the handler's document.
 
 ## Files
 

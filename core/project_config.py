@@ -2,42 +2,36 @@
 """project_config — CFG-1: one versioned project config, one validator.
 
 The shape is `contracts/project-config.schema.json` and this module is its
-validator. The repo is stdlib-only, so the schema file documents the shape to a
-reader and this module enforces it;
-`Shape::test_the_schema_is_not_believed_about_what_it_requires` keeps the two in
-step by behaviour.
+validator. The repo is stdlib-only, so the schema file documents the shape and
+this module enforces it; the tests check the file's claims against behaviour.
 
-Four properties the step depends on:
+What the second review's rulings put here (2026-12-24):
 
-  * **A new project is a config, not a code change** (CFG-1, R038/R042). The
-    module names no host and no project: two invented targets validate through
-    the same call. The provider kind is the closed list the adapters have.
-  * **Exactly one tracker** (CFG-1). A `kind` that is a list, a second provider
-    block, or a `tracker` that is itself a list is refused by name.
-  * **Tighten-only.** A config may narrow what the shipped modules ship and may
-    never widen it: every floor is read from the module that owns it
-    (`timeout_stack`, `decisions`), never repeated as a literal. A setting stated
-    in two places with two values is refused: a config that means two things is
-    not a config.
-  * **Nothing silently empty.** Number bounds are finite and stated; an id or a
-    kind is a strict pattern with no space; a URL carrying credentials is
-    refused and never echoed; `plan_home.allowed_authors` left out or empty means
-    **nobody** may edit the plan.
+  * **States are the project's own words** (R1): `tracker.statuses` is
+    `workable`, `done` and `held`, each a closed list, workable and done never
+    empty, no text in two lists, compared exactly. Nothing here guesses a status.
+  * **One link meaning** (R2): `TicketView.dependencies` always means "must be
+    complete first"; the adapter normalises. `tracker.blocks_link` names which
+    link of the tracker, in which direction, the adapter reads, and
+    `adapter_link(config)` is the one public function an adapter calls.
+  * **Keys are the provider's** (R5): one closed table of patterns per kind,
+    matched with `fullmatch`, and a refusal names a key only when it can be
+    printed safely.
+  * **Secrets are refused before anything else looks at the config** (R10): every
+    text is checked for URL user info, credential-shaped query or argument values
+    and the scan engine's own patterns, and a refusal names the field's path and
+    never the value. Every refusal in this module prints paths, not values.
+  * **A validated config is a value only this module makes** (`Validated`), so
+    `readiness.scan` can take one and no caller can hand it a dict shaped by hand.
 
 `data_policy` is validated by `interfaces.validate_data_policy`, which is
 `scan_engine.validate_policy`: the config and an outbound write read the same
-object through the same call, so they cannot disagree (STO-7). The one key the
-plan puts there beyond the scan's own — what may be published and where (plan
-line 178) — is `publish`, and the engine validates it.
-
-Refusals are `interfaces.InterfaceRefused` with an existing code:
-`schema_refused` for the shape and `policy_refused` for the policy. No code is
-added to `interfaces.CODES` (R-S2-3).
+object through the same call (STO-7).
 
 Stdlib only, Python 3.10.
 
 CLI:
-  python core/project_config.py --config <path> [--json]
+  python core/project_config.py --config <path>
 """
 import argparse
 import copy
@@ -54,6 +48,7 @@ if _HERE not in sys.path:
 import decisions  # noqa: E402
 import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import scan_engine  # noqa: E402
 import timeout_stack  # noqa: E402
 
 SCHEMA = "bvh.project-config/v1"
@@ -66,70 +61,104 @@ CONTROLS = ("ctl-cfg-1-project-config",)
 
 TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
             "verification", "publish", "settings", "policy", "data_policy")
-TRACKER_KEYS = ("kind", "url", "project", "blocks_link")
+TRACKER_KEYS = ("kind", "url", "project", "statuses", "blocks_link",
+                "blocker_wait")
 CODE_KEYS = ("host", "repo", "default_branch")
 SELECTION_KEYS = ("keys", "epic", "milestone")
 PLAN_HOME_KEYS = ("kind", "allowed_authors")
-# PLN-1: the ticket is the only plan home, so "comment on the ticket" is the
-# only kind there is; a config naming a second home has nowhere to put a plan.
 PLAN_HOME_KINDS = ("comment",)
 VERIFICATION_KEYS = ("trusted_commands", "verify_timeout_s",
                      "stagnation_threshold", "max_dispatches",
                      "dispatch_timeout_s", "grace_s", "lanes")
 PUBLISH_KEYS = ("auto_publish_generated", "credential_profile")
-# CFG-2/MRG-4 (lead ruling 2026-12-24, point 1): the branches a project releases
-# from are named here, not passed as arguments.
 SETTINGS_KEYS = ("release_refs",)
+STATUS_KEYS = ("workable", "done", "held")
 
-# The providers the adapters have. A kind outside it is a project asking for an
-# adapter nobody wrote, which is refused here rather than discovered later.
-TRACKER_KINDS = ("jira", "bitbucket", "fixture")
+TRACKER_KINDS = ("jira", "bitbucket", "github", "fixture")
 
-# An id or a host: lower case, no space, no glob. A name with a space makes one
-# project two ids in the ledger and the leases.
-NAME_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
-# A release ref: the full name, with at most one trailing star.
-REF_PATTERN = re.compile(r"^refs/heads/[A-Za-z0-9._/-]+\*?$")
-URL_PATTERN = re.compile(r"^(?P<scheme>https?)://(?P<host>[^/@\s:]+)(?::\d+)?"
-                         r"(?P<path>/[^\s@]*)?$")
+# R5: the key's shape per tracker kind, in one closed table, matched with
+# fullmatch. Jira allows an underscore and digits in the project part and up to
+# ten digits; Bitbucket and GitHub number their issues plainly.
+KEY_PATTERNS = {
+    "jira": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
+    "fixture": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
+    "bitbucket": r"[0-9]{1,10}",
+    "github": r"[0-9]{1,10}",
+}
 
-# A24: the two link names whose direction is known (the same closed list
-# readiness reads). The value names the link that means "must be complete first".
-BLOCKS_LINKS = ("is blocked by", "blocks")
+NAME_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*")
+AUTHOR_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._@-][a-z0-9]+)*")
+URL_PATTERN = re.compile(r"https?://[^/@\s:]+(?::[0-9]+)?(?:/[^\s@]*)?")
+REPO_PATTERN = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# A query or an argument that carries a credential by its name (R10).
+SECRET_ARG = re.compile(r"(?i)(?:^|[?&;\s])"
+                        r"(?:token|api[_-]?key|access[_-]?token|password|passwd|"
+                        r"secret|client[_-]?secret|bearer)\s*[=:]\s*\S+")
+SECRET_FLAG = re.compile(r"(?i)--(?:password|passwd|token|api[_-]?key|secret)"
+                         r"(?:=|\s+)\S+")
 
-# The shipped floors, read from their owners. A config may only tighten them.
+# A24/R2: the link names this harness knows and the direction each carries for
+# the adapter. `inward` means "the linked key must be complete first" already;
+# `outward` means the tracker words it from the other side and the adapter
+# reverses it. Readiness never uses this: it only ever sees dependencies.
+ADAPTER_LINKS = {
+    "is blocked by": {"name": "is blocked by", "direction": "inward"},
+    "blocks": {"name": "blocks", "direction": "outward"},
+}
+
 FLOORS = {
     "verify_timeout_s": timeout_stack.DEFAULT_VERIFY_TIMEOUT_S,
     "stagnation_threshold": decisions.STAGNATION_THRESHOLD,
     "max_dispatches": decisions.DEFAULT_MAX_DISPATCHES,
 }
-# Finite bounds: a timeout of 1e999 is a verifier with no limit, and one of 0 is
-# a verifier that never runs.
 MAX_TIMEOUT_S = 86400.0
 MAX_DISPATCH_TIMEOUT_S = 86400.0
 MAX_GRACE_S = float(timeout_stack.KILL_GRACE_MAX_S)
-
-# `policy` restates the same floors; anything else there is a value nobody reads.
+MAX_BLOCKER_WAIT = 500
 POLICY_KEYS = ("verify_timeout_s", "stagnation_threshold", "max_dispatches")
 
 
+class Validated(dict):
+    """A config this module validated. Only `validate` and `load` make one."""
+
+    __slots__ = ()
+
+
 def _shape(call, detail):
-    """The one shape refusal: a documented code and the field named."""
+    """The one shape refusal: a documented code and the field's path."""
     raise ifc.InterfaceRefused(INTERFACE, call, ifc.SCHEMA_REFUSED, detail)
+
+
+def _printable(text, limit=24):
+    """A text a refusal may quote: no control characters, no lone surrogates."""
+    if not isinstance(text, str):
+        return None
+    if CONTROL.search(text) or any(0xD800 <= ord(char) <= 0xDFFF
+                                   for char in text):
+        return None
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def _text(value, where):
     if not isinstance(value, str) or not value.strip():
         _shape(where, "must be a non-empty string")
+    if CONTROL.search(value) or any(0xD800 <= ord(char) <= 0xDFFF
+                                    for char in value):
+        # a newline at the end of an id is a second id (review 2, point 5)
+        _shape(where, "carries a control character")
     return value
 
 
+def _full(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
 def _name(value, where):
-    """An id, a host or a kind: a strict pattern with no space."""
     _text(value, where)
-    if not NAME_PATTERN.match(value):
-        _shape(where, "%r is not a name: lower case letters, digits, and "
-                      "'.', '-' or '_' between them" % (value,))
+    if not _full(NAME_PATTERN, value):
+        _shape(where, "is not a name: lower case letters, digits, and '.', '-' "
+                      "or '_' between them")
     return value
 
 
@@ -142,8 +171,9 @@ def _object(value, where):
 def _keys(value, allowed, where):
     unknown = sorted(set(value) - set(allowed))
     if unknown:
+        named = [one for one in (_printable(item) for item in unknown) if one]
         _shape(where, "unknown key: %s (known: %s)"
-               % (unknown, sorted(allowed)))
+               % (named or "one that cannot be printed", sorted(allowed)))
     return value
 
 
@@ -153,26 +183,23 @@ def _text_list(value, where, allow_empty=False):
     if not value and not allow_empty:
         _shape(where, "must name at least one entry")
     for entry in value:
-        if not isinstance(entry, str) or not entry.strip():
-            _shape(where, "entries must be non-empty strings")
+        _text(entry, where)
     return value
 
 
 def _number(value, where, *, low=None, high=None):
-    """A finite number inside its bounds; never an infinity, never a NaN."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         _shape(where, "must be a number")
     try:
         number = float(value)
     except (OverflowError, ValueError):
-        _shape(where, "%r is not a number a store can hold" % (value,))
+        _shape(where, "is not a number a store can hold")
     if not math.isfinite(number):
-        _shape(where, "%r is not finite: a limit that is not a number is no "
-                      "limit" % (value,))
+        _shape(where, "is not finite: a limit that is not a number is no limit")
     if low is not None and number < low:
-        _shape(where, "%r is below %r" % (value, low))
+        _shape(where, "is below %r" % (low,))
     if high is not None and number > high:
-        _shape(where, "%r is above %r" % (value, high))
+        _shape(where, "is above %r" % (high,))
     return number
 
 
@@ -180,9 +207,9 @@ def _whole(value, where, *, low=1, high=None):
     if isinstance(value, bool) or not isinstance(value, int):
         _shape(where, "must be a whole number")
     if value < low:
-        _shape(where, "%r is below %r" % (value, low))
+        _shape(where, "is below %r" % (low,))
     if high is not None and value > high:
-        _shape(where, "%r is above %r" % (value, high))
+        _shape(where, "is above %r" % (high,))
     return value
 
 
@@ -194,42 +221,123 @@ def _section(config, name, required=True):
     return _object(config[name], name)
 
 
+# -- secrets, before anything else looks at the config (R10) -----------------
+def _texts(value, path, out):
+    """Every text in the document with its path, in document order."""
+    if isinstance(value, dict):
+        for key in value:
+            _texts(value[key], "%s.%s" % (path, key) if path else str(key), out)
+    elif isinstance(value, list):
+        for position, item in enumerate(value):
+            _texts(item, "%s[%d]" % (path, position), out)
+    elif isinstance(value, str):
+        out.append((path, value))
+    return out
+
+
+def _text_sweep(config):
+    """Every text in the document: no control character, no lone surrogate.
+
+    R5's one property, checked once for the whole file, so a newline at the end of
+    an id, a status or a ref cannot make one thing look like two.
+    """
+    for path, text in _texts(config, "", []):
+        if CONTROL.search(text):
+            _shape(path or "config", "carries a control character")
+        if any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+            _shape(path or "config", "carries a lone surrogate")
+    return config
+
+
+def secrets_check(config):
+    """Refuse a credential anywhere in the config; the value is never repeated."""
+    for path, text in _texts(config, "", []):
+        where = path or "config"
+        if "@" in text and "://" in text:
+            _shape(where, "carries credentials in a URL: refused, and not "
+                          "repeated here")
+        if SECRET_ARG.search(text) or SECRET_FLAG.search(text):
+            _shape(where, "carries a credential-shaped value or argument: "
+                          "refused, and not repeated here")
+        if scan_engine.scan_text(text).findings:
+            _shape(where, "matches a secret pattern: refused, and not repeated "
+                          "here")
+    return config
+
+
+# -- sections ---------------------------------------------------------------
+def _statuses(config):
+    """R1: the project's own words for workable, done and held."""
+    tracker = _object(config.get("tracker"), "tracker")
+    statuses = _object(tracker.get("statuses"), "tracker.statuses")
+    _keys(statuses, STATUS_KEYS, "tracker.statuses")
+    lists = {}
+    for name in STATUS_KEYS:
+        if name not in statuses:
+            _shape("tracker.statuses." + name, "required (CFG-1, R1)")
+        # the emptiness rule is the one below, for all three: one guard, one test
+        values = _text_list(statuses[name], "tracker.statuses." + name,
+                            allow_empty=True)
+        for text in values:
+            if text != text.strip():
+                # a status is compared exactly: a trailing space is another status
+                _shape("tracker.statuses." + name,
+                       "a status carries a leading or trailing space")
+        lists[name] = list(values)
+    for name in ("workable", "done"):
+        if not lists[name]:
+            # an empty workable list makes every ticket unworkable and an empty
+            # done list makes no blocker ever complete
+            _shape("tracker.statuses." + name, "must not be empty")
+    seen = {}
+    for name in STATUS_KEYS:
+        for text in lists[name]:
+            if text in seen:
+                _shape("tracker.statuses." + name,
+                       "names a status that is already in %r" % (seen[text],))
+            seen[text] = name
+    statuses.update(lists)
+    return statuses
+
+
 def _tracker(config):
     tracker = _section(config, "tracker")
     _keys(tracker, TRACKER_KEYS, "tracker")
     if "kind" not in tracker:
         _shape("tracker.kind", "required: exactly one tracker.kind (CFG-1)")
     if isinstance(tracker["kind"], (list, tuple)):
-        _shape("tracker.kind", "exactly one provider: got %r"
-               % (list(tracker["kind"]),))
-    kind = _name(tracker["kind"], "tracker.kind")
-    if kind not in TRACKER_KINDS:
-        _shape("tracker.kind", "%r is not a provider the adapters have: %s"
-               % (kind, list(TRACKER_KINDS)))
+        _shape("tracker.kind", "exactly one provider")
+    _text(tracker["kind"], "tracker.kind")
+    if not _full(NAME_PATTERN, tracker["kind"]) or \
+            tracker["kind"] not in TRACKER_KINDS:
+        _shape("tracker.kind", "is not a provider the adapters have: %s"
+               % (list(TRACKER_KINDS),))
     if "url" in tracker:
         _url(tracker["url"], "tracker.url")
     if "project" in tracker:
         _text(tracker["project"], "tracker.project")
+    statuses = _statuses(config)
     if "blocks_link" in tracker:
         link = _text(tracker["blocks_link"], "tracker.blocks_link")
-        if link not in BLOCKS_LINKS:
-            _shape("tracker.blocks_link", "%r is not a known link: %s"
-                   % (link, list(BLOCKS_LINKS)))
+        if link not in ADAPTER_LINKS:
+            _shape("tracker.blocks_link", "is not a known link: %s"
+                   % (list(ADAPTER_LINKS),))
         tracker["blocks_link"] = link
     else:
-        tracker["blocks_link"] = BLOCKS_LINKS[0]
+        tracker["blocks_link"] = "is blocked by"
+    wait = tracker.get("blocker_wait", 50)
+    tracker["blocker_wait"] = _whole(wait, "tracker.blocker_wait", low=1,
+                                     high=MAX_BLOCKER_WAIT)
+    tracker["statuses"] = statuses
     return tracker
 
 
 def _url(value, where):
-    """An http(s) URL with no credentials. The refusal never repeats the value."""
     _text(value, where)
     if "@" in value:
-        # a URL with user:password in it is a credential in a config file; the
-        # refusal says so and never prints it
         _shape(where, "carries credentials (user@host): refused, and not "
                       "repeated here")
-    if not URL_PATTERN.match(value):
+    if not _full(URL_PATTERN, value):
         _shape(where, "must be an http(s) URL with a host and no credentials")
     return value
 
@@ -241,13 +349,11 @@ def _code(config):
         _shape("code.host", "required (CFG-1)")
     _name(code["host"], "code.host")
     if "repo" in code:
-        repo = _text(code["repo"], "code.repo")
-        if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", repo):
-            _shape("code.repo", "%r is not owner/name" % (repo,))
+        _text(code["repo"], "code.repo")
+        if not _full(REPO_PATTERN, code["repo"]):
+            _shape("code.repo", "is not owner/name")
     if "default_branch" in code:
-        branch = _text(code["default_branch"], "code.default_branch")
-        if any(char.isspace() for char in branch):
-            _shape("code.default_branch", "a branch name carries no space")
+        _text(code["default_branch"], "code.default_branch")
     return code
 
 
@@ -257,15 +363,21 @@ def _selection(config):
     named = [name for name in SELECTION_KEYS
              if selection.get(name) not in (None, "", [])]
     if len(named) != 1:
-        # union or intersection is stated nowhere, so two of them is two
-        # readings of one config
         _shape("selection", "names exactly one of %s, got %s"
                % (list(SELECTION_KEYS), named or "none"))
-    if "keys" in selection and selection["keys"] not in (None, ""):
-        _text_list(selection["keys"], "selection.keys")
-    for name in ("epic", "milestone"):
-        if selection.get(name) is not None:
-            _text(selection[name], "selection." + name)
+    kind = config.get("tracker", {}).get("kind")
+    if named[0] == "keys":
+        keys = _text_list(selection["keys"], "selection.keys")
+        if len(set(keys)) != len(keys):
+            _shape("selection.keys", "names a key twice")
+        for key in keys:
+            if not key_ok(kind, key):
+                safe = _printable(key)
+                _shape("selection.keys",
+                       "is not a key of a %r tracker%s"
+                       % (kind, "" if safe is None else ": %r" % (safe,)))
+    else:
+        _text(selection[named[0]], "selection." + named[0])
     return selection
 
 
@@ -275,37 +387,33 @@ def _plan_home(config):
     if "kind" not in home:
         _shape("plan_home.kind", "required (PLN-1)")
     if home["kind"] not in PLAN_HOME_KINDS:
-        _shape("plan_home.kind", "%r is not a plan home; the ticket is the only "
-                                 "one: %s" % (home["kind"],
-                                              list(PLAN_HOME_KINDS)))
+        _shape("plan_home.kind", "is not a plan home; the ticket is the only "
+                                 "one: %s" % (list(PLAN_HOME_KINDS),))
     authors = home.get("allowed_authors")
     if authors is None:
         authors = []
     else:
         _text_list(authors, "plan_home.allowed_authors", allow_empty=True)
-    # absent or empty is nobody: the plan is the owner's, and a project that
-    # names no author has none — stated here so P4 reads one meaning
+        for author in authors:
+            if not _full(AUTHOR_PATTERN, author):
+                _shape("plan_home.allowed_authors", "is not an author name")
     home["allowed_authors"] = list(authors)
     return home
 
 
 def _floors(values, where):
-    """The tighten-only floors, one validator for `verification` and `policy`."""
     floors = {}
     floor = FLOORS["verify_timeout_s"]
-    timeout = _number(values.get("verify_timeout_s", floor),
-                      where + ".verify_timeout_s", low=floor,
-                      high=MAX_TIMEOUT_S)
-    floors["verify_timeout_s"] = timeout
-    threshold = _whole(values.get("stagnation_threshold",
-                                 FLOORS["stagnation_threshold"]),
-                       where + ".stagnation_threshold", low=1,
-                       high=FLOORS["stagnation_threshold"])
-    floors["stagnation_threshold"] = threshold
-    dispatches = _whole(values.get("max_dispatches", FLOORS["max_dispatches"]),
-                        where + ".max_dispatches", low=1,
-                        high=FLOORS["max_dispatches"])
-    floors["max_dispatches"] = dispatches
+    floors["verify_timeout_s"] = _number(
+        values.get("verify_timeout_s", floor), where + ".verify_timeout_s",
+        low=floor, high=MAX_TIMEOUT_S)
+    floors["stagnation_threshold"] = _whole(
+        values.get("stagnation_threshold", FLOORS["stagnation_threshold"]),
+        where + ".stagnation_threshold", low=1,
+        high=FLOORS["stagnation_threshold"])
+    floors["max_dispatches"] = _whole(
+        values.get("max_dispatches", FLOORS["max_dispatches"]),
+        where + ".max_dispatches", low=1, high=FLOORS["max_dispatches"])
     return floors
 
 
@@ -319,33 +427,29 @@ def _verification(config):
     if not isinstance(commands, list) or not commands:
         _shape("verification.trusted_commands", "must be a non-empty list of argv")
     for argv in commands:
-        if isinstance(argv, str):
-            _shape("verification.trusted_commands",
-                   "%r is a command string; argv is required" % (argv,))
+        # R9: one or more texts, the first not empty; an item may hold a space
+        # (a path with one), and a single program is a complete argv. A shell,
+        # a joined command line, a control character or an empty first item is
+        # not an argv.
         if not isinstance(argv, list) or not argv:
             _shape("verification.trusted_commands",
                    "each entry is a non-empty argv list")
         for part in argv:
-            if not isinstance(part, str) or not part.strip():
+            if not isinstance(part, str) or not part:
                 _shape("verification.trusted_commands",
-                       "argv entries must be non-empty strings")
-            if any(char.isspace() for char in part):
-                # "python -m unittest" in one item is a command line wearing
-                # argv's clothes
+                       "argv items are non-empty strings")
+            if CONTROL.search(part):
                 _shape("verification.trusted_commands",
-                       "%r holds a space: one argument per item" % (part,))
-        if len(argv) < 2:
-            _shape("verification.trusted_commands",
-                   "an argv needs a program and at least one argument")
+                       "an argv item carries a control character")
+        if not [part for part in argv if part.strip()]:
+            _shape("verification.trusted_commands", "the first item is empty")
     verification.update(_floors(verification, "verification"))
     if "lanes" in verification:
-        lanes = verification["lanes"]
-        _text_list(lanes, "verification.lanes")
+        lanes = _text_list(verification["lanes"], "verification.lanes")
         unknown = sorted(set(lanes) - set(decisions.LANES))
         if unknown:
-            _shape("verification.lanes",
-                   "%s is not a lane of the plan (%s)"
-                   % (unknown, list(decisions.LANES)))
+            _shape("verification.lanes", "is not a lane of the plan (%s)"
+                   % (list(decisions.LANES),))
     sized = [name for name in ("dispatch_timeout_s", "grace_s")
              if name in verification]
     if sized and len(sized) != 2:
@@ -359,9 +463,7 @@ def _verification(config):
         violations = timeout_stack.validate_stack(
             timeout_stack.stack_layers(timeout_s, grace_s))
         if violations:
-            _shape("verification.grace_s",
-                   "the timeout stack does not nest: %s"
-                   % "; ".join(violations))
+            _shape("verification.grace_s", "the timeout stack does not nest")
         verification["dispatch_timeout_s"] = timeout_s
         verification["grace_s"] = grace_s
     return verification
@@ -370,13 +472,11 @@ def _verification(config):
 def _publish(config):
     publish = _section(config, "publish", required=False)
     if publish is None:
-        # A11: publishing is an act, so absent is false.
         return {"auto_publish_generated": False, "credential_profile": None}
     _keys(publish, PUBLISH_KEYS, "publish")
     auto = publish.get("auto_publish_generated", False)
     if not isinstance(auto, bool):
-        _shape("publish.auto_publish_generated",
-               "must be a boolean, not %r" % (auto,))
+        _shape("publish.auto_publish_generated", "must be a boolean")
     profile = publish.get("credential_profile")
     if auto:
         if profile is None:
@@ -391,8 +491,28 @@ def _publish(config):
     return publish
 
 
+def _ref_ok(ref):
+    """A full refs/heads name by git's own rules, at most one trailing star.
+
+    S-PLN-A's rule for refs decides (review 2, R5): `release/v1+hotfix` is legal.
+    """
+    if not isinstance(ref, str) or not ref.startswith("refs/heads/"):
+        return False
+    name = ref[len("refs/heads/"):]
+    star = name.endswith("*")
+    if star:
+        name = name[:-1]
+    if not name or "*" in name or ".." in name or "@{" in name             or name.startswith("/") or name.endswith(".lock"):
+        return False
+    if name.endswith("/") and not star:
+        return False
+    for char in name:
+        if char in " ~^:?[\\" or CONTROL.search(char):
+            return False
+    return True
+
+
 def _settings(config):
-    """CFG-2/MRG-4: the refs a project's settings are read on, named here."""
     settings = _section(config, "settings")
     _keys(settings, SETTINGS_KEYS, "settings")
     if "release_refs" not in settings:
@@ -403,25 +523,18 @@ def _settings(config):
     if not isinstance(refs, list):
         _shape("settings.release_refs", "must be a list of ref names")
     for ref in refs:
-        if not isinstance(ref, str) or not REF_PATTERN.match(ref):
-            # a short name, a glob with a bracket or a star in the middle would
-            # leave a branch unread in silence
+        if not _ref_ok(ref):
+            safe = _printable(ref)
             _shape("settings.release_refs",
-                   "%r is not refs/heads/<name> with at most one trailing *"
-                   % (ref,))
+                   "is not refs/heads/<name> with at most one trailing star%s"
+                   % ("" if safe is None else ": %r" % (safe,)))
     if len(set(refs)) != len(refs):
-        _shape("settings.release_refs", "a ref is named twice")
+        _shape("settings.release_refs", "names a ref twice")
     settings["release_refs"] = list(refs)
     return settings
 
 
 def _policy(config, verification, stated_verification=None):
-    """A policy that weakens a floor is refused; one that says nothing is empty.
-
-    A floor stated under `policy` is the project's value for the same setting: it
-    lands in `verification`, and a value stated in both places must agree — one
-    setting with two values is two configs.
-    """
     policy = _section(config, "policy")
     _keys(policy, POLICY_KEYS, "policy")
     stated = (config.get("verification") or {}) \
@@ -433,18 +546,24 @@ def _policy(config, verification, stated_verification=None):
         value = floors[name]
         if name in stated and stated[name] != value:
             _shape("policy." + name,
-                   "%r here and %r under verification: one setting, one value"
-                   % (value, stated[name]))
+                   "states one setting twice with two values; one setting, one "
+                   "value")
         verification[name] = value
     return policy
 
 
 def validate(config):
-    """Validate one project config and return it with the defaults filled in."""
+    """Validate one project config; return a `Validated` with defaults applied."""
+    if isinstance(config, Validated):
+        return config
     config = copy.deepcopy(_object(config, "config"))
+    # R5 and R10: the whole file is swept for control characters and for
+    # credentials before any section looks at its own part
+    _text_sweep(config)
+    secrets_check(config)
     _keys(config, TOP_KEYS, "config")
     if config.get("schema") != SCHEMA:
-        _shape("schema", "must be %r, got %r" % (SCHEMA, config.get("schema")))
+        _shape("schema", "must be %r" % (SCHEMA,))
     if "project_id" not in config:
         _shape("project_id", "required (CFG-1)")
     project_id = _name(config["project_id"], "project_id")
@@ -453,8 +572,6 @@ def validate(config):
     code = _code(config)
     selection = _selection(config)
     plan_home = _plan_home(config)
-    # what the file stated, before the defaults are filled in: a policy value is
-    # compared with what the project wrote, not with a floor it never named
     stated_verification = copy.deepcopy(config.get("verification") or {})
     verification = _verification(config)
     publish = _publish(config)
@@ -463,18 +580,14 @@ def validate(config):
 
     if "data_policy" not in config:
         _shape("data_policy", "required (CFG-1, STO-7)")
-    # One validator, not two: the config and an outbound write read the same
-    # object through the same call (STO-7).
     data_policy = ifc.validate_data_policy(copy.deepcopy(config["data_policy"]))
     if publish["auto_publish_generated"] and \
             "plan" not in data_policy["publish"]["surfaces"]:
-        # permission to publish what we generated, with no surface that may be
-        # written, is a setting that means nothing
         _shape("publish.auto_publish_generated",
                "the data_policy opens no 'plan' surface, so nothing could be "
                "published")
 
-    normalised = copy.deepcopy(config)
+    normalised = Validated(copy.deepcopy(config))
     normalised.update({"schema": SCHEMA, "project_id": project_id,
                        "tracker": tracker, "code": code, "selection": selection,
                        "plan_home": plan_home, "verification": verification,
@@ -484,11 +597,7 @@ def validate(config):
 
 
 def load(path, is_windows=None):
-    """Read one config file through `gate_base` and validate it.
-
-    An empty, missing, unreadable or too deeply nested file is a refusal with its
-    counts (CTL-2): a config that cannot be read never reads as an empty project.
-    """
+    """Read one config file through `gate_base`, then validate it."""
     try:
         document = gate_base.read_json_file(path, name="config",
                                            is_windows=is_windows)
@@ -497,18 +606,60 @@ def load(path, is_windows=None):
     return validate(document)
 
 
+# -- the one place readers look for a config's meaning ----------------------
+def key_ok(kind, key):
+    """Is `key` a key of a tracker of this kind? One table (R5)."""
+    pattern = KEY_PATTERNS.get(kind)
+    if pattern is None or not isinstance(key, str):
+        return False
+    return re.fullmatch(pattern, key) is not None
+
+
+def statuses(config):
+    """R1: (workable, done, held), exactly as the project wrote them."""
+    tracker = config["tracker"]["statuses"]
+    return (tuple(tracker["workable"]), tuple(tracker["done"]),
+            tuple(tracker["held"]))
+
+
+def adapter_link(config):
+    """R2: which tracker link, in which direction, the adapter reads.
+
+    The one public function an adapter calls. `TicketView.dependencies` is always
+    "must be complete first"; an adapter reading an outward link reverses it
+    before it fills the view.
+    """
+    return dict(ADAPTER_LINKS[config["tracker"]["blocks_link"]])
+
+
+def selection_of(config):
+    """The selection as scan reads it: ('keys', [...]) or ('epic', 'text')."""
+    selection = config["selection"]
+    for name in SELECTION_KEYS:
+        value = selection.get(name)
+        if value not in (None, "", []):
+            return name, list(value) if name == "keys" else value
+    return None, None
+
+
+def kind_of(config):
+    return config["tracker"]["kind"]
+
+
+def blocker_wait(config):
+    return config["tracker"]["blocker_wait"]
+
+
 def blocks_link(config):
-    """A24: the link that means "must be complete first"."""
-    return config["tracker"].get("blocks_link") or BLOCKS_LINKS[0]
+    """The link name the project uses (the adapter's copy is `adapter_link`)."""
+    return config["tracker"]["blocks_link"]
 
 
 def publish_surfaces(config):
-    """What may be published, from the one validated `data_policy.publish`."""
     return frozenset(config["data_policy"].get("publish", {}).get("surfaces", ()))
 
 
 def may_publish(config, surface):
-    """Whether the project's policy opens this outbound surface at all."""
     return surface in publish_surfaces(config)
 
 
