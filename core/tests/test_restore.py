@@ -501,7 +501,13 @@ class Restore(_Helpers):
         snapshot = state_service.read_snapshot(self.state_root)
         self.assertEqual([one["key"] for one in snapshot.payload["found"]],
                          ["bvh:rw-drill"])
-        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        import state_service
+        ticket = ifc.StateRequest(request_id="R1", sid="S-tickets",
+                                  verb="next", register_revision=0,
+                                  payload={"tickets": ["P-1"]},
+                                  requested_at=AT)
+        state_service.write_request(self.spool, ticket)
+        refused = self.ask(commands, ticket)
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn("bvh:rw-drill", refused.payload["detail"])
 
@@ -1310,7 +1316,8 @@ class Restore(_Helpers):
         self.put(rid="Z1", verb="init")
         answers, named = commands.take()
         self.assertEqual(answers, [], answers)
-        self.assertEqual(len(commands.held), 200, len(commands.held))
+        # rule Q: the front holds, and every held fact behind it is named once
+        self.assertEqual(len(commands.held), 450, len(commands.held))
         commands.take()
         commands.take()
         # each request is named once, however many ticks it waits
@@ -1322,22 +1329,21 @@ class Restore(_Helpers):
         commands = self.commands(handlers={"loop_step": loop_step})
         self.accept()
         first = [one.request_id for one in commands.take()[0]]
-        self.assertEqual(first[:2], ["A000", "A001"])
-        self.assertIn("0NEW", first)
-        self.assertGreaterEqual(first.index("0NEW"), 150)
-        self.assertEqual(first[:150], ["A%03d" % index for index in range(150)])
+        # rule Q: the queue is the writer's number and the name, so the hand id
+        # that sorts first runs first, and the rest follow it
+        self.assertEqual(first[:2], ["0NEW", "A000"])
         for _tick in range(4):
             commands.take()
-        self.assertEqual(did[:3], ["A000", "A001", "A002"])
+        self.assertEqual(did[:3], ["0NEW", "A000", "A001"])
         self.assertEqual(sorted(did),
                          sorted(["A%03d" % index for index in range(450)]
                                 + ["0NEW"]))
         self.assertNotIn("Z1", did)
 
     # -- round 8, point 2 (b): held requests run in the order they were claimed -
-    def test_held_requests_run_in_the_order_they_were_claimed(self):
-        # a fixed clock makes every received_at one second: the claim's order
-        # is the only arrival there is
+    def test_held_requests_run_in_the_order_they_were_written(self):
+        # a fixed clock makes every received_at one second: rule Q orders the
+        # queue by the writer's number, and a hand id by its name
         self.post(AT)
         self.drill()
         self.restore()
@@ -1353,8 +1359,9 @@ class Restore(_Helpers):
             commands.take()
         self.assertEqual(len(commands.held), 3, commands.held)
         self.accept()
-        commands.take()
-        self.assertEqual(did, ["H3", "H2", "H1"])
+        for _tick in range(2):
+            commands.take()
+        self.assertEqual(did, ["H1", "H2", "H3"])
 
     # -- round 10, point 1: a folder away for a tick loses nothing ------------
     def test_a_folder_away_for_a_tick_keeps_its_facts(self):
@@ -1375,15 +1382,15 @@ class Restore(_Helpers):
         away = self.tmp / "away"
         folder.rename(away)
         named = []
-        for _tick in range(2):        # two ticks away: named once each
+        for _tick in range(2):        # one front a tick: the front is named
             named.extend(commands.take()[1])
         gone = [one for one in named if "file is gone" in str(one.get("why"))]
-        self.assertEqual([one["request_id"] for one in gone],
-                         ["H0", "H1", "H2"], named)
-        self.assertEqual(len(gone), 3, "each gone row is named once")
+        self.assertEqual([one["request_id"] for one in gone], ["H0"], named)
+        self.assertEqual(len(gone), 1, "the front is named once, not each tick")
         rows = [tuple(one) for one in self.conn.execute(
             "SELECT request_id, state FROM spool_requests ORDER BY rowid")]
-        self.assertEqual([one[1] for one in rows], ["received"] * 3, rows)
+        # rule Q2: only the folder's front was ever touched
+        self.assertEqual([one[1] for one in rows], ["received"], rows)
         away.rename(folder)
         self.accept()
         for _tick in range(3):
@@ -1410,8 +1417,7 @@ class Restore(_Helpers):
         folder = self.spool / "S-1"
         away = self.tmp / "away"
         folder.rename(away)
-        order = [one[1] for one in commands._held_todo()]
-        self.assertEqual(order, ["H1"], order)
+        self.assertIn(("S-1", "H1"), commands.held)
         self.assertTrue(any("file is gone" in str(one.get("why"))
                             for one in commands.take()[1]))
         self.assertEqual(did, [])
@@ -1421,7 +1427,8 @@ class Restore(_Helpers):
         self.assertEqual(did, ["H1"])
         self.assertTrue((folder / "ans-H1.json").is_file())
 
-    def test_an_away_row_keeps_no_place_from_a_row_that_is_there(self):
+    def test_an_away_row_is_the_front_and_stops_its_folder(self):
+        import state_service
         self.post(AT)
         self.drill()
         self.restore()
@@ -1434,18 +1441,25 @@ class Restore(_Helpers):
         commands.take()
         folder = self.spool / "S-1"
         (folder / "req-A000.json").unlink()
-        commands.take()          # the scan drops the path; the sort puts it last
-        order = [one[1] for one in commands._held_todo()]
-        self.assertEqual(order, ["A001", "A002", "A000"], order)
+        commands.take()          # the away row is the front (rule Q2)
         self.accept()
         commands.take()
-        self.assertTrue((folder / "ans-A001.json").is_file())
-        self.assertTrue((folder / "ans-A002.json").is_file())
+        self.assertFalse((folder / "ans-A001.json").is_file())
+        self.assertFalse((folder / "ans-A002.json").is_file())
         self.assertFalse((folder / "ans-A000.json").is_file())
         rows = self.conn.execute(
             "SELECT state FROM spool_requests WHERE request_id='A000'"
         ).fetchone()
         self.assertEqual(rows[0], "received")
+        # its way out is the file: put it back and the whole folder runs
+        state_service.write_request(self.spool, ifc.StateRequest(
+            request_id="A000", sid="S-1", verb="loop_step",
+            register_revision=0, payload={}, requested_at=AT))
+        for _tick in range(2):
+            commands.take()
+        self.assertTrue((folder / "ans-A000.json").is_file())
+        self.assertTrue((folder / "ans-A001.json").is_file())
+        self.assertTrue((folder / "ans-A002.json").is_file())
 
     # -- round 10, point 2: an unreadable marker holds a fact -----------------
     def test_a_marker_unreadable_and_repaired_runs_the_held_fact(self):
@@ -1465,7 +1479,9 @@ class Restore(_Helpers):
             "'x')")
         self.conn.commit()
         self.put(rid="H1", verb="loop_step")
-        self.put(rid="N1", verb="next")
+        state_service.write_request(self.spool, ifc.StateRequest(
+            request_id="N1", sid="S-tickets", verb="next",
+            register_revision=0, payload={}, requested_at=AT))
         answers, named = commands.take()
         self.assertEqual([(one.request_id, one.code) for one in answers],
                          [("N1", ifc.SCHEMA_REFUSED)], answers)
@@ -1506,7 +1522,7 @@ class Restore(_Helpers):
         self.assertTrue(state_service.read_answer(self.spool, "S-1", "H1").ok)
         self.assertEqual(commands.held, [("S-1", "H1")])
 
-    def test_a_held_request_whose_file_is_gone_is_named_and_lets_the_rest_run(self):
+    def test_a_held_request_whose_file_is_gone_is_named_and_waits(self):
         import state_service
         self.post(AT)
         self.drill()
@@ -1517,17 +1533,18 @@ class Restore(_Helpers):
             did.append(request.request_id)
             return {"applied": True}
         commands = self.commands(handlers={"loop_step": loop_step})
-        self.put(rid="H1", verb="loop_step")
+        self.put(rid="%020d-H1" % 1, verb="loop_step")
         for index in range(210):
-            self.put(rid="A%03d" % index, verb="loop_step")
+            self.put(rid="%020d-Z%03d" % (10 + index, index),
+                     verb="loop_step")
         commands.take()
         commands.take()
-        (self.spool / "S-1" / "req-H1.json").unlink()
+        (self.spool / "S-1" / ("req-%020d-H1.json" % 1)).unlink()
         self.put(rid="I1", verb="init")
         self.accept()
         # a restart: only the rows can say that H1 waits, and it waits as
         # received — a file that is away is no reason to lose the fact
-        self.assertIn(("S-1", "H1"), commands.held)
+        self.assertIn(("S-1", "%020d-H1" % 1), commands.held)
         commands.close()
         commands = self.commands(handlers={"loop_step": loop_step})
         named = []
@@ -1536,10 +1553,14 @@ class Restore(_Helpers):
         self.assertTrue(any("file is gone" in str(one.get("why") or one)
                             for one in named), named)
         self.assertNotIn("H1", did)
+        self.assertNotIn("A000", did, "rule Q2: nothing behind the front runs")
         rows = [tuple(one) for one in self.conn.execute(
-            "SELECT state FROM spool_requests WHERE request_id='H1'")]
+            "SELECT state FROM spool_requests WHERE request_id=?",
+            ("%020d-H1" % 1,))]
         self.assertEqual([one[0] for one in rows], ["received"], rows)
-        self.assertEqual(list(commands.unsettled), [])
+        # rule Q2: the rest of the folder is still the queue, not settled
+        self.assertNotIn(("S-1", "%020d-H1" % 1),
+                         list(commands.unsettled))
 
     # -- round 9, point 2: an unreadable marker stops nothing -----------------
     def test_an_unreadable_restore_marker_does_not_stop_the_tick(self):
@@ -1562,8 +1583,8 @@ class Restore(_Helpers):
 
     # -- round 9, point 3: a tick keeps places for the new files --------------
     def test_a_tick_keeps_places_for_a_new_request(self):
-        # e1: rows that fail every tick (claimed, never answered) cannot shut a
-        # new request out: at least NEW_PLACES of the tick are the new files'
+        # rule Q: a folder of failing rows costs one place a round, so a new
+        # request in another folder runs in the same tick
         import state_commands
         self.post(AT)
         self.drill()
@@ -1583,7 +1604,13 @@ class Restore(_Helpers):
         waiting = self.conn.execute(
             "SELECT COUNT(*) FROM spool_requests WHERE state='received'"
         ).fetchone()[0]
-        self.assertEqual(waiting, 200, waiting)
+        self.assertEqual(waiting, 1, waiting)     # the front, one place a tick
+        import state_service
+        state_service.write_request(self.spool, ifc.StateRequest(
+            request_id="I2", sid="S-other", verb="init",
+            register_revision=0, payload={}, requested_at=AT))
+        answers, named = self.commands().take()
+        self.assertIn("I2", [one.request_id for one in answers])
         read_bytes = type(self.spool).read_bytes
         owner = type(self.spool)
         had_own = "read_bytes" in owner.__dict__
@@ -2439,8 +2466,15 @@ class Shared(_Helpers):
         self.assertTrue(any("H1" in str(one) and "restore" in str(one)
                             for one in named), named)
         self.assertEqual(did, [])
-        # work and a decision are refused by name
-        refused = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        # work and a decision are refused by name (in their own folder: rule Q
+        # stops a folder at its held front)
+        import state_service
+        ticket = ifc.StateRequest(request_id="R1", sid="S-tickets",
+                                  verb="next", register_revision=0,
+                                  payload={"tickets": ["P-1"]},
+                                  requested_at=AT)
+        state_service.write_request(self.spool, ticket)
+        refused = self.ask(commands, ticket)
         self.assertEqual(refused.code, "policy_refused")
         self.assertIn(marker["drill"], refused.payload["detail"])
         # the act: the handler runs, without waiting for a reconcile

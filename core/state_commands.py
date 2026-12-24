@@ -46,6 +46,7 @@ VERBS = ("init", "reconcile", "next")
 ALLOWED_UNACCEPTED = ("init", "reconcile")
 #: `apply`'s answer when a request is held for the restore's sake.
 _HELD = object()
+_WAIT = object()          # an entry that did not finish this tick (Q2)
 GOVERNOR_ROLE = "governor"
 GOVERNOR_ACTOR = "governor"
 OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
@@ -56,14 +57,22 @@ WORK_STATES = tuple(ACTION_OF)
 ACTIONS = tuple(sorted(set(ACTION_OF.values())))
 LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SETTLE_BATCH = 200
-#: Of a tick's places, at least these belong to the new files (r9, e1).
-NEW_PLACES = 50
+#: A writer's reserve is live this long by its file time (rule Q3).
+RESERVE_SECONDS = 60
 TICK_SECONDS = 20.0
 #: The write kinds a comment listing cannot show. They are named once, on the
 #: board and in the restore refusal, so nobody reads "complete" as "checked".
 NOT_CHECKED = ("push", "pr_open", "pr_merge", "status_write", "label")
 NOT_CHECKED_TEXT = ("push, PR, status and label objects are not checked: a "
                     "comment listing cannot show them")
+
+
+def _read_json_file(path):
+    try:
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _utc(at=None):
@@ -107,16 +116,81 @@ def _digest_of(body_text):
     return hashlib.sha256(body_text.encode("utf-8")).hexdigest()
 
 
+def _answer_identity(request):
+    """The session and the loop of a `loop_bind`, for its row's answer (N5).
+
+    A spool row keeps no payload, so a bind whose file is lost after the claim
+    would name nobody, and the gate could only guess. The claim writes the two
+    names beside the hash, in the row's own answer JSON: no schema moves
+    (`core/state_schema.py` is frozen), and a row written before this keeps its
+    older answer, which the gate still reads.
+    """
+    if request.verb != "loop_bind":
+        return {}
+    payload = request.payload if isinstance(request.payload, dict) else {}
+    installed = payload.get("installed")
+    installed = installed if isinstance(installed, dict) else {}
+    session = installed.get("session_id") or payload.get("session_id")
+    loop_id = payload.get("loop_id") or installed.get("state_dir")
+    out = {}
+    for name, value in (("session", session), ("loop_id", loop_id)):
+        if _storable(value) is not None:
+            out[name] = value
+    return out
+
+
 class _Queue(dict):
     def add(self, k): self.setdefault(k)
     def discard(self, k): self.pop(k, None)
 
 
+def _repeatable(exc):
+    """True only for a store that is locked, busy, full, or an I/O error (R10).
+
+    Everything else — a binding error, a constraint the arguments break, a
+    wrong type — is final: it is answered with its own text, so nothing stays
+    "pending" for ever and a leader can act on the answer.
+    """
+    if isinstance(exc, ifc.InterfaceRefused):
+        if exc.code == ifc.LOCK_HELD:
+            return True
+        text = ("%s %s" % (exc.detail or "", exc)).lower()
+        return exc.code == ifc.SCHEMA_REFUSED and any(
+            word in text for word in ("disk", "unable to open database",
+                                      "readonly", "read-only", "not writable"))
+    if isinstance(exc, (OSError, MemoryError)):
+        return True
+    text = str(exc).lower()
+    if isinstance(exc, sqlite3.OperationalError):
+        return ("locked" in text or "busy" in text or "disk" in text
+                or "i/o" in text or "unable to open database file" in text
+                or "readonly" in text or "read-only" in text)
+    return False
+
+
 class StateCommands:
+    """The governor's side of the spool.
+
+    `handlers` is how another package applies a verb of its own through this one
+    entrance (S2-P12): a mapping `verb -> callable`, given at construction, and
+    the closed set of handler verbs is exactly its keys — a verb in neither the
+    built-in three nor the mapping refuses as an unknown verb did before.
+    `handler(conn, ledger, request)` writes its rows and its ledger event **on the
+    connection it is given**, inside the unit that also writes the spool row and
+    the answer; it opens nothing, commits nothing and publishes nothing, and an
+    `InterfaceRefused` it raises is that request's refused answer (its rows are
+    rolled back). `snapshot_parts` names the parts a handler adds to the board:
+    `name -> callable(conn)`.
+
+    Everything else is P01's: the same request id twice is the same answer, other
+    content under a used id refuses, a kill at any point is repaired by the next
+    tick, one bad file stops nobody, and a tick stops at `TICK_SECONDS`.
+    """
+
     def __init__(self, db_path, spool_root, state_root, *, role=GOVERNOR_ROLE,
                  actor=GOVERNOR_ACTOR, ledger=None, register=None, leases=None,
                  writer=None, adapter=None, tracker=None, clock=None,
-                 incidents_dir=None, handlers=None):
+                 incidents_dir=None, handlers=None, snapshot_parts=None):
         self.db_path = Path(db_path)
         self.spool_root = Path(spool_root)
         self.state_root = Path(state_root)
@@ -144,11 +218,27 @@ class StateCommands:
         # incidents are read from the store on this connection (R5), never from
         # a directory or the JSON file.
         self.incidents_dir = incidents_dir
+        # a handler may not carry the name of a built-in verb (review E): two
+        # meanings for one verb would make the queue's answer depend on who
+        # constructed the object
+        overlap = sorted(set(handlers or {}) & set(VERBS))
+        if overlap:
+            raise ValueError(
+                f"a handler may not carry a built-in verb name: {overlap}; "
+                f"the built-in verbs are {list(VERBS)}")
+        self._snapshot_parts = dict(snapshot_parts or {})
         self._seen = set()
         self._new = []
         self.unsettled = _Queue()
         self._misses = {}
         self._paths = {}
+        #: the answer files the last listing saw, and the request names per
+        #: folder: one listing decides what is gone and what is answered, so a
+        #: tick with 4,000 answered requests costs one scan and no per-file stat
+        self._answers = set()
+        self._present = {}
+        #: live writer reserves per folder, number -> file name (rule Q1, Q3)
+        self._reserves = {}
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -201,12 +291,16 @@ class StateCommands:
 
     # -- the entrance ------------------------------------------------------
     def take(self):
-        """One tick: what waits first, then the new files, one board.
+        """One tick: every loop folder's queue from the front, one round each.
 
-        A request held for a restore's sake runs before the tick's new ones, in
-        the order of its arrival — the row's `received_at`, so the order holds
-        over ticks and restarts — and never through `_settle_all`'s reordering
-        (r8, point 4). At most SETTLE_BATCH a tick.
+        RULE Q (review r6): a spool folder is a queue. Everything unfinished in
+        it — a `received` row, a file without a row, a live reserve — is ordered
+        by the writer's number and nothing else. The first entry not finished in
+        this tick, for any reason, ends that folder's queue for the tick; the
+        folders take their front in turns, so a folder of failing requests costs
+        one place and never shuts another loop out. The answers are written only
+        after the board is published (B4), and a refusal with an answer is
+        finished.
         """
         self._require_governor("take")
         answers, named = [], []
@@ -218,80 +312,167 @@ class StateCommands:
             # an unreadable marker stops nothing: every request is refused by
             # name in `_claim`, and the board is still published (r9, c1)
             unaccepted = False
-        # one already named stays where it is until the act: the tick's cap is
-        # spent on the ones not yet named, and the order is the claim's
-        # (r8, point 4). A row whose file is away is never "waiting": it has to
-        # be seen, so that its one naming happens (r10, g1)
-        waiting = {one for one in self._held_named if one in self._paths} \
-            if unaccepted else set()
-        held = [one for one in self._held_todo() if one not in waiting]
-        # at least NEW_PLACES of the tick belong to the new files, so rows that
-        # wait tick after tick cannot shut a new request out (r9, e1)
-        todo = held[:SETTLE_BATCH - NEW_PLACES]
-        have = set(todo)
-        fresh = [one for one in self._new
-                 if one not in have and one not in waiting]
-        todo += fresh[:max(NEW_PLACES, SETTLE_BATCH - len(todo))]
-        have = set(todo)
-        todo += [one for one in self.unsettled
-                 if one not in have and one not in waiting][
-            :SETTLE_BATCH - len(todo)]
-        stop = len(todo)        # what this tick applied (point 2)
+        final = {(row[0], row[1]) for row in self._conn.execute(
+            "SELECT sid, request_id FROM spool_requests "
+            "WHERE state<>'received'")}
+        queues = self._queues(final)
+        # answers a failed publish or a kill left out: the missing ones first,
+        # from the tick's own listing rather than a stat per request. A correct
+        # file is only compared, never rewritten; a wrong one is replaced by the
+        # row (P01), and the cap keeps the tick's cost bounded
+        missing = [one for one in self.unsettled
+                   if one in final and one not in self._answers]
+        late = missing[:50]
+        if len(late) < 50:      # then a bounded look at files the rows vouch for
+            for one in sorted(one for one in self.unsettled
+                              if one in final and one in self._answers):
+                if len(late) >= 50:
+                    break
+                late.append(one)
         started = time.monotonic()
-        for done, (sid, request_id) in enumerate(todo):
-            if done and time.monotonic() - started > TICK_SECONDS:
-                stop = done
-                break       # the rest stays queued, in its order (3)
-            path = self._paths.get((sid, request_id))
-            if path is None:
-                continue
-            try:
-                answer = self._apply_file(sid, request_id, path, named)
+        attempted = []
+        stuck = set()             # a folder whose front did not finish (Q2)
+        position = {sid: 0 for sid in queues}
+        while len(attempted) < SETTLE_BATCH:
+            if attempted and time.monotonic() - started > TICK_SECONDS:
+                break             # the rest stays queued, in its order
+            moved = False
+            for sid in sorted(queues):
+                if sid in stuck or position[sid] >= len(queues[sid]):
+                    continue
+                entry = queues[sid][position[sid]]
+                if entry[0] == "reserve":
+                    # a live reserve: its writer is mid-write, so the queue
+                    # ends here and nothing behind it is touched (Q2, Q3). It
+                    # is not named: a writer at work is not a fault, and only a
+                    # crashed reserve (removed in the scan) is named
+                    stuck.add(sid)
+                    continue
+                key = (sid, entry[1])
+                attempted.append(key)
+                moved = True
+                path = self._paths.get(key)
+                if path is None:
+                    # a `received` row whose file is away: applied from the
+                    # row only if the row carried the request; it does not, so
+                    # it waits and is named (the way out names the file)
+                    position[sid] += 1
+                    stuck.add(sid)
+                    continue
+                try:
+                    answer = self._apply_file(sid, entry[1], path, named)
+                except CommandsRefused as exc:
+                    stuck.add(sid)
+                    if exc.code != ifc.LOCK_HELD:
+                        named.append({"path": str(path), "why": exc.code})
+                    continue
+                except Exception as exc:
+                    # any exception ends the queue for this tick (Q2)
+                    stuck.add(sid)
+                    named.append({"path": str(path),
+                                  "why": "%s: %s" % (type(exc).__name__, exc)})
+                    continue
+                if answer is _WAIT:
+                    stuck.add(sid)      # unreadable, or its file is away
+                    continue
+                if answer is None and key in self._held:
+                    # a restore is not accepted: the folder waits (Q2), and
+                    # every held fact behind it is named once, so the owner sees
+                    # all of them (r8, point 4)
+                    self._name_held(sid, position[sid] + 1, queues[sid], named)
+                    stuck.add(sid)
+                    continue
                 if answer is not None:
                     answers.append(answer)
-            except CommandsRefused as exc:
-                if exc.code != ifc.LOCK_HELD:
-                    named.append({"path": str(path), "why": exc.code})
-            except Exception as exc:
-                named.append({"path": str(path),
-                              "why": "%s: %s" % (type(exc).__name__, exc)})
-        self._settle_all(named, todo[:stop])
+                position[sid] += 1      # finished (an answer, or nothing to do)
+            if not moved:
+                break
+        published = True
         try:
             self.publish()
         except Exception as exc:
+            published = False
             named.append({"path": str(self.state_root),
                           "why": "the snapshot was not written: %s: %s"
                                  % (type(exc).__name__, exc)})
+        if published:
+            self._settle_all(named, attempted + late)
         return answers, named
 
-    def _held_todo(self):
-        """Rows still 'received', in the order they were claimed.
+    def _queues(self, final):
+        """{sid: [(kind, request_id, name)]} — each folder's queue, in order.
 
-        `rowid` is that order; `received_at` counts whole seconds, so several
-        ticks inside one second would fall back to a name order that is nobody's
-        arrival (r8, point 2). A row whose request file is gone comes too: it is
-        named and closed, never left waiting for good (r9, b1).
+        RULE Q1: everything not finished — a file without a settled row, a
+        `received` row, a live reserve — ordered by the writer's number and
+        nothing else (not rowid, not held before fresh). A folder whose listing
+        failed is left out: nothing is known about it.
         """
+        folders = {}
+        for sid, request_id in self._paths:
+            if (sid, request_id) in final:
+                continue
+            name = "req-%s.json" % request_id
+            folders.setdefault(sid, {})[(self._number(request_id), name)] = (
+                "file", request_id, name)
+        for sid, request_id in self._held_rows():
+            if (sid, request_id) in self._paths:
+                continue              # the same entry, seen as its file
+            name = "req-%s.json" % request_id
+            folders.setdefault(sid, {})[(self._number(request_id), name)] = (
+                "row", request_id, name)
+        for sid, numbers in self._reserves.items():
+            for number, name in numbers.items():
+                folders.setdefault(sid, {}).setdefault(
+                    (number, name), ("reserve", None, name))
+        return {sid: [entries[name] for name in sorted(entries)]
+                for sid, entries in folders.items()}
+
+    def _name_held(self, sid, start, entries, named):
+        """Name every held fact behind the front once (the restore's queue)."""
+        for entry in entries[start:]:
+            if entry[0] != "file":
+                continue
+            key = (sid, entry[1])
+            if key in self._held_named:
+                continue
+            path = self._paths.get(key)
+            body = _read_json_file(path) if path is not None else None
+            if body is None or body.get("verb") not in self._handlers:
+                continue
+            self._held_named.add(key)
+            self.held.append(key)
+            named.append({"sid": sid, "request_id": entry[1],
+                          "why": "held: the store holds a restore that is not "
+                                 "accepted; it runs after accept_restored"})
+
+    def _held_rows(self):
+        """(sid, request_id) of every row still `received`."""
         try:
             rows = self._conn.execute(
                 "SELECT sid, request_id FROM spool_requests "
-                "WHERE state='received' ORDER BY rowid").fetchall()
+                "WHERE state='received'").fetchall()
         except sqlite3.Error as exc:
             raise CommandsRefused("take", ifc.SCHEMA_REFUSED,
-                                  f"the claimed rows cannot be read: {exc}") \
-                from None
-        out = []
-        for row in rows:
-            out.append((row["sid"], row["request_id"]))
-        # a row whose file is away (a folder not mounted, a synced one caught
-        # mid-sync) keeps its place in the claim's order but takes none from a
-        # row that is there: the sort is stable, so rowid still decides (r10)
-        out.sort(key=lambda one: one not in self._paths)
-        return out
+                                  f"the claimed rows cannot be read: {exc}")                 from None
+        return [(row["sid"], row["request_id"]) for row in rows]
+
+    @staticmethod
+    def _number(request_id):
+        """The writer's number a request id starts with (rule 1)."""
+        prefix = str(request_id).split("-", 1)[0]
+        if prefix.isdigit():
+            return int(prefix)
+        digits = "".join(ch for ch in str(request_id) if ch.isdigit())
+        return int(digits) if digits else 0
 
     def _scan(self, named):
         """One listing pass: new files, odd names, case twins (N2, N5, E)."""
         self._new = []
+        self._answers = set()
+        self._present = {}
+        self._unreadable = set()
+        self._reserves = {}
+        now = time.time()
         if not self.spool_root.is_dir():
             return
         try:
@@ -322,10 +503,41 @@ class StateCommands:
                               "why": "the folder name collides in case with "
                                      "the known session %r" % twins[0]})
             try:
-                files = sorted(folder.glob("req-*.json"))
+                answered = {one.name for one in folder.glob("ans-*.json")}
             except OSError as exc:
+                self._unreadable.add(folder.name)
                 named.append({"path": str(folder), "why": "listing: %s" % exc})
                 continue
+            for path in sorted(folder.glob(".reserve-*")):
+                part = path.name[len(".reserve-"):]
+                if not part.isdigit():
+                    continue
+                try:
+                    when = path.stat().st_mtime
+                except OSError:
+                    continue
+                if when > now or now - when > RESERVE_SECONDS:
+                    # a writer that crashed, or a clock in the future: the
+                    # number is free again, and the file is named once (Q3)
+                    try:
+                        path.unlink()
+                    except OSError:
+                        continue
+                    named.append({"path": str(path),
+                                  "why": "a crashed writer's reserve (older "
+                                         "than %d s): removed" % RESERVE_SECONDS})
+                    continue
+                self._reserves.setdefault(folder.name, {})[int(part)] = path.name
+            try:
+                files = sorted(folder.glob("req-*.json"))
+            except OSError as exc:
+                self._unreadable.add(folder.name)
+                named.append({"path": str(folder), "why": "listing: %s" % exc})
+                continue
+            self._present[folder.name] = {path.name[len("req-"):-len(".json")]
+                                          for path in files}
+            self._answers.update((folder.name, name[len("ans-"):-len(".json")])
+                                 for name in answered)
             for path in files:
                 request_id = path.name[len("req-"):-len(".json")]
                 if not LANE_SHAPE.match(request_id):
@@ -341,13 +553,14 @@ class StateCommands:
                 if not first:
                     self._new.append(key)
         for key in list(self._paths):
-            try:
-                gone = not self._paths[key].is_file()
-            except OSError:
-                gone = False        # unreadable is not gone
-            if gone:
-                self._paths.pop(key, None)
-                self._seen.discard(key)
+            # the listing decides: a file its folder no longer names is gone (a
+            # folder renamed away is gone too), but an unreadable folder says
+            # nothing, and its rows keep their place (r10, g1)
+            if key[0] in self._unreadable \
+                    or key[1] in self._present.get(key[0], ()):
+                continue
+            self._paths.pop(key, None)
+            self._seen.discard(key)
 
     def _row(self, sid, request_id):
         return self._conn.execute(
@@ -371,9 +584,10 @@ class StateCommands:
         try:
             raw = Path(path).read_bytes()
         except FileNotFoundError:
-            # a vanished file without a row leaves the queue (B2)
+            # a vanished file without a row leaves the queue; with a row the
+            # row is unfinished and the queue waits (Q1, Q2)
             self.unsettled.discard((sid, request_id))
-            return
+            return _WAIT if row is not None else None
         except OSError as exc:
             misses = self._misses.get((sid, request_id), 0) + 1
             self._misses[(sid, request_id)] = misses
@@ -381,7 +595,7 @@ class StateCommands:
                 named.append({"path": str(path),
                               "why": "not readable after %d ticks: %s"
                                      % (misses, exc)})
-            return
+            return _WAIT
         self._misses.pop((sid, request_id), None)
         digest = hashlib.sha256(raw).hexdigest()
         try:
@@ -430,6 +644,8 @@ class StateCommands:
                 raise
             return self._record_refusal(request.sid, request.request_id,
                                         exc.code, digest, exc.detail, request)
+        if request.verb in self._handlers:
+            return self._record_handler(request, revision, digest)
         try:
             payload = self._dispatch(request)
             ok, code = True, None
@@ -452,9 +668,10 @@ class StateCommands:
             raise CommandsRefused("apply", ifc.REQUEST_INVALID,
                                   "not a StateRequest")
         if request.verb not in VERBS and request.verb not in self._handlers:
-            raise CommandsRefused("apply", ifc.REQUEST_INVALID,
-                                  f"{request.verb!r} is not a verb this governor "
-                                  f"has a handler for ({VERBS})")
+            raise CommandsRefused(
+                "apply", ifc.REQUEST_INVALID,
+                f"{request.verb!r} is not one of {VERBS} or of this governor's "
+                f"handlers {sorted(self._handlers)}")
         for name in ("request_id", "sid"):
             value = getattr(request, name)
             if not isinstance(value, str) or not value.strip():
@@ -590,7 +807,8 @@ class StateCommands:
             (request.request_id, request.sid, request.verb,
              request.register_revision, request.ticket_key,
              request.resume_hash, _utc(self._clock()),
-             json.dumps({"request_sha256": digest})))
+             json.dumps(dict({"request_sha256": digest},
+                             **_answer_identity(request)))))
 
     def _unaccounted(self, conn, marker):
         """What a restore still holds back, between the reconciles (R11).
@@ -754,6 +972,76 @@ class StateCommands:
                               revision=revision)
         return self._finish(request, answer, digest, event=(payload, ok))
 
+    def _record_handler(self, request, revision, digest):
+        """One handler request: its rows, its event and its answer, one unit.
+
+        The handler runs under a savepoint inside this unit, so a refusal it
+        raises undoes its rows and still leaves the refused answer row and its
+        refusal event — the request is settled either way, never retried forever.
+        """
+        handler = self._handlers[request.verb]
+        sid, request_id = request.sid, request.request_id
+        with self._unit("apply") as conn:
+            row = conn.execute(
+                "SELECT state, answer FROM spool_requests WHERE sid=? AND "
+                "request_id=?", (sid, request_id)).fetchone()
+            if row is not None and row["state"] != "received":
+                return self._answer_from(json.loads(row["answer"] or "{}"))
+            if row is None:
+                conn.execute(
+                    "INSERT INTO spool_requests(request_id, sid, verb, "
+                    "register_revision, ticket_key, resume_hash, received_at, "
+                    "state, answer) VALUES(?, ?, ?, ?, ?, ?, ?, 'received', ?)",
+                    (request_id, sid, request.verb, revision,
+                     request.ticket_key, request.resume_hash,
+                     _utc(self._clock()),
+                     json.dumps(dict({"request_sha256": digest},
+                                     **_answer_identity(request)))))
+            ok, code, payload = True, None, {}
+            try:
+                with self._ledger.unit(conn):     # the handler's savepoint
+                    payload = handler(conn, self._ledger, request) or {}
+            except ifc.InterfaceRefused as exc:
+                # only a locked, busy, full or I/O store is tried again; the
+                # unit is rolled back, no answer is written, and the next tick
+                # repeats it. Everything else is the final answer its text names.
+                if _repeatable(exc):
+                    raise CommandsRefused("apply", exc.code, str(exc)) from None
+                payload, ok, code = ({"detail": exc.detail or str(exc)},
+                                     False, exc.code)
+            except (sqlite3.Error, OSError, MemoryError) as exc:
+                # a raw store error the ledger did not translate: same rule
+                if _repeatable(exc):
+                    raise CommandsRefused(
+                        "apply", ifc.LOCK_HELD,
+                        "%s: %s" % (type(exc).__name__, exc)) from None
+                payload = {"detail": "%s: %s" % (type(exc).__name__, exc)}
+                ok, code = False, ifc.REQUEST_INVALID
+            except Exception as exc:
+                # a programming error is final, and it names its type
+                payload = {"detail": "%s: %s" % (type(exc).__name__, exc)}
+                ok, code = False, ifc.REQUEST_INVALID
+            try:
+                self._event(conn, request, payload, ok)
+            except ifc.InterfaceRefused as exc:
+                if exc.code != ifc.DUPLICATE_EVENT:
+                    raise CommandsRefused("apply", exc.code, str(exc)) from None
+            answer = self._answer(request, ok=ok, code=code, payload=payload,
+                                  revision=revision)
+            changed = conn.execute(
+                "UPDATE spool_requests SET state=?, answer=? WHERE sid=? AND "
+                "request_id=? AND state='received'",
+                ("answered" if ok else "refused",
+                 json.dumps(dict(state_service.answer_body(answer),
+                                 request_sha256=digest,
+                                 **_answer_identity(request)), sort_keys=True),
+                 sid, request_id))
+            if changed.rowcount != 1:
+                raise CommandsRefused("apply", ifc.SCHEMA_REFUSED,
+                                      "the row moved under the record")
+        self.unsettled.add((sid, request_id))
+        return answer
+
     def _record_refusal(self, sid, request_id, code, digest, detail,
                         request=None):
         """A row for a file that could not be applied (A1, B3); no file."""
@@ -829,17 +1117,19 @@ class StateCommands:
     @staticmethod
     def _same_file(path, answer):
         try:
-            kept = json.loads(Path(path).read_text(encoding="utf-8"))
+            kept = Path(path).read_text(encoding="utf-8")
+            body = json.dumps(state_service.answer_body(answer), indent=2,
+                              sort_keys=True)
         except (OSError, ValueError):
             return False
-        return kept == state_service.answer_body(answer)
+        return kept.strip() == body.strip()
 
     def _settle_all(self, named, order):
         """Settle what this tick applied, one item at a time (A3, point 1).
 
         A request that was held and has now run is settled like any other: it is
         the answer file the sender waits for (r9, a1). Its place in the order is
-        its claim's (`_held_todo`), so nothing here re-orders it.
+        the queue's (rule Q, one round each), so nothing re-orders it.
         """
         for sid, request_id in order:
             try:
@@ -1515,7 +1805,20 @@ class StateCommands:
             "deviations": deviations,
             "not_checked": NOT_CHECKED_TEXT,
             "ledger_head": self._ledger.chain_head(self._conn),
-            "store": str(self.db_path)}
+            "store": str(self.db_path),
+            "parts": self._parts()}
+
+    def _parts(self):
+        """The named parts the handlers add; one that cannot be read is named."""
+        out = {}
+        for name, reader in sorted(self._snapshot_parts.items()):
+            try:
+                out[name] = reader(self._conn)
+            except Exception as exc:
+                out[name] = {"unreadable": getattr(exc, "code", None)
+                             or type(exc).__name__,
+                             "detail": str(exc)[:200]}
+        return out
 
     def _read_grants(self):
         """Grants by id, each through the register; a missing row is named.

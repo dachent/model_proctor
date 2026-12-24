@@ -88,7 +88,15 @@ LOOP_FILES = [(KIMI, "hooks", "proctor_advancement_gate.ps1"),
               (KIMI, "loop", "template.md"), (KIMI, "wirewatch", "evaluator.py"),
               (ROOT, "scripts", "extract_log.py"),
               (ROOT, "core", "wire_triggers.py"), (ROOT, "core", "decisions.py"),
-              (ROOT, "core", "paths.py")]
+              (ROOT, "core", "paths.py"),
+              # S2-P12: the loop's store mode. The gate asks loopctl, loopctl
+              # asks loop_state, and the client half of loop_state reads the
+              # snapshot through state_service; its governor half (the ledger)
+              # is imported lazily and lives in the governor's release.
+              (ROOT, "core", "loop_state.py"),
+              (ROOT, "core", "state_service.py"),
+              (ROOT, "core", "interfaces.py"),
+              (ROOT, "core", "state_schema.py")]
 SKILLS = ("model-proctor",)
 # Everything the installed SKILL.md tells a leader to invoke or pass.
 REQUIRED_AFTER_INSTALL = ["runner.py", "delegate.py", "killauthority.py", "catalog.py",
