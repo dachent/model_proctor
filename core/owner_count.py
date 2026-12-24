@@ -644,8 +644,8 @@ def compare(log, stored, excused=()):
                           or double or problems or without_id)}
 
 
-def _destination(custody_dir, session, source, digest):
-    return Path(custody_dir) / session / ("%s.%s" % (source.name, digest))
+def _destination(folder, source, digest):
+    return Path(folder) / ("%s.%s" % (source.name, digest))
 
 
 def _write_copy(destination, raw, source):
@@ -921,10 +921,73 @@ def settle_rewrite(control_conn, sid, actor, reason, *, at=None):
             "event_id": event_id}
 
 
+def _real_path(path):
+    """The one real path: junction, 8.3, dots, case and prefix all give one text."""
+    text = str(path)
+    while text.startswith("\\\\?\\"):
+        text = text[4:]
+    real = os.path.realpath(sweeper.extended_path(text))
+    while real.startswith("\\\\?\\"):
+        real = real[4:]
+    return real.rstrip("\\/") or real
+
+
 def _same_folder(one, two):
-    """One spelling of one folder: case and separators decide nothing."""
-    return os.path.normcase(os.path.abspath(str(one))) == \
-        os.path.normcase(os.path.abspath(str(two)))
+    """One folder, however it is spelled: compared on the real path."""
+    return os.path.normcase(_real_path(one)) == os.path.normcase(_real_path(two))
+
+
+def _prepare_folder(folder):
+    """Make the folder, prove it can be written, and return its real path.
+
+    A folder that cannot be made or written refuses here, before any note; a
+    junction, an 8.3 or a dotted spelling all end in the same real text. The
+    proof's own file is empty and goes with `os.remove`, so a caller's patched
+    `os.unlink` (a test of a copy temp that stays) does not keep it; if a crash
+    does, it is a `.tmp-` file whose empty bytes are a prefix of any copy, and
+    the next close removes it.
+    """
+    try:
+        os.makedirs(sweeper.extended_path(folder), exist_ok=True)
+        real = _real_path(folder)
+        probe = os.path.join(sweeper.extended_path(real),
+                             ".tmp-probe-%s" % uuid.uuid4().hex)
+        try:
+            with open(probe, "wb"):
+                pass
+        finally:
+            if os.path.exists(probe):
+                os.remove(probe)
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{folder}: {type(exc).__name__}") from None
+    return real
+
+
+def _folder_holds_nothing(folder):
+    """True when a folder has no regular file in it (a lost or empty folder)."""
+    try:
+        entries = os.scandir(sweeper.extended_path(folder))
+    except OSError:
+        return True
+    with entries:
+        for entry in entries:
+            try:
+                if entry.is_file():
+                    return False
+            except OSError:
+                return False
+    return True
+
+
+def _folder_named_by_a_row(control_conn, session, folder):
+    """True when a copy row of this session names this folder."""
+    try:
+        rows = [row["path"] for row in control_conn.execute(
+            "SELECT path FROM host_log_copies WHERE sid=?", (session,))]
+    except sqlite3.Error as exc:
+        raise _store_refusal("copy_to_custody", exc) from None
+    return any(_same_folder(Path(path).parent, folder) for path in rows)
 
 
 def _recorded_custody_folder(control_conn, session):
@@ -1007,8 +1070,9 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
         raise CountRefused("log_empty", "copy_to_custody", str(source))
     digest = hashlib.sha256(raw).hexdigest()
 
-    destination = _destination(custody_dir, session, source, digest)
-    folder = str(Path(destination).parent)
+    destination = None
+    folder = _prepare_folder(Path(custody_dir) / session)
+    destination = _destination(folder, source, digest)
     stamp = _stamp(at)
     try:
         control_conn.execute("BEGIN IMMEDIATE")
@@ -1017,10 +1081,14 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
             if in_force is None:
                 _record_custody_folder(control_conn, session, folder, stamp)
             elif not _same_folder(in_force, folder):
-                raise CountRefused(
-                    "custody_folder_changed", "copy_to_custody",
-                    f"the custody folder of session {session} is {in_force}; a "
-                    f"close writes only there")
+                if _folder_holds_nothing(in_force) and not _folder_named_by_a_row(
+                        control_conn, session, in_force):
+                    _record_custody_folder(control_conn, session, folder, stamp)
+                else:
+                    raise CountRefused(
+                        "custody_folder_changed", "copy_to_custody",
+                        f"the custody folder of session {session} is "
+                        f"{_real_path(in_force)}; a close writes only there")
             control_conn.execute("COMMIT")
         except BaseException:
             try:
@@ -1101,7 +1169,7 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                     "copied_at, role_counts) VALUES(?, ?, ?, ?, ?, ?, ?)",
                     (row_id, session, str(destination), digest, len(raw), stamp,
                      role_counts))
-            elif not (row["path"] == str(destination)
+            elif not (_same_folder(row["path"], destination)
                       and row["sha256"] == digest and row["bytes"] == len(raw)):
                 raise CountRefused(
                     ifc.REQUEST_ID_REUSED, "copy_to_custody",
@@ -1270,11 +1338,15 @@ def _copy_rows(control_conn, session):
 
 
 def _custody_folders(closed, rows, recorded=None):
-    """Every folder that holds a copy: recorded first, then the closed and each row."""
+    """Every folder that holds a copy: recorded first, then the closed and each row.
+
+    Folders are one however they are spelled: the list is deduplicated on the
+    real path, so a junction and its target are scanned once.
+    """
     folders, seen = [], set()
 
     def add(folder):
-        key = os.path.normcase(os.path.abspath(str(folder)))
+        key = os.path.normcase(_real_path(folder))
         if key not in seen:
             seen.add(key)
             folders.append(Path(folder))
@@ -1298,7 +1370,6 @@ class _OtherStores:
     message opens no other store at all. A store that cannot be read is named
     beside the hint, never skipped silently.
     """
-
     def __init__(self, control_conn, trace_paths):
         self._control = control_conn
         self._roots = []
@@ -1451,16 +1522,15 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others,
             owner = others.owner(msg_id, session)
             if owner is not None:
                 reasons.append(
-                    "session %s: %s is in %s and belongs to session %s, not "
-                    "this one; that session's own log stores it"
+                    "session %s: %s is in %s and also held by session %s; "
+                    "capture that file"
                     % (session, msg_id, path, owner))
             else:
                 hint = ("session %s: %s is in %s and not in the store: "
                         "capture that file" % (session, msg_id, path))
                 broken = others.unreadable()
                 if broken:
-                    hint += " (no other store could be read: %s)" \
-                        % ", ".join(broken)
+                    hint += "; could not be read: %s" % ", ".join(broken)
                 reasons.append(hint)
     closed_info = None
     closed_path = Path(closed["path"]) if closed and closed.get("path") else None

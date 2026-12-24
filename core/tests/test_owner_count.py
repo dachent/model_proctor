@@ -12,6 +12,7 @@ the newest custody copy, hashes it again and compares now.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -1487,7 +1488,8 @@ class Invariant(_Registered):
         result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
         reasons = " ".join(result["reasons"])
-        self.assertIn("belongs to session %s" % other, reasons)
+        self.assertIn("also held by session %s" % other, reasons)
+        self.assertIn("capture that file", reasons)
         self.assertNotIn("capture refuses foreign messages", reasons)
 
     def test_a_no_id_message_at_another_line_is_named(self):
@@ -1732,7 +1734,7 @@ class Others(_Registered):
         self.assertFalse(result["complete"])
         reasons = " ".join(result["reasons"])
         self.assertIn("capture that file", reasons)
-        self.assertIn("no other store could be read", reasons)
+        self.assertIn("could not be read: %s" % self.OTHER, reasons)
         self.assertIn(self.OTHER, reasons)
 
     def test_the_other_stores_are_opened_once_per_pass_not_per_session(self):
@@ -1757,7 +1759,7 @@ class Others(_Registered):
              {"session": self.OTHER, "ids": holder["ids"]}])
         self.assertFalse(result["complete"])
         reasons = " ".join(result["reasons"])
-        self.assertIn("belongs to session %s" % self.OTHER, reasons)
+        self.assertIn("also held by session %s" % self.OTHER, reasons)
         self.assertEqual(len(calls), len(set(calls)),
                          "no store is opened twice in one pass")
         self.assertEqual(len(calls), 3, "one open per imported store")
@@ -1794,8 +1796,13 @@ class Folder(_Registered):
                                       self.log_path, self.tmp / "custody2")
         self.assertEqual(caught.exception.code, "custody_folder_changed")
         self.assertIn(str(self.custody / SESSION), str(caught.exception.detail))
-        self.assertFalse((self.tmp / "custody2" / SESSION).exists(),
-                         "no file is written into the other folder")
+        other = self.tmp / "custody2" / SESSION
+        self.assertEqual([], [entry.name for entry in os.scandir(
+            sweeper.extended_path(other))] if other.exists() else [],
+            "no file is written into the other folder")
+        self.assertEqual(owner_count._recorded_custody_folder(
+            self.control, SESSION), str(self.custody / SESSION),
+            "the note did not move")
 
     def test_the_recorded_folder_is_scanned_before_any_row(self):
         """A close killed after its file, before its row: the folder is scanned."""
@@ -1836,6 +1843,160 @@ class Folder(_Registered):
             self.close()
         self.assertEqual(caught.exception.code, "custody_folder_changed")
         self.assertIn(str(older), str(caught.exception.detail))
+
+    # -- X1: the folder is proved and resolved before the note -------------
+    def note(self):
+        return owner_count._last_control_event(self.control, SESSION,
+                                               "custody_folder")
+
+    def deep_close(self, root):
+        return owner_count.close_session(self.control, self.tconn, SESSION,
+                                         self.log_path, root)
+
+    def files_in(self, folder):
+        try:
+            return [entry.name for entry in os.scandir(
+                sweeper.extended_path(folder))]
+        except OSError:
+            return []
+
+    def test_a_first_close_into_a_folder_that_cannot_be_made_leaves_no_note(self):
+        (self.tmp / "afile").write_text("x", encoding="utf-8")
+        self.capture(self.p())
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.deep_close(self.tmp / "afile" / "custody")
+        self.assertEqual(caught.exception.code, "custody_unwritable")
+        self.assertIsNone(self.note(), "a refusal before the proof leaves no note")
+        if not Path("Q:/").exists():
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                self.deep_close(Path("Q:/nodrive/custody"))
+            self.assertEqual(caught.exception.code, "custody_unwritable")
+            self.assertIsNone(self.note())
+        self.deep_close(self.custody)
+        self.assertEqual(self.note()["payload"]["folder"],
+                         owner_count._real_path(self.custody / SESSION))
+
+    def test_a_close_through_a_junction_is_the_real_folder(self):
+        real = self.tmp / "realc"
+        real.mkdir()
+        junction = self.tmp / "jc"
+        if not _make_junction(junction, real):
+            self.skipTest("this filesystem cannot make a junction")
+        self.addCleanup(lambda: os.rmdir(junction) if junction.exists() else None)
+        self.capture(self.p())
+        self.deep_close(junction)
+        self.assertEqual(self.note()["payload"]["folder"],
+                         owner_count._real_path(real / SESSION))
+        self.assertEqual(self.note()["payload"]["folder"],
+                         str(real / SESSION), "the note holds the plain real path")
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+        self.deep_close(real)
+        self.assertEqual(len(self.copies()), 1)
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_every_spelling_of_the_folder_is_the_same_folder(self):
+        self.capture(self.p())
+        self.deep_close(self.custody)
+        row_path = self.copies()[0]["path"]
+        base = self.custody
+        forms = [str(base) + os.sep, str(base).upper(),
+                 str(base).replace("\\", "/"), str(base / ".." / base.name),
+                 "\\\\?\\" + str(base)]
+        buffer = ctypes.create_unicode_buffer(600)
+        ctypes.windll.kernel32.GetShortPathNameW(str(base), buffer, 600)
+        if buffer.value and buffer.value.lower() != str(base).lower():
+            forms.append(buffer.value)
+        for form in forms:
+            with self.subTest(form=form):
+                self.deep_close(form)
+        self.assertEqual(len(self.copies()), 1, "one copy, one row")
+        self.assertEqual(self.copies()[0]["path"], row_path)
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_relative_folder_is_made_absolute(self):
+        first, second = self.tmp / "d1", self.tmp / "d2"
+        first.mkdir()
+        second.mkdir()
+        self.capture(self.p())
+        here = os.getcwd()
+        try:
+            os.chdir(first)
+            self.deep_close(Path("cust"))
+        finally:
+            os.chdir(here)
+        recorded = owner_count._real_path(first / "cust" / SESSION)
+        self.assertEqual(self.note()["payload"]["folder"], recorded)
+        try:
+            os.chdir(second)
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                self.deep_close(Path("cust"))
+        finally:
+            os.chdir(here)
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
+        self.assertIn(recorded, str(caught.exception.detail))
+
+    def test_a_note_with_no_file_and_no_row_is_replaced(self):
+        self.capture(self.p())
+        original = owner_count._write_copy
+        owner_count._write_copy = lambda *args: (_ for _ in ()).throw(
+            KeyboardInterrupt())
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.deep_close(self.tmp / "first")
+        finally:
+            owner_count._write_copy = original
+        self.assertEqual(self.note()["payload"]["folder"],
+                         owner_count._real_path(self.tmp / "first" / SESSION))
+        self.assertEqual(self.copies(), [])
+        self.assertEqual(self.files_in(self.tmp / "first" / SESSION), [])
+        self.deep_close(self.custody)
+        self.assertEqual(self.note()["payload"]["folder"],
+                         owner_count._real_path(self.custody / SESSION))
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_note_with_a_file_is_not_replaced(self):
+        self.capture(self.p())
+        original = owner_count.read_log
+        owner_count.read_log = lambda *args, **kwargs: (_ for _ in ()).throw(
+            KeyboardInterrupt())
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.deep_close(self.tmp / "first")
+        finally:
+            owner_count.read_log = original
+        self.assertTrue(self.files_in(self.tmp / "first" / SESSION),
+                        "the kill left its file")
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.deep_close(self.custody)
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
+
+    def test_a_note_in_another_spelling_is_the_same_folder(self):
+        """An older note spelled another way names the same folder."""
+        self.capture(self.p())
+        self.deep_close(self.custody)
+        self.control.execute("BEGIN IMMEDIATE")
+        owner_count._record_custody_folder(
+            self.control, SESSION, str(self.custody / SESSION).upper(),
+            "2026-01-01T00:00:00.000000")
+        self.control.execute("COMMIT")
+        self.deep_close(self.custody)
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_lost_folder_is_restored_at_the_recorded_path(self):
+        self.capture(self.p())
+        self.deep_close(self.custody)
+        shutil.rmtree(self.custody)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("cannot be listed", " ".join(result["reasons"]))
+        self.deep_close(self.custody)
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
 
 
 class Deep(_Registered):

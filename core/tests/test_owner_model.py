@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -420,8 +421,18 @@ class Model(unittest.TestCase):
                            - {msg_id for msg_id, _ in self.ever})
             self.assertTrue(stray, "seed %s after %s: %s"
                             % (seed, ops, done["reasons"]))
+            known = sorted(set(self.stored())
+                           | {msg_id for msg_id, _ in self.ever})
+
+            def about_stray(reason):
+                """A reason is excused only when every id it names is stray."""
+                named = [one for one in known
+                         if re.search(r"(?<![\w:.-])%s(?![\w:.-])"
+                                      % re.escape(one), reason)]
+                return bool(named) and all(one in stray for one in named)
+
             rest = [reason for reason in done["reasons"]
-                    if not any(msg_id in reason for msg_id in stray)]
+                    if not about_stray(reason)]
             self.assertEqual(rest, [], "seed %s after %s" % (seed, ops))
         return ops
 
