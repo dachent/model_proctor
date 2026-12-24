@@ -1165,6 +1165,162 @@ class Unseen(unittest.TestCase):
         self.assertEqual((verdict, missing, undeclared), ("PASS", [], []))
 
 
+_LIB_RESULTS = lib.results
+NL = bytes([10])
+
+
+def _marked_results(tree):
+    """The run as the lib reads it, plus `#@ Class.test[=result]` and `#- Class.test`."""
+    import re as _re
+    out = _LIB_RESULTS(tree)
+    for path, (_mode, data) in tree.items():
+        if not path.endswith(".py"):
+            continue
+        text = data.decode("utf-8", "replace")
+        for mark in _re.findall(r"^#@ (\S+)", text, _re.M):
+            name, _sep, result = mark.partition("=")
+            out["%s::%s" % (path, name)] = result or "pass"
+        for name in _re.findall(r"^#- (\S+)", text, _re.M):
+            out.pop("%s::%s" % (path, name), None)
+    return out
+
+
+lib.results = _marked_results
+
+
+class ReadAndIntake(Base):
+    """B1 lost in the run, B2 a row for the wrong step, B4 a waiver, C an intake."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        repo = cls.repo
+        base = lib.base_files()[BUOY]
+        cls.scenes = {}
+        loadt = NL + b"def load_tests(l, t, p): return t" + NL + b"#- Buoy.test_light" + NL
+        cls.scenes["b1_load_tests"] = Scene(Line(repo).pr(
+            21, {BUOY: base + loadt}, [row(BUOY, "changed")]))
+        def sub(extra):
+            head = ("import unittest" + chr(10) + "class Buoy(unittest.TestCase):" + chr(10)
+                    + "    def test_ring(self): pass" + chr(10)
+                    + "    def test_light(self): pass" + chr(10)
+                    + "class Sub(Buoy, unittest.TestCase):" + chr(10)
+                    + "    def test_own(self): pass" + chr(10))
+            return (head + extra).encode()
+        none = "    test_light = None" + chr(10) + "#- Sub.test_light" + chr(10)
+        cls.scenes["b1_subclass_none"] = Scene(Line(repo, {BUOY: sub("")}).pr(
+            21, {BUOY: sub(none)}, [row(BUOY, "changed")]))
+        cls.scenes["b1_subclass_none_dropped"] = Scene(Line(repo, {BUOY: sub("")}).pr(
+            21, {BUOY: sub(none)},
+            [row(BUOY, "changed"), row(BUOY + "::Sub.test_light", "dropped")]))
+        l = Line(repo)
+        h1 = l.step(21, {BUOY: source("Buoy", "test_ring", "test_lamp")},
+                    [row(BUOY, "changed"), ren(LIGHT, BUOY + "::Buoy.test_lamp")])
+        m1 = repo.commit(l.tree(h1), l.head, h1)
+        h2 = repo.commit({**repo.trees[m1], BUOY: source("Buoy", "test_ring"),
+                          lib.DECLARED % 22: json.dumps([row(BUOY, "changed")]).encode()}, m1)
+        m = repo.commit(repo.trees[h2], l.head, h2)
+        l.head = m
+        l.prs += [{"number": 21, "head": h1, "merge": m1, "open": False},
+                  {"number": 22, "head": h2, "merge": m, "open": False}]
+        cls.scenes["b2_wrong_step"] = Scene(l)
+        cls.scenes["d2_waived_edit"] = Scene(Line(repo).pr(
+            21, {BUOY: None, BEACON: source("Buoy", "test_ring", note="edited")},
+            [ren(BUOY, BEACON)])).waive(LIGHT)
+        u = Line(repo, {BEACON: source("Bea", "test_a") + NL + b"#@ Bea.test_dyn" + NL})
+        u.pr(21, {BEACON: source("Bea", "test_a")}, [row(BEACON, "changed")])
+        u.pr(22, {ROPE: source("Rope", "test_knot", note="7")},
+             [row(ROPE, "changed"), row(BEACON + "::Bea.test_dyn", "dropped")])
+        cls.scenes["u1_late_run_row"] = Scene(u)
+        two = ("class Two(unittest.TestCase):" + chr(10)).encode()
+        cls.scenes["f6_swapped"] = Scene(Line(repo, {BUOY: base + two + b"    def test_x(self): pass" + NL}).pr(
+            21, {BUOY: None, BEACON: base + two + b"    def test_y(self): pass" + NL},
+            [ren(BUOY, BEACON), row(BEACON, "changed")]))
+        line = Line(repo)
+        main = repo.commit({**line.tree(), "wf.yml": b"x"}, line.base)
+        line.pr(21, {BUOY: source("Buoy", "test_ring")},
+                [row(BUOY, "changed"), row(LIGHT, "dropped")])
+        clean = {**line.tree(), "wf.yml": b"x"}
+        good = repo.commit(clean, line.head, main)
+        cls.scenes["intake_good"] = cls.intake(repo, line, good, main)
+        bad = repo.commit({**clean, BUOY: source("Buoy", "test_ring", "test_extra")},
+                          line.head, main)
+        cls.scenes["intake_lost_a_test"] = cls.intake(repo, line, bad, main)
+        evil = Line(repo)
+        evil.pr(21, {BUOY: source("Buoy", "test_ring")}, [row(BUOY, "changed")])
+        h22 = evil.step(22, {ROPE: source("Rope", "test_knot", note="7")},
+                        [row(ROPE, "changed")])
+        late = json.dumps([row(BUOY, "changed"),
+                           row(LIGHT, "dropped")]).encode()
+        m22 = repo.commit({**repo.trees[h22], lib.DECLARED % 21: late},
+                          evil.head, h22)
+        evil.head = m22
+        evil.prs.append({"number": 22, "head": h22, "merge": m22, "open": False})
+        cls.scenes["c1_late_in_merge"] = Scene(evil)
+        side = repo.commit({**line.tree(), "wf.yml": b"y"}, main)
+        wrong = repo.commit(clean, line.head, side)
+        cls.scenes["intake_not_main"] = cls.intake(repo, line, wrong, main)
+        repo.flush()
+        cls.running = {name: repo.pool.submit(scene.go)
+                       for name, scene in cls.scenes.items()}
+
+    @staticmethod
+    def intake(repo, line, merge, main):
+        repo.flush()
+        l2 = Line(repo, base=main)
+        l2.head = merge
+        l2.prs = list(line.prs)
+        scene = Scene(l2)
+        scene.pin_base = main
+        return scene
+
+    def out(self, name):
+        return self.running[name].result()
+
+    def test_b1_a_test_lost_in_the_run_is_undeclared(self):
+        for name in ("b1_load_tests", "b1_subclass_none"):
+            with self.subTest(name):
+                out = self.out(name)
+                self.assertEqual((out.verdict, out.reason), (FAIL, "undeclared_change"),
+                                 str(out))
+
+    def test_b1_an_honest_dropped_row_for_it_is_a_pass(self):
+        self.assertEqual(self.out("b1_subclass_none_dropped").verdict, "PASS")
+
+    def test_b2_a_row_of_the_inner_step_covers_no_later_step(self):
+        out = self.out("b2_wrong_step")
+        self.assertEqual((out.verdict, out.reason), (FAIL, "undeclared_change"), str(out))
+
+    def test_b4_a_waiver_covers_only_its_item(self):
+        out = self.out("d2_waived_edit")
+        self.assertEqual(out.verdict, FAIL, str(out))
+        self.assertIn(BEACON, out.data["undeclared"])
+
+    def test_u1_a_run_row_of_a_later_pr_is_no_declaration(self):
+        self.assertEqual(self.out("u1_late_run_row").verdict, FAIL)
+
+    def test_f6_swapped_methods_under_a_move_need_their_rows(self):
+        self.assertEqual(self.out("f6_swapped").verdict, FAIL)
+
+    def test_c1_a_declaration_completed_in_a_merge_commit_is_late(self):
+        out = self.out("c1_late_in_merge")
+        self.assertIn(out.reason, ("not_measured", "declared_change_missing"), str(out))
+        self.assertTrue(any("late" in note for note in out.data.get("notes") or []),
+                        str(out))
+
+    def test_intake_of_main_is_good_and_named(self):
+        out = self.out("intake_good")
+        self.assertEqual(out.verdict, "PASS", str(out))
+        self.assertEqual(len(out.data.get("intakes") or []), 1, str(out))
+        self.assertNotIn("unattributed_commit", str(out))
+
+    def test_intake_that_loses_a_test_is_unattributed(self):
+        self.assertEqual(self.out("intake_lost_a_test").reason, "unattributed_commit")
+
+    def test_intake_of_a_commit_that_is_not_mains_is_unattributed(self):
+        self.assertEqual(self.out("intake_not_main").reason, "unattributed_commit")
+
+
 class OneStepRows(unittest.TestCase):
     """A row is judged against the steps that name its PR, not against every step."""
 

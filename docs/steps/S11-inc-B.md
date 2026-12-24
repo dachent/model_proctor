@@ -227,6 +227,11 @@ the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
   it (`core/tests/test_hull.py::Hull.test_dry`), never under the mixin it is
   written in. The reader is `core/ab_ids.py`, and it is the same collection
   `scripts/count_tests.py` does.
+- **A skip no test file causes.** A test can go pass → skipped because a source
+  file outside the tests changed (a platform dependency, a feature flag). Its
+  step changed no test file, so no `newly_skipped` row can be true for it: the
+  owner lifts the item with a waiver, and the waiver names that id in the
+  verdict (`waivers --from`).
 - **Who writes `repo.base_ref`, and how.** The sprint's starting point is the
   merge base of main as it stood when the sprint started and the frozen head:
   `git merge-base origin/main <frozen head>` — put that sha (or its ref) in

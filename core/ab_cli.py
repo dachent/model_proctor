@@ -50,6 +50,10 @@ def render(result: "Result") -> str:
              "files writes the verdict |"]
     out = {sha: row for sha, row in (git.get("attribution") or {}).items()
            if row.get("kind") == "out_of_merge"}
+    intakes = sorted(sha for sha, row in (git.get("attribution") or {}).items()
+                     if row.get("kind") == "intake")
+    lines += ["", "## Intakes of main on the line"]
+    lines += ["- none"] if not intakes else ["- `%s`" % sha for sha in intakes]
     lines += ["", "## Commits outside every pull request"]
     if not out:
         lines.append("- none")
@@ -117,7 +121,11 @@ def render(result: "Result") -> str:
     return "\n".join(lines)
 
 def payload(result: "Result") -> Dict[str, Any]:
+    git = (result.record.get("facts") or {}).get("git") or {}
+    intakes = sorted(sha for sha, row in (git.get("attribution") or {}).items()
+                     if row.get("kind") == "intake")
     return {"verdict": result.verdict, "reason": result.reason, "items": result.items,
+            "intakes": intakes,
             "undeclared": result.undeclared,
             "missing_declared": result.missing_declared,
             "declared": result.declared, "waived": result.waived,

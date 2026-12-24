@@ -72,9 +72,17 @@ class Module:
                             statement.module or "", alias.name)
             own = [inner.name for inner in node.body
                    if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            assigned = set()
+            for statement in node.body:
+                if isinstance(statement, ast.Assign):
+                    for target in statement.targets:
+                        if isinstance(target, ast.Name):
+                            assigned.add(target.id)
+                elif isinstance(statement, ast.AnnAssign)                         and isinstance(statement.target, ast.Name):
+                    assigned.add(statement.target.id)
             module_of = dict(self.at_top, **module_of)
             self.classes[node.name] = {"bases": bases, "own": own,
-                                       "from": module_of}
+                                       "from": module_of, "unset": assigned}
 
 
 def _folder_loader(root: str) -> Callable[[str], Optional[str]]:
@@ -243,7 +251,9 @@ def analyse(text: str, path: str, root: str = "",
             continue
         modules[name] = reader.bases_modules(name, reader.module)
         methods = reader.methods(name, reader.module)
-        wanted = [one for one in methods if one.startswith("test")]
+        unset = reader.module.classes[name].get("unset") or set()
+        wanted = [one for one in methods if one.startswith("test")
+                  and one not in unset]
         if not wanted and "runTest" in methods:
             wanted = ["runTest"]      # a TestCase with only runTest still runs
         for method in wanted:

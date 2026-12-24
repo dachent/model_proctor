@@ -517,16 +517,32 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                 break
             current = parents[0]
         chain = set(line_order)
+        main_commit = objs.commit(main_ref)["sha"] if main_ref else None
+        main_flat = objs.flat(objs.commit(main_ref)["tree"]) if main_ref else {}
+        main_reach = _reachable(main_commit, graph) if main_commit else set()
         for merge in merges:
+            kind = "merge" if merge["pr"] is not None else None
             if merge["pr"] is not None:
                 pr = merge["pr"]
+            elif merge["merge_sha"] in chain and main_commit:
+                heads = graph[merge["merge_sha"]]["parents"]
+                second = heads[1]
+                if second == main_commit or second in main_reach:
+                    before = objs.flat(graph[heads[0]]["tree"])
+                    after = objs.flat(graph[merge["merge_sha"]]["tree"])
+                    diffs = {path for path in set(before) | set(after)
+                             if before.get(path) != after.get(path)}
+                    if all(after.get(path) == main_flat.get(path) for path in diffs):
+                        kind, pr = "intake", None      # main's merge, no PR
+                if kind is None:
+                    pr = None
             elif merge["merge_sha"] in chain:
                 pr = None
             else:
                 pr = best_pr(merge["merge_sha"])
-            attributed[merge["merge_sha"]] = {
-                "kind": "unattributed" if pr is None else "merge", "pr": pr,
-                "files": []}
+            if kind is None:
+                kind = "unattributed" if pr is None else "merge"
+            attributed[merge["merge_sha"]] = {"kind": kind, "pr": pr, "files": []}
             heads = graph[merge["merge_sha"]]["parents"]
             if len(heads) >= 2:
                 for sha in _reachable(heads[1], graph) - _reachable(heads[0], graph):
@@ -818,9 +834,17 @@ def _declarations(objs: Objects, base_blobs: Dict[str, str], head_blobs: Dict[st
     in_range = set(order)
     touched: Dict[str, List[Tuple[str, str]]] = {}
     for sha in order:
-        if len((graph.get(sha) or {}).get("parents") or ()) >= 2:
-            continue            # a merge carries its branch's files; it touched none
-        for path, status in (changed_of.get(sha) or {}).items():
+        parents = (graph.get(sha) or {}).get("parents") or ()
+        if len(parents) >= 2:
+            # a merge touched a file only when its blob differs from every parent's
+            here = objs.flat(graph[sha]["tree"])
+            others = [objs.flat(graph[one]["tree"]) for one in parents]
+            changed = {path: "M" for path in here
+                       if path.startswith(DECL_ROOT + "/")
+                       and all(here.get(path) != other.get(path) for other in others)}
+        else:
+            changed = changed_of.get(sha) or {}
+        for path, status in changed.items():
             if path.startswith(DECL_ROOT + "/"):
                 touched.setdefault(path, []).append((sha, status))
     out: List[Dict[str, Any]] = []

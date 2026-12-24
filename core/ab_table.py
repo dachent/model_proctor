@@ -146,8 +146,12 @@ class Declared:
         ids = (facts.get("git") or {}).get("ids") or {}
         self.base_ids = {one for rows in (ids.get("base") or {}).values() for one in rows}
         self.head_ids = {one for rows in (ids.get("head") or {}).values() for one in rows}
-        self.unseen = {one for one in (self.before | self.after)
-                       if one not in self.base_ids and one not in self.head_ids}
+        taken = set()
+        for step in self.step_list:
+            taken |= set(step.get("gone") or {}) | set(step.get("new") or {})
+        self.unseen = {one for one, state in self.moved.items()
+                       if "::" in one and state in (ADDED, GONE)
+                       and one not in taken}
         entries = (facts.get("tests_files") or {})
         self.base_files = entries.get("base") or (runs.get("reference") or {}).get("files") or {}
         self.head_files = entries.get("head") or (runs.get("candidate") or {}).get("files") or {}
@@ -425,7 +429,7 @@ class Declared:
             items |= set(step.get("new") or {})
             covered: set = set()
             for row in self.rows:
-                if step in self.step_of(row) and self.true(row):
+                if step in self.step_of(row) and self._true_in(row, step):
                     covered |= self._covers(row, step)
             left = sorted(items - covered)
             if left:
@@ -444,8 +448,16 @@ class Declared:
                 if home == new}
         return method in gone and method in came
 
+    def _ordered_renames(self, backwards: bool):
+        rows = [row for row in self.rows
+                if row.get("kind") == "renamed" and self.true(row)]
+        rows.sort(key=lambda row: self.line.get(self.step_of(row)[0].get("merge")
+                                               if self.step_of(row) else "", -1),
+                  reverse=not backwards)
+        return rows
+
     def _one_back(self, name: str) -> str:
-        for row in self.rows:
+        for row in self._ordered_renames(backwards=True):
             if row.get("kind") != "renamed" or not self.true(row):
                 continue
             old, new = row["from"], row["to"]
@@ -460,7 +472,7 @@ class Declared:
         return ""
 
     def _one_forward(self, name: str) -> str:
-        for row in self.rows:
+        for row in self._ordered_renames(backwards=False):
             if row.get("kind") != "renamed" or not self.true(row):
                 continue
             old, new = row["from"], row["to"]
@@ -498,6 +510,34 @@ class Declared:
 
     def kind_of(self, name: str) -> str:
         return self.moved.get(name) or ""
+
+    def covers_unseen(self, name: str, state: str) -> bool:
+        """Does a true row account for an id only the results know?"""
+        if self.names_id(name):
+            return True
+        path = name.split("::", 1)[0]
+        method = name.split("::", 1)[1] if "::" in name else ""
+        for row in self.rows:
+            if not self.true(row):
+                continue
+            kind = row.get("kind")
+            if kind == "renamed":
+                old, new = row.get("from"), row.get("to")
+                if _is_id(old) or _is_id(new):
+                    continue
+                if path == old and "%s::%s" % (new, method) in self.after:
+                    return True
+                if path == new and "%s::%s" % (old, method) in self.before:
+                    return True
+                continue
+            test = row.get("test") or ""
+            if test != path:
+                continue
+            if kind == "dropped" and state == GONE:
+                return True
+            if kind == "added" and state == ADDED:
+                return True
+        return False
 
     def names_id(self, name: str) -> bool:
         """Does a true row name this id itself (not just its file)?"""

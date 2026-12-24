@@ -721,7 +721,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             continue
         if mark_late(name):
             continue
-        if not declared.names_id(name):
+        if not declared.covers_unseen(name, state):
             undeclared.add(name)
     # the results are judged net: a test whose result moved, and the outputs
     for name, state in sorted(moved.items()):
@@ -750,17 +750,6 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         _item, effect = judge_item(happened, kinds)
         if effect == "fail":
             undeclared.add(name)
-
-    # a move's edit is named only when no undeclared id of that file names it
-    for path in sorted(undeclared):
-        if "::" in path:
-            continue
-        if not declared.is_moved_edit(path):
-            continue
-        source = declared.rename_source(path)
-        if any(one.startswith(path + "::") or (source and one.startswith(source + "::"))
-               for one in undeclared if one != path):
-            undeclared.discard(path)
 
     # the items, for the record and the brief (a renamed item is `changed`)
     for name, state in sorted(moved.items()):
