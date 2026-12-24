@@ -61,7 +61,9 @@ Each rule sits in one place in the code: say it there, not twice.
    any module of the tree, source folders too; a class inside a string is not
    one; a file that is not Python has no ids). A declaration file is late if
    anything touched it after its PR's merge, whether or not it existed at the
-   base.
+   base, and also when no commit of the PR's own branch or of its own merge
+   brought it: a file only main brought (through an intake) is never a
+   declaration of a sprint's PR.
 4. **Who ran what (G4).** A, its repeat and B are three different
    `(run_id, attempt)`. B is a counted workflow's run in the host list, on the
    frozen head, and its report's `sha` is that head. A's tree must be the base's
@@ -86,9 +88,10 @@ Each rule sits in one place in the code: say it there, not twice.
    left alone must be taken over, so nothing of main is left out. A path both
    sides changed is no intake unless both have the same blob. A merge that takes
    nothing over is no intake either: git makes no empty merge of an ancestor, so
-   one is a commit by hand. Anything else is `unattributed_commit`, and the
-   brief names the wrong paths, the first one first. An intake is no step and
-   needs no declaration; it is named in the brief and in the JSON (`intakes`).
+   one is a commit by hand. An **octopus** (more than two parents) is no intake.
+   Anything else is `unattributed_commit`, and the brief names the wrong paths,
+   the first one first. An intake is no step and needs no declaration; it is
+   named in the brief and in the JSON (`intakes`).
 6. **Store stores what compare said (G6).** Every verdict compare can give is
    storable in full: every item (the manifest's outputs too, missing and waived),
    the runs, the declarations, the waivers with their source ids. "already" only
@@ -127,6 +130,8 @@ and **a squash merge is unattributed** — see rule 5.
 | an output missing in both arms | — | `missing` | NOT_MEASURED, waivable |
 | a declared item is not there, or not as declared | — | — | **FAIL** `declared_change_missing` |
 | an item moved and nothing declares it | — | as the file | **FAIL** `undeclared_change`, waivable |
+| a test A ran and B did not | the id's last name after all true renames and moves is in B's results, or a true `dropped` row names it or its file | `changed` | **FAIL** `undeclared_change`; a rename row alone never hides a test B never ran |
+| a new test that never ran in B | — | `added` | ok, and the brief names it "declared, but not run" (never a FAIL) |
 | a test fails or errors in B | — | `changed` | **FAIL** `item_failed`, nothing covers it |
 | an item differs between A and its repeat | — | `not_measured` | **NOT_MEASURED**, read before every declaration row |
 | a declaration came after its PR's merge | — | `not_measured` | **NOT_MEASURED**, and the brief says what to waive |
@@ -378,6 +383,11 @@ here and a stale one cannot linger.
 - **Three names in play (known, pinned).** A rename `a`→`t`, then `b`→`a`, then
   `t` skipped in silence reads as PASS: three unusual things in one run, put in
   a test as today's answer and not repaired now (S11-inc-E).
+- **Main moving a test is no intake.** A main change that adds, drops or edits a
+  test also changes `docs/baseline/baseline.json` on main's side, while the
+  sprint's own baseline has already moved: both sides changed it, so the merge is
+  no intake. The way is a PR that merges main and declares its own diff with
+  `declare`.
 - The real sprint's first trial with an intake read NOT_MEASURED `results_short`
   because the intake was too wide and took main's old test files; with the rule
   above the same head reads PASS when every step is declared, and FAIL
