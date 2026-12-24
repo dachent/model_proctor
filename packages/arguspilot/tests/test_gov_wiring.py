@@ -145,18 +145,18 @@ class Landed(GovCase):
     def test_a_moved_branch_withdraws_the_ask(self):
         governor = self.governor()
         host = governor._raw_code_host
-        host.create_branch("step/lane-a", adapter_doubles.HEAD_SHA, "bvh:1")
-        host.open_pr("step/lane-a", adapter_doubles.BASE_REF, "the lane", "b",
+        host.create_branch("step/s7a/lane-a", adapter_doubles.HEAD_SHA, "bvh:1")
+        host.open_pr("step/s7a/lane-a", adapter_doubles.BASE_REF, "the lane", "b",
                      "bvh:2")
         dispatch.ask_done(governor.store(), self.conn, TICKET,
                           code_host=host, leases=governor.leases(),
                           repo="example/assignment",
                           base_ref=adapter_doubles.BASE_REF, lane="s7a/lane-a",
-                          branch="step/lane-a",
+                          branch="step/s7a/lane-a",
                           verified_sha=adapter_doubles.HEAD_SHA,
                           acceptance="the acceptance", at=governor.now())
         self.assertEqual(dispatch.asks(self.conn)[TICKET]["state"], "open")
-        host.refs["step/lane-a"] = adapter_doubles.BASE_SHA   # the branch moved
+        host.refs["step/s7a/lane-a"] = adapter_doubles.BASE_SHA   # the branch moved
         report = self.tick(governor)
         withdrawn = [one for one in report.dispatch["asks_withdrawn"]
                      if one.get("state") == "withdrawn"]
@@ -169,30 +169,26 @@ class Callers(GovCase):
 
     def test_release_idle_record_preflight_and_the_ask_are_reached(self):
         governor = self.governor()
+        host = governor._raw_code_host
+        host.create_branch("step/s7a/lane-a", adapter_doubles.HEAD_SHA, "bvh:1")
+        host.open_pr("step/s7a/lane-a", adapter_doubles.BASE_REF, "the lane", "b",
+                     "bvh:2")
         first = self.tick(governor)
         self.assertIn("idle", first.dispatch, "release_idle runs in the tick")
+        started = first.dispatch["started"][0]
+        # the run binding writes the branch; the ask reads it there (W10)
+        self.assertTrue(started["run"]["bound"], started["run"])
+        self.assertEqual(started["run"]["branch"], "step/s7a/lane-a")
+        self.assertEqual(self.conn.execute(
+            "SELECT branch FROM tickets WHERE key=?", (TICKET,)).fetchone()
+            ["branch"], "step/s7a/lane-a")
         dispatch.record_preflight(governor.store(), self.conn, "t-1", "refused",
                                   at=governor.now())
         second = self.tick(governor)
         self.assertEqual([row["target"] for row in second.dispatch["refused"]],
-                         ["t-1"])
-        # the ask after a close: the branch and its PR are read back under the
-        # repo's one remote-write lease, and the ask names the PR
-        host = governor._raw_code_host
-        host.create_branch("step/lane-a", adapter_doubles.HEAD_SHA, "bvh:1")
-        host.open_pr("step/lane-a", adapter_doubles.BASE_REF, "the lane", "b",
-                     "bvh:2")
-        sid = "sess-ask"
-        lease = governor.leases().acquire(
-            "session", "step/lane-a", "s7a/lane-a",
-            (ifc.ProcessIdentity.current(),), 3600)
-        self.conn.execute(
-            "INSERT INTO sessions(sid, name, lane, lease_id, state, read_back) "
-            "VALUES(?, ?, ?, ?, 'active', ?)",
-            (sid, ">> s7a/lane-a", "s7a/lane-a", lease.lease_id,
-             ">> s7a/lane-a"))
-        self.conn.commit()
-        asked = dispatch.ask_after_close(governor, sid, at=governor.now())
+                         ["t-1"], "a recorded preflight refusal is obeyed")
+        asked = dispatch.ask_after_close(governor, started["session_id"],
+                                         at=governor.now())
         self.assertEqual(asked["state"], "asked", asked)
         self.assertEqual(dispatch.asks(self.conn)[TICKET]["state"], "open")
         self.assertEqual([one for one in governor.leases().held()

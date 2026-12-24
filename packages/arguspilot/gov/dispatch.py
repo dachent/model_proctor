@@ -289,10 +289,10 @@ def ask_after_close(governor, sid, at=None):
     target = _target_for(governor, row["lane"])
     if target is None:
         return {"state": "no_target", "lane": row["lane"]}
-    lease = conn.execute("SELECT * FROM leases WHERE id=?",
-                         (row["lease_id"],)).fetchone() if row["lease_id"] \
-        else None
-    branch = lease["scope"] if lease is not None else None
+    # W10: the branch is the one the run binding wrote, never the lease's scope
+    bound = conn.execute("SELECT branch FROM tickets WHERE key=?",
+                         (target.tracker_ticket,)).fetchone()
+    branch = (bound["branch"] or "").strip() if bound is not None else ""
     if not branch or governor.code_host is None:
         return {"state": "unknown", "detail": "no branch or no code host",
                 "lane": row["lane"]}
@@ -771,6 +771,17 @@ def _bind(governor, target, stamp, model=None, plan=None):
                 _record_intent(governor, target.lane, open_intent["lease_id"],
                                open_intent["slot_key"], "bound", at=stamp,
                                session_id=binding.session_id)
+            else:
+                # a look-up the host answered with a plain no closes the intent;
+                # if the adapter already gave the slot back, the intent follows
+                held = governor.store().connection().execute(
+                    "SELECT 1 FROM slot_leases WHERE session_id=? AND "
+                    "state='held'", (open_intent["slot_key"],)).fetchone()
+                if held is None:
+                    _record_intent(governor, target.lane,
+                                   open_intent["lease_id"],
+                                   open_intent["slot_key"], "not_landed",
+                                   at=stamp)
             return _bound(governor, target, binding, open_intent, stamp,
                           plan=plan)
         _record_intent(governor, target.lane, open_intent["lease_id"],
@@ -869,15 +880,28 @@ def _bind_run(governor, binding, target, plan=None, at=None):
             entity_type="run", entity_id=run_id, at=clock.now(at),
             payload=body))
         return body
-    revision = ledger.current_revision(governor.store().connection(), "run",
-                                       run_id)
+    conn = governor.store().connection()
+    step = "ticket"
     try:
-        call(governor.store().connection(), run_id, binding.session_id, branch,
-             revision)
+        if conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                        (target.tracker_ticket,)).fetchone() is None:
+            ledger.create_ticket(conn, target.tracker_ticket,
+                                 "the lane %s" % target.lane, at=clock.now(at))
+        step = "run"
+        if conn.execute("SELECT 1 FROM runs WHERE id=?",
+                        (run_id,)).fetchone() is None:
+            ledger.open_run(conn, run_id, target.tracker_ticket,
+                            at=clock.now(at))
+        step = "bind"
+        revision = ledger.current_revision(conn, "run", run_id)
+        call(conn, run_id, binding.session_id, branch, revision,
+             at=clock.now(at))
         body["bound"] = True
     except (ifc.InterfaceRefused, TypeError) as exc:
         body["bound"] = False
-        body["why"] = getattr(exc, "code", type(exc).__name__)
+        body["why"] = "%s: %s: %s" % (step, getattr(exc, "code",
+                                                    type(exc).__name__),
+                                      str(exc)[:200])
     return body
 
 
