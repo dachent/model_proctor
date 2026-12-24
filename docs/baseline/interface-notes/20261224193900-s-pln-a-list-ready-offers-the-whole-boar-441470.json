@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-24T19:39:00",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "8a2d32efb7ddf1e7c02b86fac0b734c5aeab4d33a651645f86db6ad4fa4cbf2f"
+  },
+  "hash": "63f4ce94327e6d0efe29653c4dacdb13c8c11d24124b9600ebb76690ab642bf5",
+  "lead": "lead session, 2026-12-24 (list_ready ruling, S-PLN-B review)",
+  "reason": "S-PLN-A: list_ready offers the whole board and judges nothing, filtered before it is paged",
+  "removed": []
+}

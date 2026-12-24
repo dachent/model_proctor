@@ -1,0 +1,12 @@
+{
+  "at": "2026-12-24T19:11:42",
+  "consumer_tests": [],
+  "definitions": {
+    "table:remote_write_intents": "7dfa23f2925ba3659858c67c1c81a405c1ec77a0b054f6bfb89232af46e24a0f",
+    "vocabulary:remote_write_kind": "1d98ae521d750f794d49ab3e12679dfbb8175aabc7e217a931ff720b786103cc"
+  },
+  "hash": "e525c5305608363039740141551f551f0f6e5087b8e8dc565ff9c1fdc258b26f",
+  "lead": "lead session, 2026-12-24 (field_write ruling)",
+  "reason": "S-PLN-A: field_write is a remote-write kind; CONTROL_VERSION 3 rebuilds the intent table",
+  "removed": []
+}

@@ -346,6 +346,12 @@ class KindTableTest(_Base):
                 return a.publish_plan(
                     target, ifc.PlanView(locator="comment:1", digest="d",
                                          version="v1"), "v1", k)
+        elif kind == "field_write":
+            adapter = case.gate.gated_tracker(tracker)
+
+            def call(a, k):
+                return a.set_field(target, "assignment",
+                                   remote_writes.body_with_key("a note", k), k)
         elif kind == "push":
             target = "s1/feature"
             adapter = case.gate.gated_code_host(host)

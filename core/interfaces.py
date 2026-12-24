@@ -30,8 +30,11 @@ What is fixed here, and the requirement it carries:
     method and argument names follow the merge train's `LocalGitHost`
     (`read_head`, `tree_of`, `open_pr`, `merge(number, expected_head=,
     expected_base=, message=)`, `read_run`) where they are sound; the writes
-    carry an `intent_key` (LED-4). S-PLN adds the conformance suite and the
-    test-only fake; this module is not a second version of them.
+    carry an `intent_key` (LED-4). CFG-2's read surface is `read_settings` on
+    both (the tracker's conditions, a ref's branch restrictions), and PLN-4's
+    single-field write is `TrackerAdapter.set_field`. S-PLN adds the
+    conformance suite and the test-only fake; this module is not a second
+    version of them.
   * the CFG-1 `data_policy` field, validated by the one engine (STO-7);
   * the signatures of `init`, `reconcile` and `next` (OPS-1).
 
@@ -477,6 +480,27 @@ class PlanView:
 
 
 @dataclass(frozen=True)
+class SettingView:
+    """One named setting as a platform states it (CFG-2, MRG-4).
+
+    `state` is one of `SETTING_STATES`:
+
+      * `present` — the platform states the setting and what it says (`value`);
+      * `absent` — the platform states the setting is not set;
+      * `unknown` — the read came back, but the outcome could not be shown.
+
+    `unknown` is neither of the other two. R22: settings that are all readable
+    while the outcome could not be shown refuse dispatch, so a consumer must be
+    able to tell "not shown" apart from "present" and from "absent". `value` is
+    the platform's own words for what the setting says (`"owner only"`,
+    `"required: 1"`), never the governor's reading of it.
+    """
+    name: str
+    state: str
+    value: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class Found:
     """The remote object an intent key names (LED-4 read-back)."""
     key: str
@@ -526,6 +550,10 @@ class RunView:
     status: str
     log: str = ""
     jobs: Tuple[str, ...] = ()
+    # The host's own start time of the run, UTC with `Z`. `None` means the host
+    # does not say, and a consumer that needs an order refuses rather than
+    # guessing (MRG-1); a time without `Z` is not a time this interface carries.
+    started_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -795,7 +823,20 @@ class TrackerAdapter(Protocol):
         """ARGUMENT_MISSING on an empty key; ADAPTER_UNKNOWN is a refusal."""
 
     def list_ready(self, query: Dict[str, Any]) -> List[TicketView]:
-        """Readiness from the dependency graph; a 403/404 is blocked, not ready."""
+        """The board: every ticket of the selection that is **not finished**.
+
+        The adapter offers and judges nothing. A ticket that is not finished
+        comes back with its state and its dependencies, and a member of a
+        dependency cycle is offered like any other: whether a ticket is ready,
+        blocked or in a cycle is `core/readiness.py`'s call (TRK-1), made on the
+        whole board. A finished ticket is left out, and the filter runs **before**
+        the paging, so a page before the last one is never empty.
+
+        The query carries the selection (`keys`), and pages with `page` (from 1)
+        and `page_size`. One call answers **one** page, and an empty list ends the
+        read: a short page is not the end, because a server may cap the size below
+        what was asked.
+        """
 
     def comment(self, key: str, body: str, intent_key: str) -> Delivery:
         """INTENT_KEY_REQUIRED on an empty key (LED-4)."""
@@ -806,7 +847,13 @@ class TrackerAdapter(Protocol):
 
     def lookup_by_key(self, intent_key: str) -> Found:
         """The remote object carrying `bvh:<intent id>`; KEY_LOOKUP_MISSING when
-        none is found (not "not written" — the settle rule is the governor's)."""
+        none is found (not "not written" — the settle rule is the governor's).
+
+        `Found.kind` is `"field"` for a `set_field` write (LED-4's `field_write`
+        row in `core/remote_writes.py`), `"comment"` for a comment and `"plan"`
+        for a published plan, so the writer can tell the object it meant from
+        another with the same key.
+        """
 
     def read_comments(self, key: str) -> List[Comment]:
         """Comments with their id, author id and time."""
@@ -814,12 +861,66 @@ class TrackerAdapter(Protocol):
                      intent_key: str) -> Delivery:
         """Publish the plan over `expected_version` and read it back.
 
-        VERSION_CONFLICT when the tracker's version is not the expected one, so
-        a plan edit race loses nothing (PLN-3).
+        The tracker gives the published plan **its own locator** — a comment id
+        or whatever its home names an object by — so an outbound `PlanView` may
+        carry `locator=""` and the read-back still names one: a published plan
+        whose locator reads back empty is the same as no plan, and a planner lane
+        would draft over it. VERSION_CONFLICT when the tracker's version is not
+        the expected one, so a plan edit race loses nothing (PLN-3).
         """
 
     def read_plan(self, key: str) -> PlanView:
-        """The plan as the tracker holds it (PLN-3 read-back)."""
+        """The plan as the tracker holds it (PLN-1, PLN-3 read-back).
+
+        A plan the tracker does not hold is an **answer, not a refusal**:
+        `PlanView(locator="", digest="", version=<the value a first
+        publish_plan takes as expected_version>, body=None)`. The empty locator
+        and digest mean "the home was read and holds no plan", so a planner lane
+        may draft, and a first publish passes that `version` as its
+        expected_version.
+
+        Every other outcome is "not known": `ADAPTER_UNKNOWN` (an unknown ticket,
+        or a home that cannot be read) and `ADAPTER_REFUSED` (a read the
+        principal may not make) mean no draft and no dispatch — drafting over a
+        plan that exists but could not be read is the fault PLN-2 forbids. A
+        half-empty view (a locator without a digest, or the reverse) is a
+        refusal, not a plan.
+        """
+
+    def set_field(self, key: str, field: str, value: str,
+                  intent_key: str) -> Delivery:
+        """Write one named field on a ticket, and read it back (PLN-4, LED-4).
+
+        The field names are the adapter's own; a field it will not write is
+        refused `ADAPTER_REFUSED` with the field named in the detail, never
+        silently skipped. ARGUMENT_MISSING for an empty key, field or value;
+        INTENT_KEY_REQUIRED on an empty key. The write is idempotent on its
+        intent key: the same key with the same arguments returns the delivery
+        it made, and a key already spent on a different write is
+        DUPLICATE_EVENT — the second write of one assignment is refused, not
+        applied twice (PLN-4's replayed assignment).
+        """
+
+    def read_settings(self) -> List[SettingView]:
+        """The tracker conditions the project relies on, as the tracker states
+        them (CFG-2, MRG-4).
+
+        One entry per setting name, `state` from `SETTING_STATES`, `value` the
+        platform's own words. A setting the tracker states as not set is
+        `absent` and one whose outcome could not be shown is `unknown`, so an
+        empty or short list is never "all present": a consumer names the
+        setting it did not get rather than reading a quiet board. ADAPTER_UNKNOWN
+        when the tracker cannot be read at all.
+
+        The done category is named **status by status**, because one name for
+        all of them hides a transition nobody restricted: `done_statuses` is
+        `present` with `value` the names of every status of the done category,
+        one per line, and each named status carries its own `owner_only:<status>`
+        `present` with the platform's words for the restriction. A named status
+        without its `owner_only:<status>` is a transition left open. A rule that
+        has no effect (zero approvals, an empty list) is stated `absent`, not
+        `present`, with its value beside it.
+        """
 
     def validate_delivery(self, key: str, expected: Delivery) -> Delivery:
         """CLO-1/MRG-1: written, read back, and the same object."""
@@ -887,11 +988,29 @@ class CodeHost(Protocol):
     def required_checks(self, ref: str) -> List[str]:
         """The required-check names the branch's rule asks for (MRG-1)."""
 
+    def read_settings(self, ref: str) -> List[SettingView]:
+        """The branch restrictions `ref` carries, as the host states them
+        (CFG-2, MRG-4).
+
+        One entry per setting name, `state` from `SETTING_STATES`, `value` the
+        platform's own words (`"owner only"`, `"required: 1"`). ARGUMENT_MISSING
+        on an empty ref; ADAPTER_UNKNOWN when the host does not know the ref: a
+        ref nobody can read is not a branch with no restrictions, because that
+        would read as "everything allowed" (CFG-2 refuses on a configured ref it
+        cannot read, naming it).
+        """
+
     def runs_for_commit(self, repo: str, sha: str) -> List[RunView]:
         """Every run for exactly this commit; [] is legitimate and is not a pass."""
 
     def read_run(self, run_id: str) -> RunView:
-        """One run by id, with its status and job list."""
+        """One run by id, with its status and job list.
+
+        `RunView.started_at` is the host's own start time in UTC with `Z`;
+        `None` means the host does not say, and a consumer that needs an order
+        refuses rather than guessing (MRG-1). A time without `Z` is not a time
+        this interface carries.
+        """
 
     def validate_delivery(self, repo: str, number: int,
                           expected: Delivery) -> Delivery:
@@ -1007,6 +1126,9 @@ DOCUMENTED_REFUSALS = {
         "publish_plan": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, VERSION_CONFLICT,
                          NOT_IMPLEMENTED),
         "read_plan": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "set_field": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, DUPLICATE_EVENT,
+                      NOT_IMPLEMENTED),
+        "read_settings": (NOT_IMPLEMENTED,),
         "validate_delivery": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
     },
     "CodeHost": {
@@ -1032,6 +1154,7 @@ DOCUMENTED_REFUSALS = {
         "list_prs": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "read_pr_comments": (ARGUMENT_MISSING, ADAPTER_UNKNOWN, NOT_IMPLEMENTED),
         "required_checks": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
+        "read_settings": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "runs_for_commit": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "read_run": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "validate_delivery": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
@@ -1074,6 +1197,11 @@ IMPLICIT_REFUSALS = {
 # The vocabulary an adapter's transition() speaks: the same closed ticket list,
 # so a tracker write cannot invent a state the ledger does not have.
 TICKET_STATES = state_schema.TICKET_STATES
+
+# What a platform's answer about one setting may be (CFG-2, R22): `unknown` is
+# the answer for a setting that could be read while its outcome could not be
+# shown, so it never compares equal to `present` or to `absent`.
+SETTING_STATES = ("present", "absent", "unknown")
 
 
 def interface_methods(interface):
@@ -1240,6 +1368,12 @@ class UnimplementedTrackerAdapter(_Unimplemented):
     def read_plan(self, *args, **kwargs):
         self._refuse("read_plan")
 
+    def set_field(self, *args, **kwargs):
+        self._refuse("set_field")
+
+    def read_settings(self, *args, **kwargs):
+        self._refuse("read_settings")
+
     def validate_delivery(self, *args, **kwargs):
         self._refuse("validate_delivery")
 
@@ -1294,6 +1428,9 @@ class UnimplementedCodeHost(_Unimplemented):
 
     def required_checks(self, *args, **kwargs):
         self._refuse("required_checks")
+
+    def read_settings(self, *args, **kwargs):
+        self._refuse("read_settings")
 
     def runs_for_commit(self, *args, **kwargs):
         self._refuse("runs_for_commit")

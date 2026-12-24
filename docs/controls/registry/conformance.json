@@ -1,0 +1,42 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/conformance.py",
+  "controls": [
+    {
+      "id": "ctl-conformance-adapter-passes",
+      "requirement": "TRK-2",
+      "owner_step": "S-PLN",
+      "module": "core/conformance.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/conformance.py"
+      ],
+      "seed": {
+        "files": {
+          "refusing.py": "import interfaces\n\n\nclass RefusingTracker:\n    \"\"\"Every call refuses: the shape a half-built adapter has.\"\"\"\n\n    def __getattr__(self, name):\n        def refuse(*args, **kwargs):\n            raise interfaces.InterfaceRefused(\"TrackerAdapter\", name,\n                                              interfaces.ADAPTER_UNKNOWN)\n        return refuse\n"
+        },
+        "args": [
+          "--interface",
+          "TrackerAdapter",
+          "--adapter",
+          "{tree}/refusing.py:RefusingTracker"
+        ],
+        "expect_exit": 1,
+        "expect_code": "adapter_refused"
+      },
+      "twin": {
+        "files": {},
+        "args": [
+          "--interface",
+          "TrackerAdapter",
+          "--adapter",
+          "{repo}/core/tests/fakes/fake_tracker.py:FakeTracker"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_an_adapter_that_fails_the_suite_is_refused",
+      "note": "a conformance run is one control: an adapter that refuses every call is refused with the code, and the shipped fake passes the same entry point"
+    }
+  ]
+}

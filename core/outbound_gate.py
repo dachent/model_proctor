@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """outbound_gate — the one gate every outbound write passes (STO-6, P10).
 
-An outbound write is a tracker comment, a transition, a published plan, and a
-code-host branch, PR, merge, check or approval. Each goes through two checks
-before it leaves, in this order:
+An outbound write is a tracker comment, a transition, a published plan, a
+ticket field, and a code-host branch, PR, merge, check or approval. Each goes
+through two checks before it leaves, in this order:
 
   1. **The incident gate** (STO-4). `incidents_store` answers for the lane that
      is writing, on a **fresh read**: the gate opens the store for itself, not
@@ -150,17 +150,18 @@ _UNSET = object()
 # a read and is passed through; a test asserts every declared method is one or
 # the other, so a method added to the interface cannot be silently ungated.
 WRITES = {
-    "TrackerAdapter": ("comment", "transition", "publish_plan"),
+    "TrackerAdapter": ("comment", "transition", "publish_plan", "set_field"),
     "CodeHost": ("create_branch", "update_branch", "open_pr", "merge",
                  "post_check", "approve", "revoke_approval"),
 }
 READS = {
     "TrackerAdapter": ("read_ticket", "list_ready", "lookup_by_key",
-                       "read_comments", "read_plan", "validate_delivery"),
+                       "read_comments", "read_plan", "read_settings",
+                       "validate_delivery"),
     "CodeHost": ("read_head", "tree_of", "read_blob", "compare", "pr_state",
                  "lookup_by_key", "list_prs", "read_pr_comments",
-                 "required_checks", "runs_for_commit", "read_run",
-                 "validate_delivery"),
+                 "required_checks", "read_settings", "runs_for_commit",
+                 "read_run", "validate_delivery"),
 }
 
 class OutboundGateRefused(PermissionError):
@@ -722,6 +723,11 @@ class GatedTrackerAdapter:
             *self._gate.check_write("TrackerAdapter", "publish_plan",
                                     (key, plan, expected_version, intent_key)))
 
+    def set_field(self, key, field, value, intent_key):
+        return self._inner.set_field(
+            *self._gate.check_write("TrackerAdapter", "set_field",
+                                    (key, field, value, intent_key)))
+
     def read_ticket(self, key):
         return self._inner.read_ticket(key)
 
@@ -736,6 +742,9 @@ class GatedTrackerAdapter:
 
     def read_plan(self, key):
         return self._inner.read_plan(key)
+
+    def read_settings(self):
+        return self._inner.read_settings()
 
     def validate_delivery(self, key, expected):
         return self._inner.validate_delivery(key, expected)
@@ -811,6 +820,9 @@ class GatedCodeHost:
 
     def required_checks(self, ref):
         return self._inner.required_checks(ref)
+
+    def read_settings(self, ref):
+        return self._inner.read_settings(ref)
 
     def runs_for_commit(self, repo, sha):
         return self._inner.runs_for_commit(repo, sha)
