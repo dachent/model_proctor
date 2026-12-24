@@ -1,22 +1,54 @@
 #!/usr/bin/env python3
-"""The twin test: files mode is the reference; store mode answers the same.
+"""The twin: files mode is the reference, and side A never leaves it.
 
-Two roots, each with two state dirs, driven with `loopctl`'s own `bind` and
-`job0` in the same drawn order; commands are applied two per tick (and now and
-then a late tick), one store tick is made to fail once, the clock is set back,
-and the files root crosses to the store after the first step. Every sequence
-ends with two clean runs a second apart and then demands EQUALITY: the store may
-differ earlier only by being stricter (a pending request, a stale board, the
-gate's "ask again"), never by allowing what the files block.
+Two roots, the same steps in the same drawn order. Side A is a loop root in
+**files mode from the first step to the last** — `loopctl`'s own `bind`, `job0`
+(through its own `_Recorder`), `clear` and `notify` write the files, and every
+gate question about it is answered by `loopctl.files_decision`. Side B is
+`control.db` mode from before the first step (an empty store with its marker):
+the same calls spool requests, and `StateCommands.take()` applies them.
 
-The suite runs a fixed list; the wider sweep is by hand:
+A step is drawn with its values bound at that moment (`_draw` returns them
+frozen), never read later, and is done twice — once on each side. After every
+step both gates are asked for every session and for every state dir. Between
+steps control may be *stricter* than the files, and only in these ways: an
+unanswered request (`pending:*`), a board nobody ticked (`snapshot_*`) and the
+gate's own `ask_again`. Looser — control allowing what the files block — is
+never allowed, at any step. Where the store does not know a state dir yet
+because its bind is still queued, the dir question is counted as `unknown` (the
+session question carries the same fact as `pending:loop_bind`).
 
-    TWIN_SEQUENCES=5000 python harnesses/kimi-code/loop/tests/test_twin.py
+The steps are: bind, rebind (one session onto a second dir), a second session
+(one dir onto another session), `job0` with NOMINAL, ESCALATED (with stops),
+LOCKED, UNKNOWN and DRIFT, `clear`, `notify`, time forward, and a tick — or no
+tick, so several commands pile up in one tick and some ticks come late.
+
+One failure may be injected per sequence, by name, always on side B and always
+through B's own code, never by editing a file it reads:
+
+  `unreadable_file`      a request file cannot be read for one tick
+  `locked_claim`         `database is locked` once, at the claim
+  `locked_apply`         `database is locked` once, inside the handler
+  `file_away`            the claimed request's file is away for one tick
+  `late_writer`          a writer's reserve is taken, its file comes later
+  `clock_back`           the clock is set back two minutes
+  `restart_mid_tick`     the governor dies after applying, before the board
+  `held_many`            a restore holds more than 150 facts, a bind behind
+                         them, and the run that lands as `accept_restored` does
+
+At the end the failures are over: two ticks, then two clean runs a second apart
+on every bound dir, then EQUALITY of answer and reason for every session.
+
+The suite runs a fixed list (one sequence per failure, three without); the
+wider sweep is the script's own mode, one sequence per process at a time:
+
+    TWIN_SEQUENCES=250 TWIN_FAILURES=1 python test_twin.py 11
 """
 import json
 import os
 import random
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -37,80 +69,96 @@ import ledger  # noqa: E402
 import loop_spec  # noqa: E402
 import loop_state  # noqa: E402
 import loopctl  # noqa: E402
+import resume  # noqa: E402
 import state_commands  # noqa: E402
+import state_service  # noqa: E402
 
-SEQUENCES = int(os.environ.get("TWIN_SEQUENCES", "200"))
-STEPS = int(os.environ.get("TWIN_STEPS", "6"))
 SESSIONS = ("s1", "s2", "s3")
+DIRS = ("a", "b")
 STORE_STRICTER = ("pending:", "snapshot_", "ask_again")
 WIRE = HERE.parents[1] / "wirewatch" / "tests" / "fixtures" / "wire"
-FIXED = (0, 1, 2, 3)
-CLI_SEQUENCES = 3
 LOOPCTL = HERE.parent / "loopctl.py"
 HOOK = HERE.parents[1] / "hooks" / "proctor_advancement_gate.ps1"
 
+STEPS = int(os.environ.get("TWIN_STEPS", "10"))
+SEQUENCES = int(os.environ.get("TWIN_SEQUENCES", "200"))
+FAILURES = ("unreadable_file", "locked_claim", "locked_apply", "file_away",
+            "late_writer", "clock_back", "restart_mid_tick", "held_many")
+#: One sequence per failure, then three without (the suite's fixed list).
+FIXED = ((1, "unreadable_file"), (2, "locked_claim"), (3, "locked_apply"),
+         (4, "file_away"), (5, "late_writer"), (6, "clock_back"),
+         (7, "restart_mid_tick"), (8, "held_many"),
+         (9, None), (10, None), (11, None))
+CLI_SEQUENCES = 1
+
 
 class Clock:
+    """The one clock both sides read; it starts a little ahead of real time so
+    a file's own mtime is never in its future (a reserve stays live)."""
+
     def __init__(self, at):
-        self.ms = at
+        self.ms = int(at)
 
     def __call__(self):
         return self.ms
 
-    def iso(self, offset=0):
-        return loop_state.utc_now((self.ms + offset) / 1000.0)
-
-
-class _Fail:
-    once = False
-
-
-def _flaky(handlers):
-    mapping = handlers.mapping()
-
-    def wrap(function):
-        def call(conn, ledger, request):
-            if _Fail.once:
-                _Fail.once = False
-                raise __import__("sqlite3").OperationalError("disk I/O error")
-            return function(conn, ledger, request)
-        return call
-    return {name: wrap(function) for name, function in mapping.items()}
-
 
 class Side:
-    def __init__(self, root, dirs, clock, db=None, flaky=False):
+    """One root, its state dirs, and the mode the marker says it is in."""
+
+    def __init__(self, root, dirs, clock, db=None):
         self.root = Path(root)
         self.dirs = {name: Path(path) for name, path in dirs.items()}
         self.clock = clock
         self.db = Path(db) if db else None
-        self.flaky = flaky
         self._commands = None
 
     def mode(self):
         return loop_state.store_for(self.root, control_db=self.db).mode
 
+    def _store(self):
+        return loop_state.store_for(self.root, control_db=self.db)
+
+    @property
+    def spool_root(self):
+        return self._store().spool
+
+    # -- the loop's own commands -----------------------------------------
     def bind(self, name, session, max_age):
         spec = loop_spec.LoopSpec(session_id=session,
                                   state_dir=str(self.dirs[name]),
                                   job0_max_age_ms=max_age)
-        loopctl.bind(spec, state_root=self.root, control_db=self.db,
-                     wait_seconds=0.0)
+        return loopctl.bind(spec, state_root=self.root, wait_seconds=0.0)
 
-    def job0(self, name, wire):
-        loopctl.job0(self.dirs[name], wires=[str(WIRE / wire)],
-                     state_root=self.root, control_db=self.db,
-                     wait_seconds=0.0)
+    def record_run(self, name, run):
+        """A Job 0 record through loopctl's own recorder: files or a request."""
+        store = loopctl.store_for(self.dirs[name], self.root, self.db)
+        recorder = loopctl._Recorder(store, self.dirs[name],
+                                     wait_seconds=0.0)
+        return recorder.run(dict(run), [])
 
+    def clear(self, name, key, reason):
+        return loopctl.clear_key(self.dirs[name], key, reason,
+                                 at=self.clock.ms, state_root=self.root,
+                                 wait_seconds=0.0)
+
+    def notify(self, session):
+        return loopctl.notify({"session_id": session}, state_root=self.root,
+                              toast=lambda title, body: "dry-run",
+                              at=self.clock.ms, repeat_ms=60_000,
+                              dry_run=True, wait_seconds=0.0)
+
+    # -- the governor -----------------------------------------------------
     def commands(self):
         if self._commands is None:
-            store = loop_state.store_for(self.root, control_db=self.db)
+            store = self._store()
             handlers = loop_state.LoopHandlers()
-            mapping = _flaky(handlers) if self.flaky else handlers.mapping()
             self._commands = state_commands.StateCommands(
                 store.db, store.spool, store.state_root,
-                handlers=mapping,
+                handlers=handlers.mapping(),
                 snapshot_parts={"loop": handlers.snapshot_part})
+            # the twin judges what a tick does, never how often a disk syncs
+            self._commands._conn.execute("PRAGMA synchronous=OFF")
         return self._commands
 
     def tick(self):
@@ -120,21 +168,465 @@ class Side:
     def close(self):
         if self._commands is not None:
             self._commands.close()
+            self._commands = None
 
     def gate(self, session=None, state_dir=None):
         return loop_state.gate(root=self.root, session=session,
                                state_dir=state_dir)
 
+    def bound(self, name):
+        return (self.dirs[name] / "installed.json").is_file()
 
-def _seed(base):
-    files_root, store_root = base / "files", base / "store"
-    dirs = {"a": "a", "b": "b"}
-    files = {name: files_root / name for name in dirs}
-    store = {name: store_root / name for name in dirs}
-    for path in list(files.values()) + list(store.values()):
-        path.mkdir(parents=True)
-    return files_root, files, store_root, store, Clock(int(time.time() * 1000))
 
+# ---------------------------------------------------------------------------
+# the steps
+# ---------------------------------------------------------------------------
+
+def _draw(rng, bound):
+    """One step, every value fixed now: nothing is read when it is applied."""
+    roll = rng.random()
+    if not bound or roll < 0.24:
+        return {"kind": "bind", "dir": rng.choice(DIRS),
+                "session": rng.choice(SESSIONS),
+                "max_age": rng.choice([600_000, 600_000, 30_000])}
+    if roll < 0.34:
+        other = [name for name in DIRS
+                 if bound.get(name) and
+                 any(bound.get(one) == bound[name] for one in DIRS
+                     if one != name)]
+        if other:
+            name = rng.choice(other)
+            return {"kind": "rebind", "dir": name,
+                    "session": bound[name],
+                    "max_age": rng.choice([600_000, 30_000])}
+        name = rng.choice(DIRS)
+        return {"kind": "rebind", "dir": name,
+                "session": rng.choice(SESSIONS),
+                "max_age": rng.choice([600_000, 30_000])}
+    if roll < 0.42:
+        name = rng.choice([one for one in DIRS if bound.get(one)] or list(DIRS))
+        others = [one for one in SESSIONS if one != bound.get(name)]
+        return {"kind": "second", "dir": name,
+                "session": rng.choice(others) if others else "s2",
+                "max_age": rng.choice([600_000, 30_000])}
+    if roll < 0.74:
+        name = rng.choice([one for one in DIRS if bound.get(one)] or list(DIRS))
+        verdict = rng.choice(["NOMINAL", "ESCALATED", "ESCALATED", "LOCKED",
+                              "UNKNOWN", "DRIFT"])
+        keys = (list(rng.choice([["K1"], ["K1", "K2"], ["K3"]]))
+                if verdict == "ESCALATED" else [])
+        return {"kind": "job0", "dir": name, "verdict": verdict,
+                "keys": keys,
+                "offset": rng.choice([0, 0, -1_000, -30_000, 60_000])}
+    if roll < 0.82:
+        name = rng.choice([one for one in DIRS if bound.get(one)] or list(DIRS))
+        return {"kind": "clear", "dir": name,
+                "key": rng.choice(["K1", "K2", "K3"]),
+                "reason": "owner reviewed"}
+    if roll < 0.88:
+        return {"kind": "notify", "session": rng.choice(SESSIONS)}
+    if roll < 0.94:
+        return {"kind": "forward", "ms": rng.choice([1_000, 60_000, 650_000])}
+    return {"kind": "tick"}
+
+
+def _track(step, bound):
+    if step["kind"] in ("bind", "rebind", "second"):
+        bound[step["dir"]] = step["session"]
+
+
+def _run_record(clock, step):
+    return {"finished_at": clock.ms + step["offset"],
+            "verdict": step["verdict"],
+            "reason": None if step["verdict"] == "NOMINAL" else "twin",
+            "stops": len(step["keys"]), "stop_keys": list(step["keys"]),
+            "findings": len(step["keys"]), "wires": [], "wire_bytes": 0,
+            "journal": None, "summary_sha256": "d" * 64}
+
+
+def _apply(step, a, b, clock):
+    """The same step on both sides; a tick is B's alone (A has none)."""
+    kind = step["kind"]
+    if kind in ("bind", "rebind", "second"):
+        for side in (a, b):
+            side.bind(step["dir"], step["session"], step["max_age"])
+    elif kind == "job0":
+        run = _run_record(clock, step)
+        for side in (a, b):
+            side.record_run(step["dir"], run)
+    elif kind == "clear":
+        for side in (a, b):
+            side.clear(step["dir"], step["key"], step["reason"])
+    elif kind == "notify":
+        for side in (a, b):
+            side.notify(step["session"])
+    elif kind == "forward":
+        clock.ms += step["ms"]
+    elif kind == "tick":
+        b.tick()
+
+
+# ---------------------------------------------------------------------------
+# the injected failures: one per sequence, always on side B
+# ---------------------------------------------------------------------------
+
+class Failure:
+    name = "none"
+    kinds = None          # the step kinds this failure may be attached to
+
+    def __init__(self, a, b, clock, variant=False):
+        self.a, self.b, self.clock = a, b, clock
+        self.variant = bool(variant)
+        self.done = False
+
+    def pre(self, step=None):
+        pass
+
+    def post(self, step=None):
+        self.done = True
+
+
+class BindFailure(Failure):
+    """A failure on one bind, made sharp.
+
+    A stop run for the bind's dir is written **before** the failing tick, so a
+    store that skips the bind applies the newer run first and can never let the
+    bind win afterwards (B1). With `variant` the same session is also bound to
+    the other dir before that tick, so a store that lost the bind answers for
+    that session from a clean dir alone (B2). Files mode holds the new binding,
+    the stop, and — with `variant` — both dirs.
+    """
+    kinds = ("rebind", "second")
+
+    def __init__(self, a, b, clock, variant=False):
+        super().__init__(a, b, clock, variant)
+        self.variant = variant
+        self.target = None
+        self._state = None
+        self._restore = None
+
+    def pre(self, step=None):
+        self.drain(step)
+        real = state_service.write_request
+        state = {"id": None}
+
+        def capture(spool, request, *args, **kwargs):
+            state["id"] = request.request_id
+            return real(spool, request, *args, **kwargs)
+
+        state_service.write_request = capture
+        self._state = state
+        self._restore = lambda: setattr(state_service, "write_request", real)
+
+    def drain(self, step):
+        """The injected bind must be the front of its folder: finish what is
+        there before it (a few ticks; nothing is stuck before the failure)."""
+        name = (step or {}).get("dir")
+        if name is None:
+            return
+        folder = self.b.spool_root / loop_state.sid_for(
+            loop_state.loop_id_of(self.b.dirs[name]))
+        conn = self.b.commands()._conn
+        for _attempt in range(6):
+            waiting = list(folder.glob("req-*.json")) if folder.is_dir() else []
+            rows = conn.execute(
+                "SELECT count(*) FROM spool_requests WHERE state='received' "
+                "AND sid=?", (folder.name,)).fetchone()[0]
+            if not waiting and not rows:
+                return
+            self.b.tick()
+
+    def target_id(self):
+        self._restore()
+        self.target = self._state["id"]
+        assert self.target is not None, "the bind wrote no request"
+        return self.target
+
+    def post(self, step=None):
+        target = self.target_id()
+        name, session = step.get("dir"), step.get("session")
+        assert name is not None and session is not None, "a bind names both"
+        run = {"finished_at": self.clock.ms, "verdict": "ESCALATED",
+               "reason": "twin", "stops": 1, "stop_keys": ["HK"],
+               "findings": 1, "wires": [], "wire_bytes": 0}
+        other = next((one for one in DIRS if one != name), None)
+        for side in (self.a, self.b):
+            side.record_run(name, run)
+            if self.variant and other:
+                side.bind(other, session, 600_000)
+        self.fail_tick(target)      # the bind is skipped, the run lands
+        self.b.tick()               # the bind retries here
+        self.b.tick()
+        self.done = True
+
+    def fail_tick(self, target):
+        raise NotImplementedError
+
+
+class UnreadableFile(BindFailure):
+    """The bind's file cannot be read for one tick."""
+    name = "unreadable_file"
+
+    def fail_tick(self, target):
+        spool = str(self.b.spool_root)
+        fired = {"done": False}
+        real = Path.read_bytes
+
+        def broken(path):
+            if (not fired["done"] and path.name == "req-%s.json" % target
+                    and str(path).startswith(spool)):
+                fired["done"] = True
+                raise PermissionError("held open by another process")
+            return real(path)
+
+        Path.read_bytes = broken
+        try:
+            self.b.tick()
+        finally:
+            Path.read_bytes = real
+        assert fired["done"], "the bind's file was not read in that tick"
+
+
+class LockedClaim(BindFailure):
+    """`database is locked` once, at the claim of that one bind."""
+    name = "locked_claim"
+
+    def fail_tick(self, target):
+        real = state_commands.StateCommands._claim
+        state = {"once": True}
+
+        def flaky(commands, request, digest):
+            if state["once"] and request.request_id == target:
+                state["once"] = False
+                raise sqlite3.OperationalError("database is locked")
+            return real(commands, request, digest)
+
+        state_commands.StateCommands._claim = flaky
+        try:
+            self.b.tick()
+        finally:
+            state_commands.StateCommands._claim = real
+        assert not state["once"], "the bind was not claimed in that tick"
+
+
+class LockedApply(BindFailure):
+    """`database is locked` once, inside the handler of that one bind."""
+    name = "locked_apply"
+
+    def fail_tick(self, target):
+        commands = self.b.commands()
+        saved = dict(commands._handlers)
+        state = {"once": True}
+
+        def wrap(function):
+            def call(conn, ledger_, request):
+                if state["once"] and request.request_id == target:
+                    state["once"] = False
+                    raise sqlite3.OperationalError("database is locked")
+                return function(conn, ledger_, request)
+            return call
+
+        commands._handlers.update({verb: wrap(function)
+                                   for verb, function in saved.items()})
+        try:
+            self.b.tick()
+        finally:
+            commands._handlers.clear()
+            commands._handlers.update(saved)
+        assert not state["once"], "the bind's handler did not run"
+
+class FileAway(Failure):
+    staged = True
+    """The claimed request's file is away for one tick, then back."""
+    name = "file_away"
+
+    def __init__(self, a, b, clock, variant=False):
+        super().__init__(a, b, clock, variant)
+        self.path = None
+        self.hold = None
+        self.stage = 0
+
+    def post(self, step=None):
+        if self.stage == 0:
+            commands = self.b.commands()
+            real = commands._record_handler
+            state = {"armed": True}
+
+            def wrapper(request, revision, digest):
+                if state["armed"] and request.verb in loop_state.HANDLER_VERBS:
+                    state["armed"] = False
+                    path = (self.b.spool_root / request.sid /
+                            ("req-%s.json" % request.request_id))
+                    if path.is_file():
+                        self.path = path
+                        self.hold = path.with_name(path.name + ".away")
+                        path.rename(self.hold)
+                    raise sqlite3.OperationalError("disk I/O error")
+                return real(request, revision, digest)
+
+            commands._record_handler = wrapper
+            try:
+                self.b.tick()
+            finally:
+                del commands._record_handler
+            assert self.path is not None, "no request was claimed"
+            self.stage = 1
+            return
+        self.hold.rename(self.path)
+        self.b.tick()
+        self.done = True
+
+
+class LateWriter(Failure):
+    staged = True
+    """A writer takes its reserve, and writes its file a step later."""
+    name = "late_writer"
+    #: a bind that has not been written yet is invisible to any gate: the
+    #: files applied it and the store cannot know it exists. So the late
+    #: request is one for a loop the store already knows.
+    kinds = ("job0", "clear")
+
+    def __init__(self, a, b, clock, variant=False):
+        super().__init__(a, b, clock, variant)
+        self.captured = None
+        self.reserve = None
+        self.stage = 0
+        self._restore = None
+
+    def pre(self, step=None):
+        if self.stage:
+            return
+        real = state_service.write_request
+        state = {"captured": None}
+
+        def capture(spool, request, *args, **kwargs):
+            state["captured"] = (Path(spool), request)
+            return state_service.request_path(spool, request.sid,
+                                              request.request_id)
+
+        state_service.write_request = capture
+        self._state = state
+        self._restore = lambda: setattr(state_service, "write_request", real)
+
+    def post(self, step=None):
+        if self.stage == 0:
+            self._restore()
+            captured = self._state["captured"]
+            assert captured is not None, "no request was written in that step"
+            self.captured = captured
+            spool, request = captured
+            number = int(str(request.request_id).split("-")[0])
+            # the reserve lives in the writer's own folder, where a queue has
+            # to stop at it (Q2/Q3)
+            self.reserve = (Path(spool) / request.sid /
+                            (".reserve-%d" % number))
+            self.reserve.parent.mkdir(parents=True, exist_ok=True)
+            self.reserve.write_text("", encoding="utf-8")
+            self.b.tick()               # the reserve stops the folder
+            self.stage = 1
+            return
+        spool, request = self.captured
+        state_service.write_request(spool, request)
+        self.reserve.unlink(missing_ok=True)
+        self.b.tick()
+        self.done = True
+
+
+class ClockBack(Failure):
+    """The clock is set back two minutes; both sides read the same one."""
+    name = "clock_back"
+
+    def pre(self, step=None):
+        self.clock.ms -= 120_000
+        self.done = True
+
+
+class RestartMidTick(Failure):
+    """The governor dies after applying, before the board: a restart tick."""
+    name = "restart_mid_tick"
+
+    def post(self, step=None):
+        commands = self.b.commands()
+        real = commands.publish
+
+        def killed():
+            raise RuntimeError("killed before the board")
+
+        commands.publish = killed
+        try:
+            self.b.tick()
+        finally:
+            commands.publish = real
+        self.b.close()                 # the process is gone
+        self.b.tick()                  # a fresh one: the board, then answers
+        self.done = True
+
+
+class HeldMany(Failure):
+    """More than 150 facts held by a restore, a bind behind them, and the run
+    that lands as `accept_restored` does."""
+    name = "held_many"
+
+    def __init__(self, a, b, clock, variant=False):
+        super().__init__(a, b, clock, variant)
+        self.dir = None
+        self.session = None
+        self.max_age = 0
+        self.key = "HK"
+
+    def pre(self, step=None):
+        real = resume.restore_state
+        unaccepted = {"state": "unaccepted", "drill": "twin-drill",
+                      "restored_at": "", "restored_seq": 0}
+        resume.restore_state = lambda conn: dict(unaccepted)
+        try:
+            name = self.dir or ("a" if self.a.bound("a") else "b")
+            self.dir = name
+            loop_id = loop_state.loop_id_of(self.b.dirs[name])
+            for index in range(151):
+                result = loop_state.LoopClient(
+                    self.b._store(), wait_seconds=0.0).submit(
+                        "loop_notify",
+                        {"loop_id": loop_id,
+                         "findings": [], "at": 1,
+                         "repeat_ms": 0, "actor_role": "owner"},
+                        sid="w%03d" % index)
+                assert result["state"] == "pending", result
+            # the bind, behind them, on both sides at once
+            for side in (self.a, self.b):
+                side.bind(name, self.session, self.max_age)
+            self.b.tick()              # every folder's front: all held
+            resume.restore_state = lambda conn: {"state": "none"}
+            # the run that lands as the act is recorded: fresh, and newer
+            run = {"finished_at": self.clock.ms, "verdict": "ESCALATED",
+                   "reason": "twin", "stops": 1, "stop_keys": [self.key],
+                   "findings": 1, "wires": [], "wire_bytes": 0}
+            for side in (self.a, self.b):
+                side.record_run(name, run)
+            self.b.tick()              # old: 150 held, then this fresh run
+            self.b.tick()              # old: the held bind, superseded
+            # the writers' folders are swept once their requests are settled:
+            # 151 folders on every later gate question would only cost time
+            unsettled = self.b.commands()._conn.execute(
+                "SELECT COUNT(*) FROM spool_requests WHERE "
+                "state='received'").fetchone()[0]
+            if not unsettled:
+                for index in range(151):
+                    shutil.rmtree(self.b.spool_root / ("w%03d" % index),
+                                  ignore_errors=True)
+        finally:
+            resume.restore_state = real
+        self.done = True
+
+
+FAILURE_CLASSES = {one.name: one for one in
+                   (UnreadableFile, LockedClaim, LockedApply, FileAway,
+                    LateWriter, ClockBack, RestartMidTick, HeldMany)}
+
+
+# ---------------------------------------------------------------------------
+# one sequence
+# ---------------------------------------------------------------------------
 
 def _family(reason):
     text = str(reason)
@@ -144,111 +636,182 @@ def _family(reason):
     return None
 
 
-def run_sequence(seed, steps=STEPS, tmp=None):
+def _seed(base):
+    files_root, store_root = base / "files", base / "store"
+    files = {name: files_root / name for name in DIRS}
+    store = {name: store_root / name for name in DIRS}
+    for path in list(files.values()) + list(store.values()):
+        path.mkdir(parents=True)
+    clock = Clock(int(time.time() * 1000))
+    return files_root, files, store_root, store, clock
+
+
+def run_sequence(seed, failure=None, steps=None, tmp=None):
+    """One drawn sequence on both sides; the result says what was compared."""
     base = Path(tmp or tempfile.mkdtemp(prefix="twin-"))
-    out = {"compared": 0, "differences": 0, "allowed": 0, "found": [],
-           "allowed_found": []}
+    steps = STEPS if steps is None else steps
+    out = {"seed": seed, "failure": failure, "compared": 0,
+           "files_questions": 0, "not_files": [], "differences": 0,
+           "allowed": 0, "unknown": 0, "found": [], "allowed_found": [],
+           "log": []}
     try:
         files_root, files_dirs, store_root, store_dirs, clock = _seed(base)
-        db = store_root / "control.db"
+        db = base / "state" / "control.db"
+        db.parent.mkdir()
         ledger.Ledger.create(db).close()
         a = Side(files_root, files_dirs, clock)
-        b = Side(store_root, store_dirs, clock, flaky=True)
+        b = Side(store_root, store_dirs, clock, db=db)
+        # B starts in control.db mode before the first step: an empty store,
+        # and the marker that says so
+        loop_state.write_marker(store_root, db, "twin-0")
+
         saved = {key: os.environ.get(key) for key in
-                 ("BVH_PATH_STATE", "BVH_PATH_SPOOL", "MODEL_PROCTOR_LOOP_ROOT")}
-        os.environ["BVH_PATH_STATE"] = str(base / "a-state")
-        os.environ["BVH_PATH_SPOOL"] = str(base / "a-spool")
+                 ("BVH_PATH_STATE", "BVH_PATH_SPOOL",
+                  "MODEL_PROCTOR_LOOP_ROOT", "MODEL_PROCTOR_CONTROL_DB")}
+        os.environ["BVH_PATH_STATE"] = str(db.parent)
+        os.environ["BVH_PATH_SPOOL"] = str(base / "spool")
         os.environ.pop("MODEL_PROCTOR_LOOP_ROOT", None)
-        old_now = (loopctl.now_ms, loop_state.now_ms)
-        old_fsync = os.fsync
-        old_ns = loop_state.time.time_ns
+        os.environ.pop("MODEL_PROCTOR_CONTROL_DB", None)
+        old = (loopctl.now_ms, loop_state.now_ms, time.time_ns, os.fsync)
         loopctl.now_ms = clock
         loop_state.now_ms = clock
-        loop_state.time.time_ns = lambda: clock.ms * 1_000_000
+        # the *decisions* read the drawn clock; the store's own stamps, the
+        # snapshot's age and a reserve's liveness stay on the machine's clock,
+        # which is what makes a clock set back an age effect and not a board
+        # that reads as the future
+        time.time_ns = lambda: clock.ms * 1_000_000
         os.fsync = lambda _fd: None
-        rng = random.Random(seed)
-        pending = []
-
-        def apply(command):
-            pending.append(command)
-            if len(pending) >= (3 if rng.random() < 0.25 else 2):
-                flush()
-
-        def flush():
-            for one in pending:
-                one(a)
-                one(b)
-            pending.clear()
-            a.tick()
-            b.tick()
-            compare()
 
         def compare(final=False):
-            pairs = [(name, a.gate(session=name), b.gate(session=name))
-                     for name in SESSIONS + ("nobody",)]
-            for name, side in a.dirs.items():
-                pairs.append(("dir-" + name, a.gate(state_dir=side),
-                              b.gate(state_dir=b.dirs[name])))
-            for name, cmp_a, cmp_b in pairs:
+            questions = [("session", s) for s in SESSIONS]
+            questions.append(("session", "nobody"))
+            questions += [("dir", name) for name in DIRS]
+            # one mode reading per compare, not per question (it is a listing)
+            left_mode = a.mode()
+            for kind, name in questions:
+                if kind == "session":
+                    left = a.gate(session=name)
+                    right = b.gate(session=name)
+                else:
+                    left = a.gate(state_dir=a.dirs[name])
+                    right = b.gate(state_dir=b.dirs[name])
                 out["compared"] += 1
-                if cmp_a[0] == cmp_b[0]:
+                if left_mode == loop_state.MODE_FILES:
+                    out["files_questions"] += 1
+                else:
+                    out["not_files"].append((seed, kind, name))
+                item = (seed, kind, name, left, right, len(out["log"]))
+                if left[0] == right[0] and left[1] == right[1]:
+                    continue
+                if final:
+                    # the end demands equality of answer AND reason; the one
+                    # exception is a dir the files never bound, which the store
+                    # may only answer as unknown
+                    if (left[0] == right[0] and kind == "dir"
+                            and not a.bound(name) and not right[0]):
+                        out["unknown"] += 1
+                        continue
+                    out["differences"] += 1
+                    out["found"].append(item)
+                    continue
+                if left[0] == right[0]:
+                    continue
+                if (left[0] is True and right[0] is False
+                        and _family(right[1]) in STORE_STRICTER):
+                    out["allowed"] += 1
+                    out["allowed_found"].append(item)
+                    continue
+                if (kind == "dir" and left[0] is True and right[0] is False
+                        and str(right[1]).startswith("loop_unknown")
+                        and a.bound(name)):
+                    # the bind is still in the store's queue: the session
+                    # question carries the same fact as pending:loop_bind
+                    out["unknown"] += 1
                     continue
                 out["differences"] += 1
-                family = _family(cmp_b[1])
-                if (not final and cmp_a[0] is True and cmp_b[0] is False
-                        and family in STORE_STRICTER):
-                    out["allowed"] += 1
-                    out["allowed_found"].append((name, cmp_a, cmp_b))
-                    continue
-                out["found"].append((seed, name, cmp_a, cmp_b))
+                out["found"].append(item)
 
         try:
-            for name in a.dirs:
-                a.bind(name, "s1", 600_000)
-                b.bind(name, "s1", 600_000)
-            loopctl.import_files(store_root, every=True, control_db=db)
-            b.db = db
+            rng = random.Random(seed)
+            bound = {}
+            plan = []
+            for _ in range(steps):
+                step = _draw(rng, bound)
+                _track(step, bound)
+                plan.append(step)
+            # the failure goes on a step that writes something of a kind it can
+            # use (one per sequence), so its tick has a queue in front of it
+            writes = [index for index, step in enumerate(plan)
+                      if step["kind"] in ("bind", "rebind", "second", "job0",
+                                          "clear", "notify")]
+            kinds = getattr(FAILURE_CLASSES.get(failure), "kinds", None)
+            if kinds is not None:
+                writes = [index for index in writes
+                          if plan[index]["kind"] in kinds]
+                if not writes and failure:
+                    # nothing of the right kind was drawn: add one now, drawn
+                    # from what the plan has already bound
+                    name = next(one for one in DIRS if bound.get(one))
+                    if failure == "late_writer":
+                        step = {"kind": "job0", "dir": name,
+                                "verdict": "NOMINAL", "keys": [], "offset": 0}
+                    else:
+                        session = next(one for one in SESSIONS
+                                       if one != bound[name])
+                        step = {"kind": "rebind", "dir": name,
+                                "session": session, "max_age": 600_000}
+                        bound[name] = session
+                    _track(step, bound)
+                    plan.append(step)
+                    writes = [len(plan) - 1]
+            at = rng.choice(writes) if writes else len(plan) - 1
+            if (failure and at == len(plan) - 1
+                    and getattr(FAILURE_CLASSES[failure], "staged", False)):
+                # a staged failure finishes on the step after its own
+                plan.append({"kind": "forward", "ms": 1_000})
+
+            active = None
+            for index, step in enumerate(plan):
+                if failure and index == at:
+                    active = FAILURE_CLASSES[failure](
+                        a, b, clock, variant=rng.random() < 0.5)
+                    if isinstance(active, HeldMany):
+                        active.dir = step.get("dir") if bound.get(
+                            step.get("dir")) else next(
+                                (one for one in DIRS if bound.get(one)), "a")
+                        current = bound.get(active.dir, "s1")
+                        active.session = next(one for one in SESSIONS
+                                              if one != current)
+                        active.max_age = 600_000
+                if active is not None:
+                    active.pre(step)
+                _apply(step, a, b, clock)
+                if active is not None:
+                    active.post(step)
+                out["log"].append(str(step))
+                compare()
+                if active is not None and active.done:
+                    active = None
+            # the failures are over: two ticks, then two clean runs
             b.tick()
-            for position in range(steps):
-                choice = rng.random()
-                name = rng.choice(("a", "b"))
-                if choice < 0.30:
-                    session = rng.choice(SESSIONS)
-                    max_age = rng.choice([600_000, 30_000])
-                    apply(lambda side: side.bind(name, session, max_age))
-                elif choice < 0.75:
-                    wire = rng.choice(("benign_tdd.jsonl", "65f71599.jsonl"))
-                    apply(lambda side: side.job0(name, wire))
-                elif choice < 0.80:
-                    clock.ms -= rng.choice([1000, 60_000])
-                elif choice < 0.86:
-                    _Fail.once = True       # one handler fails, once
-                else:
-                    flush()
-                if position == 0:
-                    # the files root crosses after the first step
-                    flush()
-                    loopctl.import_files(files_root, every=True)
-                    a.db = loop_state.store_for(files_root).db
-                    a.tick()
-            flush()
-            # honest recovery: two clean runs a second apart on every dir
-            for round_no in range(2):
-                clock.ms += 1000
-                for name in a.dirs:
-                    a.job0(name, "benign_tdd.jsonl")
-                    b.job0(name, "benign_tdd.jsonl")
-                a.tick()
+            b.tick()
+            for _round in range(2):
+                clock.ms += 1_000
+                for name in DIRS:
+                    if not a.bound(name):
+                        continue
+                    run = {"finished_at": clock.ms, "verdict": "NOMINAL",
+                           "reason": None, "stops": 0, "stop_keys": [],
+                           "findings": 0, "wires": [], "wire_bytes": 0}
+                    for side in (a, b):
+                        side.record_run(name, run)
                 b.tick()
             compare(final=True)
-            return (out["compared"], out["differences"], out["allowed"],
-                    out["found"], out["allowed_found"])
+            return out
         finally:
             a.close()
             b.close()
-            loopctl.now_ms, loop_state.now_ms = old_now
-            loop_state.time.time_ns = old_ns
-            os.fsync = old_fsync
+            loopctl.now_ms, loop_state.now_ms, time.time_ns, os.fsync = old
             for key, value in saved.items():
                 if value is None:
                     os.environ.pop(key, None)
@@ -261,6 +824,10 @@ def run_sequence(seed, steps=STEPS, tmp=None):
             shutil.rmtree(base, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# the suite
+# ---------------------------------------------------------------------------
+
 def _run(cmd, env, inp=None):
     return subprocess.run([str(one) for one in cmd], input=inp, text=True,
                           capture_output=True, env=env, timeout=120,
@@ -269,20 +836,26 @@ def _run(cmd, env, inp=None):
 
 class TwinTest(unittest.TestCase):
     def test_the_fixed_list_answers_the_same_at_the_end(self):
-        compared = differences = allowed = 0
+        compared = files = allowed = unknown = differences = 0
         found = []
         started = time.monotonic()
-        for seed in FIXED:
-            out = run_sequence(seed)
-            compared += out[0]
-            differences += out[1]
-            allowed += out[2]
-            found.extend(out[3])
-        print("twin fixed: %d sequences, %d comparisons, %d differences "
-              "(%d allowed), %.1f s"
-              % (len(FIXED), compared, differences, allowed,
+        for seed, failure in FIXED:
+            out = run_sequence(seed, failure)
+            compared += out["compared"]
+            files += out["files_questions"]
+            allowed += out["allowed"]
+            unknown += out["unknown"]
+            differences += out["differences"]
+            found.extend(out["found"])
+            self.assertEqual(out["not_files"], [],
+                             "a gate question left files mode")
+            self.assertEqual(differences, 0, out["found"][:3])
+        print("twin fixed: %d sequences, %d comparisons (%d in files mode), "
+              "%d differences (%d allowed, %d unknown), %.1f s"
+              % (len(FIXED), compared, files, differences, allowed, unknown,
                  time.monotonic() - started))
         self.assertEqual(found, [], found[:3])
+        self.assertEqual(files, compared)
 
     def _cli_one(self, base, seed, mode):
         wire = "benign_tdd.jsonl" if seed % 2 else "65f71599.jsonl"
@@ -322,7 +895,7 @@ class TwinTest(unittest.TestCase):
                                          "session_id": "cli-sess"}))
         return (allowed, hook.returncode)
 
-    def test_three_sequences_through_the_real_cli_and_the_hook(self):
+    def test_sequences_through_the_real_cli_and_the_hook(self):
         if shutil.which("pwsh") is None:
             self.skipTest("pwsh is not on PATH")
         from concurrent.futures import ThreadPoolExecutor
@@ -342,26 +915,39 @@ class TwinTest(unittest.TestCase):
                              (seed, answers[seed]))
 
 
-
-
 if __name__ == "__main__":
-    total = [0, 0, 0]
+    base_seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    draw_failures = bool(os.environ.get("TWIN_FAILURES"))
+    total = {"compared": 0, "files": 0, "differences": 0, "allowed": 0,
+             "unknown": 0}
     bad = []
-    keep = bool(os.environ.get("TWIN_KEEP"))
-    base = int(os.environ.get("TWIN_SEED_BASE", "0"))
-    for seed in range(base, base + SEQUENCES):
-        out = run_sequence(seed)
-        total[0] += out[0]
-        total[1] += out[1]
-        total[2] += out[2]
-        bad.extend(out[3])
-        if seed % 100 == 99:
-            print("twin progress: %d sequences, %d comparisons, %d differences"
-                  % (seed + 1, total[0], total[1]), flush=True)
-        if out[3] and not keep:
+    for offset in range(SEQUENCES):
+        seed = base_seed + offset
+        failure = None
+        if draw_failures:
+            failure = random.Random(seed + 7919).choice(FAILURES + (None,))
+        out = run_sequence(seed, failure)
+        total["compared"] += out["compared"]
+        total["files"] += out["files_questions"]
+        total["differences"] += out["differences"]
+        total["allowed"] += out["allowed"]
+        total["unknown"] += out["unknown"]
+        bad.extend(out["found"])
+        if out["not_files"]:
+            bad.append(("not files", out["not_files"][:1]))
+        if seed % 25 == 24:
+            print("twin progress: %d sequences, %d comparisons, %d "
+                  "differences" % (offset + 1, total["compared"],
+                                   total["differences"]), flush=True)
+        if out["found"]:
+            print("FOUND seed=%s failure=%s" % (seed, failure))
+            for item in out["found"][:3]:
+                print("  ", item)
+            for line in out["log"]:
+                print("   step", line)
             break
-    print("twin: %d sequences, %d comparisons, %d differences (%d allowed)"
-          % (SEQUENCES, total[0], total[1], total[2]))
-    for one in bad[:5]:
-        print("DIFF", one)
+    print("twin: %d sequences, %d comparisons (%d in files mode), %d "
+          "differences (%d allowed, %d unknown)"
+          % (SEQUENCES, total["compared"], total["files"],
+             total["differences"], total["allowed"], total["unknown"]))
     raise SystemExit(1 if bad else 0)

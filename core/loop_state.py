@@ -1514,6 +1514,12 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
             # a file nobody can read could be any loop's bind: it blocks, and
             # its path is the way out (round 2's B7, kept)
             return True, False, "spool_unreadable: %s" % one["path"]
+        if one["kind"] == "row" and one["verb"] == "loop_bind":
+            # a bind whose file is away is a `received` row, and the row keeps
+            # no payload: whose bind it is cannot be told. Saying not_bound
+            # would let an unbound loop advance, so it blocks with the entry
+            # (rule G's second paragraph: the text names the entry)
+            return True, False, _unfinished(one)
     wanted_norm = os.path.normcase(str(wanted)) if wanted else None
     bound = False
     reason = "ok"
@@ -1559,21 +1565,22 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
             return True, False, why
         if len(loops) == 1:
             reason = why           # one loop answers with its own words
-    if not bound:
-        # a request in the asked session's or dir's queue whose loop the board
-        # does not name yet: the newest bind it will land is still unanswered
-        for one in entries:
-            if one["kind"] == "settled":
-                continue
-            matched = (
-                (session and one.get("session")
-                 and str(one["session"]).casefold() == str(session).casefold())
-                or (wanted_norm is not None and one.get("loop_id")
-                    and _same_loop(one["loop_id"], wanted)))
-            if not matched:
-                continue
-            # the queue's front is what stops the loop, never the later bind
-            mine = [other for other in entries if other["sid"] == one["sid"]]
+    # Rule G, second half: a queue of the asking session is never finished
+    # while one of its entries is not. This also covers a bind for a loop the
+    # board does not name yet (the store has not applied it), which no per-loop
+    # walk can see: the entry itself is what names the session.
+    for one in entries:
+        if one["kind"] == "settled":
+            continue
+        if (session and one.get("session")
+                and str(one["session"]).casefold() == str(session).casefold()):
+            mine = [other for other in entries if other["sid"] == one["sid"]
+                    and other["kind"] != "settled"]
+            return True, False, _unfinished(mine[0] if mine else one)
+        if (wanted_norm is not None and one.get("loop_id")
+                and _same_loop(one["loop_id"], wanted)):
+            mine = [other for other in entries if other["sid"] == one["sid"]
+                    and other["kind"] != "settled"]
             return True, False, _unfinished(mine[0] if mine else one)
     return bound, True, reason
 
