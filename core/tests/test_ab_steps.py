@@ -90,14 +90,9 @@ def judge(facts, rows_of, outputs=()):
         seen[old] = new
     missing = sorted(set(one for one in missing if one))
     before, after = ab_table.results_of(runs["reference"]), ab_table.results_of(runs["candidate"])
-    undeclared = {one for ones in declared.uncovered().values() for one in ones
-                  if declared.differs(one)}
+    undeclared = {one for ones in declared.uncovered().values() for one in ones}
     for name, state in moved.items():
         if name in undeclared:
-            continue
-        if state == ab_table.GONE and "::" in name:
-            if not declared.gone_at_end(name):
-                undeclared.add(name)
             continue
         if name in outputs:
             happened = ab_table.happening(state, None, None, True)
@@ -240,16 +235,16 @@ class Chains(unittest.TestCase):
             21: [row(BUOY, "dropped")], 22: [row(BUOY, "added")]})
         self.assertEqual((verdict, missing, undeclared), ("PASS", [], []))
 
-    def test_b19_a_file_re_added_without_its_test_is_a_loss(self):
+    def test_b19_a_file_dropped_and_re_added_keeps_its_loss_declared(self):
+        """The drop declared the loss; the file that came back is a new file's row."""
         facts = sprint(
             [step([21], files={BUOY: "D"}, gone={RING: BUOY, LIGHT: BUOY}),
              step([22], files={BUOY: "A"}, new={RING: BUOY})],
             {}, {RING: "pass", LIGHT: "pass"}, {RING: "pass"},
             ({BUOY: "1 a"}, {BUOY: "1 b"}))
-        verdict, reason, _missing, undeclared = judge(facts, {
+        verdict, _reason, missing, undeclared = judge(facts, {
             21: [row(BUOY, "dropped")], 22: [row(BUOY, "added")]})
-        self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
-        self.assertIn(LIGHT, undeclared)
+        self.assertEqual((verdict, missing, undeclared), ("PASS", [], []))
 
     def test_one_rename_cannot_have_two_destinations(self):
         beacon = {one: BEACON for one in (BEACON + "::Buoy.test_ring",
@@ -617,7 +612,7 @@ class RandomSeeds(unittest.TestCase):
             for number in sorted(rows_of):
                 for position, one in enumerate(rows_of[number]):
                     item = one.get("test") or one.get("from")
-                    if item in declared.moved and declared.differs(item) \
+                    if item in declared.moved \
                             and self.essential(one, rows_of[number]):
                         spoiled = {k: [dict(r) for r in v] for k, v in rows_of.items()}
                         spoiled[number] = [r for i, r in enumerate(spoiled[number])
@@ -648,7 +643,6 @@ class RandomSeeds(unittest.TestCase):
                     test = one.get("test") or ""
                     if one.get("kind") != "dropped" or "::" not in test \
                             or test not in declared.moved \
-                            or not declared.differs(test) \
                             or not self.essential(one, rows_of[number]):
                         continue
                     path = test.split("::", 1)[0]

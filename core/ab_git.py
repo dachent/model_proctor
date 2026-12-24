@@ -500,8 +500,24 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
         # from its first. Anything else on the first-parent line has no PR.
         attributed: Dict[str, Dict[str, Any]] = {}
         owned: Dict[str, str] = {}
+        # B3: a merge on the first-parent line that no pull request names is
+        # unattributed, also when a later PR was cut from it; off that line a
+        # carried merge keeps the PR whose branch reaches it.
+        line_order, current = [], head["sha"]
+        while current in graph and current not in line_order:
+            line_order.append(current)
+            parents = graph[current]["parents"]
+            if not parents:
+                break
+            current = parents[0]
+        chain = set(line_order)
         for merge in merges:
-            pr = merge["pr"] if merge["pr"] is not None else best_pr(merge["merge_sha"])
+            if merge["pr"] is not None:
+                pr = merge["pr"]
+            elif merge["merge_sha"] in chain:
+                pr = None
+            else:
+                pr = best_pr(merge["merge_sha"])
             attributed[merge["merge_sha"]] = {
                 "kind": "unattributed" if pr is None else "merge", "pr": pr,
                 "files": []}
@@ -522,6 +538,16 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                 attributed[sha] = {"kind": "out_of_merge", "files": files}
             else:
                 attributed[sha] = {"kind": "unattributed", "files": files}
+        # a PR merged inside another PR's branch is carried by the outer merge too
+        for merge in merges:
+            heads = graph[merge["merge_sha"]]["parents"]
+            if len(heads) >= 2:
+                inside = _reachable(heads[1], graph) - _reachable(heads[0], graph)
+                more = {number for other in merges
+                        if other is not merge and other["merge_sha"] in inside
+                        for number in (other.get("prs") or [])}
+                if more:
+                    merge["prs"] = sorted(set(merge.get("prs") or []) | more)
         steps = _steps(objs, order, graph, merges)
 
         pinned_diff = [[status, path]
@@ -543,6 +569,7 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                         "prs": one["prs"]}
                        for one in merges],
             "attribution": attributed,
+            "line": line_order,
             "derived": {"paths": derived},
             "pinned_diff": pinned_diff,
             "ids": {"base": {path: list(rows) for path, rows in sorted(ids_base.items())},
@@ -785,6 +812,8 @@ def _declarations(objs: Objects, base_blobs: Dict[str, str], head_blobs: Dict[st
     in_range = set(order)
     touched: Dict[str, List[Tuple[str, str]]] = {}
     for sha in order:
+        if len((graph.get(sha) or {}).get("parents") or ()) >= 2:
+            continue            # a merge carries its branch's files; it touched none
         for path, status in (changed_of.get(sha) or {}).items():
             if path.startswith(DECL_ROOT + "/"):
                 touched.setdefault(path, []).append((sha, status))
@@ -795,7 +824,7 @@ def _declarations(objs: Objects, base_blobs: Dict[str, str], head_blobs: Dict[st
         number = pr.get("number")
         merge = pr.get("merge_commit_sha") or pr.get("merge_sha")
         head_sha = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) \
-            else pr.get("head_sha")
+            else (pr.get("head_sha") or (pr.get("head") if isinstance(pr.get("head"), str) else None))
         if not isinstance(number, (int, str)) or not SHA40.match(str(merge or "")):
             continue
         path = "%s/%s.json" % (DECL_ROOT, number)
@@ -932,36 +961,43 @@ def _with_tests(objs: Objects, blobs: Dict[str, str]) -> List[str]:
 
 
 def declaration_rows(objs: Objects, base: str, head: str) -> List[Dict[str, str]]:
-    """What one branch changed among the tests: a row per file and per moved id."""
+    """What one branch changed among the tests: a row per file and per moved id.
+
+    Built from `step_facts`, so the ids a changed mixin module brings or takes are
+    named too: every id the branch lost or gained has its own row, whatever file
+    it is written in.
+    """
     base_files, head_files = objs.flat(base), objs.flat(head)
-    changed = {path: status for path, status in change_map(base_files, head_files).items()
-               if in_test_scope(path)}
-    gone = sorted(path for path, status in changed.items() if status == "D")
-    came = sorted(path for path, status in changed.items() if status == "A")
-    by_blob: Dict[str, List[str]] = {}
-    for path in gone:
-        by_blob.setdefault(base_files[path], []).append(path)
+    step = step_facts(base_files, head_files,
+                      lambda path, blobs: read_at(objs, blobs, path))
+    changed = step["files"]
+    moved_from = {pair[0] for pair in step["renamed"]}
+    moved_to = {pair[1] for pair in step["renamed"]}
     rows: List[Dict[str, str]] = []
-    renamed_to: Dict[str, str] = {}
-    for path in came:
-        partners = by_blob.get(head_files[path]) or []
-        if partners:
-            old = partners.pop(0)
-            renamed_to[path] = old
-            rows.append({"from": old, "to": path, "kind": "renamed"})
-            rows.extend(_moved_ids(objs, base_files, head_files, old, path))
+    for old, new in step["renamed"]:
+        rows.append({"from": old, "to": new, "kind": "renamed"})
+        gone = {one for one, home in step["gone"].items() if home == old}
+        came = {one for one, home in step["new"].items() if home == new}
+        paired = {(one.split("::", 1)[1]) for one in gone
+                  if "%s::%s" % (new, one.split("::", 1)[1]) in came}
+        for one in sorted(gone):
+            if one.split("::", 1)[1] not in paired:
+                rows.append({"test": one, "kind": "dropped"})
+        for one in sorted(came):
+            if one.split("::", 1)[1] not in paired:
+                rows.append({"test": one, "kind": "added"})
     for path in sorted(changed):
         status = changed[path]
-        if path in renamed_to:
+        if path in moved_from or path in moved_to:
             continue
-        if status == "D" and path not in {row["from"] for row in rows
-                                          if row.get("kind") == "renamed"}:
-            rows.append({"test": path, "kind": "dropped"})
-        elif status == "A":
-            rows.append({"test": path, "kind": "added"})
-        elif status == "M":
-            rows.append({"test": path, "kind": "changed"})
-            rows.extend(_moved_ids(objs, base_files, head_files, path, path))
+        rows.append({"test": path, "kind": {"D": "dropped", "A": "added",
+                                            "M": "changed"}[status]})
+    for one in sorted(step["gone"]):
+        if one.split("::", 1)[0] not in moved_from:
+            rows.append({"test": one, "kind": "dropped"})
+    for one in sorted(step["new"]):
+        if one.split("::", 1)[0] not in moved_to:
+            rows.append({"test": one, "kind": "added"})
     return rows
 
 

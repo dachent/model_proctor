@@ -319,7 +319,7 @@ def collect(spec_source) -> Dict[str, Any]:
             "git": {key: facts[key] for key in
                     ("base_sha", "base_tree_sha", "head_sha", "head_tree_sha",
                      "base_contained", "commits", "merges", "attribution", "derived",
-                     "pinned_diff", "ids")},
+                     "pinned_diff", "ids", "line")},
             "admission": {"main_tree_sha": facts["main_tree_sha"]},
             "shared_state": {"ok": bool(shared.get("ok")),
                              "detail": shared.get("detail")},
@@ -678,13 +678,19 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return False
 
     # G3 (ruling 1a): a row must be true for its own step; a rename also needs one
-    # `from` per `to`. No row is ever added up with another.
-    missing_declared, renames_to = declared.false_rows(), {}
-    for old, new in declared.renames():
-        if old in renames_to or new in renames_to.values():
-            missing_declared.append(old)
-            continue
-        renames_to[old] = new
+    # `from` and one `to` in its step, not over the sprint. No row is added up.
+    missing_declared = declared.false_rows()
+    by_step: Dict[int, List[Dict[str, Any]]] = {}
+    for row in declared.rows:
+        if row.get("kind") == "renamed" and declared.true(row):
+            for one in declared.step_of(row):
+                by_step.setdefault(id(one), []).append(row)
+    for group in by_step.values():
+        froms = [row["from"] for row in group]
+        tos = [row["to"] for row in group]
+        for row in group:
+            if froms.count(row["from"]) > 1 or tos.count(row["to"]) > 1:
+                missing_declared.append(row["from"])
     missing_declared = sorted(set(missing_declared))
 
     before, after = results_of(a), results_of(b)
@@ -698,36 +704,33 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         late_hit.add(name)
         return True
 
-    # G3 (ruling 1b and 1c): an item a step changed and no true row of that step
-    # covers is undeclared there; it counts only when it still differs at the head.
+    # G3 (ruling 1): whatever a step changed and no true row of that step covers
+    # is undeclared — also when a later step undoes it; only results are net.
     for _step, items in declared.uncovered().items():
         for name in items:
             if name in repeats:
                 continue
             if mark_late(name):
                 continue
-            if declared.differs(name):
-                undeclared.add(name)
+            undeclared.add(name)
     # the results are judged net: a test whose result moved, and the outputs
     for name, state in sorted(moved.items()):
         if name in repeats or name in undeclared:
             continue
         if mark_late(name):
             continue
-        if state == GONE and "::" in name:
-            if not declared.gone_at_end(name):
-                undeclared.add(name)
-            continue
         is_output = name in outputs
         if is_output:
             happened = happening(state, None, None, True)
         elif "::" in name:
-            was, now = before.get(name), after.get(name)
+            was, now = before.get(declared.back(name)), after.get(name)
             if state == CHANGED:
                 if was == now:
                     continue
                 happened = happening(state, was, now, False)
             elif state == ADDED and now == "skipped":
+                if was == "skipped":
+                    continue           # still skipped, another name: nothing to declare
                 happened = "added_skipped"
             else:
                 continue
@@ -800,7 +803,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                             "pull request next time" % name)
     uncertain = {name for name, item in result.items.items()
                  if item in (NOT_MEASURED_ITEM, MISSING)}
-    allowed = set(moved) | uncertain
+    allowed = set(moved) | uncertain | set(undeclared)
     for name in sorted(result.waived):
         if not _owner_source(result.waived[name]):
             return _stop(result, NOT_MEASURED, "invalid_waiver",

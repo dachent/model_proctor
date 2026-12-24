@@ -72,7 +72,7 @@ class Module:
                             statement.module or "", alias.name)
             own = [inner.name for inner in node.body
                    if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   and inner.name.startswith("test_")]
+                   and inner.name.startswith("test")]
             module_of = dict(self.at_top, **module_of)
             self.classes[node.name] = {"bases": bases, "own": own,
                                        "from": module_of}
@@ -122,12 +122,19 @@ class _Reader:
         return self.cache[path]
 
     def sibling(self, module: str) -> str:
-        """The file of a sibling module of the same folder, or "" (one level)."""
+        """The file of a module of the same tree: same folder, an ancestor, or the root."""
         owner = self.module.path
         directory = owner.rsplit("/", 1)[0] if "/" in owner else ""
         stem = module.replace(".", "/")
-        for candidate in ("%s.py" % stem, "%s/__init__.py" % stem):
-            relative = (directory + "/" + candidate) if directory else candidate
+        parts = directory.split("/") if directory else []
+        folders = ["/".join(parts[:n]) for n in range(len(parts), -1, -1)]
+        seen = []
+        for folder in folders:
+            for candidate in ("%s.py" % stem, "%s/__init__.py" % stem):
+                relative = (folder + "/" + candidate) if folder else candidate
+                if relative not in seen:
+                    seen.append(relative)
+        for relative in seen:
             if self.load(relative) is not None:
                 return relative
         return ""
@@ -236,7 +243,11 @@ def analyse(text: str, path: str, root: str = "",
         if not reader.is_case(name, reader.module):
             continue
         modules[name] = reader.bases_modules(name, reader.module)
-        for method in reader.methods(name, reader.module):
+        methods = reader.methods(name, reader.module)
+        wanted = [one for one in methods if one.startswith("test")]
+        if not wanted and "runTest" in methods:
+            wanted = ["runTest"]      # a TestCase with only runTest still runs
+        for method in wanted:
             rows.append("%s::%s.%s" % (path, name, method))
     return rows, modules
 
