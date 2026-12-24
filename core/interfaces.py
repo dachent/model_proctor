@@ -501,6 +501,19 @@ class SettingView:
 
 
 @dataclass(frozen=True)
+class FieldView:
+    """One ticket field as the tracker holds it (PLN-4).
+
+    `value` is the field's text exactly. `version` is the adapter's own token of
+    what it read — a platform that has none uses the hash of the value — and it
+    is only ever compared with a version the **same** adapter answered, so a
+    consumer never invents one and the suite never demands `"v1"`.
+    """
+    value: str
+    version: str
+
+
+@dataclass(frozen=True)
 class Found:
     """The remote object an intent key names (LED-4 read-back)."""
     key: str
@@ -888,17 +901,34 @@ class TrackerAdapter(Protocol):
         """
 
     def set_field(self, key: str, field: str, value: str,
-                  intent_key: str) -> Delivery:
-        """Write one named field on a ticket, and read it back (PLN-4, LED-4).
+                  expected_version: str, intent_key: str) -> Delivery:
+        """Write one named field over the version that was read (PLN-4, LED-4).
 
-        The field names are the adapter's own; a field it will not write is
-        refused `ADAPTER_REFUSED` with the field named in the detail, never
-        silently skipped. ARGUMENT_MISSING for an empty key, field or value;
-        INTENT_KEY_REQUIRED on an empty key. The write is idempotent on its
-        intent key: the same key with the same arguments returns the delivery
-        it made, and a key already spent on a different write is
-        DUPLICATE_EVENT — the second write of one assignment is refused, not
-        applied twice (PLN-4's replayed assignment).
+        `VERSION_CONFLICT` when the field's version is not `expected_version`,
+        and **nothing is written**: two editors over the same read cannot both
+        land. The field then holds `value` exactly, and the write's key lives in
+        a **note comment** on the ticket, written **after** the field, so a
+        lookup can still find the write once somebody else has overwritten the
+        field itself.
+
+        A tracker that answers `lookup_by_key` for a field write returns
+        `Found(kind="field")` with `body_hash` = the SHA-256 of the field's
+        **current value, read now** (`hashlib.sha256(value.encode("utf-8"))`),
+        never of the value with the key line appended.
+
+        ARGUMENT_MISSING for an empty key, field or value; INTENT_KEY_REQUIRED on
+        an empty key; ADAPTER_REFUSED for a field the adapter will not write,
+        with the field named in the detail; DUPLICATE_EVENT when the intent key
+        is already spent on a different write (another ticket, another value).
+        """
+
+    def read_field(self, key: str, field: str) -> FieldView:
+        """One named field of a ticket, with the version it was read at (PLN-4).
+
+        ARGUMENT_MISSING for an empty key or field. An unknown ticket, a field
+        the tracker does not hold, and a field the adapter will not read are
+        refusals (ADAPTER_UNKNOWN, ADAPTER_REFUSED): "not known" is never an
+        empty value.
         """
 
     def read_settings(self) -> List[SettingView]:
@@ -1126,8 +1156,9 @@ DOCUMENTED_REFUSALS = {
         "publish_plan": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, VERSION_CONFLICT,
                          NOT_IMPLEMENTED),
         "read_plan": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
-        "set_field": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, DUPLICATE_EVENT,
-                      NOT_IMPLEMENTED),
+        "set_field": (ARGUMENT_MISSING, INTENT_KEY_REQUIRED, VERSION_CONFLICT,
+                      DUPLICATE_EVENT, NOT_IMPLEMENTED),
+        "read_field": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
         "read_settings": (NOT_IMPLEMENTED,),
         "validate_delivery": (ARGUMENT_MISSING, NOT_IMPLEMENTED),
     },
@@ -1370,6 +1401,9 @@ class UnimplementedTrackerAdapter(_Unimplemented):
 
     def set_field(self, *args, **kwargs):
         self._refuse("set_field")
+
+    def read_field(self, *args, **kwargs):
+        self._refuse("read_field")
 
     def read_settings(self, *args, **kwargs):
         self._refuse("read_settings")

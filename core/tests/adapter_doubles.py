@@ -377,6 +377,7 @@ class StrictTracker:
         self.plans = {TICKET: ifc.PlanView("comment:1", "d", "v1")}
         self._plan_writes = 0
         self.fields = {}
+        self.fields_by_key = {}
         self.keys = {}
         self._comment = 0
 
@@ -387,6 +388,8 @@ class StrictTracker:
                                "PROJ-4", "PROJ-5"),
                 "open_keys": ("PROJ-1", "PROJ-3", "PROJ-4", "PROJ-5"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
+                "unwritable_field": "estimate",
+                "second_ticket_key": "PROJ-3",
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
                                      "owner_only:Won't Do": "present",
@@ -425,28 +428,61 @@ class StrictTracker:
         return [ifc.SettingView(name, state, values.get(name))
                 for name, state in sorted(stated.items())]
 
-    def set_field(self, key, field, value, intent_key):
-        """One field write per intent key: a replayed one is refused (PLN-4)."""
+    def set_field(self, key, field, value, expected_version, intent_key):
+        """One value per ticket and field, over the version that was read."""
         if not key or not field or not value:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.ARGUMENT_MISSING)
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.INTENT_KEY_REQUIRED)
+        self._ticket(key)
         if field != "assignment":
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.ADAPTER_REFUSED, field)
-        self._ticket(key)
-        spent = self.fields.get(intent_key)
-        if spent is not None and spent != (key, field, value):
+        spent = self.fields_by_key.get(intent_key)
+        if spent is not None:
+            if spent != (key, field, value):
+                raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                           ifc.DUPLICATE_EVENT,
+                                           f"{intent_key} already wrote another")
+            return self._field_delivery(key, field, value, intent_key)
+        current = self.fields.setdefault((key, field),
+                                         {"value": "", "version": "0"})
+        if current["version"] != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
-                                       ifc.DUPLICATE_EVENT,
-                                       f"{intent_key} already wrote another")
-        self.fields[intent_key] = (key, field, value)
-        remote_id = "assignment-" + key
-        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field")
+                                       ifc.VERSION_CONFLICT,
+                                       f"the field is at version "
+                                       f"{current['version']!r}")
+        current["value"] = value
+        current["version"] = str(int(current["version"] or 0) + 1)
+        self.fields_by_key[intent_key] = (key, field, value)
+        self._comment += 1
+        self.comments.setdefault(key, []).append(
+            ifc.Comment("c-%d" % self._comment, "author-1", "t", body=value,
+                        key=intent_key))
+        return self._field_delivery(key, field, value, intent_key)
+
+    def _field_delivery(self, key, field, value, intent_key):
+        remote_id = "field:%s:%s" % (key, field)
+        self.keys[intent_key] = ifc.Found(
+            intent_key, remote_id, "field",
+            body_hash=hashlib.sha256(
+                self.fields[(key, field)]["value"].encode("utf-8")).hexdigest())
         return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
                             read_back=value)
+
+    def read_field(self, key, field):
+        if not key or not field:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ARGUMENT_MISSING)
+        self._ticket(key)
+        if field != "assignment":
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ADAPTER_REFUSED, field)
+        current = self.fields.setdefault((key, field),
+                                         {"value": "", "version": "0"})
+        return ifc.FieldView(current["value"], current["version"])
 
     def comment(self, key, body, intent_key):
         if not key or not body:

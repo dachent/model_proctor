@@ -15,6 +15,7 @@ Two directions, because a conformance run that cannot fail is decoration:
 
 Run: python -m unittest discover -s core/tests -v
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -233,21 +234,60 @@ class Runs(unittest.TestCase):
 
 
 class FieldWrite(unittest.TestCase):
-    def test_a_replayed_assignment_is_refused_and_the_first_is_found(self):
+    def test_the_field_holds_the_value_and_the_key_lives_in_a_note(self):
         fake = tracker()
-        first = fake.set_field("PROJ-1", "assignment", "permit-1", "bvh:a-1")
-        again = fake.set_field("PROJ-1", "assignment", "permit-1", "bvh:a-1")
-        self.assertEqual(again.remote_id, first.remote_id)
-        self.assertEqual(fake.lookup_by_key("bvh:a-1").remote_id, first.remote_id)
+        version = fake.read_field("PROJ-1", "assignment").version
+        first = fake.set_field("PROJ-1", "assignment", "permit-1", version,
+                               "bvh:a-1")
+        self.assertEqual(first.read_back, "permit-1")
+        self.assertEqual(fake.read_field("PROJ-1", "assignment").value, "permit-1")
+        found = fake.lookup_by_key("bvh:a-1")
+        self.assertEqual(found.kind, "field")
+        self.assertEqual(found.body_hash,
+                         hashlib.sha256(b"permit-1").hexdigest(),
+                         "the hash covers the value alone")
+        self.assertEqual([one.key for one in fake.read_comments("PROJ-1")],
+                         ["bvh:a-1"], "the key lives in a note comment")
+
+    def test_a_spent_key_is_refused_and_the_first_write_is_returned(self):
+        fake = tracker()
+        version = fake.read_field("PROJ-1", "assignment").version
+        fake.set_field("PROJ-1", "assignment", "permit-1", version, "bvh:a-1")
+        again = fake.set_field("PROJ-1", "assignment", "permit-1",
+                               fake.read_field("PROJ-1", "assignment").version,
+                               "bvh:a-1")
+        self.assertEqual(again.read_back, "permit-1")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            fake.set_field("PROJ-1", "assignment", "permit-2", "bvh:a-1")
+            fake.set_field("PROJ-1", "assignment", "permit-2",
+                           fake.read_field("PROJ-1", "assignment").version,
+                           "bvh:a-1")
         self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
 
-    def test_a_field_the_adapter_will_not_write_is_refused_by_name(self):
+    def test_a_stale_version_is_refused_and_writes_nothing(self):
+        fake = tracker()
+        before = fake.read_field("PROJ-1", "assignment")
+        fake.set_field("PROJ-1", "assignment", "mine", before.version, "bvh:a-1")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            tracker().set_field("PROJ-1", "estimate", "3", "bvh:a-2")
+            fake.set_field("PROJ-1", "assignment", "theirs", before.version,
+                           "bvh:a-2")
+        self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
+        self.assertEqual(fake.read_field("PROJ-1", "assignment").value, "mine",
+                         "a refused write changed the field")
+
+    def test_a_field_the_adapter_will_not_write_is_refused_by_name(self):
+        fake = tracker()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            fake.set_field("PROJ-1", "estimate", "3", "0", "bvh:a-2")
         self.assertEqual(caught.exception.code, ifc.ADAPTER_REFUSED)
         self.assertIn("estimate", caught.exception.detail)
+        with self.assertRaises(ifc.InterfaceRefused) as read:
+            fake.read_field("PROJ-1", "estimate")
+        self.assertEqual(read.exception.code, ifc.ADAPTER_REFUSED)
+
+    def test_an_unknown_ticket_is_refused_not_an_empty_field(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            tracker().read_field("PROJ-404", "assignment")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
 
 
 class Refusals(unittest.TestCase):

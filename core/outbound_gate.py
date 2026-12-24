@@ -157,7 +157,7 @@ WRITES = {
 READS = {
     "TrackerAdapter": ("read_ticket", "list_ready", "lookup_by_key",
                        "read_comments", "read_plan", "read_settings",
-                       "validate_delivery"),
+                       "read_field", "validate_delivery"),
     "CodeHost": ("read_head", "tree_of", "read_blob", "compare", "pr_state",
                  "lookup_by_key", "list_prs", "read_pr_comments",
                  "required_checks", "read_settings", "runs_for_commit",
@@ -723,10 +723,14 @@ class GatedTrackerAdapter:
             *self._gate.check_write("TrackerAdapter", "publish_plan",
                                     (key, plan, expected_version, intent_key)))
 
-    def set_field(self, key, field, value, intent_key):
+    def set_field(self, key, field, value, expected_version, intent_key):
         return self._inner.set_field(
             *self._gate.check_write("TrackerAdapter", "set_field",
-                                    (key, field, value, intent_key)))
+                                    (key, field, value, expected_version,
+                                     intent_key)))
+
+    def read_field(self, key, field):
+        return self._inner.read_field(key, field)
 
     def read_ticket(self, key):
         return self._inner.read_ticket(key)
