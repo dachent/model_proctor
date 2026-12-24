@@ -831,6 +831,17 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses import_store_unreadable through incidents_migrate.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-incidents-store-lock-held",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "requirement": "STO-4",
+      "codes": [
+        "lock_held"
+      ],
+      "acceptance_test": "core/tests/test_incidents.py::MarkerTest::test_a_locked_store_refuses_the_writer_and_a_gate_reads_the_store",
+      "reason": "plan 4.3 S7a: the incident store's two writers refuse a store another writer holds past the busy timeout with the interface's own lock_held, and nothing is written to either store; the module is a library and its refusal is the code the row names"
+    },
+    {
       "id": "ctl-incidents-migrate-plumbing",
       "module": "core/incidents_migrate.py",
       "owner_step": "S7a",

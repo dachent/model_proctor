@@ -14,23 +14,73 @@ or any file headed for custody is an incident. While it is open
     harness (R11).
 
 The record holds the rule, the path and the position — never the matched text,
-so the incident file cannot become a second copy of the secret.
+so the store cannot become a second copy of the secret.
 
-Storage is one JSON file under the state root (`incidents.json`), written by
-atomic replace. S2 moves it onto `control.db` with the rest of the ledger; the
-call interface here is what the governor will use.
+**One store is in force at any moment, and it is `state_dir/control.db`.** The
+outbound gate, the state commands and the resume pack all read it, so a hit
+recorded here is seen by every one of them. This module is the call site: the
+gates and the two writers live in `incidents_store`, and `incidents.json` is
+S1b's store, which is only ever a record for a store that has not been imported
+yet. `store_path` is still that JSON file's path (the import derives its source
+from it); `_control_path` is the store in force.
+
+What each state of `control.db` means here:
+
+  * **marker `control.db`** — every read and every write goes to the store, and
+    `incidents.json` is never read or written again, whatever it holds;
+  * **marker `unmigrated`** — every gate refuses with the schema's own
+    `incidents_unmigrated`, and a writer still records its hit in
+    `incidents.json`: the hit must not be lost. It does so **while holding the
+    store's write lock**, with the marker read inside that lock, so an import
+    running at the same moment either carries the row or the row goes to
+    `control.db` — never both, never neither. The JSON file's own lock is held
+    for that write as well, so a writer that entered while there was no store
+    cannot replace the file under it;
+  * **no `control.db`** — the gates refuse too (a deleted store must not release
+    a lane, `sto-4-missing-store-not-no-incidents`), and this module never
+    creates one. A writer records in `incidents.json` and then looks again: if
+    the store has appeared, it follows the marker for the same incident id.
+    With no store lock to take, the JSON read-change-write runs under one
+    exclusive **file lock** (`incidents.json.lock`, a byte-range lock the OS
+    releases when the process dies), so two hits recorded at once cannot replace
+    each other; a writer that cannot take it in `LOCK_SECONDS` is refused
+    `lock_held` and writes nothing;
+  * **unreadable, busy past the busy timeout, or of another schema** — the gates
+    refuse, and a writer raises a typed refusal and writes nothing to the JSON.
+    A raw `sqlite3` error never leaves this module.
+
+An open and a close each write one `incident` ledger event in the same
+transaction as their row, through the ledger's own `append`; the event names the
+incident, its lane, its target and its rules (the source id for a close), never
+the matched text and never the record's text. While the marker is `unmigrated`
+or there is no store, the row is in the JSON file and there is no ledger in
+force to carry the event: the import record is that row's provenance.
 
 Stdlib only, Python 3.10.
 """
 import json
 import os
+import sqlite3
+import sys
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 SCHEMA = "bvh.incidents/v1"
 STORE_NAME = "incidents.json"
+CONTROL_NAME = "control.db"
+LOCK_SUFFIX = ".lock"
 ROLE_OWNER = "owner"
+
+# How long a writer waits for the JSON lock before it refuses. The JSON write is
+# two file operations, so a writer that cannot take it in this long is told to
+# retry (the store's own word: `lock_held`).
+LOCK_SECONDS = 5.0
 
 
 class LaneBlocked(PermissionError):
@@ -88,7 +138,8 @@ class StoreUnreadable(RuntimeError):
 
     Fail closed: a store that cannot be read is not "no incidents" — that
     would release every blocked lane on a corrupt file or a locked one. A
-    *missing* store (never created) is the only empty case.
+    *missing* store blocks too (`sto-4-missing-store-not-no-incidents`): once
+    `control.db` is the store in force, deleting it would release every lane.
     """
 
     def __init__(self, path, reason):
@@ -97,9 +148,191 @@ class StoreUnreadable(RuntimeError):
         super().__init__(f"store_unreadable: {self.path}: {reason}")
 
 
+# ---------------------------------------------------------------------------
+# The store this module asks; imported inside the functions, because
+# `incidents_store` imports this module for its own exception types.
+# ---------------------------------------------------------------------------
+
+def _store():
+    import incidents_store
+
+    return incidents_store
+
+
+def _schema():
+    import state_schema
+
+    return state_schema
+
+
+def _control_path(state_dir):
+    """The store in force: `state_dir/control.db`, never created here."""
+    return Path(state_dir) / CONTROL_NAME
+
+
 def store_path(state_dir):
+    """S1b's JSON file beside the store; never read or written once migrated.
+
+    Kept public because the import derives its source from it
+    (`incidents_migrate.store_path`) and because an unmigrated store still
+    records a hit there.
+    """
     return Path(state_dir) / STORE_NAME
 
+
+# ---------------------------------------------------------------------------
+# The JSON file's one writer at a time
+# ---------------------------------------------------------------------------
+
+def _lock_byte(fd):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_byte(fd):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def _exclusive(state_dir):
+    """One exclusive lock over the JSON file's read-change-write.
+
+    Every write of `incidents.json` holds it — with no `control.db` there is no
+    store lock to take, and two hits recorded at once would read the same file
+    and replace it one over the other; with an `unmigrated` store the store's
+    `BEGIN IMMEDIATE` orders a writer against the import, and this lock orders it
+    against a writer that entered while there was no store at all. The two are
+    never waited for in the opposite order: the no-store path lets this lock go
+    before it looks for the store, so nothing holds this lock while waiting for
+    the store's.
+
+    The lock is a byte-range lock on `incidents.json.lock` — the same idiom
+    `core/cap_meter.py::_exclusive` uses — so the OS releases it when the process
+    dies and a killed writer never blocks for ever. The wait is bounded, and a
+    writer that still cannot take it is refused `lock_held`: it writes nothing.
+    """
+    path = Path(state_dir) / (STORE_NAME + LOCK_SUFFIX)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = _store()
+    deadline = time.monotonic() + LOCK_SECONDS
+    fd = None
+    try:
+        while fd is None:
+            try:
+                fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+            except OSError as exc:
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+                if time.monotonic() >= deadline:
+                    raise store.busy(path, f"the JSON lock cannot be opened "
+                                           f"({type(exc).__name__})") from None
+                time.sleep(0.01)
+        while True:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                _lock_byte(fd)
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise store.busy(
+                        path, f"another writer holds the JSON lock "
+                              f"({type(exc).__name__}); nothing was written"
+                    ) from None
+                time.sleep(0.01)
+        yield
+    finally:
+        if fd is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                _unlock_byte(fd)
+            except OSError:
+                pass
+            os.close(fd)
+
+
+def _now(at=None):
+    if at is not None:
+        return str(at)
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _new_id():
+    return ("INC-" + time.strftime("%Y%m%dT%H%M%S") + "-"
+            + uuid.uuid4().hex[:8])
+
+
+def _detail(exc):
+    """A refusal's own detail, for wrapping it in this module's class."""
+    for name in ("detail", "reason"):
+        value = getattr(exc, name, None)
+        if value:
+            return str(value)
+    return str(exc)
+
+
+def _typed(exc, path):
+    """One store failure as a typed refusal; a raw sqlite3 error never leaves."""
+    if isinstance(exc, (_schema().IncidentsUnmigrated, _store().WriteRefused)):
+        return exc
+    return StoreUnreadable(path, _detail(exc))
+
+
+def _connection(path, write=False):
+    """A connection to the store in force, or the typed refusal it stands for."""
+    store = _store()
+    schema = _schema()
+    try:
+        conn = store.open_store(path)
+    except (schema.SchemaRefused, store.StoreUnreadable, sqlite3.Error) as exc:
+        raise store.failure(path, exc) from None
+    if write:
+        try:
+            store.begin(conn, path)
+        except BaseException:
+            conn.close()
+            raise
+    return conn
+
+
+def _row_dict(row):
+    """One stored row in the shape this module's callers have always had."""
+    rules = row.get("rules")
+    if isinstance(rules, str):
+        try:
+            rules = json.loads(rules)
+        except ValueError:
+            rules = []
+    closed = None
+    if row.get("status") == "closed":
+        closed = {"at": row.get("closed_at"), "record": row.get("close_record"),
+                  "source_id": row.get("close_source_id"),
+                  "role": ROLE_OWNER,
+                  "channel": row.get("close_channel") or OWNER_CHANNEL_ASSURANCE}
+    return {"schema": SCHEMA, "id": row["id"], "opened_at": row["opened_at"],
+            "lane": row["lane"], "session": row.get("session"),
+            "target": row["target"], "rules": list(rules or []),
+            "status": row["status"], "closed": closed}
+
+
+# ---------------------------------------------------------------------------
+# The JSON record: only while no store is in force
+# ---------------------------------------------------------------------------
 
 def _load(state_dir):
     path = store_path(state_dir)
@@ -129,53 +362,94 @@ def _save(state_dir, data):
     os.replace(str(temporary), str(target))
 
 
-def _now(at=None):
-    if at is not None:
-        return str(at)
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
-
-
-def open_incident(state_dir, lane, target, rules, session=None, at=None):
-    """Record a new open incident and return it."""
+def _json_open(state_dir, incident_id, lane, target, rules, session, stamp):
+    """Record one open incident in `incidents.json`, never doubling its pair."""
+    store = _store()
     data = _load(state_dir)
-    stamp = _now(at)
-    incident = {
-        "schema": SCHEMA,
-        "id": "INC-" + time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8],
-        "opened_at": stamp,
-        "lane": str(lane),
-        "session": str(session) if session is not None else None,
-        "target": str(target),
-        "rules": sorted(set(rules)),
-        "status": "open",
-        "closed": None,
-    }
-    data["incidents"].append(incident)
+    held = None
+    for row in data["incidents"]:
+        if row.get("status") == "open" and row.get("lane") == str(lane) and (
+                row.get("target") == str(target)
+                or store.same_target(row.get("target"), target)):
+            held = row
+            break
+    if held is None:
+        held = {"schema": SCHEMA, "id": incident_id, "opened_at": stamp,
+                "lane": str(lane),
+                "session": str(session) if session is not None else None,
+                "target": str(target), "rules": sorted(set(rules)),
+                "status": "open", "closed": None}
+        data["incidents"].append(held)
+    else:
+        merged = sorted(set(held.get("rules") or []) | set(rules))
+        if merged != list(held.get("rules") or []):
+            held["rules"] = merged
     _save(state_dir, data)
-    return incident
+    return held
 
+
+def _json_close(state_dir, incident_id, record, source_id, at):
+    data = _load(state_dir)
+    for row in data["incidents"]:
+        if row.get("id") != incident_id:
+            continue
+        if row.get("status") == "closed":
+            raise ValueError(f"incident {incident_id} is already closed")
+        row["status"] = "closed"
+        row["closed"] = {"at": _now(at), "record": str(record),
+                         "source_id": str(source_id), "role": ROLE_OWNER,
+                         "channel": OWNER_CHANNEL_ASSURANCE}
+        _save(state_dir, data)
+        return row
+    raise KeyError(f"unknown incident {incident_id!r}")
+
+
+# ---------------------------------------------------------------------------
+# The gates: the store or a refusal, never "no incidents"
+# ---------------------------------------------------------------------------
 
 def open_incidents(state_dir, lane=None):
-    """Every open incident, optionally for one lane."""
-    found = [row for row in _load(state_dir)["incidents"]
-             if row.get("status") == "open"]
-    if lane is not None:
-        found = [row for row in found if row.get("lane") == str(lane)]
-    return found
+    """Every open incident, optionally for one lane; a store out of force refuses."""
+    path = _control_path(state_dir)
+    store = _store()
+    schema = _schema()
+    if not path.exists():
+        raise StoreUnreadable(path, (
+            "no incident store: control.db is not there, and a missing store is "
+            "not 'no incidents'"))
+    try:
+        conn = store.open_store(path)
+    except (schema.SchemaRefused, store.StoreUnreadable, sqlite3.Error) as exc:
+        raise StoreUnreadable(path, _detail(exc)) from None
+    try:
+        return [_row_dict(row) for row in store.open_incidents(conn, lane=lane)]
+    except schema.IncidentsUnmigrated:
+        raise
+    except (schema.SchemaRefused, store.StoreUnreadable, sqlite3.Error) as exc:
+        raise StoreUnreadable(path, _detail(exc)) from None
+    finally:
+        conn.close()
+
+
+def _refusing():
+    """The exceptions a gate turns into 'blocked'."""
+    return (_store().StoreUnreadable, StoreUnreadable,
+            _schema().IncidentsUnmigrated, _schema().SchemaRefused,
+            sqlite3.Error)
 
 
 def lane_blocked(state_dir, lane):
-    """True when the lane is blocked — a store that cannot be read blocks too."""
+    """True when the lane is blocked — a store out of force blocks too."""
     try:
         return bool(open_incidents(state_dir, lane=lane))
-    except StoreUnreadable:
+    except _refusing():
         return True
 
 
 def require_lane(state_dir, lane):
     try:
         blocked = open_incidents(state_dir, lane=lane)
-    except StoreUnreadable as exc:
+    except _refusing() as exc:
         raise LaneBlocked(lane, [], reason=str(exc)) from None
     if blocked:
         raise LaneBlocked(lane, [row["id"] for row in blocked])
@@ -191,13 +465,119 @@ def require_custody(state_dir, lane=None, target=None):
                 lane, target,
                 exc.reason or f"lane blocked by {list(exc.incident_ids)}") from None
     if target is not None:
-        wanted = os.path.normcase(os.path.abspath(str(target)))
-        for row in open_incidents(state_dir):
+        store = _store()
+        try:
+            rows = open_incidents(state_dir)
+        except _refusing() as exc:
+            raise CustodyRefused(lane, target, str(exc)) from None
+        for row in rows:
             held = row.get("target")
-            if held and os.path.normcase(os.path.abspath(str(held))) == wanted:
+            if held and store.same_target(held, target):
                 raise CustodyRefused(
                     lane, target,
                     f"the artifact is under open incident {row['id']}")
+
+
+# ---------------------------------------------------------------------------
+# The writers: the store when it is in force, the JSON record until then
+# ---------------------------------------------------------------------------
+
+def _follow_open(state_dir, row, lane, target, rules, session, at):
+    """After a JSON write: `control.db` appeared, so follow its marker, same id."""
+    path = _control_path(state_dir)
+    if not path.exists():
+        return row
+    store = _store()
+    conn = _connection(path, write=True)
+    try:
+        try:
+            value = store.marker(conn)
+            if value == "control.db":
+                row = _row_dict(store.open_incident(
+                    conn, row["id"], lane, target, rules, session=session,
+                    at=_now(at)))
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    finally:
+        conn.close()
+    return row
+
+
+def open_incident(state_dir, lane, target, rules, session=None, at=None):
+    """Record a new open incident and return it (one store, one transaction)."""
+    path = _control_path(state_dir)
+    stamp = _now(at)
+    incident_id = _new_id()
+    rules = sorted(set(rules))
+    if not path.exists():
+        with _exclusive(state_dir):
+            row = _json_open(state_dir, incident_id, lane, target, rules,
+                             session, stamp)
+        return _follow_open(state_dir, row, lane, target, rules, session, at)
+    store = _store()
+    conn = _connection(path, write=True)
+    try:
+        try:
+            if store.marker(conn) == "control.db":
+                row = _row_dict(store.open_incident(
+                    conn, incident_id, lane, target, rules, session=session,
+                    at=stamp))
+            else:
+                with _exclusive(state_dir):
+                    row = _json_open(state_dir, incident_id, lane, target,
+                                     rules, session, stamp)
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    finally:
+        conn.close()
+    return row
+
+
+def _follow_close(state_dir, row, incident_id, record, source_id, at):
+    """After a JSON close: `control.db` appeared, so close it there as well.
+
+    A store that already holds this incident **closed** because an import carried
+    that very row is this close, not a second one: the same record and the same
+    source id mean success, and any other record stays "already closed".
+    """
+    path = _control_path(state_dir)
+    if not path.exists():
+        return row
+    store = _store()
+    conn = _connection(path, write=True)
+    try:
+        try:
+            if store.marker(conn) == "control.db":
+                try:
+                    row = _row_dict(store.close_incident(
+                        conn, incident_id, record, source_id, at=_now(at)))
+                except ValueError:
+                    held = store.incident(conn, incident_id)
+                    if (held is None or held.get("status") != "closed"
+                            or held.get("close_record") != str(record)
+                            or held.get("close_source_id") != str(source_id)):
+                        raise
+                    row = _row_dict(held)
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    finally:
+        conn.close()
+    return row
 
 
 def close(state_dir, incident_id, record, source_id, role="agent", at=None):
@@ -222,19 +602,32 @@ def close(state_dir, incident_id, record, source_id, role="agent", at=None):
     if str(source_id) == str(incident_id):
         raise RecordRequired("the source id must be the owner channel's id, "
                              "not the incident id")
-    data = _load(state_dir)
-    for row in data["incidents"]:
-        if row.get("id") != incident_id:
-            continue
-        if row.get("status") == "closed":
-            raise ValueError(f"incident {incident_id} is already closed")
-        row["status"] = "closed"
-        row["closed"] = {"at": _now(at), "record": str(record),
-                         "source_id": str(source_id), "role": ROLE_OWNER,
-                         "channel": OWNER_CHANNEL_ASSURANCE}
-        _save(state_dir, data)
-        return row
-    raise KeyError(f"unknown incident {incident_id!r}")
+    path = _control_path(state_dir)
+    if not path.exists():
+        with _exclusive(state_dir):
+            row = _json_close(state_dir, incident_id, record, source_id, at)
+        return _follow_close(state_dir, row, incident_id, record, source_id, at)
+    store = _store()
+    conn = _connection(path, write=True)
+    try:
+        try:
+            if store.marker(conn) == "control.db":
+                row = _row_dict(store.close_incident(
+                    conn, incident_id, record, source_id, at=_now(at)))
+            else:
+                with _exclusive(state_dir):
+                    row = _json_close(state_dir, incident_id, record, source_id,
+                                      at)
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    finally:
+        conn.close()
+    return row
 
 
 def scan_transcript(state_dir, path, lane, session=None, engine=None,
@@ -243,7 +636,9 @@ def scan_transcript(state_dir, path, lane, session=None, engine=None,
 
     Returns the incident (new or the still-open one for the same file) or None
     for a clean scan. An unreadable artifact raises ScanRefused: custody of
-    something that could not be scanned is not allowed either way.
+    something that could not be scanned is not allowed either way. A hit that
+    cannot be recorded (a store present and unusable) raises the store's typed
+    refusal — it never returns None and never reports success.
     """
     if engine is None:
         import importlib.util
@@ -264,9 +659,5 @@ def scan_transcript(state_dir, path, lane, session=None, engine=None,
         raise ScanRefused(path, result.failures)
     if not result.findings:
         return None
-    for row in open_incidents(state_dir, lane=lane):
-        if os.path.normcase(os.path.abspath(str(row["target"]))) == os.path.normcase(
-                os.path.abspath(str(path))):
-            return row
     return open_incident(state_dir, lane=lane, target=path,
                          rules=result.rules, session=session, at=at)

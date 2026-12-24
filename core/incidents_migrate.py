@@ -53,9 +53,14 @@ The source is the store's own `incidents.json`, beside the `control.db` the
 connection has open: `path` may name it, and nothing else (the import is not a
 tool for loading a file from elsewhere).
 
-Held, and why: `core/incidents.py` is outside the approved S2 scope, so its call
-sites are not routed here yet (the owner's ruling is open, AUT-4). The import
-lands, and the gate in `core/outbound_gate.py` asks the store.
+Held once, and why: `core/incidents.py` was outside the approved S2 scope, so its
+call sites were not routed here when this module landed (the owner's ruling was
+open, AUT-4). The owner ruled on 2026-12-24 ("Yes, allow it") and step
+`S2-P11-B` routed them: the gates and the two writers live in
+`core/incidents_store.py`, and `core/incidents.py` routes to them. A hit recorded
+while the marker is still `unmigrated` is written to `incidents.json` under the
+store's write lock, so an import running at that moment either carries the row or
+the row was written to `control.db` — never both, never neither.
 
 Stdlib only, Python 3.10.
 """

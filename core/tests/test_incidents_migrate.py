@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
 
 import contract_suite  # noqa: E402
+import incidents  # noqa: E402
 import incidents_migrate as migrate  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import incidents_store as store  # noqa: E402
@@ -843,6 +844,145 @@ class NoSourceRecord(_Base):
                                              reason=reason)
                 self.assertEqual(caught.exception.code,
                                  "import_record_incomplete")
+
+
+class CallSiteRace(_Base):
+    """Rule 3: an import and a writer at once — the row lands in one store.
+
+    The writer records its hit while holding `control.db`'s write lock, with the
+    marker read inside that lock, so either the import carries the row or the row
+    goes to `control.db`. Never both, never neither, in any round.
+    """
+
+    CHILD = r'''
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+mode, state = sys.argv[2], sys.argv[3]
+import incidents
+import incidents_migrate as M, incidents_store as S
+open(os.path.join(state, "ready-%d" % os.getpid()), "w").close()
+deadline = time.time() + 20
+while time.time() < deadline:
+    if len([name for name in os.listdir(state)
+            if name.startswith("ready-")]) >= 2:
+        break
+    time.sleep(0.005)
+try:
+    if mode == "import":
+        conn = S.open_store(state + "/control.db")
+        try:
+            M.import_json(conn)
+        finally:
+            conn.close()
+        print(json.dumps({"ok": True}))
+    else:
+        row = incidents.open_incident(state, lane="s1/race", target="raced.txt",
+                                      rules=["openai-style-key"])
+        print(json.dumps({"ok": True, "id": row["id"]}))
+except BaseException as exc:
+    print(json.dumps({"ok": False, "type": type(exc).__name__,
+                      "text": str(exc)[:200]}))
+'''
+
+    def test_an_import_and_an_open_at_once_never_lose_and_never_double(self):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        seen = {"carried": 0, "written": 0}
+        for attempt in range(5):
+            with self.subTest(attempt=attempt):
+                directory = self.tmp / ("race-%d" % attempt)
+                directory.mkdir(parents=True, exist_ok=True)
+                db = directory / "control.db"
+                conn = store.open_store(db, create=True)
+                conn.close()
+                (directory / "incidents.json").write_text(
+                    json.dumps({"schema": "bvh.incidents/v1",
+                                "incidents": [self.row("INC-JSON")]}),
+                    encoding="utf-8")
+                running = [subprocess.Popen(
+                    [sys.executable, "-B", "-c", self.CHILD,
+                     str(ROOT / "core"), mode, str(directory)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    env=env) for mode in ("import", "open")]
+                results = []
+                for proc in running:
+                    stdout, stderr = proc.communicate(timeout=120)
+                    lines = [line for line in stdout.splitlines()
+                             if line.strip().startswith("{")]
+                    results.append(json.loads(lines[-1]) if lines
+                                   else {"ok": None, "stderr": stderr[-300:]})
+                self.assertTrue(all(one["ok"] for one in results), results)
+                conn = store.open_store(db)
+                try:
+                    marker = store.source(conn)
+                    held = [dict(row) for row in conn.execute(
+                        "SELECT id FROM incidents WHERE lane='s1/race' "
+                        "AND target='raced.txt'")]
+                    everything = conn.execute(
+                        "SELECT COUNT(*) FROM incidents").fetchone()[0]
+                    imported = conn.execute(
+                        "SELECT imported FROM incident_imports").fetchone()[0]
+                finally:
+                    conn.close()
+                json_rows = [row for row in json.loads(
+                    (directory / "incidents.json").read_text(encoding="utf-8")
+                )["incidents"] if row["lane"] == "s1/race"]
+                # the import runs to completion in either order, so the store in
+                # force is control.db and the writer's row is in it exactly once
+                self.assertEqual(marker, "control.db")
+                self.assertEqual(len(held), 1, results)
+                self.assertEqual(everything, 2)
+                if imported == 2:
+                    # the import carried the row the writer had just recorded
+                    self.assertEqual(len(json_rows), 1)
+                    seen["carried"] += 1
+                else:
+                    # the writer saw the migrated store and wrote there
+                    self.assertEqual(imported, 1)
+                    self.assertEqual(json_rows, [])
+                    seen["written"] += 1
+        self.assertEqual(seen["carried"] + seen["written"], 5)
+
+    def test_a_hit_recorded_before_the_import_is_carried_by_it(self):
+        """The writer's row is in `incidents.json` when the import reads it."""
+        self.write_source([self.row("INC-JSON")])
+        state = self.tmp / "state"
+        row = incidents.open_incident(state, lane="s1/race",
+                                      target="carried.txt",
+                                      rules=["openai-style-key"])
+        self.assertEqual(store.source(self.conn), "unmigrated")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incidents"
+                                           ).fetchone()[0], 0)
+        recorded = migrate.import_json(self.conn)
+        self.assertEqual(recorded["imported"], 2)
+        self.assertEqual(store.source(self.conn), "control.db")
+        held = [one["id"] for one in store.open_incidents(self.conn)
+                if one["lane"] == "s1/race"]
+        self.assertEqual(held, [row["id"]])
+
+
+class PairClosed(_Base):
+    """The import names a duplicate open pair; `incidents.close` clears it."""
+
+    def test_the_duplicate_pair_is_closed_through_incidents_close_then_imported(self):
+        rows = [self.row("INC-1"), self.row("INC-2")]
+        path = self.write_source(rows)
+        before = path.read_bytes()
+        with self.assertRaises(store.ImportRefused) as caught:
+            migrate.import_json(self.conn, path)
+        self.assertEqual(caught.exception.code, "import_open_pair_duplicate")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(store.source(self.conn), "unmigrated")
+        # the owner closes one, in the store that is in force: the JSON file
+        closed = incidents.close(self.tmp / "state", "INC-2",
+                                 record="the pair is one incident, INC-2",
+                                 source_id="owner-comment-1", role="owner")
+        self.assertEqual(closed["status"], "closed")
+        migrate.import_json(self.conn, path)
+        self.assertEqual(store.source(self.conn), "control.db")
+        self.assertEqual([row["id"] for row in store.open_incidents(self.conn)],
+                         ["INC-1"])
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM incidents").fetchone()[0], 2)
 
 
 if __name__ == "__main__":

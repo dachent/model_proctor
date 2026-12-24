@@ -25,9 +25,11 @@ the target alone.
 The exceptions are S1b's own (`incidents.LaneBlocked`, `CustodyRefused`) so a
 caller that switches from the JSON store changes one import and nothing else.
 
-P11 imports `incidents.json` and routes `incidents.py`'s call sites here; the
-gate below is what it must keep. Until then this is PARTIAL: the store is
-faithful, the migration has not run.
+P11's call sites are routed here (`incidents.py` asks this module for the gates
+and for the two writers), so one store is in force at any moment. The writers,
+`open_incident` and `close_incident`, run **inside the caller's transaction** —
+they never begin or commit — so an incident row and its `incident` ledger event
+land together or not at all, and the marker was read in that same unit.
 
 Stdlib only, Python 3.10.
 """
@@ -44,6 +46,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import incidents  # noqa: E402  (S1b's exception types)
+import interfaces as ifc  # noqa: E402  (one refusal vocabulary: LOCK_HELD)
 import state_schema as schema  # noqa: E402
 
 
@@ -65,12 +68,92 @@ class ImportRefused(ValueError):
         super().__init__(f"{code}: {detail or ''}".strip())
 
 
-class StoreUnreadable(RuntimeError):
-    """The incident store could not be read. Never "no incident"."""
+class StoreUnreadable(incidents.StoreUnreadable):
+    """The incident store could not be read. Never "no incident".
+
+    It is S1b's own class as well, so a caller that catches the gate's
+    `incidents.StoreUnreadable` catches this one too; only the constructor's
+    shape differs (a detail, with no path of its own).
+    """
 
     def __init__(self, detail=None):
         self.detail = detail
-        super().__init__(f"incidents_store_unreadable: {detail or ''}".strip())
+        self.path = None
+        self.reason = detail
+        RuntimeError.__init__(
+            self, f"incidents_store_unreadable: {detail or ''}".strip())
+
+
+class WriteRefused(incidents.StoreUnreadable):
+    """A write the store did not make; nothing of it is visible.
+
+    `lock_held` for a store another writer holds past the busy timeout
+    (`interfaces.LOCK_HELD`: a busy store is not a store that says "no
+    incident"). It is `incidents.StoreUnreadable` as well, so a caller that
+    catches the gate's own class catches this too.
+    """
+
+    def __init__(self, path, code, detail=None):
+        self.path = str(path)
+        self.code = code
+        self.reason = f"{code}: {detail}" if detail else code
+        RuntimeError.__init__(self, f"store_write_refused: {self.path}: "
+                                    f"{self.reason}")
+
+
+def failure(path, exc):
+    """One raw store error as the typed refusal it stands for."""
+    text = str(exc).lower()
+    if "locked" in text or "busy" in text:
+        return WriteRefused(path, ifc.LOCK_HELD,
+                            "another writer holds the store, or this "
+                            "transaction's snapshot is stale; nothing was "
+                            "written")
+    return StoreUnreadable(f"{path}: {type(exc).__name__}: {exc}")
+
+
+def busy(path, detail=None):
+    """The typed refusal a lock that is still held stands for, store or file.
+
+    `incidents.py` holds an OS file lock over the JSON read-change-write while no
+    store is in force; a writer that cannot take it in time is refused with the
+    same word the store uses for a busy store (`interfaces.LOCK_HELD`).
+    """
+    return WriteRefused(
+        path, ifc.LOCK_HELD,
+        detail or "another writer holds the segment; nothing was written")
+
+
+def same_target(one, other):
+    """The one artifact match (rule 9): normcase plus abspath, never the text.
+
+    A lane compares exactly; a target compares as the file it names, so two
+    spellings of one artifact are one artifact. Public because `incidents.py`
+    asks the same question in custody and in a repeated scan.
+    """
+    try:
+        return (os.path.normcase(os.path.abspath(str(one)))
+                == os.path.normcase(os.path.abspath(str(other))))
+    except (TypeError, ValueError):
+        return False
+
+
+def begin(conn, path):
+    """`BEGIN IMMEDIATE`, or the typed refusal a busy store stands for."""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.Error as exc:
+        raise failure(path, exc) from None
+
+
+def marker(conn):
+    """The recorded source, with the incident tables required of the store.
+
+    `unmigrated` is a state the caller acts on (it writes the JSON file); a
+    missing or unknown marker refuses with the schema's own answer.
+    """
+    _require_tables(conn)
+    return source(conn)
 
 
 def read_source(path):
@@ -132,6 +215,11 @@ def _require_tables(conn):
         schema.require_tables(conn, schema.REQUIRED_TABLES["sto-4"])
     except sqlite3.Error as exc:
         raise StoreUnreadable(f"{type(exc).__name__}: {exc}") from None
+
+
+def _now(at=None):
+    """One stored moment: the caller's, or now in local time (as S1b wrote it)."""
+    return str(at) if at is not None else time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _rules_text(rules):
@@ -320,7 +408,6 @@ def require_custody(conn, lane=None, target=None):
                 lane, target,
                 exc.reason or f"lane blocked by {list(exc.incident_ids)}") from None
     if target is not None:
-        wanted = os.path.normcase(os.path.abspath(str(target)))
         try:
             rows = open_incidents(conn)
         except (schema.IncidentsUnmigrated, schema.SchemaRefused,
@@ -328,7 +415,151 @@ def require_custody(conn, lane=None, target=None):
             raise incidents.CustodyRefused(lane, target, str(exc)) from None
         for row in rows:
             held = row.get("target")
-            if held and os.path.normcase(os.path.abspath(str(held))) == wanted:
+            if held and same_target(held, target):
                 raise incidents.CustodyRefused(
                     lane, target,
                     f"the artifact is under open incident {row['id']}")
+
+
+# ---------------------------------------------------------------------------
+# The two writers: inside the caller's transaction, with the ledger's event
+# ---------------------------------------------------------------------------
+
+def _ledger():
+    """The ledger, imported here so this store stays one store and no second copy."""
+    import ledger
+
+    return ledger
+
+
+def _rules_list(text):
+    """A stored `rules` column as the list the callers use."""
+    if text is None:
+        return []
+    if isinstance(text, list):
+        return [str(rule) for rule in text]
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        return [str(text)]
+    return [str(rule) for rule in value] if isinstance(value, list) else []
+
+
+def _merged_rules(stored, wanted):
+    """The union the open row holds: a new hit's rule is never lost."""
+    out = _rules_list(stored)
+    for rule in wanted:
+        if rule not in out:
+            out.append(rule)
+    return sorted(out)
+
+
+def _append_event(conn, incident_id, action, at, payload):
+    """One `incident` event in the caller's transaction, through the ledger."""
+    ledger = _ledger()
+    handle = ledger.Ledger(conn=conn)
+    revision = handle.current_revision(conn, "incident", incident_id)
+    handle.append(conn, ifc.Event(
+        event_id="incident:%s:%s:%d" % (incident_id, action, revision + 1),
+        kind="incident", entity_type="incident", entity_id=str(incident_id),
+        at=str(at), payload=payload), revision)
+
+
+def _open_row(conn, lane, target):
+    """The open row this hit belongs to: the exact pair first, then the artifact."""
+    row = conn.execute(
+        "SELECT * FROM incidents WHERE lane=? AND target=? AND status='open'",
+        (str(lane), str(target))).fetchone()
+    if row is not None:
+        return row
+    for candidate in conn.execute(
+            "SELECT * FROM incidents WHERE lane=? AND status='open' "
+            "ORDER BY opened_at, id", (str(lane),)).fetchall():
+        if same_target(candidate["target"], target):
+            return candidate
+    return None
+
+
+def open_incident(conn, incident_id, lane, target, rules, session=None,
+                  at=None):
+    """Record one open incident in the caller's transaction; never doubles it.
+
+    The caller holds `BEGIN IMMEDIATE`: this reads the store, inserts or merges,
+    appends the `incident` event and returns the row — it never begins, commits
+    or rolls back. An open row on the same (lane, target) is returned rather than
+    inserted twice (the frozen unique index is the backstop, and the loser of a
+    race reads the winner's row); a second spelling of the same artifact on that
+    lane is the same incident, and its `rules` gain the new hit's rather than
+    losing them.
+    """
+    _require_tables(conn)
+    schema.require_incidents_source(conn)
+    stamp = str(at) if at is not None else _now()
+    wanted = _rules_list(rules)
+    row = _open_row(conn, lane, target)
+    if row is None:
+        values = {"id": str(incident_id), "lane": str(lane), "session": session,
+                  "target": str(target), "rules": json.dumps(wanted),
+                  "status": "open", "opened_at": stamp, "opened_by": None,
+                  "closed_at": None, "close_record": None,
+                  "close_source_id": None, "close_channel": None}
+        try:
+            _insert_incident(conn, values)
+        except sqlite3.IntegrityError:
+            row = _open_row(conn, lane, target)
+            if row is None:
+                raise
+        else:
+            row = conn.execute("SELECT * FROM incidents WHERE id=?",
+                               (str(incident_id),)).fetchone()
+    if row is not None:
+        merged = _merged_rules(row["rules"], wanted)
+        if merged != _rules_list(row["rules"]):
+            conn.execute("UPDATE incidents SET rules=? WHERE id=? AND "
+                         "status='open'", (json.dumps(merged), row["id"]))
+            row = conn.execute("SELECT * FROM incidents WHERE id=?",
+                               (row["id"],)).fetchone()
+    _append_event(conn, row["id"], "open", stamp, {
+        "incident": row["id"], "lane": row["lane"], "target": row["target"],
+        "rules": _rules_list(row["rules"])})
+    return dict(row)
+
+
+def incident(conn, incident_id):
+    """One stored row by id, or None; the reader a close's recovery asks."""
+    _require_tables(conn)
+    row = conn.execute("SELECT * FROM incidents WHERE id=?",
+                       (str(incident_id),)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def close_incident(conn, incident_id, record, source_id, at=None):
+    """Close one open incident in the caller's transaction, once.
+
+    Of two closes at once exactly one wins: the update is one conditional
+    statement on `status='open'`, and the loser gets the same `already closed`
+    answer as a second close in one process. The close's channel stays
+    `possible` (one login), and the event names the source id, never the record.
+    """
+    _require_tables(conn)
+    schema.require_incidents_source(conn)
+    stamp = str(at) if at is not None else _now()
+    key = str(incident_id)
+    row = conn.execute("SELECT * FROM incidents WHERE id=?", (key,)).fetchone()
+    if row is None:
+        raise KeyError(f"unknown incident {incident_id!r}")
+    if row["status"] == "closed":
+        raise ValueError(f"incident {incident_id} is already closed")
+    cursor = conn.execute(
+        "UPDATE incidents SET status='closed', closed_at=?, close_record=?, "
+        "close_source_id=?, close_channel=? WHERE id=? AND status='open'",
+        (stamp, str(record), str(source_id), incidents.OWNER_CHANNEL_ASSURANCE,
+         key))
+    if cursor.rowcount != 1:
+        raise ValueError(f"incident {incident_id} is already closed")
+    closed = conn.execute("SELECT * FROM incidents WHERE id=?",
+                          (key,)).fetchone()
+    _append_event(conn, key, "close", stamp, {
+        "incident": key, "lane": closed["lane"], "target": closed["target"],
+        "source_id": str(source_id)})
+    return dict(closed)
