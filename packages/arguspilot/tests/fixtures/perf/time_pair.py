@@ -7,17 +7,14 @@ working folder that holds only this file, with one JSON object on stdin --
 on stdout.
 
 What it does: it starts **two child processes** of this interpreter, each doing
-the work `parameters["iters"]` asks for, and times both of them.
-
-What it prints is the work, not the clock: `{"children": 2, "work": ..., "arm":
-...}`. A wall-clock figure moves between two runs of the same candidate, and the
-runner refuses a figure that moves ("a name-keyed answer and a script that is not
-repeatable cannot be told apart"), so the compared value has to be one the work
-determines. The measured seconds are written to stderr, where they are a record
-of the run and not part of the answer: `measure` prints the JSON, the operator
-reads the seconds.
+the work `parameters["iters"]` asks for, and times both. It does that three times
+and reports the median round, in whole seconds, so the answer a runner compares
+twice is the clock it measured and not the parameter it was handed: the value
+carries no arm name and no input, and two arms given the same work give the same
+answer — the runner's own rule then refuses the pair, and the claim falls with it.
 """
 import json
+import statistics
 import subprocess
 import sys
 import time
@@ -30,6 +27,23 @@ CHILD = (
     "    total = (total + index * 3) % 1000003\n"
     "print(json.dumps({'sum': total, 'work': work}))\n"
 )
+
+ROUNDS = 3
+
+
+def one_round(iters):
+    """Two children, each doing `iters` steps; the round's whole seconds."""
+    started = time.monotonic()
+    for _number in range(2):
+        run = subprocess.run([sys.executable, "-I", "-c", CHILD, str(iters)],
+                             capture_output=True, text=True)
+        if run.returncode != 0:
+            raise RuntimeError("a child exited %d: %s"
+                               % (run.returncode, run.stderr[-200:]))
+        answer = json.loads(run.stdout)
+        if int(answer.get("work") or 0) != iters:
+            raise RuntimeError("a child did not do the work: %r" % (answer,))
+    return int(round(time.monotonic() - started, 0))
 
 
 def main() -> int:
@@ -45,32 +59,18 @@ def main() -> int:
     if not isinstance(parameters, dict):
         print("the request has no parameters", file=sys.stderr)
         return 2
-    arm = parameters.get("arm")
     iters = parameters.get("iters")
-    if not isinstance(arm, str) or not arm:
-        print("the parameters name no arm", file=sys.stderr)
-        return 2
     if isinstance(iters, bool) or not isinstance(iters, int) or iters < 1:
         print("the parameters name no positive work", file=sys.stderr)
         return 2
-    total, work = 0.0, 0
-    for _number in range(2):
-        started = time.monotonic()
-        run = subprocess.run([sys.executable, "-I", "-c", CHILD, str(iters)],
-                             capture_output=True, text=True)
-        total += time.monotonic() - started
-        if run.returncode != 0:
-            print("a child exited %d: %s" % (run.returncode, run.stderr[-200:]),
-                  file=sys.stderr)
-            return 1
-        try:
-            answer = json.loads(run.stdout)
-        except ValueError:
-            print("a child printed no JSON", file=sys.stderr)
-            return 1
-        work += int(answer["work"])
-    print("two children, %.3f s together, arm %r" % (total, arm), file=sys.stderr)
-    print(json.dumps({"arm": arm, "children": 2, "work": work}, sort_keys=True))
+    try:
+        rounds = [one_round(iters) for _number in range(ROUNDS)]
+    except (RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    seconds = int(statistics.median(rounds))
+    print("rounds %r, median %d s" % (rounds, seconds), file=sys.stderr)
+    print(json.dumps({"children": 2, "seconds": seconds}, sort_keys=True))
     return 0
 
 

@@ -44,11 +44,15 @@ import re
 import sys
 from pathlib import Path
 
-# The controls this module ships; core/control_registry.py scans it.
-CONTROLS = (
-    "p09-one-arm",
-    "p09-equal-results",
-)
+_REPO = Path(__file__).resolve().parents[2]
+_CORE = _REPO / "core"
+if str(_CORE) not in sys.path:
+    sys.path.insert(0, str(_CORE))
+
+import state_schema  # noqa: E402
+
+# No live control: every answer of this reader rests on a stored measurement,
+# and no seed can build a control.db with one. Its codes are pending rows.
 
 SCHEMA = "bvh.perf.claim/1"
 REFUSED = "perf_unpaired"
@@ -97,8 +101,8 @@ def _unpaired(detail: str) -> Claim:
     return Claim(False, detail)
 
 
-def claim(document) -> Claim:
-    """Read one claim; a claim that does not stand is `perf_unpaired`."""
+def claim(document, store=None) -> Claim:
+    """Read one claim against the store it names; `perf_unpaired` when it fails."""
     if not isinstance(document, dict):
         raise Refused("claim_invalid", "the claim is not an object")
     for name in FIELDS:
@@ -118,9 +122,43 @@ def claim(document) -> Claim:
         return _unpaired("no measurement: a claim with none is a sentence")
     if not isinstance(measurement, dict):
         raise Refused("claim_invalid", "the measurement is not an object")
-    results = measurement.get("results")
+    if measurement.get("results") is not None and not isinstance(
+            measurement["results"], dict):
+        raise Refused("claim_invalid", "the measurement's results are not an object")
+    measurement_id = measurement.get("measurement_id")
+    if not isinstance(measurement_id, str) or not measurement_id.strip():
+        return _unpaired("the measurement names no id")
+    if not isinstance(store, (str, os.PathLike)) or not str(store).strip():
+        return _unpaired("no store: a claim is a measurement the store holds, and "
+                         "nothing else can confirm it")
+    try:
+        stored = _stored(store, measurement_id)
+    except Refused as exc:
+        return _unpaired("%s: %s" % (exc.code, exc.detail))
+    if stored is None:
+        return _unpaired("unknown measurement: the store holds no %r"
+                         % measurement_id)
+
+    script_sha = stored["script_sha256"]
+    if measurement.get("script_sha256") not in (None, script_sha):
+        return _unpaired("the claim names script %r, the store %r"
+                         % (measurement.get("script_sha256"), script_sha))
+    commit = measurement.get("script_commit")
+    if not isinstance(commit, str) or not HEX40.match(commit):
+        return _unpaired("the measurement names no script commit")
+    if stored["refused_reason"]:
+        return _unpaired("the stored measurement was refused: %s"
+                         % stored["refused_reason"])
+    if stored["discriminating"] != 1:
+        return _unpaired("the runner did not call the stored measurement "
+                         "discriminating (%r)" % (stored["discriminating"],))
+    attempt = stored["attempt_no"]
+    if not isinstance(attempt, int) or attempt < 2:
+        return _unpaired("one attempt: the stored measurement is attempt %r, and a "
+                         "claim rests on a repeated pair" % (attempt,))
+    results = stored["results"]
     if not isinstance(results, dict):
-        raise Refused("claim_invalid", "the measurement has no results")
+        return _unpaired("the stored measurement holds no results")
     measured = sorted(results)
     if measured != sorted(arms):
         if len(measured) < 2:
@@ -129,30 +167,49 @@ def claim(document) -> Claim:
                 % (measured, sorted(arms)))
         return _unpaired("the measurement's candidates %s are not the claim's "
                          "arms %s" % (measured, sorted(arms)))
-    if measurement.get("refused_reason"):
-        return _unpaired("the measurement was refused: %s"
-                         % measurement["refused_reason"])
-    attempt = measurement.get("attempt_no")
-    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 2:
-        return _unpaired("one attempt: the measurement is attempt %r, and a claim "
-                         "rests on a repeated pair" % (attempt,))
-    if measurement.get("discriminating") is not True:
-        return _unpaired("the runner did not call this measurement discriminating "
-                         "(%r)" % (measurement.get("discriminating"),))
+    # the results are compared as the script gave them: no arm name, no input in
+    # them, so an equal pair shows a script that did not measure a difference
     if canonical(results[arms[0]]) == canonical(results[arms[1]]):
         return _unpaired("equal results: %s and %s both gave %s"
                          % (arms[0], arms[1], canonical(results[arms[0]])))
-    measurement_id = measurement.get("measurement_id")
-    if not isinstance(measurement_id, str) or not measurement_id.strip():
-        return _unpaired("the measurement names no id")
-    script_sha = measurement.get("script_sha256")
-    if not isinstance(script_sha, str) or not HEX64.match(script_sha):
-        return _unpaired("the measurement names no script sha256")
-    commit = measurement.get("script_commit")
-    if not isinstance(commit, str) or not HEX40.match(commit):
-        return _unpaired("the measurement names no script commit")
-    return Claim(True, "paired: %s and %s differ over attempt %d"
-                 % (arms[0], arms[1], attempt), measurement_id, results)
+    seconds = {}
+    for arm in arms:
+        one = results[arm]
+        value = one.get("seconds") if isinstance(one, dict) else None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return _unpaired("no measured time for %s: the claim is about the "
+                             "clock, and the result carries %r" % (arm, one))
+        seconds[arm] = value
+    if seconds[arms[0]] == seconds[arms[1]]:
+        return _unpaired("equal seconds: %s and %s both took %r"
+                         % (arms[0], arms[1], seconds[arms[0]]))
+    return Claim(True, "paired over attempt %d: %s %r s, %s %r s"
+                 % (attempt, arms[0], seconds[arms[0]], arms[1],
+                    seconds[arms[1]]), measurement_id, results)
+
+
+def _stored(store, measurement_id):
+    """The store's own row for this measurement, or None when it holds none."""
+    try:
+        conn = state_schema.open_control(Path(store))
+    except state_schema.SchemaRefused as exc:
+        raise Refused(exc.code, exc.detail or exc.path or "") from None
+    try:
+        row = conn.execute(
+            "SELECT attempt_no, script_sha256, results, discriminating, "
+            "refused_reason FROM measurements WHERE id=?",
+            (measurement_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    out = dict(row)
+    try:
+        out["results"] = json.loads(out["results"]) if out["results"] else None
+    except (TypeError, ValueError):
+        raise Refused("store_unreadable",
+                      "the store's results for %r are not JSON" % measurement_id)
+    return out
 
 
 def script_digest(path) -> str:
@@ -166,6 +223,8 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("check", help="read one claim")
     one.add_argument("--claim", required=True)
+    one.add_argument("--store", required=True,
+                     help="the control.db whose measurements the claim is about")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
         try:
@@ -173,7 +232,7 @@ def main(argv=None) -> int:
         except (OSError, UnicodeError, ValueError) as exc:
             raise Refused("claim_invalid",
                           "%s: %s" % (args.claim, type(exc).__name__)) from None
-        answer = claim(document)
+        answer = claim(document, store=args.store)
     except Refused as exc:
         print(json.dumps({"refused": exc.code, "code": exc.code,
                           "detail": exc.detail}, indent=2))
