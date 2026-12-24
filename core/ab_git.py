@@ -5,7 +5,9 @@ Nothing here judges. `sprint_ab.collect` is the one reader of the repository,
 and this module is its only door to git: **one** `git cat-file --batch` process
 per read, asked for objects and refs and nothing else, plus the code that turns
 those objects into the facts (two tree listings, the commit graph, the per-commit
-changes, the pinned check's two lists).
+changes, the pinned check's two lists). A merge base — what an intake of main is
+measured from — comes from one bounded `git merge-base --all`, so a criss-cross
+history answers with all its bases and never with a guess.
 
 The batch protocol is line based, so every name this module asks for is a full
 object id or a ref that has been checked for `\\n`, `\\r` and NUL: a line break in
@@ -277,6 +279,27 @@ class Objects:
             graph[sha] = self._commit_of(sha, item[2])
         return graph
 
+    def merge_bases(self, first: str, second: str) -> List[str]:
+        """Every merge base of two commits, in git's own answer (rule 5).
+
+        One bounded `git merge-base --all`, so a criss-cross history gives its
+        bases and an unrelated pair gives none; a broken repository is a refusal.
+        """
+        try:
+            run = subprocess.run(
+                ["git", "--no-replace-objects", "-C", self.path, "merge-base",
+                 "--all", _name(first), _name(second)],
+                capture_output=True, env=_clean_env(), timeout=BATCH_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise AbRefused("git_failed",
+                            "merge-base: %s" % type(exc).__name__) from None
+        if run.returncode not in (0, 1):
+            raise AbRefused("git_failed", "merge-base %s %s: %s"
+                            % (first[:7], second[:7],
+                               run.stderr[-200:].decode("utf-8", "replace")))
+        return [line.split()[0].decode("ascii", "replace")
+                for line in run.stdout.splitlines() if line.strip()]
+
     def flat(self, tree_sha: str) -> Dict[str, str]:
         """Every file under a tree, by path, as "mode id" — a chmod is a change too.
 
@@ -448,6 +471,46 @@ def _first_parent(sha: str, graph: Dict[str, Dict[str, Any]]) -> List[str]:
     return list((graph.get(sha) or {}).get("parents") or ())
 
 
+def _intake(objs: Objects, graph: Dict[str, Dict[str, Any]], first: str,
+            second: str, before: Dict[str, str], after: Dict[str, str]):
+    """(is this merge main's own change taken over whole, why not, by path).
+
+    Rule 5: M is the merge base of the two parents, and every path the merge
+    differs on from its first parent must be one main changed between M and the
+    second parent, one the sprint left as M had it, and carry the second parent's
+    blob; every path that is main's change and the sprint's non-change must be
+    taken over. A path both sides changed is no conflict only when both have the
+    same blob. More than one merge base, or nothing to go on, is no intake. The
+    answer names the wrong paths, the first of them first.
+    """
+    bases = objs.merge_bases(first, second)
+    if len(bases) != 1:
+        return False, ("%d merge bases" % len(bases)) if bases else "no merge base"
+    middle = graph.get(bases[0]) or objs.commit(bases[0])
+    theirs = graph.get(second) or objs.commit(second)
+    at_base = objs.flat(middle["tree"])
+    at_main = objs.flat(theirs["tree"])
+    differences = change_map(before, after)
+    wrong: List[str] = []
+    for path in sorted(set(before) | set(after) | set(at_base) | set(at_main)):
+        main_moved = at_main.get(path) != at_base.get(path)
+        sprint_moved = before.get(path) != at_base.get(path)
+        reason = ""
+        if main_moved and sprint_moved and before.get(path) != at_main.get(path):
+            reason = "both sides changed it"
+        elif path in differences and not main_moved:
+            reason = "main did not change it"
+        elif (path in differences or (main_moved and not sprint_moved)) \
+                and after.get(path) != at_main.get(path):
+            reason = "the intake does not carry main's blob"
+        if reason:
+            wrong.append("%s (%s)" % (path, reason))
+            if len(wrong) >= 3:
+                wrong.append("and more")
+                break
+    return (not wrong), "; ".join(wrong)
+
+
 def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
           main_ref=None, main_tree_sha=None) -> Dict[str, Any]:
     """The whole git half, rebuilt by `collect` on every compare."""
@@ -518,31 +581,34 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
             current = parents[0]
         chain = set(line_order)
         main_commit = objs.commit(main_ref)["sha"] if main_ref else None
-        main_flat = objs.flat(objs.commit(main_ref)["tree"]) if main_ref else {}
         main_reach = _reachable(main_commit, graph) if main_commit else set()
         for merge in merges:
+            sha = merge["merge_sha"]
             kind = "merge" if merge["pr"] is not None else None
+            why = ""
             if merge["pr"] is not None:
                 pr = merge["pr"]
-            elif merge["merge_sha"] in chain and main_commit:
-                heads = graph[merge["merge_sha"]]["parents"]
-                second = heads[1]
+            elif sha in chain and main_commit:
+                heads = graph[sha]["parents"]
+                first, second = heads[0], heads[1]
                 if second == main_commit or second in main_reach:
-                    before = objs.flat(graph[heads[0]]["tree"])
-                    after = objs.flat(graph[merge["merge_sha"]]["tree"])
-                    diffs = {path for path in set(before) | set(after)
-                             if before.get(path) != after.get(path)}
-                    if all(after.get(path) == main_flat.get(path) for path in diffs):
+                    good, why = _intake(
+                        objs, graph, first, second,
+                        objs.flat(graph[first]["tree"]), objs.flat(graph[sha]["tree"]))
+                    if good:
                         kind, pr = "intake", None      # main's merge, no PR
                 if kind is None:
                     pr = None
-            elif merge["merge_sha"] in chain:
+            elif sha in chain:
                 pr = None
             else:
-                pr = best_pr(merge["merge_sha"])
+                pr = best_pr(sha)
             if kind is None:
                 kind = "unattributed" if pr is None else "merge"
-            attributed[merge["merge_sha"]] = {"kind": kind, "pr": pr, "files": []}
+            row = {"kind": kind, "pr": pr, "files": []}
+            if why:
+                row["why"] = why
+            attributed[sha] = row
             heads = graph[merge["merge_sha"]]["parents"]
             if len(heads) >= 2:
                 for sha in _reachable(heads[1], graph) - _reachable(heads[0], graph):
@@ -584,6 +650,7 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
             "head_sha": head["sha"], "head_tree_sha": head["tree"],
             "base_contained": contained,
             "main_tree_sha": main_tree,
+            "main_ref": main_commit,
             "commits": list(order),
             "merges": [{"merge_sha": one["merge_sha"],
                         "first_parent": one["first_parent"],
