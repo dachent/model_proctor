@@ -1438,6 +1438,29 @@ class DerivedDesignTest(TrainCase):
         self.assertIn("__marker__", red)
 
 
+    def test_a_command_that_keeps_state_in_its_own_folder_is_red(self):
+        # B2: T is the base tree, exported once, and both rounds share it; a
+        # command that caches beside its own script would have round two read
+        # its cache and agree with round one. A change to T is refused by name.
+        nl = chr(10)
+        gen = ("import pathlib, random" + nl
+               + "cache = pathlib.Path(__file__).resolve().parent / 'cache.txt'" + nl
+               + "value = cache.read_text() if cache.exists() else str(random.random())" + nl
+               + "cache.write_text(value)" + nl
+               + "pathlib.Path('counts.txt').write_text(value + chr(10),"
+               + " newline=chr(10))" + nl)
+        fx = self._rule([sys.executable, "tools/g.py"], base={"tools/g.py": gen})
+        host, runner, repo = self.setup(fx)
+        base = fx.head(BASE_REF)
+        train = self.train(fx, land=False)
+        red, regeneration, _scripts = train._derived(
+            mt.read_derived(repo, base), base, base)
+        self.assertIsNotNone(red)
+        self.assertIn("tools/cache.txt", red)
+        self.assertIn("code tree", red)
+        self.assertIsNone(regeneration)
+
+
 class DerivedTest(TrainCase):
     """Rule 4: the declaration is the base's, and its files are never a lane's."""
 

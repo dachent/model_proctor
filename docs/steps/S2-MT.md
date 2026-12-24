@@ -20,7 +20,7 @@ Rule numbers are MRG-3's R15 (plan 2, row MRG-3).
 | 1 Entry | A PR is composed only when the host's run result for its **own head** is `success` and is for that exact head SHA. That run id is the entry ticket; it is read, never re-run. |
 | 2 Order | Dependency order from each PR's declared `depends_on`, then ready time, then PR number. A dependency counts as met when it is placed earlier in the batch, or its head is an ancestor of the integration head (merged in this process or an earlier one) and the records do not name its change lost; one function answers that question everywhere, so a lost PR takes its dependents with it, in chains too. A dependency that is neither holds the PR; a PR removed for any other reason holds everything that depends on it, transitively; a cycle holds only the PRs in it. |
 | 3 Compose | The train merges the queued heads onto the current integration head in its own scratch clone, one merge commit per PR. A PR that conflicts is left out at once and spends no CI run; its dependents are left out with it. No lane rebases or re-pushes. Merge behaviour comes from the base: a PR whose own diff edits `.gitattributes` is left out and named. |
-| 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration, a declared file or any declared output is left out. Each declared command runs as `python -I T/<script>` with the base tree as its code and the composed tree's declared inputs as its data, and only its declared outputs are read back; then the command runs again on the committed tree: a difference is red. A PR that changes a file the base's command runs is named in the record (`derived_tool_changed`) and left out of a batch with a derived run: it needs a run of its own. |
+| 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration, a declared file or any declared output is left out. Each declared command runs as `python -I -B T/<script>` with the base tree as its code and the composed tree's declared inputs as its data, and only its declared outputs are read back; then the command runs again on the committed tree: a difference is red. A PR that changes a file the base's command runs is named in the record (`derived_tool_changed`) and left out of a batch with a derived run: it needs a run of its own. |
 | 5 Test | The composed head is pushed to one batch branch, one run is started for **exactly that SHA** with the base ref pointing at that SHA, the run result is re-read from the host, and only `success` for that SHA lands. A dry run starts no run at all. |
 | 6 Red | A red composition merges nothing as composed. The base is probed once when the first prefix is red (a red base ejects nobody); the train bisects over the order, ejects the first PR at which the composition turns red with its log, ejects every PR that declared a dependency on it, and re-composes and re-tests the rest. A red-then-green tree is a flake: recorded, nobody ejected, the batch stops. A clean merge that takes out another PR's change is named and that PR is left out, where the result check can see it (a path exactly one PR changed; see S8 below). |
 | 7 No stale head | The merge is a compare-and-swap (`update-ref <ref> <new> <old>`), the PR heads and the run are re-read immediately before it, and after it the integration head tree must equal the tested tree or the train pages. |
@@ -87,18 +87,24 @@ read; the real isolation is the runner's or S7a's.
 exported whole and is the only place code comes from; `D` holds the declared
 inputs of the composed tree and nothing else, and the command runs with its cwd
 in `D`. There is one command form, `["python", "<repo path>.py", args...]`, and
-the train runs `[sys.executable, "-I", T/<path>, args...]`: with `-I` neither
-the cwd nor the script's folder is on `sys.path`, so a script that needs a
-helper inserts its own folder (in `T`) itself. Every other form — `-m`, `-c`,
-`./x`, a wrapper, another case, a file the base does not hold — makes
-`read_derived` refuse the rule. The rule may declare `tools` (files or folders);
+the train runs `[sys.executable, "-I", "-B", T/<path>, args...]`: with `-I`
+neither the cwd nor the script's folder is on `sys.path`, so a script that
+needs a helper inserts its own folder (in `T`) itself, and `-B` keeps the
+interpreter from writing bytecode into that same tree, which `-I` leaves no
+environment variable to stop. Every other form — `-m`, `-c`, `./x`, a wrapper,
+another case, a file the base does not hold — makes `read_derived` refuse the
+rule. The rule may declare `tools` (files or folders);
 always included is the script's folder with everything below it, an input or
 output that overlaps them is refused, and a PR that adds, changes, renames or
 deletes anything under them is left out and named (`derived_tool_changed`): a
 person lands it. Only the declared outputs are taken from `D`; `D` is hashed on
 disk before and after the run, plain bytes and no git, so a change outside the
-outputs is red and names the file and line-ending attributes play no part. The
-second run (same inputs, same outputs) stays. Only base code runs, so the
+outputs is red and names the file and line-ending attributes play no part. **`T`
+is exported once and hashed before and after the first round**: a command that
+leaves anything in it (a cache beside its own script) is red and named by that
+path, because the second round would read the command's own state instead of
+the base and agree with the first round for that reason. The second run (same
+inputs, same outputs) stays. Only base code runs, so the
 repository's state around a run is not compared: there is nothing untrusted to
 compare it against.
 

@@ -5,7 +5,7 @@ Seven rules (entry run, order, compose, derived files, one run per SHA,
 bisect with a base probe and a repeated red prefix, compare-and-swap
 landing with a read-back), a result check before anything runs, a dry run
 that writes nothing, and a record reconciled after a restart. The derived
-command is `python -I T/<script>` with its cwd in the data folder: only the
+command is `python -I -B T/<script>` with its cwd in the data folder: only the
 base code runs and only declared outputs come back. Stdlib only, 3.10.
 """
 import argparse
@@ -128,9 +128,9 @@ class DerivedRule:
     """One generated file: a python script in the base, its data, its outputs.
 
     The command has exactly one form, `["python", "<repo path>.py", args...]`;
-    the train runs `[sys.executable, "-I", T/<path>, args...]` with its cwd in
-    the data folder. `tools` are the files and folders (a trailing "/") that are
-    code, not data: the script's own folder is always one of them.
+    the train runs `[sys.executable, "-I", "-B", T/<path>, args...]` with its cwd
+    in the data folder. `tools` are the files and folders (a trailing "/") that
+    are code, not data: the script's own folder is always one of them.
     """
     path: str
     command: Tuple[str, ...]
@@ -2548,9 +2548,12 @@ class MergeTrain:
         nothing else; the command runs with its cwd in `D`. Only the declared
         outputs are taken from `D`, compared with the composed tree's own
         bytes. `D` is hashed before and after the run, so a change outside the
-        outputs is red and named. Then the command runs again on the committed
-        tree: a difference is red. `T` depends only on the base, so the second
-        round reuses it. Returns (red reason, regeneration, scripts).
+        outputs is red and named. `T` is exported once and its bytes are hashed
+        around the first round: a command that left something beside its own
+        script would have the second round read that, not the base, so a
+        changed `T` is refused by name. Then the command runs again on the
+        committed tree: a difference is red. Returns (red reason, regeneration,
+        scripts).
         """
         if not rules:
             return None, None, []
@@ -2560,10 +2563,19 @@ class MergeTrain:
         try:
             tree = work / "T"
             self.repo.export(base_sha, tree)
+            before_tree = _hash_dir(tree)
             red, _ = self._derive_round(rules, composed_sha, base_sha,
                                         work / "first", apply=True, tree=tree)
             if red:
                 return red, None, scripts
+            after_tree = _hash_dir(tree)
+            touched = sorted(path for path in set(before_tree) | set(after_tree)
+                             if before_tree.get(path) != after_tree.get(path))
+            if touched:
+                return (f"the derived command wrote into its own code tree "
+                        f"(the base tree T, exported once and shared by both "
+                        f"rounds): {touched} -- the second round would read its "
+                        f"own state instead of the base", None, scripts)
             committed = self.repo.head()
             if committed == composed_sha:
                 # nothing was regenerated: the tree is the one just run
@@ -2591,7 +2603,10 @@ class MergeTrain:
         home = place / "home"
         home.mkdir(parents=True, exist_ok=True)
         for rule in rules:
-            command = [sys.executable, "-I", str((tree / rule.script).resolve())]
+            # -B: with -I the interpreter also ignores PYTHONDONTWRITEBYTECODE,
+            # and a sibling import would write __pycache__ into the code tree
+            command = [sys.executable, "-I", "-B",
+                       str((tree / rule.script).resolve())]
             command += list(rule.command[2:])
             code, out, reason = run_untrusted(
                 command, data, home, temp=place / "temp",
