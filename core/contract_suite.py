@@ -348,6 +348,8 @@ CASES: Tuple[Case, ...] = (
          (ifc.ARGUMENT_MISSING,), "publishing names its ticket"),
     Case("TrackerAdapter", "read_plan", ("",), (ifc.ARGUMENT_MISSING,),
          "a plan is read by ticket"),
+    Case("TrackerAdapter", "read_plan", ("PROJ-404",), (ifc.ADAPTER_UNKNOWN,),
+         "an unknown ticket is not an empty home"),
     Case("TrackerAdapter", "set_field", ("", "assignment", "v", "v1", "bvh:x"),
          (ifc.ARGUMENT_MISSING,), "a field write names its ticket"),
     Case("TrackerAdapter", "set_field", ("PROJ-1", "", "v", "v1", "bvh:x"),
@@ -870,22 +872,32 @@ def _scenario_measurement_discriminates(impl):
 
 
 def _scenario_plan_version(impl):
-    """VERSION_CONFLICT is produced through the interface, not preloaded (B2)."""
+    """VERSION_CONFLICT is produced through the interface, not preloaded (B2).
+
+    The version token is the adapter's own: the suite publishes over the version
+    it read and never demands `"v1"`, so a platform with its own numbering is
+    conformant.
+    """
     key = seed_values(impl)["ticket_key"]
     try:
         version = impl.read_plan(key).version
     except ifc.InterfaceRefused:
         version = ""
-    first = impl.publish_plan(key, _plan(version="v1"), version,
+    first = impl.publish_plan(key, _plan(locator="", digest="d1",
+                                         version=version), version,
                               "bvh:suite-plan-v1")
     if not isinstance(first, ifc.Delivery):
         raise ContractError(f"publish_plan returned {first!r}")
     current = impl.read_plan(key)
-    if current.version != "v1":
-        raise ContractError(f"read_plan returned version {current.version!r}")
+    if current.version != version:
+        raise ContractError(f"read_plan returned version {current.version!r} "
+                            f"where the publish used {version!r}")
+    if current.digest != "d1":
+        raise ContractError(f"the publish reads back digest {current.digest!r}; "
+                            "the token is the adapter's, the digest is not")
     try:
-        impl.publish_plan(key, _plan(version="v2"), "v0",
-                          "bvh:suite-plan-stale")
+        impl.publish_plan(key, _plan(locator="", digest="d2", version="stale"),
+                          "a version nobody read", "bvh:suite-plan-stale")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.VERSION_CONFLICT:
             raise ContractError(f"a stale expected version refused as {exc.code}")
@@ -968,8 +980,12 @@ def _check_settings_read(what, stated, declared=None):
 
 
 MAX_PAGES = 20
+# The page size the board scenario reads with; a fixture's gap of finished
+# tickets must be longer than this, or filtering before paging cannot be shown.
+BOARD_PAGE = 2
 # A host's start time of a run: UTC, seconds precision, with Z.
-_UTC_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_UTC_Z = re.compile(r"^(?P<stamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})"
+                     r"(?:\.\d+)?Z$")
 
 
 def _read_board(impl, selection, page_size=3):
@@ -1033,7 +1049,18 @@ def _scenario_board(impl):
     if not selection or not open_keys:
         raise SkipCall("the fixture declares no board (`board_keys` and "
                        "`open_keys` in contract_seed())")
-    offered = _read_board(impl, selection)
+    finished = [key for key in selection if key not in set(open_keys)]
+    run = 0
+    for key in selection:
+        run = run + 1 if key in set(finished) else 0
+        if run > BOARD_PAGE:
+            break
+    if run <= BOARD_PAGE:
+        raise SkipCall("the fixture declares no run of finished tickets longer "
+                       f"than the page size ({BOARD_PAGE}): a board filtered "
+                       "before it is paged and one paged before it is filtered "
+                       "would answer the same, so the rule would prove nothing")
+    offered = _read_board(impl, selection, page_size=BOARD_PAGE)
     keys = [ticket.key for ticket in offered]
     missing = [key for key in open_keys if key not in set(keys)]
     if missing:
@@ -1055,6 +1082,45 @@ def _scenario_board(impl):
                 f"{list(ticket.dependencies)} where the tracker holds "
                 f"{current.state!r} with {list(current.dependencies)}: the board "
                 "carries the state and the dependencies it read")
+
+
+def _scenario_dependencies(impl):
+    """TRK-1: dependencies point one way, and an unreadable link is not "free".
+
+    The direction is the adapter's normalisation of the config's blocks link: the
+    ticket that waits lists what it waits **for**, and the blocker lists nothing
+    of it. A link the adapter cannot read makes the ticket unreadable — a ticket
+    with no dependencies would read as ready.
+    """
+    seeds = seed_values(impl)
+    pairs = list(seeds.get("blocked_pairs") or ())
+    unreadable = seeds.get("unreadable_link_key")
+    if not pairs or not unreadable:
+        raise SkipCall("the fixture declares no dependency links "
+                       "(`blocked_pairs`, `unreadable_link_key`)")
+    for blocked, blocker in pairs:
+        view = impl.read_ticket(blocked)
+        if view.key != blocked:
+            raise ContractError(f"read_ticket({blocked!r}) answered "
+                                f"{view.key!r}: an answer for another key is not "
+                                "an answer")
+        if blocker not in view.dependencies:
+            raise ContractError(f"{blocked} waits for {blocker} and its "
+                                f"dependencies read {list(view.dependencies)}: "
+                                "the link is normalised to the blockers")
+        other = impl.read_ticket(blocker)
+        if blocked in other.dependencies:
+            raise ContractError(f"{blocker} lists {blocked} as a blocker, which "
+                                "is the link the wrong way round")
+    try:
+        wrong = impl.read_ticket(unreadable)
+    except ifc.InterfaceRefused:
+        wrong = None
+    if wrong is not None:
+        raise ContractError(f"read_ticket answered {wrong!r} for a ticket whose "
+                            "link cannot be read: an unreadable link makes the "
+                            "ticket unreadable, and no dependencies reads as "
+                            "ready")
 
 
 def _scenario_cycle_offered(impl):
@@ -1128,8 +1194,11 @@ def _check_done_statuses(stated):
 def _scenario_tracker_settings(impl):
     """CFG-2: the tracker's conditions are read, with the state it states."""
     seeds = seed_values(impl)
+    if "tracker_settings" not in seeds:
+        raise SkipCall("the fixture declares no `tracker_settings`: the states "
+                       "it expects would go unchecked")
     stated = impl.read_settings()
-    _check_settings_read("the tracker", stated, seeds.get("tracker_settings"))
+    _check_settings_read("the tracker", stated, seeds["tracker_settings"])
     _check_done_statuses(stated)
 
 
@@ -1158,15 +1227,18 @@ def _scenario_missing_plan(impl):
         raise ContractError(f"read_plan answered {empty!r} for a ticket the "
                             "fixture has no plan for: an empty locator and "
                             "digest are what an empty home says")
-    first = impl.publish_plan(key, _plan(locator="comment:%s-1" % key.lower(),
-                                         version="v1"),
+    first = impl.publish_plan(key, _plan(locator="", version="v1"),
                               empty.version, "bvh:suite-first-plan")
     if not isinstance(first, ifc.Delivery):
         raise ContractError(f"the first publish returned {first!r}")
     current = impl.read_plan(key)
     if not current.locator or not current.digest:
         raise ContractError(f"after a first publish read_plan still holds no "
-                            f"plan: {current!r}")
+                            f"plan: {current!r}: the tracker gives the plan its "
+                            "own locator")
+    if current.digest != _plan(locator="", version="v1").digest:
+        raise ContractError(f"the published plan reads back digest "
+                            f"{current.digest!r}, not the digest it was sent")
     second = impl.publish_plan(key, _plan(locator="", digest="d2", version="v2"),
                                current.version, "bvh:suite-second-plan")
     if not isinstance(second, ifc.Delivery):
@@ -1176,24 +1248,51 @@ def _scenario_missing_plan(impl):
         raise ContractError("a second publish emptied the plan's locator: the "
                             "home reads as empty, and a planner lane would draft "
                             "over a plan that exists")
+    if again.digest != "d2":
+        raise ContractError(f"the second publish reads back digest "
+                            f"{again.digest!r}, not the digest it was sent: a "
+                            "publish that keeps the old text is not a publish")
     try:
-        impl.publish_plan(key, _plan(version="v3"), empty.version,
-                          "bvh:suite-stale-plan")
+        impl.publish_plan(key, _plan(locator="", digest="d3", version="v3"),
+                          empty.version, "bvh:suite-stale-plan")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.VERSION_CONFLICT:
             raise ContractError(f"a publish at the first publish's version "
                                 f"refused as {exc.code}")
     else:
         raise ContractError("the version a first publish used still publishes")
+    unchanged = impl.read_plan(key)
+    if (unchanged.digest, unchanged.version) != (again.digest, again.version):
+        raise ContractError(f"a refused publish changed the plan: {again!r} then "
+                            f"{unchanged!r}")
 
 
 def _scenario_host_settings(impl):
-    """CFG-2: a ref's branch restrictions are read, with the state it states."""
+    """CFG-2: a ref's restrictions, and a pattern's weakest, as the host states them.
+
+    A ref is read as the host states it; a **pattern** with one trailing `*` is
+    read as the weakest per setting over the refs that match and a ref that would
+    be created under it, so a rule that holds on one branch is no rule for the
+    branches to come. A rule with no effect (a count setting stated `present` with
+    `0`) is `absent`, never `present`.
+    """
     seeds = seed_values(impl)
-    declared = seeds.get("host_settings") or {}
-    for ref in sorted(declared) or [seeds["base_ref"]]:
-        _check_settings_read(f"the host for {ref!r}", impl.read_settings(ref),
-                             declared.get(ref))
+    if "host_settings" not in seeds:
+        raise SkipCall("the fixture declares no `host_settings`")
+    declared = seeds["host_settings"]
+    counts = tuple(seeds.get("count_settings") or ("required_approvals",))
+    for ref in sorted(declared):
+        stated = impl.read_settings(ref)
+        for one in stated:
+            if one.name in counts and one.state == "present" \
+                    and str(one.value or "").strip() in ("0", "[]", ""):
+                raise ContractError(f"{ref!r} states {one.name}={one.value!r} "
+                                    "as present: a rule with no effect is "
+                                    "`absent`, not `present`")
+        _check_settings_read(f"the host for {ref!r}", stated, declared[ref])
+    for pattern, expected in sorted((seeds.get("host_patterns") or {}).items()):
+        _check_settings_read(f"the host for the pattern {pattern!r}",
+                             impl.read_settings(pattern), expected)
 
 
 def _scenario_assignment_replay(impl):
@@ -1224,7 +1323,14 @@ def _scenario_assignment_replay(impl):
     if after.value != value:
         raise ContractError(f"the field holds {after.value!r} after {value!r} was "
                             "written: the field holds the value exactly")
-    found = impl.lookup_by_key("bvh:suite-assign-1")
+    found = None
+    for _attempt in range(3):
+        try:
+            found = impl.lookup_by_key("bvh:suite-assign-1")
+            break
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING:
+                raise
     if not isinstance(found, ifc.Found) or found.kind != "field":
         raise ContractError(f"the field write is not found as kind 'field': "
                             f"{found!r}")
@@ -1306,9 +1412,26 @@ def _value_hash(value):
     return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
 
 
+def _utc_time(text):
+    """A host's start time, parsed: real UTC with `Z`, fractions allowed (MRG-1).
+
+    A regex lets `2026-99-99T99:99:99Z` through; the value has to be a date and a
+    time that exist, so the seconds (and an optional fraction) are parsed and the
+    date is built, and anything that will not build is not a time.
+    """
+    from datetime import datetime
+    match = _UTC_Z.match(str(text or ""))
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match.group("stamp"), "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+
+
 def _utc_z(text):
-    """A host's start time: UTC with `Z`, seconds precision (MRG-1)."""
-    return bool(_UTC_Z.match(str(text or "")))
+    """A host's start time, as the interface carries it (MRG-1)."""
+    return _utc_time(text) is not None
 
 def _scenario_run_times(impl):
     """MRG-1: a run states its own start time, and two runs keep their order.
@@ -1343,11 +1466,15 @@ def _scenario_run_times(impl):
     for when in stated:
         if when is not None and not _utc_z(when):
             raise ContractError(f"a run states started_at {when!r}: UTC with Z, "
-                                "or None when the host does not say")
-    times = [when for when in stated if when is not None]
-    if len(times) == len(stated) and times != sorted(times):
-        raise ContractError(f"the runs state {stated}: the order a consumer "
-                            "reads is the order of their start times")
+                                "seconds and optional fractions, or None when "
+                                "the host does not say")
+    for run_id in ids:
+        single = impl.read_run(run_id)
+        listed_one = [run for run in listed if run.run_id == run_id][0]
+        if single.started_at != listed_one.started_at:
+            raise ContractError(f"{run_id} states {single.started_at!r} by id and "
+                                f"{listed_one.started_at!r} in its commit's list: "
+                                "one run has one start time")
 
 
 def _scenario_lookup_and_prs(impl):
@@ -1355,7 +1482,7 @@ def _scenario_lookup_and_prs(impl):
     rev = _head_rev(impl)
     impl.create_branch("topic-9", rev, "bvh:91")
     number = impl.open_pr("topic-9", base, "t", "bvh:90", "bvh:90")
-    found = impl.lookup_by_key("bvh:90")
+    found = _found(impl, "bvh:90")
     if not isinstance(found, ifc.Found):
         raise ContractError(f"lookup_by_key returned {found!r}")
     listed = impl.list_prs(base)
@@ -1628,6 +1755,8 @@ SCENARIOS: Tuple[Scenario, ...] = (
              _scenario_board, ()),
     Scenario("TrackerAdapter", "a cycle is offered as it is, not hidden",
              _scenario_cycle_offered, ()),
+    Scenario("TrackerAdapter", "dependencies point one way, and an unreadable "
+                               "link is not free", _scenario_dependencies, ()),
     Scenario("TrackerAdapter", "the tracker conditions are read with their state",
              _scenario_tracker_settings, ()),
     Scenario("TrackerAdapter", "a planless home is answered, and a first publish "
@@ -1928,8 +2057,22 @@ def _call_transition(impl):
     return (_ticket(impl), "VERIFY", "github:comment:1", "bvh:suite-transition")
 
 
+def _found(impl, intent_key, attempts=3):
+    """A lookup that misses is repeated: a search can lag a write (LED-4)."""
+    last = None
+    for _attempt in range(attempts):
+        try:
+            return impl.lookup_by_key(intent_key)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING:
+                raise
+            last = exc
+    raise last
+
+
 def _call_tracker_lookup(impl):
     impl.comment(_ticket(impl), "the body", "bvh:suite-lookup")
+    _found(impl, "bvh:suite-lookup")
     return ("bvh:suite-lookup",)
 
 

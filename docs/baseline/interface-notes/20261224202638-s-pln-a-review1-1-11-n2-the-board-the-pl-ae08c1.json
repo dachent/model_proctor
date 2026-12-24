@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-24T20:26:38",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "091441d827f460fd349f7fe92e4711657b950cc7d948ec9551684eddd39e3da5"
+  },
+  "hash": "2a1d8066386fac0ed19d0c15085603600d94804ffac685dd8af148a36ed82407",
+  "lead": "lead session, 2026-12-24 (review1, ticket/link ruling)",
+  "reason": "S-PLN-A review1 1-11 + n2: the board, the plan answer, dependencies, settings patterns, run times",
+  "removed": []
+}

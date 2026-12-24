@@ -649,10 +649,12 @@ class BenchTracker:
         """The fixture the suite may assume: the board, the cycle, the states."""
         return {"ticket_key": "PROJ-1",
                 "planless_key": "PROJ-8",
-                "board_keys": ("PROJ-1", "PROJ-2", "PROJ-3", "PROJ-7",
-                               "PROJ-4", "PROJ-8"),
+                "board_keys": ("PROJ-1", "PROJ-2", "PROJ-3", "PROJ-9",
+                               "PROJ-7", "PROJ-4", "PROJ-8"),
                 "open_keys": ("PROJ-1", "PROJ-7", "PROJ-4", "PROJ-8"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
+                "blocked_pairs": (("PROJ-7", "PROJ-1"),),
+                "unreadable_link_key": "PROJ-11",
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-8",
                 "tracker_settings": {"done_statuses": "present",
@@ -665,7 +667,8 @@ class BenchTracker:
         self.tickets = {
             "PROJ-1": ifc.TicketView("PROJ-1", "CODING", 2, title="a ticket",
                                      body="the body"),
-            "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1),
+            "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1,
+                                     dependencies=("PROJ-1",)),
             "PROJ-8": ifc.TicketView("PROJ-8", "CODING", 1),
             "PROJ-4": ifc.TicketView("PROJ-4", "CODING", 1,
                                      dependencies=("PROJ-5",)),
@@ -673,6 +676,7 @@ class BenchTracker:
                                      dependencies=("PROJ-4",)),
             "PROJ-2": ifc.TicketView("PROJ-2", "DONE", 3),
             "PROJ-3": ifc.TicketView("PROJ-3", "DONE", 3),
+            "PROJ-9": ifc.TicketView("PROJ-9", "DONE", 3),
         }
         self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
                          "owner_only:Done": ("present", "owner only"),
@@ -691,6 +695,10 @@ class BenchTracker:
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
                                        ifc.ARGUMENT_MISSING)
+        if key == "PROJ-11":
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "PROJ-11: its link cannot be read")
         if key not in self.tickets:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
                                        ifc.ADAPTER_UNKNOWN, key)
@@ -858,25 +866,35 @@ class BenchCodeHost:
                 "run_ids": ("run-1", "run-2"), "run_commit": "0" * 40,
                 "host_settings": {
                     "main": {"no_direct_push": "present",
-                             "owner_only_merge": "present"},
+                             "owner_only_merge": "present",
+                             "required_approvals": "absent"},
                     "integration/s1": {"pr_only": "present",
                                        "required_checks": "present",
                                        "no_force_push": "present",
                                        "no_deletion": "present",
-                                       "governor_approval": "unknown"}}}
+                                       "governor_approval": "unknown"},
+                    "release/1.0": {"pr_only": "present",
+                                    "no_force_push": "present"}},
+                "count_settings": ("required_approvals",),
+                "host_patterns": {"release/*": {"pr_only": "present",
+                                               "no_force_push": "absent"}}}
 
     def __init__(self):
         self.refs = {"main": "0" * 40, "integration/s1": "1" * 40,
                      "bvh/second": "2" * 40}
         self.settings = {
             "main": {"no_direct_push": ("present", "owner only"),
-                     "owner_only_merge": ("present", "owner")},
+                     "owner_only_merge": ("present", "owner"),
+                     "required_approvals": ("absent", "0")},
             "integration/s1": {"pr_only": ("present", None),
                                "required_checks": ("present", "required: 2"),
                                "no_force_push": ("present", None),
                                "no_deletion": ("present", None),
                                "governor_approval": ("unknown", None)},
+            "release/1.0": {"pr_only": ("present", None),
+                            "no_force_push": ("present", None)},
         }
+        self.pattern_future = {"release/*": {"no_force_push": "absent"}}
         self.prs = {1: ifc.PrView("example/repo", 1, "HEAD", "HEAD",
                                   "integration/s1", "BASE", "author", "open",
                                   True)}
@@ -895,6 +913,25 @@ class BenchCodeHost:
         if not ref:
             raise ifc.InterfaceRefused("CodeHost", "read_settings",
                                        ifc.ARGUMENT_MISSING)
+        if ref.endswith("*") and "*" not in ref[:-1]:
+            prefix = ref[:-1]
+            matching = [stated for name, stated in self.settings.items()
+                        if name.startswith(prefix)]
+            future = self.pattern_future.get(ref, {})
+            names = {name for stated in matching for name in stated} | set(future)
+            rank = {"absent": 0, "unknown": 1, "present": 2}
+            out = []
+            for name in sorted(names):
+                states = [stated[name][0] for stated in matching
+                          if name in stated]
+                if name in future:
+                    states.append(future[name])
+                values = [stated[name][1] for stated in matching
+                          if name in stated and stated[name][1]]
+                out.append(ifc.SettingView(
+                    name, min(states, key=lambda state: rank.get(state, 1)),
+                    values[0] if values else None))
+            return out
         if ref not in self.settings:
             raise ifc.InterfaceRefused("CodeHost", "read_settings",
                                        ifc.ADAPTER_UNKNOWN, ref)
@@ -1282,6 +1319,156 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
 
         self.fails(NoCycle(), "TrackerAdapter",
                    "a cycle is offered as it is, not hidden", "cycle_keys")
+
+    def test_a_first_publish_that_keeps_no_locator_fails(self):
+        class NoLocator(BenchTracker):
+            def _stored_plan(self, key, plan):
+                return plan          # stores the outbound locator, "" and all
+
+        self.fails(NoLocator(), "TrackerAdapter",
+                   "a planless home is answered, and a first publish uses its "
+                   "version", "gives the plan its own locator")
+
+    def test_a_second_publish_that_keeps_the_old_digest_fails(self):
+        class Stale(BenchTracker):
+            def _stored_plan(self, key, plan):
+                current = self.plans.get(key)
+                if current is not None:
+                    return current      # moves the version, not the content
+                return super()._stored_plan(key, plan)
+
+        self.fails(Stale(), "TrackerAdapter",
+                   "a planless home is answered, and a first publish uses its "
+                   "version", "not the digest it was sent")
+
+    def test_an_unknown_ticket_answered_as_an_empty_home_fails(self):
+        class EmptyHome(BenchTracker):
+            def read_plan(self, key):
+                if key not in self.tickets:
+                    return ifc.PlanView("", "", suite.FIRST_VERSION, None)
+                return super().read_plan(key)
+
+        case = [one for one in suite.CASES
+                if one.interface == "TrackerAdapter"
+                and one.method == "read_plan" and one.args == ("PROJ-404",)]
+        self.assertTrue(case, "the suite has no read_plan case for an unknown ticket")
+        class Bare(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        with self.assertRaises(AssertionError):
+            suite.check_documented_refusals(Bare(), "TrackerAdapter", EmptyHome())
+
+    def test_a_host_that_states_zero_approvals_as_present_fails(self):
+        class ZeroPresent(BenchCodeHost):
+            def read_settings(self, ref):
+                stated = super().read_settings(ref)
+                if ref == "main":
+                    return [ifc.SettingView(one.name, "present",
+                                            "0" if one.name == "required_approvals"
+                                            else one.value)
+                            for one in stated]
+                return stated
+
+        self.fails(ZeroPresent(), "CodeHost",
+                   "the branch restrictions are read with their state",
+                   "no effect is `absent`")
+        self.assertIn("required_approvals", str(ZeroPresent().read_settings(
+            "main")))
+
+    def test_a_pattern_answered_as_the_strongest_fails(self):
+        class Strongest(BenchCodeHost):
+            def read_settings(self, ref):
+                if ref.endswith("*"):
+                    stated = [one for one in super().read_settings(ref)]
+                    return [ifc.SettingView(one.name, "present", one.value)
+                            for one in stated]
+                return super().read_settings(ref)
+
+        self.fails(Strongest(), "CodeHost",
+                   "the branch restrictions are read with their state",
+                   "no_force_push")
+
+    def test_a_link_the_wrong_way_round_fails(self):
+        class Reversed(BenchTracker):
+            """Puts the blocker in the blocked ticket's list the wrong way round."""
+
+            def read_ticket(self, key):
+                view = super().read_ticket(key)
+                if key == "PROJ-7":
+                    return dataclasses.replace(view, dependencies=())
+                if key == "PROJ-1":
+                    return dataclasses.replace(view, dependencies=("PROJ-7",))
+                return view
+
+        self.fails(Reversed(), "TrackerAdapter",
+                   "dependencies point one way, and an unreadable link is not "
+                   "free", "the link is normalised to the blockers")
+
+    def test_an_answer_for_another_key_fails(self):
+        class AnotherKey(BenchTracker):
+            def read_ticket(self, key):
+                view = super().read_ticket(key)
+                return dataclasses.replace(view, key="PROJ-1")
+
+        self.fails(AnotherKey(), "TrackerAdapter",
+                   "dependencies point one way, and an unreadable link is not "
+                   "free", "an answer for another key")
+
+    def test_an_unreadable_link_answered_as_free_fails(self):
+        class Free(BenchTracker):
+            def read_ticket(self, key):
+                if key == "PROJ-11":
+                    return ifc.TicketView("PROJ-11", "CODING", 1)
+                return super().read_ticket(key)
+
+        self.fails(Free(), "TrackerAdapter",
+                   "dependencies point one way, and an unreadable link is not "
+                   "free", "makes the ticket unreadable")
+
+    def test_a_fixture_with_no_gap_fails_instead_of_proving_nothing(self):
+        class NoGap(BenchTracker):
+            def contract_seed(self):
+                seeds = dict(super().contract_seed())
+                seeds["board_keys"] = ("PROJ-1", "PROJ-2", "PROJ-7", "PROJ-3")
+                return seeds
+
+        self.fails(NoGap(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "run of finished tickets")
+
+    def test_a_run_time_that_is_not_a_date_fails(self):
+        class Nonsense(BenchCodeHost):
+            def read_run(self, run_id):
+                run = super().read_run(run_id)
+                return dataclasses.replace(run,
+                                           started_at="2026-99-99T99:99:99Z")
+
+        self.fails(Nonsense(), "CodeHost",
+                   "a run states its time, and two runs keep their order",
+                   "UTC with Z")
+
+    def test_a_run_reported_twice_with_two_times_fails(self):
+        class TwoTimes(BenchCodeHost):
+            def read_run(self, run_id):
+                run = super().read_run(run_id)
+                return dataclasses.replace(run, started_at="2026-12-24T23:00:00Z")
+
+        self.fails(TwoTimes(), "CodeHost",
+                   "a run states its time, and two runs keep their order",
+                   "one start time")
+
+    def test_a_fractional_time_is_a_time(self):
+        class Fractions(BenchCodeHost):
+            def __init__(self):
+                super().__init__()
+                self.runs = {name: dataclasses.replace(
+                    run, started_at=run.started_at.replace("00Z", "00.123Z"))
+                    for name, run in self.runs.items()}
+
+        self.scenario("CodeHost",
+                      "a run states its time, and two runs keep their order"
+                      ).run(Fractions())
 
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):

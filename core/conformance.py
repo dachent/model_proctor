@@ -3,7 +3,7 @@
 
 `core/contract_suite.py` is the check and `core/interfaces.py` is the contract;
 this module is the **shipped entry point** that points the first at one adapter,
-by file and attribute, and answers in one JSON line. TRK-2: one shared
+by file and attribute, and answers in one JSON document. TRK-2: one shared
 conformance suite run against every adapter, so an adapter is not "in use" until
 this call passes on it.
 
@@ -20,6 +20,10 @@ Three refusals, and no fourth:
   * `adapter_refused` — the suite ran and the adapter failed it; the detail is
     the first line of the failing assertion, which is the suite's own words
     about the contract point, not the adapter's output.
+
+A **skip** is a failure here: the suite runs in `implemented` mode, and an
+adapter that cannot answer a call is not compliant (the counts below are what was
+really run, never what was claimed).
 
 `--interface` must be one of the interfaces `core/interfaces.py` declares; the
 suite's cases, success calls and scenarios for it are the whole check, and the
@@ -112,6 +116,11 @@ def load_adapter(spec):
         spec_from = importlib.util.spec_from_file_location(name, target)
         module = importlib.util.module_from_spec(spec_from)
         spec_from.loader.exec_module(module)
+    except SystemExit as exc:  # a file that exits on import is not an adapter
+        raise ifc.InterfaceRefused(
+            "Conformance", "load_adapter", ifc.ADAPTER_UNKNOWN,
+            f"{os.path.basename(target)} exits while it is imported "
+            f"(SystemExit: {_one_line(exc)})") from None
     except Exception as exc:  # a file that will not import is not an adapter
         raise ifc.InterfaceRefused(
             "Conformance", "load_adapter", ifc.ADAPTER_UNKNOWN,
@@ -153,6 +162,12 @@ def conform(interface, factory):
             "Conformance", interface, ifc.ADAPTER_REFUSED,
             f"the suite could not run: {type(exc).__name__}: {_one_line(exc)}"
         ) from None
+    skipped = [reason for _test, reason in result.skipped]
+    if skipped:
+        raise ifc.InterfaceRefused(
+            "Conformance", interface, ifc.ADAPTER_REFUSED,
+            f"the suite skipped {len(skipped)} call(s) and a skip is a "
+            f"failure: {_one_line(skipped[0])}")
     points = _points(result)
     if points:
         detail = points[0]
