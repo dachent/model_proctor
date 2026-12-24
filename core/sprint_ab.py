@@ -752,6 +752,18 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             if mark_late(name):
                 continue
             undeclared.add(name)
+    # B1 (n2): an id A ran and B does not must arrive at a name B ran, through
+    # the true renames in step order, or a true `dropped` row must name it or its
+    # file. A rename row alone never hides a test that B never ran.
+    for name in sorted(before):
+        if name in after or name in repeats or name in undeclared:
+            continue
+        if mark_late(name):
+            continue
+        end = declared.forward(name)
+        if end in after or declared.is_dropped(end):
+            continue
+        undeclared.add(name)
     # an id no tree reader sees: the results moved it, so a true row must name it
     for name, state in sorted(moved.items()):
         if name not in declared.unseen or state not in (ADDED, GONE):
@@ -856,6 +868,14 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                              if declared.kinds(name)[0] or declared.kinds(name)[1])
     result.undeclared = sorted(undeclared)
     result.missing_declared = missing_declared
+    # the mirror of a lost test, and never a FAIL: a new id that is in B's tree
+    # and in no result of B is named to the owner as declared but not run
+    tree_ids = ((facts.get("git") or {}).get("ids") or {}).get("head") or {}
+    for name in sorted({one for rows in tree_ids.values() for one in rows} - set(after)):
+        if name in before:
+            continue
+        result.notes.append("`%s` is declared, but not run: it is in B's tree and "
+                            "in no result of B" % name)
 
     if not outputs:
         return _stop(result, NOT_MEASURED, "no_outputs",

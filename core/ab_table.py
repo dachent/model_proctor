@@ -551,6 +551,16 @@ class Declared:
                 return True
         return False
 
+    def is_dropped(self, name: str) -> bool:
+        """Does a true `dropped` row name this item, or the file of this id?"""
+        path = name.split("::", 1)[0]
+        for row in self.rows:
+            if row.get("kind") != "dropped" or not self.true(row):
+                continue
+            if row.get("test") in (name, path):
+                return True
+        return False
+
     def kinds(self, name: str) -> Tuple[set, bool]:
         """(the kinds of the true rows that name this item, whether a true rename moved it)."""
         is_id = _is_id(name)
