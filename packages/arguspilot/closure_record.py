@@ -97,13 +97,15 @@ RESIDUAL_NOT_GIVEN = "residual_not_given"
 RESIDUAL_UNREADABLE = "residual_unreadable"
 RESIDUAL_UNOWNED = "residual_unowned"
 VERDICT_NOT_USABLE = "verdict_not_usable"
+FIELD_OVERWRITTEN = "field_overwritten"
 RECORD_UNPUBLISHED = "record_unpublished"
 LANDED_TREE_MISSING = "landed_tree_missing"
 
 CODES = (VERBATIM_NOT_OWNER,
          ITEM_UNBOUND, RECEIPTS_UNREADABLE, FINDINGS_UNREADABLE,
          RESIDUAL_NOT_GIVEN, RESIDUAL_UNREADABLE, RESIDUAL_UNOWNED,
-         VERDICT_NOT_USABLE, RECORD_UNPUBLISHED, LANDED_TREE_MISSING)
+         VERDICT_NOT_USABLE, RECORD_UNPUBLISHED, FIELD_OVERWRITTEN,
+         LANDED_TREE_MISSING)
 REFUSALS = set(ifc.CODES) | set(CODES)
 #: The codes the store raises are the store's own and travel unchanged.
 STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
@@ -662,13 +664,16 @@ class ClosureRecord:
 
     # -- the field ---------------------------------------------------------
     def publish(self, record, writer, adapter, intent_key=None):
-        """Carry the record hash to the tracker field, one keyed remote write.
+        """Carry the record hash to the tracker field, over the version read now.
 
-        LED-4's one path: `RemoteWriter.send` records the intent, the gated
-        adapter writes the field, and the reply is settled by one
-        `lookup_by_key` — a lost reply is re-read, never re-sent. The kind is
-        `field_write` (`REMOTE_WRITE_KINDS`, S-PLN-A's change), whose table row
-        wants `Found(kind="field")` from the tracker and no listing.
+        LED-4's one path and PLN-4's version: `read_field` gives the version, the
+        gated adapter writes the value over it (nothing is written if it moved),
+        and the reply is settled by the writer's own lookup — the current value
+        ours is `LANDED`, a value somebody else holds with our note on the ticket
+        is `LANDED AND OVERWRITTEN`, which is **not ours** and is refused with
+        its name. A lost reply is re-read, never re-sent. The kind is
+        `field_write`, whose table row wants `Found(kind="field")` and no
+        listing; `body` is the value alone, never the value with a key line.
         """
         if record is None or not getattr(record, "record_hash", None):
             raise RecordRefused("publish", ifc.ARGUMENT_MISSING,
@@ -680,6 +685,13 @@ class ClosureRecord:
         if adapter is None or not hasattr(adapter, "set_field"):
             raise RecordRefused("publish", ifc.ADAPTER_UNKNOWN,
                                 "the adapter carries no field write")
+        try:
+            view = adapter.read_field(record.ticket_key, FIELD)
+        except ifc.InterfaceRefused as exc:
+            raise RecordRefused(
+                "publish", exc.code,
+                "the field's version was not read (%s): a write over an unknown "
+                "version can destroy another's value" % exc.code) from None
         key = intent_key or "%sfield:%s:%s" % (KEY_PREFIX, record.ticket_key,
                                                record.record_hash[:12])
         _text("publish", "intent_key", key, required=True)
@@ -687,8 +699,8 @@ class ClosureRecord:
         try:
             out = writer.send(
                 adapter,
-                lambda gated, intent: gated.set_field(record.ticket_key, FIELD,
-                                                      value, intent),
+                lambda gated, intent: gated.set_field(
+                    record.ticket_key, FIELD, value, view.version, intent),
                 kind="field_write", target=record.ticket_key, body=value,
                 key=key, ticket_key=record.ticket_key)
         except ifc.InterfaceRefused as exc:
@@ -698,8 +710,15 @@ class ClosureRecord:
                 "publish", RECORD_UNPUBLISHED,
                 "the field write is %s, not confirmed: %s"
                 % (out.intent.state, out.why))
+        if out.result is not None and out.result.read_back == "overwritten":
+            raise RecordRefused(
+                "publish", FIELD_OVERWRITTEN,
+                "the field %r no longer holds %r: it was overwritten after the "
+                "write, so the value there is not ours (PLN-A seam, field_write)"
+                % (FIELD, value))
         return {"ticket": record.ticket_key, "field": FIELD, "value": value,
-                "intent_key": key, "sent": out.sent,
+                "expected_version": view.version, "intent_key": key,
+                "sent": out.sent,
                 "remote_id": out.result.remote_id if out.result else None}
 
 

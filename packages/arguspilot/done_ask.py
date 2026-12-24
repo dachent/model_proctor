@@ -54,6 +54,7 @@ for _path in (_CORE, _HERE):
 
 import closure_record  # noqa: E402
 import jira_adapter  # noqa: E402
+import owner_lines  # noqa: E402
 import closure_store  # noqa: E402
 import closure_verdict  # noqa: E402
 import grant_register  # noqa: E402
@@ -255,42 +256,6 @@ def done_line(ticket, record_hash):
     return "DONE %s %s" % (ticket, record_hash or "")
 
 
-def answer_lines(body):
-    """Every `DONE <KEY> <hash>` line of one comment, stripped, in order."""
-    out = []
-    for line in str(body or "").replace("\r\n", "\n").split("\n"):
-        stripped = line.strip()
-        if not stripped.upper().startswith("DONE "):
-            continue
-        parts = stripped.split()
-        if len(parts) == 3 and parts[0].upper() == "DONE":
-            out.append((parts[1], parts[2]))
-    return out
-
-
-def read_answer(body, ticket, record_hash):
-    """(ok, code): is this comment exactly the answer for this record?
-
-    The line is exact: three tokens, the ticket and the record's hash. A quoted
-    line (`"DONE …"` or `> DONE …`) is not the line — it never parses — so a
-    quotation of the ask approves nothing. A line for another ticket and a line
-    carrying another record's hash are named apart, and a comment with no such
-    line (a question, a `No, do not close`, an empty one) is `answer_not_given`.
-    """
-    lines = answer_lines(body)
-    if not lines:
-        return False, ANSWER_NOT_GIVEN
-    other_ticket = [one for one in lines if one[0] != ticket]
-    if other_ticket and not [one for one in lines if one[0] == ticket]:
-        return False, ANSWER_WRONG_TICKET
-    mine = [one for one in lines if one[0] == ticket]
-    if not mine:
-        return False, ANSWER_WRONG_TICKET
-    if not any(hash_value == record_hash for _key, hash_value in mine):
-        return False, ANSWER_OLD_RECORD
-    return True, None
-
-
 def ask_body(ticket, record, verdict, items):
     """One ask, posted as the adapter's `comment` note: kind, ticket, then text.
 
@@ -435,13 +400,14 @@ class DoneGate:
 
     # -- the owner's answer ------------------------------------------------
     def _answer(self, ticket, source_id, record_hash):
-        """The act is the owner's one exact line, bound to this record's hash.
+        """The act is the owner's one exact line, read by P01's parser.
 
-        `DONE <KEY> <record hash>`, one line, in the comment the source names
-        and by the owner's own account (P01's wrapper checks the author). Any
-        other text is no approval; a line for another ticket, a line carrying
-        another record's hash and a quoted or absent line are named apart. A new
-        record needs a new line, because the hash is part of it.
+        `owner_lines` reads the lines a comment may carry (it drops fences,
+        quotes and list/code markup, so a quotation approvals nothing) and
+        `done_for` picks the DONE line for this ticket and this record's hash.
+        Any other text is no approval; a line for another ticket, a line
+        carrying another record's hash and a quoted or absent line are named
+        apart. A new record needs a new line, because the hash is part of it.
         """
         comment_id = str(source_id).rsplit(":", 1)[-1]
         comments = self._adapter.read_comments(ticket)
@@ -451,23 +417,24 @@ class DoneGate:
                 "close", ANSWER_NOT_GIVEN,
                 "%s is not on %s: there is no owner answer to read (AUT-2)"
                 % (source_id, ticket))
-        ok, code = read_answer(matches[0].body, ticket, record_hash)
-        if ok:
-            return matches[0]
-        if code == ANSWER_WRONG_TICKET:
+        acts = owner_lines.acts_in(matches[0])
+        dones = [one for one in acts if one.kind == "DONE"]
+        if not dones:
             raise DoneRefused(
-                "close", code,
+                "close", ANSWER_NOT_GIVEN,
+                "the comment %s carries no `DONE %s %s` line of its own: any "
+                "other text is no approval" % (source_id, ticket, record_hash))
+        if not [one for one in dones if one.ticket == ticket]:
+            raise DoneRefused(
+                "close", ANSWER_WRONG_TICKET,
                 "the answer on %s names another ticket: one Done is one "
                 "ticket's line" % (ticket,))
-        if code == ANSWER_OLD_RECORD:
+        if owner_lines.done_for(acts, ticket, record_hash) is None:
             raise DoneRefused(
-                "close", code,
+                "close", ANSWER_OLD_RECORD,
                 "the answer names another record's hash, so it is an answer to "
                 "an earlier ask: a new record needs a new line (CLO-1 R11)")
-        raise DoneRefused(
-            "close", ANSWER_NOT_GIVEN,
-            "the comment %s carries no `DONE %s %s` line of its own: any other "
-            "text is no approval" % (source_id, ticket, record_hash))
+        return matches[0]
 
     def _findings(self, ticket, call):
         reading = self._records._store.findings(self._conn, ticket)
@@ -711,7 +678,8 @@ class DoneGate:
         try:
             outcome = self._wrapper.transition(
                 ticket, "DONE", source_id=source, intent_key=key,
-                ticket_key=ticket, evidence=evidence)
+                ticket_key=ticket, evidence=evidence,
+                record_hash=record.record_hash)
         except transition_wrapper.WrapperRefused as exc:
             # the wrapper's own code travels unchanged: the approval is missing
             # or another author's, or the ticket does not carry the comment

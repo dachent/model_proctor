@@ -42,6 +42,7 @@ No network, no live tracker.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -v
 """
+import hashlib
 import json
 import shutil
 import sys
@@ -352,23 +353,48 @@ class Current(Base):
 
 
 class Field:
-    """A tracker whose field write is the closure record's own field."""
+    """A tracker whose field write is the closure record's own field, with a version."""
 
-    def __init__(self, *, down=False):
+    def __init__(self, *, down=False, overwrite_after=None):
         self.fields = {}
+        self.versions = {}
         self.keys = {}
+        self.notes = {}
         self.down = down
+        self.overwrite_after = overwrite_after
         self.writes = []
 
-    def set_field(self, key, field, value, intent_key):
-        self.writes.append((key, field, value, intent_key))
+    def read_field(self, key, field):
+        value = self.fields.get((key, field), "")
+        version = self.versions.get((key, field), "v0")
+        return ifc.FieldView(value=value, version=version)
+
+    def set_field(self, key, field, value, expected_version, intent_key):
+        self.writes.append((key, field, value, expected_version, intent_key))
         if self.down:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.ADAPTER_REFUSED, "the ticket is gone")
+        current = self.versions.get((key, field), "v0")
+        if expected_version != current:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.VERSION_CONFLICT, field)
         self.fields[(key, field)] = value
-        self.keys[intent_key] = ifc.Found(intent_key, "field-" + key, "field")
+        held = value if self.overwrite_after is None else self.overwrite_after
+        self.versions[(key, field)] = "v-" + (held or "")[:8]
+        # the key lives in a note comment on the ticket, written after the field;
+        # the comment's own `key` is the intent key a listing looks for
+        self.notes.setdefault(key, []).append(
+            ifc.Comment("note-" + str(len(self.writes)), "agent-account-1",
+                        "2026-12-24T10:00:00", body=intent_key,
+                        key=intent_key))
+        digest = hashlib.sha256((held or "").encode("utf-8")).hexdigest()
+        self.keys[intent_key] = ifc.Found(intent_key, "field-" + key, "field",
+                                          body_hash=digest)
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id="field-" + key, read_back=value)
+
+    def read_comments(self, key):
+        return list(self.notes.get(key, ()))
 
     def lookup_by_key(self, intent_key):
         found = self.keys.get(intent_key)
@@ -429,6 +455,18 @@ class Publish(Base):
         writer, adapter = self.publishes(world, issued.record, tracker)
         self.assertRefused(closure_record.RECORD_UNPUBLISHED,
                            world.record.publish, issued.record, writer, adapter)
+        self.assertEqual(len(tracker.writes), 1)
+
+    def test_a_field_somebody_overwrote_is_not_ours(self):
+        # landed and overwritten: a settled end, and the value there is not ours
+        world = self.world()
+        issued = world.issue()
+        tracker = Field(overwrite_after="another record")
+        writer, adapter = self.publishes(world, issued.record, tracker)
+        refused = self.assertRefused(closure_record.FIELD_OVERWRITTEN,
+                                     world.record.publish, issued.record,
+                                     writer, adapter)
+        self.assertIn("not ours", refused.detail)
         self.assertEqual(len(tracker.writes), 1)
 
 
