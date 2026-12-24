@@ -59,7 +59,7 @@ INTERFACE = "ProjectConfig"
 CONTROLS = ("ctl-cfg-1-project-config",)
 
 TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
-            "verification", "publish", "policy", "data_policy")
+            "verification", "publish", "settings", "policy", "data_policy")
 TRACKER_KEYS = ("kind", "url", "project", "blocks_link")
 CODE_KEYS = ("host", "repo", "default_branch")
 SELECTION_KEYS = ("keys", "epic", "milestone")
@@ -71,6 +71,11 @@ VERIFICATION_KEYS = ("trusted_commands", "verify_timeout_s",
                      "stagnation_threshold", "max_dispatches",
                      "dispatch_timeout_s", "grace_s", "lanes")
 PUBLISH_KEYS = ("auto_publish_generated", "credential_profile")
+# CFG-2/MRG-4 (lead ruling 2026-12-24, point 1): the branches a project releases
+# from are named here, not passed as arguments. `release_refs` is required and
+# may be empty — a project states that it has none — and a ref the settings
+# preflight cannot read is UNKNOWN and refuses dispatch (S-PLN-D reads this).
+SETTINGS_KEYS = ("release_refs",)
 
 # A24: the link that means "this key must be complete first". The provider's
 # inward link is the default; a project whose board words it differently names
@@ -306,6 +311,31 @@ def _publish(config):
     return publish
 
 
+def _settings(config):
+    """CFG-2/MRG-4: the refs a project's settings are read on, named here."""
+    settings = _section(config, "settings")
+    _keys(settings, SETTINGS_KEYS, "settings")
+    if "release_refs" not in settings:
+        _shape("settings.release_refs",
+               "required: the release refs the preflight reads (an empty list "
+               "states that the project has none)")
+    refs = settings["release_refs"]
+    if not isinstance(refs, list):
+        _shape("settings.release_refs", "must be a list of ref names or patterns")
+    for ref in refs:
+        if not isinstance(ref, str) or not ref.strip():
+            _shape("settings.release_refs", "%r is not a ref name" % (ref,))
+        if any(char.isspace() for char in ref) or ref != ref.strip():
+            # a ref name carries no space: a pattern with one matches nothing and
+            # would leave a branch unread in silence
+            _shape("settings.release_refs", "%r is not a ref name or pattern"
+                   % (ref,))
+    if len(set(refs)) != len(refs):
+        _shape("settings.release_refs", "a ref is named twice")
+    settings["release_refs"] = list(refs)
+    return settings
+
+
 def validate(config):
     """Validate one project config and return it with the defaults filled in."""
     config = _object(config, "config")
@@ -322,6 +352,7 @@ def validate(config):
     plan_home = _plan_home(config)
     verification = _verification(config)
     publish = _publish(config)
+    settings = _settings(config)
     policy = _section(config, "policy")
 
     if "data_policy" not in config:
@@ -334,8 +365,8 @@ def validate(config):
     normalised.update({"schema": SCHEMA, "project_id": project_id,
                        "tracker": tracker, "code": code, "selection": selection,
                        "plan_home": plan_home, "verification": verification,
-                       "publish": publish, "policy": policy,
-                       "data_policy": data_policy})
+                       "publish": publish, "settings": settings,
+                       "policy": policy, "data_policy": data_policy})
     return normalised
 
 

@@ -87,6 +87,7 @@ What it refuses, exactly:
 | an unreadable or invalid `data_policy` | through `interfaces.validate_data_policy`, which is `scan_engine.validate_policy` | `Policy::test_an_invalid_data_policy_is_refused` |
 | a `data_policy` naming an unwired scan | the same call; `scanner_unwired` | `Policy::test_an_unwired_scan_is_refused` |
 | a publish key of the wrong shape | the one publish key (`data_policy.publish`), see below | `Policy::test_a_publish_surface_key_is_validated` |
+| a missing, wrong-typed or malformed `settings.release_refs` | the key is required; a list of ref names or patterns, empty allowed | `Settings::test_missing_release_refs_is_refused`, `::test_refs_that_are_not_a_list_are_refused` |
 
 Tighten-only means the config may only narrow what the shipped modules ship. Each
 floor is read from the module that owns it, never repeated as a literal:
@@ -98,6 +99,14 @@ floor is read from the module that owns it, never repeated as a literal:
 | `verification.max_dispatches` | `decisions.DEFAULT_MAX_DISPATCHES` (3) | lower it, never raise it |
 | `verification.dispatch_timeout_s` + `grace_s` | `timeout_stack.stack_layers` / `validate_stack` | only values whose stack nests with `MIN_REPORT_MARGIN_S` |
 | `verification.lanes` | `decisions.LANES` | a subset, never a lane the plan does not have |
+
+`settings.release_refs` is the one key the CFG-2/MRG-4 ruling of 2026-12-24
+(point 1) adds here: the release refs a project's settings are read on, as names
+or patterns, **required** and allowed to be empty — a project that releases from
+no extra branch states that. S-PLN-D reads the list from this config; a ref no
+read answers is UNKNOWN and refuses dispatch. A ref with a space, or the same ref
+twice, is refused: a pattern that matches nothing would leave a branch unread in
+silence.
 
 `data_policy` stays one field with one validator, and gains exactly one validated
 key: `publish` (`surfaces` from the plan's own outbound-write list, `targets` as
