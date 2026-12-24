@@ -7,7 +7,10 @@ from another module of the same tests folder (one level of imports is followed,
 as `scripts/count_tests.py` does) — and then its methods are collected by C3
 order, so a test defined in a mixin is a test of every case below it. A class
 name inside a string is not a class: `ast` never sees it, and a file that is not
-readable Python (a byte string, a null byte) has no ids at all.
+readable Python (a byte string, a null byte) has no ids at all. The **last**
+binding of a name in a class body decides: `test_light = None` (or another
+constant) takes the name away, for the class and for its subclasses, and a later
+`def` brings it back; an alias, a call or a wrapped test is a test.
 
 The modules are read through a `load` function, so a caller with a tree in front
 of it (the per-step facts, `declare`) reads that tree's own files and never the
@@ -70,19 +73,41 @@ class Module:
                     for alias in statement.names:
                         module_of[alias.asname or alias.name] = (
                             statement.module or "", alias.name)
-            own = [inner.name for inner in node.body
-                   if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef))]
-            assigned = set()
-            for statement in node.body:
-                if isinstance(statement, ast.Assign):
-                    for target in statement.targets:
-                        if isinstance(target, ast.Name):
-                            assigned.add(target.id)
-                elif isinstance(statement, ast.AnnAssign)                         and isinstance(statement.target, ast.Name):
-                    assigned.add(statement.target.id)
+            own, removed = _bindings(node)
             module_of = dict(self.at_top, **module_of)
             self.classes[node.name] = {"bases": bases, "own": own,
-                                       "from": module_of, "unset": assigned}
+                                       "from": module_of, "removed": removed}
+
+
+def _bindings(node) -> Tuple[List[str], set]:
+    """(the names a class body leaves bound, the ones bound to a constant).
+
+    The **last** binding of a name decides, as the class object does: a later
+    `def` brings a name back, and a constant (`test_light = None`, `= 3`) takes
+    it away — for this class and for every subclass that does not bind it
+    again. Any other value is an alias, a call or a wrapped test: the name is
+    bound to something unittest collects as a test, so it stays.
+    """
+    order, last = [], {}
+    for statement in node.body:
+        names, tag = [], ""
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names, tag = [statement.name], "def"
+        elif isinstance(statement, ast.Assign):
+            names = [target.id for target in statement.targets
+                     if isinstance(target, ast.Name)]
+            tag = "constant" if isinstance(statement.value, ast.Constant) else "value"
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None \
+                and isinstance(statement.target, ast.Name):
+            names = [statement.target.id]
+            tag = "constant" if isinstance(statement.value, ast.Constant) else "value"
+        for name in names:
+            if name not in last:
+                order.append(name)
+            last[name] = tag
+    return ([name for name in order if last[name] != "constant"],
+            {name for name in last if last[name] == "constant"})
+
 
 
 def _folder_loader(root: str) -> Callable[[str], Optional[str]]:
@@ -210,6 +235,9 @@ class _Reader:
             for one in rows:
                 if one not in out:
                     out.append(one)
+        for one in info["removed"]:                           # type: ignore[union-attr]
+            if one in out:
+                out.remove(one)
         for one in info["own"]:                               # type: ignore[union-attr]
             if one not in out:
                 out.append(one)
@@ -251,9 +279,7 @@ def analyse(text: str, path: str, root: str = "",
             continue
         modules[name] = reader.bases_modules(name, reader.module)
         methods = reader.methods(name, reader.module)
-        unset = reader.module.classes[name].get("unset") or set()
-        wanted = [one for one in methods if one.startswith("test")
-                  and one not in unset]
+        wanted = [one for one in methods if one.startswith("test")]
         if not wanted and "runTest" in methods:
             wanted = ["runTest"]      # a TestCase with only runTest still runs
         for method in wanted:
