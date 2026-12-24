@@ -1,0 +1,62 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/jira_adapter.py",
+  "controls": [
+    {
+      "id": "ctl-s6-adapter-key-binding",
+      "requirement": "TRK-2",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/jira_adapter.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/jira_adapter.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"view\",\n  \"tracker\": {\n    \"key\": \"PROJ-7\",\n    \"state\": \"INTEGRATE\",\n    \"revision\": 3,\n    \"view_key\": \"PROJ-8\",\n    \"comments\": [\n      {\n        \"id\": \"1001\",\n        \"author\": {\n          \"accountId\": \"owner-account-1\"\n        },\n        \"created\": \"2026-12-20T09:00:00\",\n        \"body\": \"DONE PROJ-7 abababababababababababababababababababababababababababababababab\"\n      }\n    ]\n  }\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "adapter_unknown"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"view\",\n  \"tracker\": {\n    \"key\": \"PROJ-7\",\n    \"state\": \"INTEGRATE\",\n    \"revision\": 3,\n    \"view_key\": \"PROJ-7\",\n    \"comments\": [\n      {\n        \"id\": \"1001\",\n        \"author\": {\n          \"accountId\": \"owner-account-1\"\n        },\n        \"created\": \"2026-12-20T09:00:00\",\n        \"body\": \"DONE PROJ-7 abababababababababababababababababababababababababababababababab\"\n      }\n    ]\n  }\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter::test_a_view_that_names_another_ticket_is_not_evidence",
+      "note": "a view that answers another ticket is evidence for none"
+    },
+    {
+      "id": "ctl-s6-adapter-ticket-vocabulary",
+      "requirement": "TRK-2",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/jira_adapter.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/jira_adapter.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"transition\",\n  \"state\": \"SHIPPED\",\n  \"source\": \"jira:comment:1001\",\n  \"tracker\": {\n    \"key\": \"PROJ-7\",\n    \"state\": \"INTEGRATE\",\n    \"revision\": 3,\n    \"view_key\": \"PROJ-7\",\n    \"comments\": [\n      {\n        \"id\": \"1001\",\n        \"author\": {\n          \"accountId\": \"owner-account-1\"\n        },\n        \"created\": \"2026-12-20T09:00:00\",\n        \"body\": \"DONE PROJ-7 abababababababababababababababababababababababababababababababab\"\n      }\n    ]\n  }\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "illegal_transition"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"transition\",\n  \"state\": \"DONE\",\n  \"source\": \"jira:comment:1001\",\n  \"tracker\": {\n    \"key\": \"PROJ-7\",\n    \"state\": \"INTEGRATE\",\n    \"revision\": 3,\n    \"view_key\": \"PROJ-7\",\n    \"comments\": [\n      {\n        \"id\": \"1001\",\n        \"author\": {\n          \"accountId\": \"owner-account-1\"\n        },\n        \"created\": \"2026-12-20T09:00:00\",\n        \"body\": \"DONE PROJ-7 abababababababababababababababababababababababababababababababab\"\n      }\n    ]\n  }\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter::test_a_state_outside_the_ticket_vocabulary_writes_nothing",
+      "note": "the ledger's ticket vocabulary is the one this adapter speaks"
+    }
+  ]
+}
