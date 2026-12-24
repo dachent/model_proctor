@@ -34,7 +34,6 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
@@ -44,12 +43,14 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
 
 INTERFACE = "Release"
 SCHEMA = "bvh.release.manifest/1"
+RELEASE_MANIFEST = "release-manifest.json"
 REQUIRED = ("schema", "revision", "installed_at", "source", "files")
-UTC_FORMAT = "%Y-%m-%dT%H:%M:%S+00:00"
+UTC_FORMAT = clock.UTC     # the one format, kept for callers of the older name
 CHUNK = 64 * 1024
 
 
@@ -74,19 +75,21 @@ class Comparison(NamedTuple):
     counts: dict
     elapsed_ns: int
     at: str
+    extra: tuple = ()
+    seen: tuple = ()
+    inside: bool = True
 
     def as_dict(self):
         return {"revision": self.revision, "ok": self.ok,
                 "changed": list(self.changed), "missing": list(self.missing),
-                "failed": list(self.failed), "counts": dict(self.counts),
-                "elapsed_ns": int(self.elapsed_ns), "at": self.at}
+                "failed": list(self.failed), "extra": list(self.extra),
+                "counts": dict(self.counts), "elapsed_ns": int(self.elapsed_ns),
+                "at": self.at, "inside": self.inside}
 
 
 def utc_now(at=None):
-    """The one stored spelling of a time: zoned UTC, whole seconds."""
-    if at is not None:
-        return str(at)
-    return datetime.now(timezone.utc).strftime(UTC_FORMAT)
+    """The one stored spelling of a time — `gov/clock.py`'s, not a second one."""
+    return clock.now(at)
 
 
 def _text(value, call, name, required=True):
@@ -176,12 +179,23 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
-def compare(manifest, root, at=None):
+def release_folder(manifest_path):
+    """The folder a manifest governs: its own directory."""
+    return os.path.dirname(_absolute(manifest_path, "release_folder",
+                                     "the manifest"))
+
+
+def compare(manifest, root, at=None, running=None):
     """Compare the files under `root` with the manifest; record how long it took.
 
     The time is taken around the reads with `time.perf_counter_ns`, so it is a
     measured duration and not a wall-clock subtraction that a clock jump can make
-    zero. Nothing here decides what to do about a difference: the tick does.
+    zero. An **extra** file under the release folder is named as well: a locked
+    folder holds only what was installed, so an extra one means the folder is not
+    the one the manifest describes. `running` is the folder the running code lies
+    in; when it is given and it is not this one, `inside` is False and the record
+    says so — the revision that ran is then not the revision in the record.
+    Nothing here decides what to do about a difference: the tick does.
     """
     body = check_manifest(manifest)
     root = Path(_absolute(root, "compare", "the release folder"))
@@ -189,7 +203,7 @@ def compare(manifest, root, at=None):
         raise ReleaseRefused("compare", ifc.ARGUMENT_MISSING,
                              "%s is not a folder" % (root,))
     counts = {"found": 0, "read": 0, "failed": 0}
-    changed, missing, failed = [], [], []
+    changed, missing, failed, seen = [], [], [], []
     started = time.perf_counter_ns()
     for name in sorted(body["files"]):
         counts["found"] += 1
@@ -204,14 +218,53 @@ def compare(manifest, root, at=None):
                 failed.append("%s (%s)" % (name, type(exc).__name__))
             continue
         counts["read"] += 1
+        seen.append((name, actual))
         if actual != body["files"][name]:
             changed.append(name)
+    extra = _extra(body["files"], root, ignore=(os.path.basename(str(
+        manifest_path_of(manifest))),))
     elapsed = time.perf_counter_ns() - started
+    inside = True
+    if running is not None:
+        inside = _same_folder(running, root)
     ok = (counts["failed"] == 0 and counts["read"] == counts["found"]
-          and not changed and not missing)
+          and not changed and not missing and not extra)
     return Comparison(str(body["revision"]), ok, tuple(changed),
                       tuple(missing), tuple(failed), counts, int(elapsed),
-                      utc_now(at))
+                      utc_now(at), tuple(extra), tuple(seen), bool(inside))
+
+
+def manifest_path_of(manifest):
+    """The manifest's own name, from the body's `source`-side field when known."""
+    return manifest.get("path") or RELEASE_MANIFEST
+
+
+def _extra(manifest_files, root, cap=2000, ignore=()):
+    """Files under the release folder the manifest does not name, sorted."""
+    named = {name.replace("\\", "/") for name in manifest_files}
+    found, seen = [], 0
+    for base, dirs, files in os.walk(str(root)):
+        dirs.sort()
+        for name in sorted(files):
+            seen += 1
+            if seen > cap:
+                return found + ["... more than %d files" % cap]
+            rel = os.path.relpath(os.path.join(base, name), str(root)
+                                  ).replace("\\", "/")
+            if rel in ignore:
+                continue
+            if rel not in named:
+                found.append(rel)
+    return found
+
+
+def _same_folder(one, other):
+    """Two spellings of one folder: resolved, 8.3 names and case aside."""
+    try:
+        return os.path.normcase(os.path.realpath(os.path.abspath(str(one)))) == \
+            os.path.normcase(os.path.realpath(os.path.abspath(str(other))))
+    except OSError:
+        return False
 
 
 def read_authorized(path):

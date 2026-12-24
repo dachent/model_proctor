@@ -1,54 +1,44 @@
 #!/usr/bin/env python3
-"""tick — the governor's one tick (S7a P1).
+"""tick — the governor as it ships: one process, one mutex, one tick (P1).
 
-One tick, in this order, and every step is the shipped one:
+Start-up, in this order, and every fault is typed (B9):
 
-  1. **the single-instance lock.** A named Windows mutex (`CreateMutexW`) is
-     taken for the tick's length: the OS refuses the second holder while the
-     first is alive, so two governors at once are impossible, not unlikely, and a
-     killed governor releases nothing by hand;
-  2. **the environment the release lock assumes** (STO-1 R22): bytecode writing
-     off (this module sets `sys.dont_write_bytecode` on import) and no
-     `PYTHONPYCACHEPREFIX`; a cache prefix is refused, because the release's only
-     bytecode would then live outside the lock;
-  3. **the release** (`release.py`): the installed files are compared with the
-     manifest and the comparison's duration recorded; the manifest's revision is
-     compared with the authorized one — a different revision refuses the tick, a
-     changed file stops dispatch (the dispatch stage checks it) and pages;
-  4. **the spilled pages** (`pages.drain`) from a tick that had no store;
-  5. **the store.** `core/state_schema.open_control` refuses a file of another
-     schema version; that refusal is paged through the unrecorded path, because
-     the store that would hold the row is the one that refused;
-  6. **the spool** (`StateCommands.take`): every loop folder's requests applied,
-     the board published, the answer files written — its own kill-safe order;
-  7. **the cap** (`CapMeter.tick`) and **dispatch** (`gov.dispatch`, when its
-     package is present): holds, targets, slots, starts and wakes;
-  8. **the sweep** (`LeaseStore.sweep_trash(14)`), on every tick: the sidecar and
-     the limit are the store's, so a tick with nothing to sweep writes nothing;
-  9. **the session-end pair**: for each marker in `state/ended/<sid>.json`,
-     `owner_input.capture(..., final=True)` **before** `owner_count.close_session`,
-     with the one absolute custody folder and zoned-UTC times. The marker is
-     rewritten after the capture and removed after the close, so a tick that dies
-     in between is finished by the next one;
- 10. **the tick record**: one ledger event naming the release revision that ran
-     the tick, the previous tick's revision, the comparison (revision, counts,
-     nanoseconds) and what the tick did; then the final board is published and
-     the `heartbeat` seam (P4's dead-man) runs — a heartbeat exists only for a
+  1. **the mutex, for the life of the process** (B5): `Global\\bvh-governor-<digest
+     of the resolved state root>`. Two governors on one root are impossible; two
+     roots do not disturb each other; a mutex that cannot be opened at all counts
+     as held;
+  2. **the adapters** (B14): one family by the name in the config, from the
+     closed table in `adapters.py`; unknown or absent refuses to start, and the
+     raw tracker and code host are wrapped here, in `core/outbound_gate.py`. The
+     raw tracker is used by exactly one function — the page for a store that
+     cannot be read (`pages.page_unreadable`);
+  3. **the release** (`release.py`): the installed files compared with their
+     manifest, the comparison's duration recorded, its revision against the
+     authorized one; a changed file is a condition and a page, a different
+     revision refuses the start;
+  4. **the store**; a store of another schema version refuses, is paged through
+     the unreadable path and leaves a record where one can be written;
+  5. the spill drained, the spool taken, **the holds evaluated** — also when the
+     tick is paused or stopped (B13) — a **cap reading taken by the tick itself**,
+     the cap decision, dispatch (release gate, pause, targets, starts and wakes,
+     red main, asks, preflight records), the sweep and the session-end pair;
+  6. **the tick record is written always** when the store can be read, then the
+     board is published and the heartbeat runs — a heartbeat exists only for a
      tick that completed.
 
-The governor writes only through the state service and the ledger; a page is an
-outbound write and goes through the gate.
+One clock: `clock.now` is the only place in `gov/` that formats a time (B1).
 
 Stdlib only, Python 3.10.
 """
 import argparse
 import ctypes
+import hashlib
 import json
 import os
+import shutil
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -59,10 +49,13 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import adapters as adapters_module  # noqa: E402
 import cap_meter  # noqa: E402
+import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import lease_store as leases_module  # noqa: E402
+import outbound_gate  # noqa: E402
 import pages  # noqa: E402
 import release as release_module  # noqa: E402
 import remote_writes  # noqa: E402
@@ -70,22 +63,21 @@ import state_commands  # noqa: E402
 import state_schema  # noqa: E402
 
 INTERFACE = "Governor"
-LOCK_NAME = "bvh-governor-single"
+LOCK_PREFIX = "Global\\bvh-governor-"
 TICK_SECONDS = 30
 EXIT_OK = 0
 EXIT_REFUSED = 2
-EXIT_BROKEN = 1
 KEEP_TRASH_DAYS = 14
 CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
-                   "authorized")
-CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "repo", "cap",
-                   "targets", "handlers")
-
+                   "authorized", "adapters")
+CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
+                   "instance_id", "host_pages", "installed")
 ERROR_ALREADY_EXISTS = 183
+MARKER_KEYS = ("sid", "log", "trace")
 
 
 class GovRefused(RuntimeError):
-    """A tick this governor will not run, or will not finish."""
+    """A start or a tick this governor will not run."""
 
     def __init__(self, call, code, detail=None, report=None):
         self.call = call
@@ -96,36 +88,43 @@ class GovRefused(RuntimeError):
 
 
 class GovernorLock:
-    """One named mutex, held for the tick: the OS refuses the second holder.
+    """One named mutex for the life of the process, per resolved state root.
 
-    A mutex, not a file: the kernel owns it, a killed holder releases it with its
-    last handle, and no lock file is left behind for somebody to delete on a
-    guess. The name is per login session, which is where one governor runs.
+    `Global\\` so a scheduled task in another logon session is excluded too; the
+    name carries a digest of the **resolved** root, so two projects on one machine
+    never refuse each other. A mutex that cannot be opened counts as held: an
+    unreadable exclusion is not an exclusion.
     """
 
-    def __init__(self, name=LOCK_NAME):
-        self.name = name
+    def __init__(self, state_root, kernel=None):
+        self.root = os.path.normcase(os.path.realpath(os.path.abspath(
+            str(state_root))))
+        digest = hashlib.sha256(self.root.encode("utf-8", "surrogatepass")
+                                ).hexdigest()[:24]
+        self.name = LOCK_PREFIX + digest
+        self._kernel = kernel
         self._handle = None
-        self._kernel = None
 
     @property
     def held(self):
         return self._handle is not None
 
     def acquire(self):
-        if os.name != "nt":            # the governor is Windows-native (STO-1)
+        if os.name != "nt":
             raise GovRefused("lock", ifc.POLICY_REFUSED,
-                             "a single-instance governor lock is a Windows mutex")
+                             "the single-instance lock is a Windows mutex")
         if self._handle is not None:
             return True
-        self._kernel = self._kernel or ctypes.WinDLL("kernel32",
-                                                     use_last_error=True)
-        handle = self._kernel.CreateMutexW(None, False, self.name)
+        kernel = self._kernel or ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel = kernel
+        try:
+            handle = kernel.CreateMutexW(None, False, self.name)
+        except OSError:
+            return False
         if not handle:
-            raise GovRefused("lock", ifc.LOCK_HELD,
-                             "the mutex %r could not be created" % self.name)
+            return False
         if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
-            self._kernel.CloseHandle(handle)
+            kernel.CloseHandle(handle)
             return False
         self._handle = handle
         return True
@@ -137,51 +136,36 @@ class GovernorLock:
         self._handle = None
         return True
 
-    def __enter__(self):
-        if not self.acquire():
-            raise GovRefused("lock", ifc.LEASE_HELD,
-                             "another governor holds %r: one governor at a time, "
-                             "by the OS and not by a promise" % self.name)
-        return self
-
-    def __exit__(self, kind, exc, trace):
-        self.release()
-        return False
-
 
 @dataclass
 class TickReport:
-    """What one tick did, for the caller and for the record it writes."""
-
     at: str
     tick: int = 0
+    adapters: dict = field(default_factory=dict)
     release: dict = field(default_factory=dict)
     schema: dict = field(default_factory=dict)
+    env: dict = field(default_factory=dict)
     spool: dict = field(default_factory=dict)
+    hold: dict = field(default_factory=dict)
     cap: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
     pages: list = field(default_factory=list)
+    conditions: list = field(default_factory=list)
+    drain: dict = field(default_factory=dict)
+    moved_aside: list = field(default_factory=list)
     named: list = field(default_factory=list)
     heartbeat: dict = field(default_factory=dict)
     elapsed_ns: int = 0
     refused: dict = field(default_factory=dict)
 
     def as_dict(self):
-        return {"at": self.at, "tick": self.tick, "release": self.release,
-                "schema": self.schema, "spool": self.spool, "cap": self.cap,
-                "dispatch": self.dispatch, "sweep": self.sweep,
-                "sessions": self.sessions, "pages": self.pages,
-                "named": self.named, "heartbeat": self.heartbeat,
-                "elapsed_ns": self.elapsed_ns, "refused": self.refused}
-
-
-def utc_now(at=None):
-    """Stored times are zoned UTC (the brief's rule); the format is the host's."""
-    if at is not None:
-        return str(at)
-    return datetime.now(timezone.utc).strftime(release_module.UTC_FORMAT)
+        return {name: getattr(self, name) for name in
+                ("at", "tick", "adapters", "release", "schema", "env", "spool",
+                 "hold", "cap", "dispatch", "sweep", "sessions", "pages",
+                 "conditions", "drain", "moved_aside", "named", "heartbeat",
+                 "elapsed_ns", "refused")}
 
 
 def _path(config, name, required):
@@ -197,13 +181,13 @@ def _path(config, name, required):
 
 
 class Governor:
-    """The governor of one project: its paths, its seams and its one tick."""
+    """The governor of one project: its mutex, its adapters, its one tick."""
 
-    def __init__(self, config, *, tracker=None, code_host=None, adapter=None,
-                 clock=None, dispatch=None, sleep=None, lock=None):
+    def __init__(self, config, *, at=None, adapters=None, wait=None,
+                 lock=None, kernel=None):
         if not isinstance(config, dict):
             raise GovRefused("config", ifc.ARGUMENT_MISSING,
-                             "the governor's configuration is an object")
+                             "the configuration is an object")
         unknown = sorted(set(config) - set(CONFIG_REQUIRED)
                          - set(CONFIG_OPTIONAL))
         if unknown:
@@ -218,64 +202,110 @@ class Governor:
         self.manifest = _path(config, "manifest", True)
         self.authorized = _path(config, "authorized", True)
         self.sessions_root = _path(config, "sessions", False)
-        self.policy = config.get("policy")
         self.page_ticket = config.get("page_ticket")
-        self.repo = config.get("repo")
-        self.cap_config = config.get("cap")
         self.targets = config.get("targets") or ()
-        self.tracker = tracker
-        self.code_host = code_host
-        self.adapter = adapter
-        self.dispatch_call = dispatch
-        self._clock = clock or utc_now
-        self._sleep = sleep or time.sleep
-        self._lock = lock or GovernorLock()
-        self._meter = None
-        self._leases = None
+        self.cap_config = config.get("cap")
+        self.policy = config.get("policy")
+        self.installed = bool(config.get("installed"))
+        self._clock = clock.Clock(at)
+        self._wait = wait
         self._ledger = None
+        self._leases = None
+        self._meter = None
         self._register = None
         self._writer = None
+        self._gate = None
+        self._raw_tracker = None
+        self._raw_code_host = None
+        self.lock = lock or GovernorLock(self.state, kernel=kernel)
+        if not self.lock.acquire():
+            raise GovRefused(
+                "start", ifc.LEASE_HELD,
+                "another governor holds %s on this state root; one governor at "
+                "a time" % self.lock.name)
+        try:
+            self.adapters = adapters or adapters_module.build(
+                config.get("adapters"), leases=None, config=self.config,
+                wait=wait)
+        except adapters_module.AdapterRefused as exc:
+            self.lock.release()
+            raise GovRefused("start", exc.code, exc.detail) from None
+        self._raw_tracker = self.adapters.tracker
+        self._raw_code_host = self.adapters.code_host
+        self.host = self.adapters.session_host
 
-    # -- the pieces, opened once per process -------------------------------
-    def now(self):
-        return self._clock()
+    # -- the pieces --------------------------------------------------------
+    def now(self, at=None):
+        return self._clock(at)
 
     def _store(self):
         if self._ledger is None:
             self._ledger = ledger_module.Ledger.open(self.db)
         return self._ledger
 
+    def store(self):
+        return self._store()
+
     def leases(self):
         if self._leases is None:
-            self._leases = leases_module.LeaseStore(self.db, clock=self._clock)
+            self._leases = leases_module.LeaseStore(self.db, clock=self.now)
         return self._leases
-
-    def store(self):
-        """The ledger of this governor (the one store every write goes through)."""
-        return self._store()
 
     def register(self):
         if self._register is None:
             import grant_register
             self._register = grant_register.AuthorityRegister(
-                self._store(), clock=self._clock)
+                self._store(), clock=clock.plain)
         return self._register
 
     def meter(self):
         if self._meter is None and self.cap_config is not None:
             self._meter = cap_meter.CapMeter(self.db, self.leases(),
-                                             self.cap_config,
-                                             clock=self._clock)
+                                             self.cap_config, clock=self.now)
         return self._meter
 
     def writer(self):
-        """The one writer for the governor's own outbound writes (LED-4)."""
-        if self._writer is None and self.policy is not None \
-                and self.repo is not None:
+        if self._writer is None and self.repo and self.page_policy:
             self._writer = remote_writes.RemoteWriter(
-                self.db, lane="governor", policy=self.policy, repo=self.repo,
-                clock=time.time)
+                self.db, lane="governor", policy=self.page_policy,
+                repo=self.repo, gate=self.gate())
         return self._writer
+
+    def gate(self):
+        """The gate that wraps the raw adapter, built once the store answers."""
+        if self._gate is None:
+            self._gate = outbound_gate.OutboundGate(
+                conn=self._store().connection(), lane="governor",
+                policy=self.page_policy)
+        return self._gate
+
+    @property
+    def tracker(self):
+        """The gated tracker: every call here goes through the gate."""
+        if self._raw_tracker is None:
+            return None
+        return self.gate().gated_tracker(self._raw_tracker)
+
+    @property
+    def code_host(self):
+        if self._raw_code_host is None:
+            return None
+        return self.gate().gated_code_host(self._raw_code_host)
+
+    @property
+    def repo(self):
+        first = self.targets[0] if isinstance(self.targets, (list, tuple)) \
+            and self.targets else None
+        return (first or {}).get("repo") if isinstance(first, dict) else None
+
+    @property
+    def page_policy(self):
+        if self.policy is not None:
+            return self.policy
+        first = self.targets[0] if isinstance(self.targets, (list, tuple)) \
+            and self.targets else None
+        return (first or {}).get("data_policy") if isinstance(first, dict) \
+            else None
 
     def close(self):
         for handle in (self._meter, self._leases, self._register, self._writer):
@@ -288,56 +318,126 @@ class Governor:
             self._ledger.close()
         self._meter = self._leases = self._register = self._writer = None
         self._ledger = None
+        self._gate = None
+        self.lock.release()
 
-    # -- the start checks --------------------------------------------------
-    def _require_environment(self):
-        prefix = os.environ.get("PYTHONPYCACHEPREFIX")
+    # -- the tick ----------------------------------------------------------
+    def run_tick(self):
+        started = time.perf_counter_ns()
+        report = TickReport(at=self.now())
+        report.adapters = self.adapters.as_dict()
+        try:
+            self._tick(report)
+        except (GovRefused, ifc.InterfaceRefused, release_module.ReleaseRefused,
+                pages.PageRefused, state_schema.SchemaRefused, OSError,
+                ValueError) as exc:
+            code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
+            report.refused = {"call": getattr(exc, "call", "tick"),
+                              "code": code, "detail": str(exc)[:2000]}
+            self._recover(report, code)
+        finally:
+            report.elapsed_ns = time.perf_counter_ns() - started
+        if report.refused:
+            raise GovRefused(report.refused["call"], report.refused["code"],
+                             report.refused["detail"], report=report)
+        return report
+
+    def _tick(self, report):
+        report.env = self._environment()
+        try:
+            self._store()
+        except state_schema.SchemaRefused as exc:
+            report.schema = {"state": "refused", "code": exc.code}
+            report.pages.append(self._page_unreadable(exc.code, at=report.at))
+            report.refused = {"call": "open", "code": ifc.SCHEMA_REFUSED,
+                              "detail": str(exc)[:2000]}
+            return
+        report.schema = {"state": "opened",
+                         "control_version": state_schema.CONTROL_VERSION}
+        self._wire_host()
+        report.drain = pages.drain(self.state, self._store().connection(),
+                                   self._store(), at=report.at)
+        report.moved_aside.extend(report.drain.get("moved_aside", []))
+        comparison, authorized = self._release(report)
+        report.release = dict(comparison.as_dict(), authorized=authorized)
+        seen = []
+        if self.installed and not comparison.inside:
+            comparison = comparison._replace(ok=False)
+        if not comparison.ok:
+            seen.append(self._release_condition(comparison, report))
+        else:
+            report.conditions.append({"state": "clear", "code": "release_changed"})
+        report.spool = self._spool()
+        report.hold = self._holds(report)
+        seen.extend(report.hold.pop("_conditions", []))
+        report.cap = self._cap()
+        report.dispatch = self._dispatch(comparison, report)
+        seen.extend(report.dispatch.pop("_conditions", []))
+        report.sweep = self._sweep()
+        report.sessions = self._sessions(report)
+        report.tick = self._tick_number()
+        closed = pages.clear_conditions(self._store(), self._store().connection(),
+                                        set(seen), at=report.at)
+        if closed:
+            report.conditions.append({"state": "closed", "entities": closed})
+        self._record(report)
+        self._publish()
+        report.heartbeat = self._heartbeat(report)
+
+    def _wire_host(self):
+        """The slot gate the adapter takes its slot through is the meter (GOV-6)."""
+        host = self.host
+        if host is None:
+            return
+        if getattr(host, "conn", None) is None:
+            host.conn = self._store().connection()
+        if getattr(host, "slots", None) is not None:
+            return
+        if self.meter() is None:
+            return
+        import caps
+        try:
+            host.slots = caps.SlotGate(self.meter())
+        except caps.CapsRefused:
+            host.slots = None
+
+    def _environment(self):
+        prefix = getattr(sys, "pycache_prefix", None) or \
+            os.environ.get("PYTHONPYCACHEPREFIX")
         if prefix:
             raise GovRefused(
                 "environment", ifc.POLICY_REFUSED,
-                "PYTHONPYCACHEPREFIX is set (%r): the release's bytecode would "
-                "be written outside the lock and the manifest (STO-1 R22)"
-                % (prefix,))
-        if not sys.dont_write_bytecode:
-            sys.dont_write_bytecode = True
+                "a bytecode cache prefix is in force: the release's only "
+                "bytecode would be written outside the lock (STO-1 R22)")
+        sys.dont_write_bytecode = True
+        return {"dont_write": True, "pycache_prefix": None}
 
-    def release_verdict(self, at=None):
-        """Read, compare and authorize the installed release (one comparison)."""
+    def _release(self, report):
         manifest = release_module.read_manifest(self.manifest)
-        comparison = release_module.compare(
-            manifest, os.path.dirname(self.manifest), at=at or self.now())
+        where = release_module.release_folder(self.manifest)
+        comparison = release_module.compare(manifest, where, at=report.at,
+                                            running=os.path.dirname(_HERE))
         authorized = release_module.read_authorized(self.authorized)
         release_module.authorize(comparison, authorized)
         return comparison, authorized
 
-    # -- one tick ----------------------------------------------------------
-    def run_tick(self):
-        started = time.perf_counter_ns()
-        report = TickReport(at=self.now())
-        try:
-            with self._lock:
-                return self._tick(report, started)
-        except GovRefused as exc:
-            exc.report = exc.report or report
-            raise
+    def _release_condition(self, comparison, report):
+        digest = pages.digest_of(
+            [("revision", comparison.revision)]
+            + sorted((name, digest) for name, digest in comparison.seen))
+        body = ("The governor's installed release no longer matches its "
+                "manifest (%d changed, %d missing, %d unreadable, %d extra). "
+                "Dispatch stops until it is installed again."
+                % (len(comparison.changed), len(comparison.missing),
+                   len(comparison.failed), len(comparison.extra)))
+        entry = self._page("release_changed", digest, body, report,
+                           at=report.at)
+        report.conditions.append({"state": "open",
+                                  "code": "release_changed",
+                                  "key": entry.get("key")})
+        return entry.get("entity", "")
 
-    def _tick(self, report, started):
-        self._require_environment()
-        comparison, authorized = self.release_verdict(at=report.at)
-        report.release = dict(comparison.as_dict(), authorized=authorized)
-        try:
-            self._store()
-        except state_schema.SchemaRefused as exc:
-            report.schema = {"state": "refused", "code": exc.code,
-                             "detail": str(exc)}
-            report.pages.append(self._page_schema_refusal(exc, at=report.at))
-            raise _store_refused(exc, report) from None
-        report.schema = {"state": "opened",
-                         "control_version": state_schema.CONTROL_VERSION}
-        pages.drain(self.state, self._store().connection(), self._store(),
-                    at=report.at)
-        if not comparison.ok:
-            report.pages.append(self._page_change(comparison, at=report.at))
+    def _spool(self):
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
@@ -347,131 +447,87 @@ class Governor:
             held = list(getattr(commands, "held", ()) or ())
         finally:
             commands.close()
-        report.spool = {"answers": len(answers), "named": len(named),
-                        "held": held}
-        report.named.extend(named)
-        report.cap = self._cap_tick()
-        report.dispatch = self._dispatch_tick(comparison, at=report.at)
-        report.sweep = self._sweep()
-        report.sessions = self._end_sessions(at=report.at)
-        report.tick = self._tick_number()
-        self._record(report)
-        self._publish()
-        report.heartbeat = self._heartbeat(report)
-        report.elapsed_ns = time.perf_counter_ns() - started
-        after = _hook("after_tick")
-        if after is not None:
-            after(report)
-        return report
+        return {"answers": len(answers), "named": named, "held": held}
 
-    def _cap_tick(self):
+    def _holds(self, report):
+        import dispatch
+        return dispatch.holds(self, report, at=report.at)
+
+    def _cap(self):
         meter = self.meter()
         if meter is None:
             return {"state": "not_configured"}
         try:
+            reading = reading_now(self.state, self.leases(),
+                                  self.host, self.page_policy)
+            meter.record_reading(reading, at=self.now())
             tick = meter.tick(now=self.now())
         except ifc.InterfaceRefused as exc:
-            return {"state": "refused", "code": exc.code,
-                    "detail": exc.detail}
+            return {"state": "refused", "code": exc.code, "detail": exc.detail}
         body = tick.as_dict()
         body["state"] = "held"
+        body["reading"] = reading
         return body
 
-    def _dispatch_tick(self, comparison, at=None):
-        call = self.dispatch_call if self.dispatch_call is not None else \
-            _default_dispatch()
-        if call is None:
-            return {"state": "not_installed"}
-        return call(self, comparison, at=at or self.now())
+    def _dispatch(self, comparison, report):
+        import dispatch
+        return dispatch.tick(self, report, comparison, at=report.at)
 
     def _sweep(self):
         try:
             removed = self.leases().sweep_trash(KEEP_TRASH_DAYS)
         except ifc.InterfaceRefused as exc:
-            return {"state": "refused", "code": exc.code, "detail": exc.detail}
+            return {"state": "refused", "code": exc.code}
         return {"state": "swept", "removed": list(removed or ())}
 
-    # -- the session-end pair ---------------------------------------------
-    def ended_marker(self, sid):
-        return Path(self.state) / "ended" / ("%s.json" % sid)
-
-    def end_session(self, sid, log_path, trace_path, at=None):
-        """`capture(final=True)` first, then `close_session`; one absolute folder.
-
-        The trace store must be the session's own `trace.db`; the custody folder
-        is the governor's one configured folder, and a relative one refuses (the
-        close would otherwise put custody under whatever directory the caller
-        happened to be in).
-        """
-        import owner_count
-        import owner_input
-        if not isinstance(sid, str) or not sid.strip():
-            raise GovRefused("end_session", ifc.ARGUMENT_MISSING, "no session id")
-        for name, value in (("log_path", log_path), ("trace_path", trace_path)):
-            if not isinstance(value, str) or not os.path.isabs(value):
-                raise GovRefused("end_session", ifc.ARGUMENT_MISSING,
-                                 "%s is not an absolute path: %r"
-                                 % (name, value))
-        if not os.path.isabs(self.custody):
-            raise GovRefused("end_session", ifc.ARGUMENT_MISSING,
-                             "the custody folder is not absolute")
-        stamp = utc_now(at or self.now())
-        trace = state_schema.open_trace(trace_path)
+    # -- the pages ---------------------------------------------------------
+    def _page(self, code, digest, body, report, *, at=None):
+        """One page for one condition; the ledger and the spill are looked at first."""
+        ticket = self.page_ticket
+        if not isinstance(ticket, str) or not ticket.strip():
+            return {"state": "not_configured", "code": code}
+        opened = pages.open_condition(self._store(), self._store().connection(),
+                                      code, digest, at=at)
+        entry = {"code": code, "key": opened["key"],
+                 "entity": opened["entity"], "occurrence": opened["occurrence"]}
         try:
-            captured = owner_input.capture(trace, sid, log_path, at=stamp,
-                                           final=True)
-        finally:
-            trace.close()
-        trace = state_schema.open_trace(trace_path)
+            done = pages.page(self._store(), self._store().connection(),
+                              self.writer(), self.tracker, ticket=ticket,
+                              key=opened["key"], code=code, text=body, at=at,
+                              state_root=self.state)
+        except (pages.PageRefused, remote_writes.RemoteWriteRefused,
+                ifc.InterfaceRefused) as exc:
+            entry.update(state="refused",
+                         code_=getattr(exc, "code", type(exc).__name__),
+                         detail=str(exc)[:600])
+            report.named.append({"page": opened["key"],
+                                 "code": entry["code_"]})
+            return entry
+        entry.update(done.as_dict())
+        return entry
+
+    def _page_unreadable(self, code, *, at=None):
+        """The store cannot be read: the raw tracker and the scan, text constant."""
+        ticket = self.page_ticket
+        if not isinstance(ticket, str) or not ticket.strip():
+            return {"state": "not_configured", "code": code}
+        digest = pages.digest_of([("code", code),
+                                  ("store", hashlib.sha256(
+                                      os.path.normcase(os.path.realpath(self.db))
+                                      .encode("utf-8", "surrogatepass")
+                                  ).hexdigest())])
+        key = pages.key_for(code, digest, 1)
         try:
-            closed = owner_count.close_session(
-                self._store().connection(), trace, sid, log_path, self.custody,
-                at=stamp)
-        finally:
-            trace.close()
-        body = {"sid": sid, "at": stamp, "log": log_path,
-                "trace": trace_path,
-                "captured": bool(captured),
-                "comparison": closed.get("comparison", {}),
-                "copy": closed.get("copy", {})}
-        conn = self._store().connection()
-        revision = self._store().current_revision(conn, "session", sid)
-        self._append(conn, ifc.Event(
-            event_id="session_end:%s:%s" % (sid, stamp), kind="state",
-            entity_type="session", entity_id=sid, at=stamp,
-            payload={key: body[key] for key in
-                     ("at", "log", "trace", "comparison", "copy")}), revision)
-        return body
+            done = pages.page_unreadable(
+                self.state, self._raw_tracker, ticket=ticket, key=key, code=code,
+                at=at, policy=self.page_policy)
+        except (pages.PageRefused, ifc.InterfaceRefused) as exc:
+            return {"state": "refused", "code": getattr(exc, "code",
+                                                        type(exc).__name__),
+                    "detail": str(exc)[:600], "key": key}
+        return dict(done.as_dict(), code=code)
 
-    def _end_sessions(self, at=None):
-        done = []
-        folder = Path(self.state) / "ended"
-        if not folder.is_dir():
-            return done
-        for marker in sorted(folder.glob("*.json")):
-            try:
-                body = json.loads(marker.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                done.append({"marker": str(marker), "state": "unreadable",
-                             "why": type(exc).__name__})
-                continue
-            sid = body.get("sid") or marker.stem
-            try:
-                if body.get("closed"):
-                    marker.unlink()
-                    done.append({"sid": sid, "state": "already_closed"})
-                    continue
-                outcome = self.end_session(sid, body.get("log"),
-                                           body.get("trace"), at=at)
-                marker.unlink()
-                done.append(dict(outcome, state="closed"))
-            except (GovRefused, ifc.InterfaceRefused, OSError) as exc:
-                done.append({"sid": sid, "state": "failed",
-                             "code": getattr(exc, "code", type(exc).__name__),
-                             "detail": str(exc)})
-        return done
-
-    # -- the record and the board -----------------------------------------
+    # -- the record, the board --------------------------------------------
     def _tick_number(self):
         row = self._store().connection().execute(
             "SELECT COALESCE(MAX(tick), 0) FROM snapshots").fetchone()
@@ -489,27 +545,34 @@ class Governor:
             return None
 
     def _record(self, report):
-        """The tick record: one event naming the revision that ran this tick."""
-        number = int(report.tick or 0)
+        """The tick record: always written when the store can be read (B8)."""
+        number = int(report.tick or self._tick_number())
+        report.tick = number
         payload = {"release_revision": report.release.get("revision"),
                    "previous_release_revision": self._previous_revision(),
                    "authorized_revision": report.release.get("authorized"),
-                   "comparison": {key: report.release[key] for key in
+                   "comparison": {key: report.release.get(key) for key in
                                   ("revision", "ok", "changed", "missing",
-                                   "failed", "counts", "elapsed_ns", "at")},
+                                   "failed", "extra", "counts", "elapsed_ns",
+                                   "at", "inside")},
                    "schema_version": state_schema.CONTROL_VERSION,
-                   "spool": report.spool, "cap": report.cap.get("state"),
+                   "adapters": report.adapters,
+                   "spool": {key: report.spool.get(key)
+                             for key in ("answers", "held")},
+                   "hold": {key: report.hold.get(key)
+                            for key in ("evaluated", "released", "still_held")},
+                   "cap": report.cap.get("state"),
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
                    "sessions": len(report.sessions),
-                   "bytecode": {"dont_write": bool(sys.dont_write_bytecode),
-                                "cache_prefix":
-                                    os.environ.get("PYTHONPYCACHEPREFIX")},
+                   "pages": len(report.pages),
+                   "bytecode": report.env,
+                   "refused": report.refused or None,
                    "named": len(report.named)}
-        event = ifc.Event(event_id="tick:%d:record" % number, kind="state",
-                          entity_type="tick", entity_id=str(number),
-                          at=report.at, payload=payload)
-        self._append(self._store().connection(), event, 0)
+        self._store().append(self._store().connection(), ifc.Event(
+            event_id="tick:%d:record" % number, kind="state",
+            entity_type="tick", entity_id=str(number), at=report.at,
+            payload=payload), 0)
         return number
 
     def _publish(self):
@@ -523,134 +586,233 @@ class Governor:
             commands.close()
 
     def _heartbeat(self, report):
-        call = _hook("heartbeat")
+        try:
+            import gov
+        except ImportError:
+            return {"state": "not_installed"}
+        call = gov.hook("heartbeat")
         if call is None:
             return {"state": "not_installed"}
         body = call(report)
         return body if isinstance(body, dict) else {"state": "emitted"}
 
-    # -- the page ----------------------------------------------------------
-    def _page_change(self, comparison, at=None):
-        return self._page(
-            key="bvh:release-changed-%s-%s"
-                % (comparison.revision[:12],
-                   ",".join(comparison.changed or comparison.failed
-                            or comparison.missing)[:24].replace("/", "-")),
-            reason="release_changed",
-            body=("The governor's installed release %s no longer matches its "
-                  "manifest (%d changed, %d missing, %d unreadable): dispatch "
-                  "stops until it is installed again."
-                  % (comparison.revision, len(comparison.changed),
-                     len(comparison.missing), len(comparison.failed))),
-            at=at)
-
-    def _page_schema_refusal(self, exc, at=None):
-        return self._page(
-            key="bvh:store-refused-%s" % (exc.code,),
-            reason="schema_refused",
-            body=("The governor refuses to start against the store at %s "
-                  "(%s): %s. Dispatch stops until a store of this schema version "
-                  "is in place." % (self.db, exc.code, exc.detail or "")),
-            at=at, unrecorded=True)
-
-    def _page(self, *, key, reason, body, at=None, unrecorded=False):
-        """One page through the one path; no page target or adapter is named."""
-        ticket = self.page_ticket
-        if not isinstance(ticket, str) or not ticket.strip():
-            return {"state": "not_configured", "key": key}
-        adapter = self.tracker
-        if adapter is None:
-            return {"state": "no_adapter", "key": key}
-        stamp = at or self.now()
+    def _recover(self, report, code):
+        """After a fault: page where a page is possible, record where it can be."""
+        if report.refused.get("call") in ("open", "start"):
+            return
         try:
-            if unrecorded:
-                # the store refused, so the incident gate cannot answer; the
-                # page still passes the scan (STO-6) and names which check ran
-                body_ = pages.page_unrecorded(
-                    ticket_key=ticket, body=body, key=key, reason=reason,
-                    adapter=adapter, state_root=self.state,
-                    policy=self.policy, at=stamp)
-            else:
-                body_ = pages.page(
-                    ticket_key=ticket, body=body, key=key, reason=reason,
-                    adapter=_gated_tracker(adapter), writer=self.writer(),
-                    conn=self._store().connection(), store=self._store(),
-                    at=stamp)
-            entry = dict(body_.as_dict(), reason=reason)
-        except (pages.PageRefused, ifc.InterfaceRefused,
-                remote_writes.RemoteWriteRefused) as exc:
-            entry = {"key": key, "reason": reason, "state": "refused",
-                     "code": getattr(exc, "code", type(exc).__name__),
-                     "detail": str(exc), "at": stamp}
-        return entry
+            self._store()
+        except Exception:
+            page = self._page_unreadable(code, at=report.at)
+            report.pages.append(page)
+            return
+        if code in (ifc.POLICY_REFUSED, ifc.LEASE_HELD, ifc.SCHEMA_REFUSED,
+                    ifc.SPOOL_UNREADABLE, ifc.ADAPTER_UNKNOWN):
+            report.pages.append(self._page(
+                code, pages.digest_of([("fault", code),
+                                       ("at", report.at[:13])]),
+                "The governor stopped a tick: %s. It starts again on the next "
+                "tick." % code, report, at=report.at))
+        try:
+            report.tick = self._tick_number()
+            self._record(report)
+        except Exception as exc:                    # noqa: BLE001 - named
+            report.named.append({"record": getattr(exc, "code",
+                                                   type(exc).__name__)})
+
+    # -- the session-end pair ---------------------------------------------
+    def ended_marker(self, sid):
+        return Path(self.state) / "ended" / ("%s.json" % sid)
+
+    def _sessions(self, report):
+        done = []
+        folder = Path(self.state) / "ended"
+        if not folder.is_dir():
+            return done
+        for marker in sorted(folder.glob("*.json")):
+            try:
+                body = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                report.moved_aside.append(pages.aside(
+                    self.state, marker.name, "%s: %s"
+                    % (type(exc).__name__, exc)))
+                marker.unlink(missing_ok=True)
+                continue
+            if not isinstance(body, dict) or any(
+                    not isinstance(body.get(key), str) or not body.get(key)
+                    for key in MARKER_KEYS):
+                report.moved_aside.append(pages.aside(
+                    self.state, json.dumps(body, sort_keys=True),
+                    "a marker names its sid, log and trace"))
+                marker.unlink(missing_ok=True)
+                continue
+            try:
+                closed = self.end_session(body["sid"], body["log"],
+                                          body["trace"], at=report.at)
+                done.append(closed)
+                marker.unlink(missing_ok=True)
+                if closed.get("state") == "closed":
+                    import dispatch
+                    done.append(dict(dispatch.ask_after_close(
+                        self, closed["sid"], at=report.at), sid=closed["sid"]))
+            except (GovRefused, ifc.InterfaceRefused, OSError, ValueError) as exc:
+                done.append({"sid": body["sid"], "state": "failed",
+                             "code": getattr(exc, "code", type(exc).__name__),
+                             "detail": str(exc)[:400]})
+        return done
+
+    def end_session(self, sid, log_path, trace_path, at=None):
+        """`capture(final=True)` before `close_session`, and one close only."""
+        import owner_count
+        import owner_input
+        if not isinstance(sid, str) or not sid.strip():
+            raise GovRefused("end_session", ifc.ARGUMENT_MISSING, "no session id")
+        for name, value in (("log_path", log_path), ("trace_path", trace_path)):
+            if not isinstance(value, str) or not os.path.isabs(value):
+                raise GovRefused("end_session", ifc.ARGUMENT_MISSING,
+                                 "%s is not an absolute path" % name)
+        stamp = clock.now(at or self.now())
+        conn = self._store().connection()
+        already = conn.execute(
+            "SELECT 1 FROM events WHERE entity_type='session' AND entity_id=? "
+            "AND id LIKE 'closed_copy:%'", (sid,)).fetchone()
+        if already is not None:
+            return {"sid": sid, "state": "already_closed", "at": stamp}
+        trace = state_schema.open_trace(trace_path)
+        try:
+            owner_input.capture(trace, sid, log_path, at=stamp, final=True)
+        finally:
+            trace.close()
+        trace = state_schema.open_trace(trace_path)
+        try:
+            closed = owner_count.close_session(conn, trace, sid, log_path,
+                                               self.custody, at=stamp)
+        finally:
+            trace.close()
+        body = {"sid": sid, "at": stamp, "log": log_path, "trace": trace_path,
+                "comparison": closed.get("comparison", {}),
+                "copy": closed.get("copy", {})}
+        revision = self._store().current_revision(conn, "session", sid)
+        self._store().append(conn, ifc.Event(
+            event_id="session_end:%s:%s" % (sid, stamp), kind="state",
+            entity_type="session", entity_id=sid, at=stamp,
+            payload={key: body[key] for key in
+                     ("at", "log", "trace", "comparison", "copy")}), revision)
+        return dict(body, state="closed")
 
     # -- the loop ----------------------------------------------------------
-    def run(self, once=False):
+    def run(self, once=False, sleep=None):
+        sleep = sleep or time.sleep
         while True:
             report = self.run_tick()
             if once:
                 return report
-            self._sleep(TICK_SECONDS)
-
-    def _append(self, conn, event, expected_revision):
-        return self._store().append(conn, event, expected_revision)
+            sleep(TICK_SECONDS)
 
 
-def _hook(name):
-    try:
-        import gov
-    except ImportError:            # imported flat (a test of this module)
-        return None
-    return gov.hook(name)
+def reading_now(state_root, leases=None, host=None, policy=None):
+    """The cap reading the tick takes itself: disk, RAM, the classes, the host.
 
-
-def _gated_tracker(adapter):
-    """The page path wants the gate's tracker; a bare one is wrapped here once."""
-    import outbound_gate
-    if isinstance(adapter, outbound_gate.GatedTrackerAdapter):
-        return adapter
-    raise pages.PageRefused(
-        "page", ifc.POLICY_REFUSED,
-        "the tracker is not the gated adapter; the governor's page is an "
-        "outbound write and goes through the gate (STO-6)")
-
-
-def _default_dispatch():
-    for name in ("dispatch", "gov.dispatch"):
+    What the host can answer is measured: a session whose activity is `busy` is
+    one request in flight. What nothing can answer is named as unmeasured in
+    `provider_source` — the token count is not readable from here (GOV-5's
+    preflight owns it), so it is counted as zero **and said so**, rather than
+    stopping every dispatch on a term no lane can feed yet.
+    """
+    usage = shutil.disk_usage(state_root)
+    busy, seen = 0, 0
+    rows = []
+    if leases is not None:
         try:
-            module = __import__(name, fromlist=["tick"])
-        except ImportError:
-            continue
-        return getattr(module, "tick", None)
-    return None
+            rows = leases.held_slots()
+        except Exception:                  # noqa: BLE001 - unreadable holds
+            rows = []
+    if host is not None and hasattr(host, "activity"):
+        for slot in rows:
+            seen += 1
+            try:
+                activity = host.activity(slot.session_id)
+            except Exception:              # noqa: BLE001 - unreadable is not busy
+                continue
+            state = getattr(activity, "activity", None)
+            if state is None and isinstance(activity, dict):
+                state = activity.get("state")
+            if str(state or "").lower() not in ("idle", ""):
+                busy += 1
+    row = {"free_bytes": int(usage.free), "ram_bytes": _free_ram(),
+           "wt_bytes": _folder_bytes(_root("wt")),
+           "cache_bytes": _folder_bytes(_root("cache")),
+           "session_bytes": _folder_bytes(_root("sessions")),
+           "provider_in_flight": busy, "provider_input_tokens": 0,
+           "provider_credit": None,
+           "provider_source": "tick: %d busy of %d slots; tokens unmeasured "
+                              "(counted 0, GOV-5 owns them)" % (busy, seen)}
+    return row
 
 
-def _store_refused(exc, report):
-    return GovRefused("tick", ifc.SCHEMA_REFUSED, str(exc), report=report)
-
-
-def run_tick(config, *, tracker=None, code_host=None, adapter=None, clock=None,
-             dispatch=None, lock=None):
-    """One tick from a configuration mapping; the caller keeps no state."""
-    governor = Governor(config, tracker=tracker, code_host=code_host,
-                        adapter=adapter, clock=clock, dispatch=dispatch,
-                        lock=lock)
+def _root(name):
     try:
-        return governor.run_tick()
-    finally:
-        governor.close()
+        import paths
+        return str(paths.get(name))
+    except Exception:                # noqa: BLE001 - an unreadable root is None
+        return None
 
 
-def main(argv=None):                     # pragma: no cover - the shipped CLI
+def _folder_bytes(path, cap=20000):
+    if not path or not os.path.isdir(path):
+        return 0
+    total, seen = 0, 0
+    for base, dirs, files in os.walk(path):
+        for name in files:
+            seen += 1
+            if seen > cap:
+                return total
+            try:
+                total += os.path.getsize(os.path.join(base, name))
+            except OSError:
+                continue
+    return total
+
+
+def _free_ram():
+    """Free physical memory in bytes, or None where it cannot be read."""
+    if os.name != "nt":
+        return None
+
+    class _Memory(ctypes.Structure):
+        """MEMORYSTATUSEX: two DWORDs and seven DWORDLONGs, 64 bytes in all."""
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                    ("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong),
+                    ("total_page", ctypes.c_ulonglong),
+                    ("free_page", ctypes.c_ulonglong),
+                    ("total_virtual", ctypes.c_ulonglong),
+                    ("free_virtual", ctypes.c_ulonglong),
+                    ("available_extended", ctypes.c_ulonglong)]
+
+    status = _Memory()
+    status.length = ctypes.sizeof(_Memory)
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        call = kernel.GlobalMemoryStatusEx
+        call.argtypes = [ctypes.POINTER(_Memory)]
+        call.restype = ctypes.c_int
+        if not call(ctypes.byref(status)):
+            return None
+    except (OSError, AttributeError):
+        return None
+    value = int(status.free)
+    return value if value > 0 else None
+
+
+def main(argv=None):                       # pragma: no cover - the shipped CLI
     parser = argparse.ArgumentParser(
         prog="gov.tick",
-        description="the governor's tick: spool, snapshot, release, dispatch")
+        description="the governor: spool, snapshot, release, dispatch")
     parser.add_argument("--config", required=True,
                         help="the governor's configuration (JSON, absolute paths)")
     parser.add_argument("--once", action="store_true",
                         help="one tick, then exit (the scheduled task's shape)")
-    parser.add_argument("--interval", type=float, default=TICK_SECONDS,
-                        help="seconds between ticks when not --once")
+    parser.add_argument("--interval", type=float, default=TICK_SECONDS)
     args = parser.parse_args(argv)
     try:
         config = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -658,7 +820,13 @@ def main(argv=None):                     # pragma: no cover - the shipped CLI
         print(json.dumps({"state": "refused", "code": ifc.ARGUMENT_MISSING,
                           "detail": "%s: %s" % (type(exc).__name__, exc)}))
         return EXIT_REFUSED
-    governor = Governor(config)
+    try:
+        governor = Governor(config)
+    except GovRefused as exc:
+        print(json.dumps({"state": "refused", "call": exc.call,
+                          "code": exc.code, "detail": exc.detail},
+                         sort_keys=True))
+        return EXIT_REFUSED
     try:
         while True:
             try:
@@ -669,11 +837,6 @@ def main(argv=None):                     # pragma: no cover - the shipped CLI
                                   "report": (exc.report.as_dict()
                                              if exc.report is not None else None)},
                                  sort_keys=True))
-                return EXIT_REFUSED
-            except state_schema.SchemaRefused as exc:
-                print(json.dumps({"state": "refused",
-                                  "code": ifc.SCHEMA_REFUSED,
-                                  "detail": str(exc)}, sort_keys=True))
                 return EXIT_REFUSED
             print(json.dumps(report.as_dict(), sort_keys=True))
             if args.once:

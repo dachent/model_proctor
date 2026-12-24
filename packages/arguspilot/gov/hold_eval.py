@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""hold_eval — the owner holds, evaluated every tick (AUT-1 R8/R9, OM1-05/12).
+"""hold_eval — the owner holds, evaluated on every tick (AUT-1, B13).
 
-A hold is a ledger record with a scope and typed release predicates; the
-governor evaluates them **every tick**, reports what it found, releases the hold
-in the tick where every predicate is met, and keeps dispatching lead-owned work
-the hold does not gate. Two rules this module keeps:
+A hold is a ledger record with a scope and typed release predicates. The tick
+evaluates **every** active hold on **every** tick — paused, stopped or not — with
+the facts the holds themselves ask for:
 
-  * a hold **without a predicate is refused** where it is placed
-    (`AuthorityRegister.place_hold` refuses it with
-    `hold_predicate_required`); this module never invents one, and a hold row it
-    cannot evaluate is named, not treated as released;
-  * the scope vocabulary is the shipped one (`StateCommands._scope_covers`): a
-    hold on a lane covers its children, a hold on a sprint covers the sprint, and
-    a hold on a ticket or an action covers exactly that. Work outside every held
-    scope is not gated, so it is dispatched during the hold.
+  * `ticket_status`, read from the ledger's tickets;
+  * `pr_merged`, read through the code host for each (repo, number) a hold names;
+  * `ruling_present`, read from the register's own rulings;
+  * `at_green`, which needs a receipt the harness does not have yet (S-PLN's
+    mapping): it is **unreadable**, so the hold that needs it stays held and is
+    named, never released on a guess.
 
-Facts are built from the caller's own reads and passed as the closed vocabulary
-`core/grant_register.py` accepts (`ticket_status`, `pr_merged`, `at_green`,
-`ruling_present`, `now`); a fact the mapping does not carry is unmet, never met.
+A fact that cannot be read keeps its hold and is named in the answer. The scope
+rule is the shipped one (`StateCommands._scope_covers`): a hold on a lane covers
+its children, a hold on a sprint covers the sprint, one on a ticket or an action
+covers exactly that — so work no hold scopes is dispatched during a hold.
 
 Stdlib only, Python 3.10.
 """
@@ -30,6 +28,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import state_commands  # noqa: E402
 
@@ -38,7 +37,7 @@ ACTIVE = ("held", "active", "pending")
 
 
 class HoldRefused(RuntimeError):
-    """A hold read or evaluation this module will not call done."""
+    """A hold read this module will not call done."""
 
     def __init__(self, call, code, detail=None):
         self.call = call
@@ -48,56 +47,85 @@ class HoldRefused(RuntimeError):
 
 
 def active(register):
-    """The active holds, read from the register; an unreadable one is a refusal."""
+    """The active holds; an unreadable register refuses, it is never "none"."""
     try:
         holds = register.holds()
-    except Exception as exc:                   # noqa: BLE001 - never "no holds"
+    except Exception as exc:                   # noqa: BLE001
         code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
         raise HoldRefused("active", code,
-                          "the register's holds cannot be read: %s" % (exc,)) from None
+                          "the register's holds cannot be read: %s" % (exc,)
+                          ) from None
     return [one for one in holds if getattr(one, "state", None) in ACTIVE]
 
 
-def register_time(text):
-    """A zoned UTC stamp in the register's own spelling (UTC, no offset).
+def facts(governor, holds, at=None):
+    """The facts the holds ask for, and the ones that could not be read."""
+    conn = governor.store().connection()
+    body = {"now": clock.plain(at or governor.now())}
+    unreadable = []
+    states = {}
+    for row in conn.execute("SELECT key, state FROM tickets"):
+        states[row["key"]] = row["state"]
+    if states:
+        body["ticket_status"] = states
+    merged, rulings, green = {}, {}, {}
+    for hold in holds or ():
+        for predicate in getattr(hold, "predicates", ()) or ():
+            kind = getattr(predicate, "predicate_type", None)
+            if kind == "pr_merged":
+                key = getattr(predicate, "repo", "") or ""
+                number = getattr(predicate, "pr_number", None)
+                try:
+                    view = governor.code_host.pr_state(number)
+                    merged.setdefault(key, {})[number] = bool(
+                        getattr(view, "merge_sha", None))
+                except Exception as exc:       # noqa: BLE001 - kept, named
+                    unreadable.append({"fact": "pr_merged", "repo": key,
+                                       "pr": number,
+                                       "code": getattr(exc, "code",
+                                                       type(exc).__name__)})
+            elif kind == "ruling_present":
+                ruling = getattr(predicate, "ruling_id", "") or ""
+                try:
+                    row = conn.execute("SELECT 1 FROM rulings WHERE id=?",
+                                       (ruling,)).fetchone()
+                    rulings[ruling] = row is not None
+                except Exception as exc:       # noqa: BLE001
+                    unreadable.append({"fact": "ruling_present",
+                                       "ruling": ruling,
+                                       "code": getattr(exc, "code",
+                                                       type(exc).__name__)})
+            elif kind == "at_green":
+                at_id = getattr(predicate, "at_id", "") or ""
+                unreadable.append({"fact": "at_green", "at": at_id,
+                                   "code": ifc.NOT_IMPLEMENTED,
+                                   "why": "no receipt links an AT to a green "
+                                          "row yet (S-PLN)"})
+    if merged:
+        body["pr_merged"] = merged
+    if rulings:
+        body["ruling_present"] = rulings
+    if green:
+        body["at_green"] = green
+    return body, unreadable
 
-    `core/grant_register.py` accepts one spelling for `now` (`YYYY-MM-DDTHH:MM:SS`,
-    UTC, no offset) and refuses the rest. The governor's times are zoned, so the
-    conversion happens here, once, and a stamp it cannot read is passed through
-    unchanged (the register then refuses it by name, which is the honest answer).
-    """
-    if not isinstance(text, str):
-        return text
-    for suffix in ("+00:00", "Z", "z"):
-        if text.endswith(suffix):
-            return text[:-len(suffix)]
-    return text
 
-
-def evaluate(register, facts, *, at=None):
-    """Evaluate every active hold; one released in this tick is reported so.
-
-    `facts` is the closed vocabulary, built by the caller from its own reads. A
-    hold whose predicates are all met is released by the register in this call
-    (one tick, not two); a hold the register will not evaluate is named with its
-    code, and nothing else about it is inferred.
-    """
-    if not isinstance(facts, dict):
+def evaluate(register, facts_map):
+    """Evaluate every active hold; those released in this call are reported."""
+    if not isinstance(facts_map, dict):
         raise HoldRefused("evaluate", ifc.ARGUMENT_MISSING,
                           "facts is a mapping keyed by predicate type")
-    facts = dict(facts)
-    if "now" in facts:
-        facts["now"] = register_time(facts["now"])
     body = {"evaluated": [], "released": [], "still_held": [], "named": []}
     for hold in active(register):
         try:
-            after = register.evaluate_hold(getattr(hold, "hold_id", ""), facts)
+            after = register.evaluate_hold(getattr(hold, "hold_id", ""),
+                                           facts_map)
         except Exception as exc:               # noqa: BLE001 - named, not released
             body["named"].append(
                 {"hold_id": getattr(hold, "hold_id", None),
                  "scope": getattr(hold, "scope", None),
                  "code": getattr(exc, "code", None) or type(exc).__name__,
-                 "detail": str(exc)})
+                 "detail": str(exc)[:300]})
             continue
         row = {"hold_id": getattr(after, "hold_id", None),
                "scope": getattr(after, "scope", None),
@@ -105,10 +133,8 @@ def evaluate(register, facts, *, at=None):
                "predicates": [getattr(one, "predicate_type", None)
                               for one in getattr(after, "predicates", ())]}
         body["evaluated"].append(row)
-        if row["state"] == "released":
-            body["released"].append(row)
-        else:
-            body["still_held"].append(row)
+        (body["released"] if row["state"] == "released"
+         else body["still_held"]).append(row)
     return body
 
 
@@ -122,16 +148,11 @@ def gating(holds, *, lane=None, ticket=None, action=None):
 
 
 def gated(holds, *, lane=None, ticket=None, action="dispatch"):
-    """True when this work is gated; the scope rule decides, never the caller."""
     return gating(holds, lane=lane, ticket=ticket, action=action) is not None
 
 
 def lead_work(holds, tickets):
-    """The tickets no hold gates: lead-owned work keeps running during a hold.
-
-    `tickets` are mappings with `key` and optionally `lane`; the answer keeps
-    their order and names, for each gated one, the hold that gates it.
-    """
+    """The tickets no hold gates; the gated ones name the hold that gates them."""
     free, held = [], []
     for row in tickets or ():
         if not isinstance(row, dict) or not row.get("key"):

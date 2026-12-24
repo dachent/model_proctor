@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
-"""pages — the one way the governor pages you (4.3a item 2, STO-6, LED-4).
+"""pages — one page per condition, and never a second one for it (B2-B4, B10).
 
-A page is a comment that mentions you on one fixed issue of the project's
-tracker, and it is **delivered** only when it is read back by id. The page is an
-outbound write, so it goes through the gate (`core/outbound_gate.py`): the
-adapter this module writes through must be the gated tracker, and every write
-carries its key (`bvh:<intent id>`) in the body, so a page that landed is found
-again by its key after a crash and never posted twice.
+A page is a comment that mentions the owner on the project's page issue. The
+rules this module holds:
 
-Two calls, one path:
-
-  * `page(...)` — the ledger can take the event: the write goes through
-    `core/remote_writes.py` (an intent row, the write, a result row), the comment
-    is read back by id, and the delivery is one `page` event;
-  * `page_unrecorded(...)` — the store refused to open (a schema version this
-    governor does not run), so no row can be written: the page is sent through
-    the gated adapter, read back by id, and its delivery is spilled to one file
-    under the state root. `drain(...)` records every spilled page in the ledger
-    at the next tick that has a store of this version, by the same event id, so a
-    repeated drain writes nothing twice.
-
-The test of a page is the comment's id, not the adapter's word: a reply that
-says "ok" with no comment behind it is `adapter_unknown`, and the page is not
-counted as delivered.
+  * **one object per condition.** The key is a digest of the whole condition —
+    the refusal code and the store's identity, or the release revision and every
+    file's digest — plus the condition's occurrence number. Before anything is
+    posted the key is looked up in the ledger **and** in the spill file, so a
+    governor restarted for ever still posts one page; when the condition clears
+    and comes back, its occurrence number moves and the page is new;
+  * **no path, no id, no free text in a body.** The text is a constant per
+    condition plus the code from the closed list;
+  * **the store that cannot be read has its own path.** The page for a store of
+    another schema version goes through the *raw* tracker and the outbound scan
+    (the incident gate reads that store, so it cannot answer); it is the one
+    named exception to the gate, and `tick.py` keeps the raw adapter private to
+    it. Every other page goes through the gate;
+  * **a spilled line is never lost.** `drain` records what it can and rewrites
+    the file through a temporary file and `os.replace`; a line it cannot read is
+    moved aside under its own name and named in the answer.
 
 Stdlib only, Python 3.10.
 """
@@ -39,16 +36,22 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import outbound_gate  # noqa: E402
 import outbound_scan  # noqa: E402
-import release  # noqa: E402
 import remote_writes  # noqa: E402
 
 INTERFACE = "Page"
 SPILL_NAME = "pages.jsonl"
-ENTITY = "page"
-EVENT_ID = "page:%s:delivered"
+ASIDE_NAME = "pages-aside"
+CONDITION_ENTITY = "page_condition"
+PAGE_ENTITY = "page"
+KEY_PREFIX = "bvh:page:"
+#: The one body of the unreadable-store page: a constant, plus the code.
+UNREADABLE_TEXT = ("The governor cannot read its own store and has stopped. "
+                   "Dispatch stays stopped until a store of this schema version "
+                   "is in place.")
 
 
 class PageRefused(RuntimeError):
@@ -62,8 +65,6 @@ class PageRefused(RuntimeError):
 
 
 class Page(NamedTuple):
-    """One page and what is known about its delivery."""
-
     key: str
     ticket: str
     state: str
@@ -71,11 +72,13 @@ class Page(NamedTuple):
     remote_id: str
     at: str
     recorded: bool
+    occurrence: int = 0
 
     def as_dict(self):
         return {"key": self.key, "ticket": self.ticket, "state": self.state,
                 "comment_id": self.comment_id, "remote_id": self.remote_id,
-                "at": self.at, "recorded": self.recorded}
+                "at": self.at, "recorded": self.recorded,
+                "occurrence": self.occurrence}
 
 
 def _text(value, call, name):
@@ -84,26 +87,119 @@ def _text(value, call, name):
     return value
 
 
+def digest_of(parts):
+    """The digest of a whole condition: an ordered list of (name, value) pairs."""
+    if not isinstance(parts, (list, tuple)) or not parts:
+        raise PageRefused("digest_of", ifc.ARGUMENT_MISSING,
+                          "a condition is a list of (name, value) pairs")
+    rows = []
+    for one in parts:
+        if not isinstance(one, (list, tuple)) or len(one) != 2:
+            raise PageRefused("digest_of", ifc.REQUEST_INVALID,
+                              "a condition part is (name, value)")
+        rows.append([str(one[0]), one[1]])
+    material = json.dumps(rows, sort_keys=True, ensure_ascii=True,
+                          separators=(",", ":"))
+    return hashlib.sha256(material.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def key_for(code, digest, occurrence):
+    """The page's key: the code, the condition's digest and its occurrence.
+
+    The occurrence is what makes a condition that clears and comes back a new
+    page, while a condition that never cleared stays one page for ever.
+    """
+    _text(code, "key_for", "code")
+    _text(digest, "key_for", "digest")
+    if not isinstance(occurrence, int) or isinstance(occurrence, bool) \
+            or occurrence < 1:
+        raise PageRefused("key_for", ifc.REQUEST_INVALID,
+                          "an occurrence is a whole number from one")
+    return "%s%s:%s:%d" % (KEY_PREFIX, code, digest[:16], occurrence)
+
+
+# -- the condition, as the ledger records it -------------------------------
+def _record_event(store, conn, event):
+    """One event at the revision its entity is at (the ledger's own CAS)."""
+    revision = store.current_revision(conn, event.entity_type, event.entity_id)
+    return store.append(conn, event, revision)
+
+
+def _condition_events(conn, entity):
+    out = []
+    for row in conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
+            "ORDER BY seq", (CONDITION_ENTITY, entity)):
+        try:
+            out.append(json.loads(row["payload"] or "{}"))
+        except ValueError:
+            out.append({"state": "unreadable"})
+    return out
+
+
+def open_condition(store, conn, code, digest, *, at=None):
+    """The open occurrence of this condition: the last one if it is still open."""
+    _text(code, "open_condition", "code")
+    _text(digest, "open_condition", "digest")
+    entity = "%s:%s" % (code, digest[:16])
+    history = _condition_events(conn, entity)
+    opens = [one for one in history if one.get("state") == "open"]
+    if history and history[-1].get("state") == "open":
+        last = history[-1]
+        return {"entity": entity, "code": code, "digest": digest,
+                "occurrence": int(last.get("occurrence") or 1),
+                "key": last.get("key") or key_for(code, digest, 1),
+                "new": False, "opened": False}
+    occurrence = len(opens) + 1
+    key = key_for(code, digest, occurrence)
+    stamp = clock.now(at)
+    _record_event(store, conn, ifc.Event(
+        event_id="condition:%s:%d:open" % (entity, occurrence), kind="state",
+        entity_type=CONDITION_ENTITY, entity_id=entity, at=stamp,
+        payload={"state": "open", "code": code, "digest": digest,
+                 "occurrence": occurrence, "key": key, "at": stamp}))
+    return {"entity": entity, "code": code, "digest": digest,
+            "occurrence": occurrence, "key": key,
+            "new": occurrence == 1, "opened": True}
+
+
+def clear_conditions(store, conn, keep, *, at=None):
+    """Close every open condition whose entity is not in `keep` (B3)."""
+    stamp = clock.now(at)
+    closed = []
+    rows = conn.execute(
+        "SELECT DISTINCT entity_id FROM events WHERE entity_type=?",
+        (CONDITION_ENTITY,)).fetchall()
+    for row in rows:
+        entity = row["entity_id"]
+        if entity in keep:
+            continue
+        history = _condition_events(conn, entity)
+        if not history or history[-1].get("state") != "open":
+            continue
+        last = history[-1]
+        occurrence = int(last.get("occurrence") or 1)
+        _record_event(store, conn, ifc.Event(
+            event_id="condition:%s:%d:closed" % (entity, occurrence),
+            kind="state", entity_type=CONDITION_ENTITY, entity_id=entity,
+            at=stamp, payload={"state": "closed", "occurrence": occurrence,
+                               "at": stamp}))
+        closed.append(entity)
+    return closed
+
+
+# -- the two write paths ---------------------------------------------------
 def _gated(adapter, call):
-    """Only the gate's own tracker writes: a bare adapter is refused by name."""
-    if adapter is None:
-        raise PageRefused(call, ifc.ARGUMENT_MISSING,
-                          "a page needs the project's tracker adapter")
     if not isinstance(adapter, outbound_gate.GatedTrackerAdapter):
         raise PageRefused(
             call, ifc.POLICY_REFUSED,
-            "the adapter is not the gated tracker, so the page would leave "
-            "without the outbound check (STO-6); wrap it with "
+            "this page goes through the gate (STO-6); wrap the tracker with "
             "OutboundGate.gated_tracker")
     return adapter
 
 
-def _event_id(key):
-    return EVENT_ID % key
-
-
 def _read_back(adapter, ticket, key, remote_id, call="page"):
-    """The comment's id, read back from the ticket's own comment list."""
+    """The comment's id, read back from the ticket's own list by that id."""
     if not remote_id:
         raise PageRefused(call, ifc.ADAPTER_UNKNOWN,
                           "the write reported no comment; a page without an id "
@@ -118,14 +214,11 @@ def _read_back(adapter, ticket, key, remote_id, call="page"):
         if getattr(comment, "comment_id", None) != remote_id:
             continue
         if key not in (getattr(comment, "body", "") or ""):
-            raise PageRefused(
-                call, ifc.ADAPTER_UNKNOWN,
-                "comment %r is there without this page's key; a comment is "
-                "delivered when it is this page" % (remote_id,))
+            raise PageRefused(call, ifc.ADAPTER_UNKNOWN,
+                              "the comment is there without this page's key")
         return str(remote_id)
     raise PageRefused(call, ifc.ADAPTER_UNKNOWN,
-                      "comment %r is not in the ticket's list, so the page is "
-                      "not read back" % (remote_id,))
+                      "the comment %r is not in the ticket's list" % (remote_id,))
 
 
 def _lookup(adapter, key, call="page"):
@@ -135,139 +228,110 @@ def _lookup(adapter, key, call="page"):
         raise PageRefused(call, exc.code,
                           "the key %r cannot be looked up: %s"
                           % (key, exc.detail or exc.code)) from None
-    if found is None or getattr(found, "kind", None) not in ("comment",):
+    if found is None or getattr(found, "kind", None) != "comment":
         raise PageRefused(call, ifc.ADAPTER_UNKNOWN,
                           "the key %r names no comment" % (key,))
     return found
 
 
-def page(*, ticket_key, body, key, reason, adapter, writer, conn, store, at=None):
-    """Send one page, read it back by id, record its delivery as a page event.
+def page(store, conn, writer, adapter, *, ticket, key, code, text, at=None,
+         state_root=None):
+    """One page for a readable store: gate, writer, read back by id, one event.
 
-    `body` is the text without the key; `key` is the intent key
-    (`bvh:<intent id>`) that goes into the comment and that a repeat is found by.
-    A key already delivered returns the recorded delivery and sends nothing
-    (LED-4: one object, one row).
+    Before anything is posted the key is looked up in the ledger and in the
+    spill file: a page that is already there is returned, never posted twice.
     """
-    ticket = _text(ticket_key, "page", "ticket_key")
-    text = _text(body, "page", "body")
+    ticket = _text(ticket, "page", "ticket")
     key = _text(key, "page", "key")
-    _text(reason, "page", "reason")
+    code = _text(code, "page", "code")
+    body = _text(text, "page", "text")
     adapter = _gated(adapter, "page")
-    if writer is None or conn is None or store is None:
-        raise PageRefused("page", ifc.ARGUMENT_MISSING,
-                          "the recorded path needs the writer, the connection "
-                          "and the ledger; use page_unrecorded without a store")
-    stored = _recorded(conn, key)
+    stored = posted(conn, key)
     if stored is not None:
         return stored
+    if state_root is not None:
+        spilled_one = spilled_key(state_root, key)
+        if spilled_one is not None:
+            return Page(key, ticket, "delivered", spilled_one["comment_id"],
+                        spilled_one["remote_id"], spilled_one["at"], False,
+                        int(spilled_one.get("occurrence") or 0))
+    if writer is None:
+        raise PageRefused("page", ifc.ARGUMENT_MISSING,
+                          "the recorded path needs the remote writer")
     call = lambda tracked, intent_key: tracked.comment(
-        ticket, remote_writes.body_with_key(text, intent_key), intent_key)
+        ticket, remote_writes.body_with_key(body, intent_key), intent_key)
     try:
         outcome = writer.send(adapter, call, kind="page", target=ticket,
-                              body=text, key=key)
+                              body=body, key=key)
     except remote_writes.RemoteWriteRefused as exc:
         raise PageRefused("page", exc.code, exc.detail) from None
     remote_id = getattr(getattr(outcome, "result", None), "remote_id", None)
-    if getattr(outcome, "state", None) not in ("CONFIRMED", "LANDED", None):
-        raise PageRefused(
-            "page", ifc.ADAPTER_UNKNOWN,
-            "the write is %r, not confirmed; the next tick settles it by its key"
-            % (getattr(outcome, "state", None),))
     comment_id = _read_back(adapter, ticket, key, remote_id)
     found = _lookup(adapter, key)
-    stamp = release_stamp(at)
-    entry = {"key": key, "ticket": ticket, "comment_id": comment_id,
-             "remote_id": str(getattr(found, "remote_id", remote_id)),
-             "reason": reason, "body_hash": hashlib.sha256(
-                 text.encode("utf-8", "surrogatepass")).hexdigest(), "at": stamp}
-    _append(conn, store, entry, at=stamp)
-    return Page(key, ticket, "delivered", comment_id, entry["remote_id"], stamp,
-                True)
+    stamp = clock.now(at)
+    payload = {"ticket": ticket, "comment_id": comment_id,
+               "remote_id": str(getattr(found, "remote_id", remote_id)),
+               "code": code,
+               "text_hash": hashlib.sha256(
+                   body.encode("utf-8", "surrogatepass")).hexdigest(),
+               "at": stamp}
+    _record_event(store, conn, ifc.Event(
+        event_id="page:%s" % key, kind="page", entity_type=PAGE_ENTITY,
+        entity_id=key, at=stamp, payload=payload))
+    return Page(key, ticket, "delivered", comment_id, payload["remote_id"],
+                stamp, True)
 
 
-def page_unrecorded(*, ticket_key, body, key, reason, adapter, state_root,
-                    policy=None, scanner=None, at=None):
-    """A page when no store of this schema version can take its row.
+def page_unreadable(state_root, adapter, *, ticket, key, code, at=None,
+                    policy=None, scanner=None):
+    """The page for a store that cannot be read: the raw tracker and the scan.
 
-    The store that would hold the intent row is the one that refused, so the
-    page cannot pass the incident gate either (it reads the same store). It
-    still passes the outbound **scan** (STO-6) and its key is still in the body;
-    the comment is read back by id and the delivery is spilled under the state
-    root for `drain` to record at the next tick with a store of this version.
-    The entry says which check answered (`gate` or `scan`).
+    This is the one call that touches the raw tracker (B2). The text is the
+    module's constant plus the code; nothing about the store, its path or its
+    rows is written. The delivery is spilled, because there is no store to hold
+    the row.
     """
-    ticket = _text(ticket_key, "page_unrecorded", "ticket_key")
-    text = _text(body, "page_unrecorded", "body")
-    key = _text(key, "page_unrecorded", "key")
-    _text(reason, "page_unrecorded", "reason")
-    adapter, checked = _checked_writer(
-        adapter, policy, scanner, remote_writes.body_with_key(text, key))
-    root = _root(state_root, "page_unrecorded")
-    stamp = release.utc_now(at)
+    ticket = _text(ticket, "page_unreadable", "ticket")
+    key = _text(key, "page_unreadable", "key")
+    code = _text(code, "page_unreadable", "code")
+    if adapter is None:
+        raise PageRefused("page_unreadable", ifc.ARGUMENT_MISSING,
+                          "no tracker adapter")
+    if isinstance(adapter, outbound_gate.GatedTrackerAdapter):
+        raise PageRefused(
+            "page_unreadable", ifc.POLICY_REFUSED,
+            "this path is for the store that cannot be read; a gated tracker "
+            "means the store answered, so the recorded path is the one to use")
+    if policy is None:
+        raise PageRefused("page_unreadable", ifc.POLICY_REFUSED,
+                          "no data_policy: the page still passes the scan (STO-6)")
+    body = "%s (%s)" % (UNREADABLE_TEXT, code)
+    outbound_scan.require_allowed("write", ticket, body=body, policy=policy,
+                                  scanner=scanner)
+    stamp = clock.now(at)
     try:
-        delivery = adapter.comment(ticket,
-                                   remote_writes.body_with_key(text, key), key)
+        delivery = adapter.comment(
+            ticket, remote_writes.body_with_key(body, key), key)
     except outbound_gate.OutboundGateRefused as exc:
-        raise PageRefused("page_unrecorded", exc.code,
-                          "the gate refused the page: %s" % exc.reason) from None
+        raise PageRefused("page_unreadable", exc.code, exc.reason) from None
     except ifc.InterfaceRefused as exc:
-        raise PageRefused("page_unrecorded", exc.code, exc.detail) from None
-    except outbound_scan.OutboundRefused as exc:
-        raise PageRefused("page_unrecorded", ifc.POLICY_REFUSED,
-                          "the scan refused the page: %s" % exc.reason) from None
+        raise PageRefused("page_unreadable", exc.code, exc.detail) from None
     remote_id = getattr(delivery, "remote_id", None)
     comment_id = _read_back(adapter, ticket, key, remote_id,
-                            call="page_unrecorded")
+                            call="page_unreadable")
     entry = {"key": key, "ticket": ticket, "comment_id": comment_id,
-             "remote_id": str(remote_id), "reason": reason, "checked": checked,
-             "body_hash": hashlib.sha256(
-                 text.encode("utf-8", "surrogatepass")).hexdigest(), "at": stamp}
-    spill(root, entry)
+             "remote_id": str(remote_id), "code": code,
+             "text_hash": hashlib.sha256(
+                 body.encode("utf-8", "surrogatepass")).hexdigest(), "at": stamp}
+    spill(state_root, entry)
     return Page(key, ticket, "delivered", comment_id, str(remote_id), stamp,
                 False)
 
 
-def _checked_writer(adapter, policy, scanner, text):
-    """(the writer to use, which check vouched for it).
-
-    The gate when the adapter is the gate's own; otherwise the scan alone over
-    the page's own text, and only when a policy is given — no policy is no scan,
-    and an unwritten page.
-    """
-    if adapter is None:
-        raise PageRefused("page_unrecorded", ifc.ARGUMENT_MISSING,
-                          "a page needs the project's tracker adapter")
-    if isinstance(adapter, outbound_gate.GatedTrackerAdapter):
-        return adapter, "gate"
-    if not callable(getattr(adapter, "comment", None)):
-        raise PageRefused("page_unrecorded", ifc.ARGUMENT_MISSING,
-                          "the adapter cannot comment")
-    if policy is None:
-        raise PageRefused(
-            "page_unrecorded", ifc.POLICY_REFUSED,
-            "the adapter is not the gated one and no data_policy was given, so "
-            "no outbound check could run (STO-6)")
-    outbound_scan.require_allowed("write", "tracker", body=text, policy=policy,
-                                  scanner=scanner)
-    return adapter, "scan"
-
-
-def _append(conn, store, entry, at=None):
-    """One page event; the same key twice is refused by the ledger itself."""
-    event = ifc.Event(
-        event_id=_event_id(entry["key"]), kind="page", entity_type=ENTITY,
-        entity_id=entry["key"], at=release_stamp(at),
-        payload={"ticket": entry["ticket"], "comment_id": entry["comment_id"],
-                 "remote_id": entry["remote_id"], "reason": entry["reason"],
-                 "body_hash": entry["body_hash"]})
-    return store.append(conn, event, 0)
-
-
-def _recorded(conn, key):
-    """The delivery this key already has in the ledger, or None."""
+def posted(conn, key):
+    """The page this key already has in the ledger, or None."""
     row = conn.execute("SELECT payload FROM events WHERE id=?",
-                       (_event_id(key),)).fetchone()
+                       ("page:%s" % key,)).fetchone()
     if row is None:
         return None
     try:
@@ -279,22 +343,24 @@ def _recorded(conn, key):
                 payload.get("at", ""), True)
 
 
-def _root(state_root, call):
+# -- the spill -------------------------------------------------------------
+def _root(state_root):
     if not isinstance(state_root, (str, os.PathLike)) or not str(state_root):
-        raise PageRefused(call, ifc.ARGUMENT_MISSING, "no state root")
-    root = os.path.abspath(str(state_root))
-    return root
+        raise PageRefused("spill", ifc.ARGUMENT_MISSING, "no state root")
+    return Path(os.path.abspath(str(state_root)))
 
 
 def spill_path(state_root):
-    return Path(_root(state_root, "spill")) / SPILL_NAME
+    return _root(state_root) / SPILL_NAME
 
 
-def spill(state_root, entry):
-    """Append one delivery to the spilled file; a failure is named, never lost."""
-    path = spill_path(state_root)
+def aside_path(state_root):
+    return _root(state_root) / ASIDE_NAME
+
+
+def _append(path, entry):
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(entry, sort_keys=True) + "\n"
+    line = json.dumps(entry, sort_keys=True, ensure_ascii=True) + "\n"
     try:
         with open(str(path), "a", encoding="utf-8") as stream:
             stream.write(line)
@@ -307,49 +373,94 @@ def spill(state_root, entry):
     return str(path)
 
 
+def spill(state_root, entry):
+    """Append one delivery; a failure is named, never lost."""
+    return _append(spill_path(state_root), entry)
+
+
+def aside(state_root, raw, why):
+    """Move one unusable line aside under its own name; return that path."""
+    folder = aside_path(state_root)
+    folder.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(str(raw).encode("utf-8", "surrogatepass")
+                            ).hexdigest()[:16]
+    path = folder / ("%s.line" % digest)
+    try:
+        path.write_text(str(raw) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise PageRefused("aside", ifc.SPOOL_UNREADABLE,
+                          "%s cannot be written (%s)"
+                          % (path, type(exc).__name__)) from None
+    return {"path": str(path), "why": why}
+
+
 def spilled(state_root):
-    """The entries the file holds; an unreadable line is named, never skipped."""
+    """(entries, unusable lines) the spill file holds; an unreadable file refuses."""
     path = spill_path(state_root)
     if not path.is_file():
         return [], []
-    entries, unreadable = [], []
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, ValueError) as exc:
         raise PageRefused("spilled", ifc.SPOOL_UNREADABLE,
                           "%s cannot be read (%s)"
                           % (path, type(exc).__name__)) from None
+    entries, unusable = [], []
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
             entry = json.loads(line)
         except ValueError:
-            unreadable.append({"line": number, "why": "not JSON"})
+            unusable.append({"line": number, "raw": line, "why": "not JSON"})
             continue
-        if not isinstance(entry, dict) or not entry.get("key"):
-            unreadable.append({"line": number, "why": "no key"})
+        if not isinstance(entry, dict) or not entry.get("key") \
+                or not entry.get("ticket") or not entry.get("comment_id"):
+            unusable.append({"line": number, "raw": line,
+                             "why": "no key, ticket or comment id"})
             continue
         entries.append(entry)
-    return entries, unreadable
+    return entries, unusable
 
 
-def drain(state_root, conn, store, at=None):
-    """Record every spilled page in the ledger; return the names it recorded.
+def spilled_key(state_root, key):
+    entries, _unusable = spilled(state_root)
+    for entry in entries:
+        if entry.get("key") == key:
+            return entry
+    return None
 
-    A key already in the ledger writes nothing (the event id is the same), so a
-    drain interrupted half-way runs again and finishes. The file is rewritten
-    with what is left — entries the ledger would not take stay there, named.
+
+def drain(state_root, conn, store, *, at=None):
+    """Record what the spill holds; rewrite through a temp file (B10).
+
+    A line it cannot use is moved aside under its own name and named; a line it
+    cannot record stays in the file. The rewrite goes to a temporary file in the
+    same folder and is swapped in with `os.replace`, so a kill during it leaves
+    the old file whole.
     """
     path = spill_path(state_root)
-    entries, unreadable = spilled(state_root)
-    recorded, kept = [], []
+    entries, unusable = spilled(state_root)
+    recorded, kept, moved = [], [], []
+    for line in unusable:
+        moved.append(dict(aside(state_root, line["raw"], line["why"]),
+                          line=line["line"]))
     for entry in entries:
-        if _recorded(conn, entry["key"]) is not None:
+        if posted(conn, entry["key"]) is not None:
             recorded.append(entry["key"])
             continue
         try:
-            _append(conn, store, entry, at=at or entry.get("at"))
+            _record_event(store, conn, ifc.Event(
+                event_id="page:%s" % entry["key"], kind="page",
+                entity_type=PAGE_ENTITY, entity_id=entry["key"],
+                at=clock.now(at or entry.get("at")),
+                payload={"ticket": entry["ticket"],
+                         "comment_id": entry["comment_id"],
+                         "remote_id": entry.get("remote_id", ""),
+                         "code": entry.get("code", ""),
+                         "text_hash": entry.get("text_hash", ""),
+                         "at": clock.now(entry.get("at")),
+                         "from_spill": True}))
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.DUPLICATE_EVENT:
                 recorded.append(entry["key"])
@@ -358,19 +469,24 @@ def drain(state_root, conn, store, at=None):
             continue
         recorded.append(entry["key"])
     if path.is_file():
+        folder = path.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(".%s.tmp" % path.name)
         try:
-            with open(str(path), "w", encoding="utf-8") as stream:
+            with open(str(temporary), "w", encoding="utf-8") as stream:
                 for entry in kept:
-                    stream.write(json.dumps(entry, sort_keys=True) + "\n")
+                    stream.write(json.dumps(entry, sort_keys=True,
+                                            ensure_ascii=True) + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
+            os.replace(str(temporary), str(path))
         except OSError as exc:
+            try:
+                os.unlink(str(temporary))
+            except OSError:
+                pass
             raise PageRefused("drain", ifc.SPOOL_UNREADABLE,
                               "%s cannot be rewritten (%s)"
                               % (path, type(exc).__name__)) from None
-    return recorded, kept, unreadable
-
-
-def release_stamp(at=None):
-    """The one zoned-UTC spelling, so callers need one import for both modules."""
-    return release.utc_now(at)
+    return {"recorded": recorded, "kept": [one["key"] for one in kept],
+            "moved_aside": moved, "unusable": len(unusable)}

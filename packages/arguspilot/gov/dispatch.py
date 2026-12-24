@@ -1,33 +1,29 @@
 #!/usr/bin/env python3
-"""dispatch — what one tick starts, wakes, holds back and closes (GOV-1/6/7, CLO-1/2).
+"""dispatch — what one tick holds, starts, wakes, asks and closes (GOV-1/6/7, CLO).
 
-The tick calls `tick(governor, comparison)`, and this module answers, in this
-order and in one tick:
+`holds` is called by the tick **before** any pause or stop, so a hold is
+evaluated on every tick (B13). `tick` then answers, in this order:
 
-  1. **the asks** (CLO-1 R24): every open Done ask is checked against the hashes
-     it was issued for; an amended acceptance text or a moved landed SHA
-     withdraws the ask before anything else happens;
-  2. **the release** (STO-1): a changed or unreadable release file stops every
-     start this tick — the tick itself pages it;
-  3. **the pause** (STO-1/GOV-6): the class quota and the disk floor, from the
-     last reading, pause dispatch in the same tick it is seen;
-  4. **the holds** (AUT-1): evaluated every tick, released in the tick their
-     predicates are met, and only the work they scope is gated;
-  5. **red main** (GOV-7): a failing run on the base branch opens a lane for it
-     in this tick;
-  6. **the targets** (STO-7/CFG-2): validated before any slot is taken; a target
-     with an invalid config, an unwired scan, a recorded preflight refusal or a
-     seat verdict that is not `ok` is refused by name;
-  7. **the starts and wakes** (GOV-6): a slot is taken **before** each one, and
-     the meter's refusal names the reading and the terms it used.
+  1. **the targets** one at a time: a bad target is one named refusal and the
+     others go on (B8);
+  2. **the release**: a changed or unreadable release file stops every start —
+     the tick has already paged it;
+  3. **the pause**: the disk floor and the class quota from the reading the tick
+     took itself;
+  4. **the idle slots** (`caps.release_idle`): an idle retained session gives its
+     slot back, an unreadable activity keeps it (AC18);
+  5. **red main**, per target repository, from the required checks' own runs
+     (B11);
+  6. **the starts and the wakes**: each through the session adapter, which takes
+     the slot **before** the create or the prompt and renames it to the host
+     session id as soon as the id is known (B6, B7). A lane whose turn is running
+     is *running*, not refused.
 
-A lane is closed only on a read-back of its remote branch and an open pull
-request at the commit the lane verified (CLO-2), and not at all while a worktree
-lease for it is left (STO-2); `complete()` answers that, and `ask_done()` is the
-one way an ask is recorded.
-
-Nothing here writes outside the ledger and the state service, and nothing here
-kills or starts a process by itself: the SessionHost adapter does (P3's).
+`ask_after_close` is the ask's production caller: after a session closes, the
+tick takes the repo's one remote-write lease, reads the branch back and records
+a Done ask only when the branch and an open pull request are at its head
+(CLO-2, STO-2); `complete_lane` is the read-back it uses. `record_preflight`
+records the seat verdict the tick then obeys.
 
 Stdlib only, Python 3.10.
 """
@@ -43,6 +39,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
         sys.path.insert(0, _path)
 
 import caps  # noqa: E402
+import clock  # noqa: E402
 import hold_eval  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import targets as targets_module  # noqa: E402
@@ -52,6 +49,8 @@ ENTITY_PREFLIGHT = "preflight"
 ENTITY_ASK = "done_ask"
 ENTITY_RED = "red_main"
 DONE_ASK = "done_ask:%s:%d"
+PASSED = ("success", "passed", "green")
+PENDING = ("queued", "pending", "in_progress", "waiting", "requested")
 
 
 class DispatchRefused(RuntimeError):
@@ -66,47 +65,8 @@ class DispatchRefused(RuntimeError):
 
 # -- the record ------------------------------------------------------------
 def _append(store, conn, event):
-    """One event on an entity, at the revision the entity is at (CAS by the store)."""
     revision = store.current_revision(conn, event.entity_type, event.entity_id)
     return store.append(conn, event, revision)
-
-
-def record_preflight(store, conn, target_key, verdict, *, by="S7a P5", at=None,
-                     detail=None):
-    """One seat-preflight verdict, as the record dispatch reads (AC20).
-
-    `verdict` is `"passed"` or `"refused"`; the latest record for a target is the
-    one that decides, so a refusal that has been fixed by a later pass does not
-    stop dispatch for ever.
-    """
-    key = str(target_key or "").strip()
-    if not key:
-        raise DispatchRefused("record_preflight", ifc.ARGUMENT_MISSING,
-                              "no target key")
-    if verdict not in ("passed", "refused"):
-        raise DispatchRefused("record_preflight", ifc.REQUEST_INVALID,
-                              "%r is not a verdict" % (verdict,))
-    stamp = at or _now()
-    number = _next(conn, ENTITY_PREFLIGHT, key)
-    event = ifc.Event(event_id="preflight:%s:%d" % (key, number), kind="decision",
-                      entity_type=ENTITY_PREFLIGHT, entity_id=key, at=stamp,
-                      payload={"verdict": verdict, "by": by,
-                               "detail": detail or ""})
-    _append(store, conn, event)
-    return event.payload
-
-
-def preflight_verdict(conn, target_key):
-    """The latest recorded verdict for a target, or None."""
-    row = conn.execute(
-        "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
-        "ORDER BY seq DESC LIMIT 1", (ENTITY_PREFLIGHT, str(target_key))).fetchone()
-    if row is None:
-        return None
-    try:
-        return json.loads(row["payload"] or "{}")
-    except ValueError:
-        return {"verdict": "refused", "detail": "the record cannot be read"}
 
 
 def _next(conn, entity_type, entity_id):
@@ -115,67 +75,86 @@ def _next(conn, entity_type, entity_id):
     return int(row[0] or 0) + 1
 
 
-def _now(at=None):
-    from release import utc_now
-    return utc_now(at)
+def record_preflight(store, conn, target_key, verdict, *, by="S7a P5",
+                     at=None, detail=None):
+    """One seat-preflight verdict; the latest record for a target decides (AC20)."""
+    key = str(target_key or "").strip()
+    if not key:
+        raise DispatchRefused("record_preflight", ifc.ARGUMENT_MISSING,
+                              "no target key")
+    if verdict not in ("passed", "refused"):
+        raise DispatchRefused("record_preflight", ifc.REQUEST_INVALID,
+                              "%r is not a verdict" % (verdict,))
+    stamp = clock.now(at)
+    event = ifc.Event(event_id="preflight:%s:%d" % (key, _next(
+        conn, ENTITY_PREFLIGHT, key)), kind="decision",
+        entity_type=ENTITY_PREFLIGHT, entity_id=key, at=stamp,
+        payload={"verdict": verdict, "by": by, "detail": detail or ""})
+    _append(store, conn, event)
+    return event.payload
 
 
-def _hash(text):
-    return hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()
+def preflight_verdict(conn, target_key):
+    row = conn.execute(
+        "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
+        "ORDER BY seq DESC LIMIT 1",
+        (ENTITY_PREFLIGHT, str(target_key))).fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row["payload"] or "{}")
+    except ValueError:
+        return {"verdict": "refused", "detail": "the record cannot be read"}
 
 
 # -- the asks (CLO-1 R24, CLO-2, STO-2) ------------------------------------
 def asks(conn, ticket=None):
     """The latest ask per ticket, with its state."""
-    sql = ("SELECT entity_id, payload, seq FROM events WHERE entity_type=?")
+    sql = "SELECT entity_id, payload FROM events WHERE entity_type=?"
     args = [ENTITY_ASK]
     if ticket is not None:
         sql += " AND entity_id=?"
         args.append(str(ticket))
-    sql += " ORDER BY seq"
     latest = {}
-    for row in conn.execute(sql, tuple(args)):
+    for row in conn.execute(sql + " ORDER BY seq", tuple(args)):
         try:
-            body = json.loads(row["payload"] or "{}")
+            latest[row["entity_id"]] = json.loads(row["payload"] or "{}")
         except ValueError:
-            body = {"state": "unreadable"}
-        latest[row["entity_id"]] = dict(body, seq=row["seq"])
+            latest[row["entity_id"]] = {"state": "unreadable"}
     return latest
 
 
 def ask_done(store, conn, ticket, *, code_host, leases, repo, base_ref, lane,
              branch, verified_sha, acceptance, at=None):
-    """Record a Done ask, but only on the read-back CLO-2 and STO-2 demand.
-
-    The branch is read back at the commit the lane verified, an open pull request
-    for it is found, and no worktree lease for the lane is left; anything else
-    refuses, so a local-only lane never reads complete.
-    """
+    """Record a Done ask, but only on the CLO-2 and STO-2 read-back."""
     for name, value in (("ticket", ticket), ("repo", repo), ("base_ref", base_ref),
                         ("lane", lane), ("branch", branch),
                         ("verified_sha", verified_sha), ("acceptance", acceptance)):
         if not isinstance(value, str) or not value.strip():
-            raise DispatchRefused("ask_done", ifc.ARGUMENT_MISSING, "no %s" % name)
+            raise DispatchRefused("ask_done", ifc.ARGUMENT_MISSING,
+                                  "no %s" % name)
     complete = complete_lane(code_host, leases, repo=repo, base_ref=base_ref,
                              lane=lane, branch=branch, verified_sha=verified_sha)
     if not complete["complete"]:
         raise DispatchRefused("ask_done", complete["code"], complete["detail"])
-    stamp = _now(at)
+    stamp = clock.now(at)
     number = _next(conn, ENTITY_ASK, ticket)
     payload = {"state": "open", "ticket": ticket, "lane": lane, "repo": repo,
                "branch": branch, "landed": verified_sha,
-               "pr": complete["pr"], "acceptance_hash": _hash(acceptance),
+               "pr": complete["pr"],
+               "acceptance_hash": hashlib.sha256(
+                   acceptance.encode("utf-8", "surrogatepass")).hexdigest(),
                "at": stamp}
     _append(store, conn, ifc.Event(
         event_id=DONE_ASK % (ticket, number), kind="decision",
-        entity_type=ENTITY_ASK, entity_id=ticket, at=stamp,
-        payload=payload, ticket_key=ticket))
+        entity_type=ENTITY_ASK, entity_id=ticket, at=stamp, payload=payload,
+        ticket_key=ticket))
     return payload
 
 
 def complete_lane(code_host, leases, *, repo, base_ref, lane, branch,
                   verified_sha):
-    """CLO-2 and STO-2: remote branch and open PR at the verified commit, no worktree left."""
+    """CLO-2 and STO-2: branch and open PR at the verified commit, no worktree left."""
     if code_host is None:
         return {"complete": False, "code": ifc.ADAPTER_UNKNOWN,
                 "detail": "no code host, so nothing is read back"}
@@ -187,8 +166,7 @@ def complete_lane(code_host, leases, *, repo, base_ref, lane, branch,
                           % (branch, exc.detail or exc.code)}
     if head != verified_sha:
         return {"complete": False, "code": ifc.HEAD_MOVED,
-                "detail": "the remote branch %r is at %s, not the verified %s"
-                          % (branch, head, verified_sha)}
+                "detail": "the remote branch is not at the verified commit"}
     try:
         prs = code_host.list_prs(base_ref)
     except ifc.InterfaceRefused as exc:
@@ -211,7 +189,7 @@ def complete_lane(code_host, leases, *, repo, base_ref, lane, branch,
                           % (exc.detail or exc.code)}
     if getattr(view, "head_sha", None) != verified_sha:
         return {"complete": False, "code": ifc.HEAD_MOVED,
-                "detail": "pull request %r moved to %s" % (number, view.head_sha)}
+                "detail": "pull request %r moved" % (number,)}
     leftover = [one for one in (leases.held() if leases is not None else ())
                 if getattr(one, "kind", None) == "worktree"
                 and (_under(getattr(one, "scope", ""), lane)
@@ -220,8 +198,8 @@ def complete_lane(code_host, leases, *, repo, base_ref, lane, branch,
         return {"complete": False, "code": ifc.LEASE_HELD,
                 "detail": "a worktree lease for the lane is still held: %s"
                           % [one.lease_id for one in leftover]}
-    return {"complete": True, "pr": number, "detail": "read back at %s"
-            % verified_sha}
+    return {"complete": True, "pr": number,
+            "detail": "read back at %s" % verified_sha}
 
 
 def _under(scope, lane):
@@ -232,24 +210,20 @@ def _under(scope, lane):
 
 
 def withdraw_ask(store, conn, ticket, *, acceptance=None, landed=None, at=None):
-    """Withdraw an open ask when what it was issued for has changed (CLO-1 R24).
-
-    The acceptance text and the landed commit are compared with the hashes the
-    ask carries; a difference withdraws the ask in the tick it is seen, and the
-    record says which one moved. Nothing is withdrawn when nothing changed.
-    """
+    """Withdraw an open ask when the acceptance text or the landed sha moved (B12)."""
     current = asks(conn, ticket).get(str(ticket))
     if current is None or current.get("state") != "open":
         return None
     changed = []
-    if acceptance is not None and _hash(acceptance) != current.get(
-            "acceptance_hash"):
+    if acceptance is not None and hashlib.sha256(
+            acceptance.encode("utf-8", "surrogatepass")).hexdigest() != \
+            current.get("acceptance_hash"):
         changed.append("acceptance_text")
     if landed is not None and landed != current.get("landed"):
         changed.append("landed_sha")
     if not changed:
         return None
-    stamp = _now(at)
+    stamp = clock.now(at)
     number = _next(conn, ENTITY_ASK, ticket)
     payload = {"state": "withdrawn", "ticket": str(ticket),
                "changed": changed, "at": stamp,
@@ -262,93 +236,233 @@ def withdraw_ask(store, conn, ticket, *, acceptance=None, landed=None, at=None):
     return payload
 
 
-# -- red main (GOV-7) ------------------------------------------------------
-def red_main(store, conn, code_host, *, repo, base_ref, at=None):
-    """A failing run on the base branch opens a lane in this tick.
+def _withdraw_stale(governor, tickets, at):
+    """Every open ask checked against what its ticket and its branch say now."""
+    out = []
+    conn = governor.store().connection()
+    tracker = governor.tracker
+    code_host = governor.code_host
+    for ticket, ask in asks(conn).items():
+        if ask.get("state") != "open":
+            continue
+        body, landed = None, None
+        if tracker is not None:
+            try:
+                view = tracker.read_ticket(ticket)
+                body = getattr(view, "body", None)
+            except ifc.InterfaceRefused as exc:
+                out.append({"ticket": ticket, "state": "unknown",
+                            "why": exc.code})
+                continue
+        if code_host is not None and ask.get("branch"):
+            try:
+                landed = code_host.read_head(ask["branch"])
+            except ifc.InterfaceRefused as exc:
+                out.append({"ticket": ticket, "state": "unknown",
+                            "why": exc.code})
+                continue
+        if body is None and landed is None:
+            out.append({"ticket": ticket, "state": "unknown",
+                        "why": "neither the ticket nor the branch can be read"})
+            continue
+        withdrawn = withdraw_ask(governor.store(), conn, ticket,
+                                 acceptance=body, landed=landed, at=at)
+        if withdrawn is not None:
+            out.append(withdrawn)
+    return out
 
-    No run for the head is `unknown`, never green. A lane is opened once per
-    head: the ticket key names the commit, and the ledger refuses the second
-    creation.
+
+def ask_after_close(governor, sid, at=None):
+    """The ask's production caller, after a session closed (B14).
+
+    The repo's one remote-write lease is taken for the read-back, so two
+    governors cannot record an ask for one repo at once; the branch is the one
+    the session's lease names, and the commit is that branch's head as the code
+    host answers it at close (a receipt-bound commit, S-PLN, narrows it later).
+    """
+    conn = governor.store().connection()
+    row = conn.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
+    if row is None:
+        return {"state": "no_row"}
+    target = _target_for(governor, row["lane"])
+    if target is None:
+        return {"state": "no_target", "lane": row["lane"]}
+    lease = conn.execute("SELECT * FROM leases WHERE id=?",
+                         (row["lease_id"],)).fetchone() if row["lease_id"] \
+        else None
+    branch = lease["scope"] if lease is not None else None
+    if not branch or governor.code_host is None:
+        return {"state": "unknown", "detail": "no branch or no code host",
+                "lane": row["lane"]}
+    holder = None
+    try:
+        holder = caps.remote_write(governor.leases(), target.repo,
+                                   "governor/ask", _processes(), 60)
+    except caps.CapsRefused as exc:
+        return {"state": "refused", "code": exc.code, "detail": exc.detail}
+    try:
+        head = governor.code_host.read_head(branch)
+        viewed = governor.tracker.read_ticket(target.tracker_ticket) \
+            if governor.tracker is not None else None
+        acceptance = getattr(viewed, "body", None) or ""
+        if not acceptance:
+            return {"state": "unknown",
+                    "detail": "the ticket carries no acceptance text"}
+        ask = ask_done(governor.store(), conn, target.tracker_ticket,
+                       code_host=governor.code_host, leases=governor.leases(),
+                       repo=target.repo, base_ref=target.base_ref,
+                       lane=target.lane, branch=branch, verified_sha=head,
+                       acceptance=acceptance, at=at)
+        return {"state": "asked", "ticket": target.tracker_ticket,
+                "pr": ask.get("pr")}
+    except (DispatchRefused, ifc.InterfaceRefused) as exc:
+        return {"state": "refused", "code": getattr(exc, "code",
+                                                    type(exc).__name__),
+                "detail": str(exc)[:400]}
+    finally:
+        if holder is not None:
+            try:
+                governor.leases().release(holder.lease_id, holder.owner_id,
+                                          "the ask was recorded")
+            except ifc.InterfaceRefused:
+                pass
+
+
+def _processes():
+    return (ifc.ProcessIdentity.current(),)
+
+
+def _target_for(governor, lane):
+    for doc in governor.targets or ():
+        if isinstance(doc, dict) and doc.get("lane") == lane:
+            try:
+                return targets_module.read(doc)
+            except targets_module.TargetRefused:
+                return None
+    return None
+
+
+# -- red main (GOV-7, B11) -------------------------------------------------
+def red_main(store, conn, code_host, *, repo, base_ref, at=None):
+    """The newest finished run of every required check on the head (B11).
+
+    `pending` is pending, a required check with no run is `unknown` and named,
+    and only a finished run that failed makes the head red. A lane is opened once
+    per head; the ticket key names the commit.
     """
     if code_host is None:
-        return {"state": "unknown", "why": "no code host"}
+        return {"state": "unknown", "repo": repo, "why": "no code host"}
     try:
         head = code_host.read_head(base_ref)
-        runs = code_host.runs_for_commit(repo, head)
+        required = list(code_host.required_checks(base_ref) or ())
+        runs = list(code_host.runs_for_commit(repo, head) or ())
     except ifc.InterfaceRefused as exc:
-        return {"state": "unknown", "why": "%s: %s" % (exc.code,
-                                                       exc.detail or "")}
-    if not runs:
-        return {"state": "unknown", "why": "no run for %s" % head,
-                "head": head}
-    try:
-        view = code_host.read_run(getattr(runs[-1], "run_id", None))
-    except ifc.InterfaceRefused as exc:
-        return {"state": "unknown", "why": "%s: %s" % (exc.code,
-                                                       exc.detail or "")}
-    status = str(getattr(view, "status", "") or "").lower()
-    if status in ("success", "passed", "green"):
-        return {"state": "green", "head": head}
-    key = "RED-MAIN-%s" % str(head)[:8].upper()
-    stamp = _now(at)
-    import ledger as ledger_module
-    store_ledger = ledger_module.Ledger(conn=store.connection())
-    payload = {"state": "opened", "head": head, "run": getattr(view, "run_id", None),
-               "status": status, "ticket": key, "at": stamp}
-    if store.connection().execute("SELECT 1 FROM tickets WHERE key=?",
-                                  (key,)).fetchone() is None:
-        store_ledger.create_ticket(store.connection(), key,
-                                   "red main: %s" % str(head)[:12], at=stamp)
-        _append(store, store.connection(), ifc.Event(
-            event_id="red_main:%s:1" % key, kind="decision",
-            entity_type=ENTITY_RED, entity_id=key, at=stamp, payload=payload,
-            ticket_key=key))
-        payload["opened"] = True
-    else:
-        payload["opened"] = False
-    return payload
+        return {"state": "unknown", "repo": repo,
+                "why": "%s: %s" % (exc.code, exc.detail or "")}
+    if not required:
+        return {"state": "unknown", "repo": repo, "head": head,
+                "why": "the branch asks for no required check"}
+    verdicts, missing, pending = {}, [], []
+    for name in required:
+        mine = [run for run in runs if name in tuple(getattr(run, "jobs", ()) or ())]
+        if not mine:
+            missing.append(name)
+            continue
+        try:
+            view = code_host.read_run(getattr(mine[-1], "run_id", None))
+        except ifc.InterfaceRefused as exc:
+            missing.append(name)
+            continue
+        status = str(getattr(view, "status", "") or "").lower()
+        if status in PENDING:
+            pending.append(name)
+        else:
+            verdicts[name] = status
+    failed = sorted(name for name, status in verdicts.items()
+                    if status not in PASSED)
+    body = {"state": "green", "repo": repo, "head": head,
+            "verdicts": verdicts, "missing": missing, "pending": pending}
+    if failed:
+        key = "RED-MAIN-%s" % str(head)[:8].upper()
+        stamp = clock.now(at)
+        body.update(state="red", ticket=key, failed=failed)
+        if conn.execute("SELECT 1 FROM tickets WHERE key=?", (key,)).fetchone() \
+                is None:
+            import ledger as ledger_module
+            ledger_module.Ledger(conn=conn).create_ticket(
+                conn, key, "red main: %s" % str(head)[:12], at=stamp)
+            _append(store, conn, ifc.Event(
+                event_id="red_main:%s:1" % key, kind="decision",
+                entity_type=ENTITY_RED, entity_id=key, at=stamp,
+                ticket_key=key,
+                payload={"repo": repo, "head": head, "failed": failed,
+                         "at": stamp}))
+            body["opened"] = True
+        else:
+            body["opened"] = False
+        return body
+    if pending:
+        body["state"] = "pending"
+    elif missing:
+        body["state"] = "unknown"
+        body["why"] = "no run for %s" % ", ".join(missing)
+    elif not verdicts:
+        body["state"] = "unknown"
+    return body
 
 
-# -- the tick --------------------------------------------------------------
-def tick(governor, comparison, at=None, adapter=None):
-    """One tick's dispatch; the governor is the tick's own object."""
+# -- the tick's two stages -------------------------------------------------
+def holds(governor, report, at=None):
+    """Every hold, every tick, before any pause or stop (B13)."""
+    active = hold_eval.active(governor.register())
+    facts_map, unreadable = hold_eval.facts(governor, active, at=at)
+    body = hold_eval.evaluate(governor.register(), facts_map)
+    body["unreadable"] = unreadable
+    body["active"] = [getattr(one, "hold_id", None) for one in active]
+    return body
+
+
+def tick(governor, report, comparison, at=None):
+    """One tick's dispatch; every fault here is one named refusal (B8)."""
     stamp = at or governor.now()
-    body = {"state": "ok", "at": stamp, "started": [], "woken": [],
-            "refused": [], "ready": [], "asks_withdrawn": [],
-            "holds": {}, "pause": {}, "red_main": {}, "named": []}
-    store = governor.store()
-    conn = store.connection()
-    targets = targets_module.read_all(governor.targets)
-    if not targets:
+    conn = governor.store().connection()
+    body = {"state": "ok", "at": stamp, "targets": [], "ready": [],
+            "started": [], "woken": [], "running": [], "refused": [],
+            "red_main": [], "idle": {}, "asks_withdrawn": [], "named": []}
+    good = []
+    for document in governor.targets or ():
+        try:
+            good.append(targets_module.read(document))
+        except targets_module.TargetRefused as exc:
+            body["refused"].append({"target": (document or {}).get("key"),
+                                    "code": exc.code, "detail": exc.detail})
+    body["targets"] = [one.key for one in good]
+    if not good:
         body["state"] = "no_targets"
         return body
-
-    body["asks_withdrawn"] = _withdraw_stale(governor, conn, targets, stamp)
+    body["asks_withdrawn"] = _withdraw_stale(governor, good, stamp)
     if comparison is not None and getattr(comparison, "ok", None) is False:
         body["state"] = "stopped"
         body["why"] = "release_changed"
         return body
-
-    meter = governor.meter()
-    reading = meter.reading() if meter is not None else None
-    decision = caps.pause(reading, at=stamp)
+    decision = caps.pause(report.cap.get("reading"), at=stamp)
     body["pause"] = decision.as_dict()
     if decision.paused:
         body["state"] = "paused"
         return body
-
-    holds = hold_eval.evaluate(governor.register(), _facts(governor, conn, stamp),
-                               at=stamp)
-    body["holds"] = holds
-    active_holds = hold_eval.active(governor.register())
-
-    if governor.code_host is not None:
-        for target in targets[:1]:
-            body["red_main"] = red_main(store, conn, governor.code_host,
-                                        repo=target.repo,
-                                        base_ref=target.base_ref, at=stamp)
-
-    for target in targets:
+    if governor.host is not None and hasattr(governor.host, "activity"):
+        try:
+            body["idle"] = caps.release_idle(governor.leases(),
+                                             governor.host.activity)
+        except Exception as exc:                # noqa: BLE001 - named
+            body["named"].append({"idle": getattr(exc, "code",
+                                                  type(exc).__name__)})
+    for target in good:
+        body["red_main"].append(red_main(
+            governor.store(), conn, governor.code_host, repo=target.repo,
+            base_ref=target.base_ref, at=stamp))
+    active = hold_eval.active(governor.register())
+    for target in good:
         verdict = preflight_verdict(conn, target.key)
         if verdict is not None and verdict.get("verdict") not in (None, "passed"):
             body["refused"].append(
@@ -357,71 +471,34 @@ def tick(governor, comparison, at=None, adapter=None):
                            % (verdict.get("detail") or verdict.get("verdict"))})
             continue
         try:
-            targets_module.require_dispatchable(
-                target, preflight=_seat(governor, target))
+            targets_module.require_dispatchable(target,
+                                                preflight=_seat(governor, target))
         except targets_module.TargetRefused as exc:
             body["refused"].append({"target": target.key, "code": exc.code,
                                     "detail": exc.detail})
             continue
-        held = hold_eval.gating(active_holds, lane=target.lane,
+        held = hold_eval.gating(active, lane=target.lane,
                                 ticket=target.tracker_ticket, action="dispatch")
         body["ready"].append({"target": target.key, "lane": target.lane,
                               "gated_by": getattr(held, "hold_id", None)})
         if held is not None:
             continue
-        started = _start(governor, conn, target, meter, stamp,
-                         adapter=adapter or governor.adapter)
-        if started.get("state") in ("started", "woken"):
-            body[started["state"]].append(started)
+        one = _start(governor, target, at=stamp)
+        for state in ("started", "woken", "running"):
+            if one.get("state") == state:
+                body[state].append(one)
+                break
         else:
-            body["refused"].append(started)
-    if body["refused"] and not body["started"] and not body["woken"]:
+            body["refused"].append(one)
+    if body["refused"] and not (body["started"] or body["woken"]):
         body["state"] = "refused"
     return body
 
 
-def _withdraw_stale(governor, conn, targets, stamp):
-    out = []
-    tracker = governor.tracker
-    if tracker is None:
-        return out
-    for ticket, ask in asks(conn).items():
-        if ask.get("state") != "open":
-            continue
-        try:
-            view = tracker.read_ticket(ticket)
-        except ifc.InterfaceRefused as exc:
-            out.append({"ticket": ticket, "state": "unknown",
-                        "why": exc.code})
-            continue
-        body = getattr(view, "body", None)
-        if body is None:
-            out.append({"ticket": ticket, "state": "unknown",
-                        "why": "the ticket carries no acceptance text"})
-            continue
-        withdrawn = withdraw_ask(governor.store(), conn, ticket,
-                                 acceptance=body, at=stamp)
-        if withdrawn is not None:
-            out.append(withdrawn)
-    return out
-
-
-def _facts(governor, conn, stamp):
-    """The hold facts this tick can read; anything else is simply absent."""
-    facts = {"now": stamp}
-    states = {}
-    for row in conn.execute("SELECT key, state FROM tickets"):
-        states[row["key"]] = row["state"]
-    if states:
-        facts["ticket_status"] = states
-    return facts
-
-
 def _seat(governor, target):
-    """P5's seat verdict for this target, or None when P5 is not installed."""
     try:
         import gov
-    except ImportError:            # imported flat (a test of this module)
+    except ImportError:
         return None
     call = gov.hook("seats")
     if call is None:
@@ -430,42 +507,101 @@ def _seat(governor, target):
     return body if isinstance(body, dict) else None
 
 
-def _start(governor, conn, target, meter, stamp, adapter=None):
-    """Take the slot, then start or wake; one refusal is one named target."""
-    if adapter is None:
+def _start(governor, target, at=None):
+    """Start or wake one lane through the adapter; the slot comes first (B6/B7)."""
+    host = governor.host
+    if host is None:
         return {"target": target.key, "state": "not_installed",
                 "code": ifc.NOT_IMPLEMENTED,
-                "detail": "no SessionHost adapter: nothing is started (P3)"}
-    session = getattr(adapter, "session_for", lambda _lane: None)(target.lane)
-    action = "start" if session is None else (
-        "wake" if getattr(adapter, "is_idle", lambda _sid: False)(session) else None)
-    if action is None:
-        return {"target": target.key, "state": "running",
-                "detail": "the lane's session is not idle; a running turn is "
-                          "not a start"}
-    session_id = session or ("%s/%s" % (target.lane, stamp))
-    try:
-        # the meter's own clock: its times are `Z`-zoned and a foreign spelling
-        # is refused by it, so the slot is taken with the meter's own time
-        slot = caps.take_slot(meter, target.lane, session_id, agent=target.lane)
-    except caps.CapsRefused as exc:
-        return {"target": target.key, "state": "refused", "code": exc.code,
-                "detail": exc.detail}
-    try:
-        if action == "start":
-            body = adapter.start(target, slot.slot_id)
-            state = "started"
-        else:
-            body = adapter.wake(session_id, slot.slot_id)
-            state = "woken"
-    except Exception as exc:                   # noqa: BLE001 - one named target
+                "detail": "no session adapter in this family"}
+    conn = governor.store().connection()
+    row = conn.execute("SELECT * FROM sessions WHERE lane=? AND state IN "
+                       "('active', 'idle') ORDER BY rowid DESC LIMIT 1",
+                       (target.lane,)).fetchone()
+    stamp = clock.now(at)
+    if row is not None:
         try:
-            caps.release(meter, governor.leases(), slot)
-        except caps.CapsRefused:
-            pass
+            activity = host.activity(row["sid"])
+        except Exception as exc:               # noqa: BLE001 - unreadable holds
+            return {"target": target.key, "state": "running",
+                    "session_id": row["sid"],
+                    "detail": "the activity cannot be read (%s); its slot is "
+                              "kept" % getattr(exc, "code", type(exc).__name__)}
+        state = getattr(activity, "activity", None)
+        if state is None and isinstance(activity, dict):
+            state = activity.get("state")
+        if str(state or "").lower() not in caps.IDLE:
+            return {"target": target.key, "state": "running",
+                    "session_id": row["sid"], "detail": "the turn is running"}
+        return _wake(governor, target, row, stamp)
+    return _bind(governor, target, stamp)
+
+
+def _lease(governor, key, lane):
+    import uuid
+    key = "%s/%s/%s" % (lane, key, uuid.uuid4().hex[:8])
+    try:
+        return key, governor.leases().acquire(
+            "session", key, lane, (ifc.ProcessIdentity.current(),),
+            governor.host.ttl_seconds if governor.host is not None else 14400)
+    except ifc.InterfaceRefused as exc:
+        raise DispatchRefused("start", exc.code, exc.detail) from None
+
+
+def _bind(governor, target, stamp):
+    slot_key, lease = _lease(governor, stamp, target.lane)
+    try:
+        binding = governor.host.bind(target.lane, _title(target.lane),
+                                     lease.lease_id, slot_key)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        _drop_lease(governor, lease, slot_key)
         return {"target": target.key, "state": "refused",
                 "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
-                "detail": str(exc)}
-    return {"target": target.key, "state": state, "lane": target.lane,
-            "session_id": session_id, "slot": slot.slot_id,
-            "detail": body if isinstance(body, str) else ""}
+                "detail": str(exc)[:400]}
+    if not binding.ok:
+        return {"target": target.key, "state": "unresolved",
+                "code": binding.code or ifc.ADAPTER_UNKNOWN,
+                "detail": binding.detail, "slot": binding.slot_id,
+                "slot_key": binding.slot_key}
+    renamed = caps.rename_slot(governor.leases(), binding.slot_id,
+                               binding.slot_key, binding.session_id)
+    return {"target": target.key, "state": "started",
+            "lane": target.lane, "session_id": binding.session_id,
+            "slot": binding.slot_id, "renamed": renamed["renamed"],
+            "name": binding.read_back}
+
+
+def _wake(governor, target, row, stamp):
+    """A wake reuses the session's own lease and slot key (B7)."""
+    lease = governor.store().connection().execute(
+        "SELECT * FROM leases WHERE id=?", (row["lease_id"],)).fetchone()         if row["lease_id"] else None
+    slot_key = lease["scope"] if lease is not None else "%s/%s" % (
+        target.lane, stamp)
+    lease_id = lease["id"] if lease is not None else ""
+    try:
+        sent, slot = governor.host.wake(
+            row["sid"], "The governor resumes this lane.", "gov-" + stamp,
+            lane=target.lane, slot_key=slot_key, lease_id=lease_id)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        return {"target": target.key, "state": "refused",
+                "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
+                "detail": str(exc)[:400]}
+    renamed = caps.rename_slot(governor.leases(), slot.slot_id, slot_key,
+                               row["sid"])
+    return {"target": target.key, "state": "woken", "lane": target.lane,
+            "session_id": row["sid"], "slot": slot.slot_id,
+            "renamed": renamed["renamed"]}
+
+
+def _title(lane):
+    """A lane's session title: `>> <sprint>/<lane>`, or the lane itself."""
+    text = str(lane).strip()
+    return ">> " + text
+
+
+def _drop_lease(governor, lease, slot_key):
+    try:
+        governor.leases().release(lease.lease_id, slot_key,
+                                  "the start did not happen")
+    except ifc.InterfaceRefused:
+        pass

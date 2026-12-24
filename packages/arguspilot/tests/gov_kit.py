@@ -1,12 +1,13 @@
-"""gov_kit — shared helpers for the governor's tests (S7a P1/P2).
+"""gov_kit — the governor's tests' one root and its shipped start-up path.
 
-Every test builds its own temporary governor root (the store, the spool, the
-state root, the custody folder, one release folder and its manifest) and puts it
-away again; nothing touches a real governor root, this machine's running loop or
-the network. `os.environ` and the working directory are saved and restored.
+Every test builds a temporary governor root (store, spool, state, custody, one
+release folder and its manifest, the authorized revision) and starts the
+governor **the way it ships**: `tick.Governor(config)` with the `fake` adapter
+family from `gov/adapters.py` and the default clock. Nothing here injects a clock
+or an adapter the production path does not use; a test that needs another time
+calls `governor.now(at)`.
 
-The fake tracker is the repository's own (`core/tests/adapter_doubles.py`): one
-seeded ticket, comments with ids, a key lookup. It is imported, not copied.
+`os.environ` and the cwd are saved and restored, and the root is removed.
 """
 import json
 import os
@@ -23,22 +24,28 @@ REPO = PKG.parents[1]
 CORE = REPO / "core"
 GOV = PKG / "gov"
 CORE_TESTS = CORE / "tests"
-
-for _path in (CORE, GOV, CORE_TESTS):
+for _path in (CORE, GOV, PKG, _HERE, CORE_TESTS):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
 import adapter_doubles  # noqa: E402
 import interfaces as ifc  # noqa: E402
-import outbound_gate  # noqa: E402
+import quota  # noqa: E402
 import state_schema  # noqa: E402
+import tick  # noqa: E402
 
-POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
 REVISION = "1c011f4fb183807f7821a0062c615c448f308283"
+CAP = {"lane_peak_bytes": 1024 ** 3, "provider_max_in_flight": 100,
+       "provider_max_input_tokens": 10 ** 9, "tokens_per_lane": 1,
+       "max_reading_age_seconds": 600}
+TARGET = {"key": "t-1", "lane": "s7a/lane-a", "repo": "example/assignment",
+          "tracker_ticket": adapter_doubles.TICKET,
+          "base_ref": adapter_doubles.BASE_REF,
+          "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
+          "selection": {"keys": [adapter_doubles.TICKET]}}
 
 
 def force_remove(path):
-    """Remove a temporary root; Windows refuses while a handle is open, briefly."""
     for _attempt in range(5):
         try:
             shutil.rmtree(str(path), ignore_errors=False)
@@ -48,44 +55,8 @@ def force_remove(path):
     shutil.rmtree(str(path), ignore_errors=True)
 
 
-class EnvGuard:
-    """Put back every environment variable a test changed."""
-
-    def __init__(self, *names):
-        self.names = names
-        self.saved = {name: os.environ.get(name) for name in names}
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, kind, exc, trace):
-        self.restore()
-        return False
-
-    def restore(self):
-        for name, value in self.saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-
-
-class Clock:
-    """A fixed clock a test can move; every stored time is zoned UTC."""
-
-    def __init__(self, text="2026-12-24T00:00:00+00:00"):
-        self.text = text
-
-    def __call__(self):
-        return self.text
-
-    def set(self, text):
-        self.text = text
-        return self
-
-
 class Roots:
-    """One temporary governor root, and the configuration that names it."""
+    """One temporary governor root and the configuration that names it."""
 
     def __init__(self, revision=REVISION, files=None, authorized=None):
         self.tmp = Path(tempfile.mkdtemp(prefix="gov-test-"))
@@ -101,27 +72,25 @@ class Roots:
             folder.mkdir(parents=True, exist_ok=True)
         self.manifest = self.release / "release-manifest.json"
         self.authorized_path = self.gov / "authorized.json"
-        self.files = dict(files if files is not None else
-                          {"gov/tick.py": "the tick\n"})
+        self.files = dict(files if files is not None
+                          else {"gov/tick.py": "the tick\n"})
         self.revision = revision
         self.write_release(self.revision, self.files)
         self.authorize(self.revision if authorized is None else authorized)
 
-    # -- the release -------------------------------------------------------
     def write_release(self, revision, files):
-        """The release folder and its manifest, as P6's installer writes them."""
+        import hashlib
         for name in list(self.files):
-            target = self.release / name
-            if target.is_file() and name not in files:
-                target.unlink()
+            if name not in files and (self.release / name).is_file():
+                (self.release / name).unlink()
         hashes = {}
         for name, text in files.items():
             target = self.release / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-            hashes[name] = _sha256(target)
+            hashes[name] = hashlib.sha256(target.read_bytes()).hexdigest()
         body = {"schema": "bvh.release.manifest/1", "revision": revision,
-                "installed_at": "2026-12-24T00:00:00+00:00",
+                "installed_at": "2026-01-01T00:00:00+00:00",
                 "source": "repo@" + revision, "files": hashes}
         self.manifest.write_text(json.dumps(body, indent=2, sort_keys=True),
                                  encoding="utf-8")
@@ -129,27 +98,15 @@ class Roots:
         return body
 
     def authorize(self, revision):
-        self.authorized_path.write_text(
-            json.dumps({"revision": revision}), encoding="utf-8")
+        self.authorized_path.write_text(json.dumps({"revision": revision}),
+                                        encoding="utf-8")
 
-    # -- the store ---------------------------------------------------------
     def store(self, create=True, migrations=None):
         return state_schema.open_control(
             self.db, create=create,
             migrations=migrations or state_schema.CONTROL_MIGRATIONS)
 
-    @staticmethod
-    def mark_incidents_migrated(conn):
-        """What S2-P11-B's import records: the incident store is in control.db.
-
-        Until that import runs, the outbound gate refuses every write (STO-4,
-        fail closed) — which is the honest reading of this head, so every test
-        that expects a write to leave states it first.
-        """
-        return state_schema.set_incidents_source(conn, "control.db")
-
     def newer_store(self):
-        """A store written at the schema version after this one."""
         migrations = tuple(state_schema.CONTROL_MIGRATIONS) + (
             state_schema.Migration(state_schema.CONTROL_VERSION + 1,
                                    "the version after this one", ()),)
@@ -157,15 +114,20 @@ class Roots:
             self.db.unlink()
         return self.store(create=True, migrations=migrations)
 
-    # -- the configuration -------------------------------------------------
+    def migrated_store(self):
+        """A store whose incident import has run (S2-P11-B's precondition)."""
+        conn = self.store()
+        state_schema.set_incidents_source(conn, "control.db")
+        return conn
+
     def config(self, **over):
         body = {"db": str(self.db), "spool": str(self.spool),
                 "state": str(self.state), "custody": str(self.custody),
                 "gov": str(self.gov), "sessions": str(self.sessions),
                 "manifest": str(self.manifest),
                 "authorized": str(self.authorized_path),
-                "policy": POLICY, "page_ticket": adapter_doubles.TICKET,
-                "repo": "example/assignment"}
+                "adapters": "fake", "page_ticket": adapter_doubles.TICKET,
+                "targets": [dict(TARGET)], "cap": dict(CAP)}
         body.update(over)
         return body
 
@@ -173,48 +135,18 @@ class Roots:
         force_remove(self.tmp)
 
 
-def _sha256(path):
-    import hashlib
-    digest = hashlib.sha256()
-    with open(str(path), "rb") as stream:
-        for block in iter(lambda: stream.read(65536), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def tracker():
-    return adapter_doubles.StrictTracker()
-
-
-def gated(adapter, conn, lane="governor", policy=POLICY):
-    """The tracker behind the outbound gate, as the page path requires."""
-    return outbound_gate.OutboundGate(
-        conn=conn, lane=lane, policy=policy).gated_tracker(adapter)
-
-
-def write_request(root, sid, request_id, verb, payload=None, ticket_key=None,
-                  register_revision=0):
-    """One spool request file, written the way `state_service` reads it."""
-    import state_service
-    request = ifc.StateRequest(request_id=request_id, sid=sid, verb=verb,
-                               register_revision=register_revision,
-                               ticket_key=ticket_key, payload=payload or {})
-    state_service.write_request(root.spool, request)
-    return Path(root.spool) / sid / ("req-%s.json" % request_id)
-
-
-def answer(root, sid, request_id):
-    """The answer file's body, or None while the sender still waits."""
-    import state_service
-    try:
-        return state_service.read_answer(root.spool, sid, request_id)
-    except state_service.AnswerPending:
-        return None
+def reading(**over):
+    row = {"free_bytes": quota.DISK_FLOOR + 5 * quota.WORKTREE_LEASE_BYTES,
+           "ram_bytes": 3 * 1024 ** 3, "wt_bytes": 0, "cache_bytes": 0,
+           "session_bytes": 0, "provider_in_flight": None,
+           "provider_input_tokens": None, "provider_credit": None,
+           "provider_source": "tick"}
+    row.update(over)
+    return row
 
 
 def events(conn, entity_type=None, kind=None):
-    sql, args = "SELECT * FROM events", []
-    clauses = []
+    sql, args, clauses = "SELECT * FROM events", [], []
     if entity_type is not None:
         clauses.append("entity_type=?")
         args.append(entity_type)
@@ -223,47 +155,78 @@ def events(conn, entity_type=None, kind=None):
         args.append(kind)
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY seq"
-    return conn.execute(sql, tuple(args)).fetchall()
+    return conn.execute(sql + " ORDER BY seq", tuple(args)).fetchall()
+
+
+def plain(path):
+    """A Windows path with 8.3 names and case resolved (the runner's TEMP is one)."""
+    text = os.path.abspath(str(path))
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+    try:
+        text = os.path.realpath(text)
+    except OSError:
+        pass
+    return os.path.normcase(text)
 
 
 class GovCase(unittest.TestCase):
-    """A temporary root, a saved environment and a clean tidy-up."""
+    """A temporary root, a saved environment, and the shipped start-up path."""
 
     REVISION = REVISION
+    ENV = ("PYTHONPYCACHEPREFIX", "BVH_ROOT", "BVH_PATH_STATE", "BVH_PATH_CUSTODY",
+           "BVH_PATH_GOV", "BVH_PATH_SPOOL", "BVH_PATH_SESSIONS", "BVH_PATH_WT",
+           "BVH_PATH_CACHE", "TEMP", "TMP", "TMPDIR")
 
     def setUp(self):
-        self.env = EnvGuard("PYTHONPYCACHEPREFIX", "BVH_ROOT", "BVH_PATH_STATE",
-                            "BVH_PATH_CUSTODY", "BVH_PATH_GOV", "BVH_PATH_SPOOL",
-                            "BVH_PATH_SESSIONS", "BVH_PATH_WT", "BVH_PATH_CACHE",
-                            "TEMP", "TMP", "TMPDIR")
-        self.env.__enter__()
+        self.saved = {name: os.environ.get(name) for name in self.ENV}
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
+        # this workstation starts Python with a cache prefix; the test process
+        # takes it back so a tick can run, and the guard's own test sets it again
+        self.saved_prefix = sys.pycache_prefix
+        sys.pycache_prefix = None
         self.roots = Roots(revision=self.REVISION)
+        self.conn = self.roots.migrated_store()
         self.addCleanup(self._tidy)
-        self.clock = Clock()
 
     def _tidy(self):
         try:
+            self.conn.close()
+        except Exception:
+            pass
+        try:
             self.roots.close()
         finally:
-            self.env.restore()
+            for name, value in self.saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            sys.pycache_prefix = self.saved_prefix
 
-    def store(self):
-        conn = self.roots.store()
-        self.addCleanup(conn.close)
-        return conn
+    def governor(self, **over):
+        """The governor, started the way it ships, on the fake adapter family."""
+        body = self.roots.config(**over)
+        governor = tick.Governor(body)
+        self.addCleanup(governor.close)
+        return governor
+
+    def tick(self, governor=None):
+        governor = governor or self.governor()
+        return governor.run_tick()
+
+    def tracker(self, governor):
+        return governor._raw_tracker
+
+    def host(self, governor):
+        return governor.host.fake
 
 
 def refused(case, function, code, *args, **kwargs):
-    """Call and assert one documented refusal with its code."""
     try:
         function(*args, **kwargs)
-    except (ifc.InterfaceRefused,) as exc:
-        case.assertEqual(exc.code, code, str(exc))
-        return exc
-    except Exception as exc:                     # noqa: BLE001 - the two types
-        actual = getattr(exc, "code", None)
-        case.assertEqual(actual, code, "%s: %s" % (type(exc).__name__, exc))
+    except Exception as exc:                   # noqa: BLE001 - the code decides
+        case.assertEqual(getattr(exc, "code", None), code,
+                         "%s: %s" % (type(exc).__name__, exc))
         return exc
     case.fail("no refusal; expected %r" % (code,))

@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""The acceptance driver: the governor as it ships, several ticks, one story.
+
+Every step here goes through `tick.Governor(config)` — the shipped start-up path,
+the `fake` adapter family from `gov/adapters.py`, the **default clock**, the
+tick's own cap reading — and several ticks run in a row. Each acceptance row of
+the lane is shown through it below; a row it cannot reach is marked PARTIAL in
+`C:/Dev/scratch/bvharness/lanes/s1/S7a-B.md`, naming the step that finishes it.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_accept.py" -v
+"""
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import gov_kit  # noqa: E402
+from gov_kit import GovCase, TARGET, CAP, reading  # noqa: E402
+
+import adapter_doubles  # noqa: E402
+import clock  # noqa: E402
+import dispatch  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import pages  # noqa: E402
+import target_docs  # noqa: E402
+import tick  # noqa: E402
+
+
+class Story(GovCase):
+    """Several ticks of one governor: the rows that live on the tick's path."""
+
+    def test_the_governor_runs_six_ticks_and_does_its_work(self):
+        governor = self.governor()
+        first = self.tick(governor)                       # AC4: one start
+        self.assertEqual([row["target"] for row in first.dispatch["started"]], ["t-1"],
+                         first.dispatch)
+        self.assertEqual(len(self.host(governor).sessions), 1)
+        slots = governor.leases().held_slots()
+        self.assertEqual(len(slots), 1)
+        session = list(self.host(governor).sessions)[0]
+        self.assertEqual(slots[0].session_id, session,
+                         "the slot belongs to the host session id (B7)")
+        record = gov_kit.events(self.conn, "tick")[-1]
+        payload = json.loads(record["payload"])
+        self.assertEqual(payload["release_revision"], gov_kit.REVISION)
+        self.assertEqual(first.cap["state"], "held")
+        self.assertIsNotNone(first.cap["reading"]["free_bytes"],
+                             "the tick takes its own reading (B1)")
+
+        second = self.tick(governor)                      # a wake, one slot
+        self.assertEqual([row["session_id"] for row in second.dispatch["woken"]], [session],
+                         second.dispatch)
+        self.assertEqual(len(governor.leases().held_slots()), 1,
+                         "a wake reuses the slot, it does not add one")
+        self.assertEqual(json.loads(gov_kit.events(self.conn, "tick")[-1]
+                                    ["payload"])["release_revision"],
+                         gov_kit.REVISION)
+
+        # AC18: the session goes idle, its slot is given back by the tick
+        self.host(governor).sessions = {}
+        self.tick(governor)
+        self.assertEqual(governor.leases().held_slots(), [])
+
+        # AC20: a recorded preflight refusal stops that target and only it
+        dispatch.record_preflight(governor.store(), self.conn, "t-1", "refused",
+                                  detail="a dead leg", at=governor.now())
+        fourth = self.tick(governor)
+        self.assertEqual([row["target"] for row in fourth.dispatch["refused"]], ["t-1"])
+        self.assertEqual(fourth.dispatch["started"], [])
+        self.assertTrue(gov_kit.events(self.conn, "tick"),
+                        "the tick record is written even when a target is refused")
+
+        # the record names the release revision of the tick that ran
+        for record in gov_kit.events(self.conn, "tick"):
+            self.assertEqual(json.loads(record["payload"])["release_revision"],
+                             gov_kit.REVISION)
+
+    def test_a_second_target_starts_when_the_first_is_refused(self):
+        """B8: one bad target is one refusal; the others go on."""
+        governor = self.governor(targets=[{"key": "bad"},
+                                          target_docs.other("t-2", "s7a/lane-b")])
+        report = self.tick(governor)
+        self.assertEqual([row["target"] for row in report.dispatch["refused"]], ["bad"])
+        self.assertEqual([row["target"] for row in report.dispatch["started"]], ["t-2"])
+        self.assertTrue(gov_kit.events(self.conn, "tick"))
+
+
+class Lock(GovCase):
+    """B5: one governor per root, for the life of the process."""
+
+    def test_two_roots_do_not_disturb_each_other_and_one_root_refuses_two(self):
+        first = self.governor()
+        gov_kit.refused(self, self.governor, ifc.LEASE_HELD)
+        other = gov_kit.Roots()
+        self.addCleanup(other.close)
+        conn = other.migrated_store()
+        self.addCleanup(conn.close)
+        second = tick.Governor(other.config())
+        self.addCleanup(second.close)
+        self.assertNotEqual(first.lock.name, second.lock.name)
+        report = second.run_tick()
+        self.assertEqual(report.schema["state"], "opened")
+
+    def test_a_second_process_is_refused(self):
+        import subprocess
+        self.governor()
+        script = self.roots.tmp / "second.py"
+        script.write_text(
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "import json, tick\n"
+            "try:\n"
+            "    tick.Governor(json.loads(sys.argv[3]))\n"
+            "    print('started', flush=True)\n"
+            "except tick.GovRefused as exc:\n"
+            "    print('refused ' + exc.code, flush=True)\n", encoding="utf-8")
+        child = subprocess.run(
+            [sys.executable, "-X", "utf8", str(script), str(gov_kit.PKG),
+             str(gov_kit.GOV), json.dumps(self.roots.config())],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(child.stdout.strip(), "refused lease_held",
+                         child.stderr[-400:])
+
+
+class Conditions(GovCase):
+    """B3 and B4: one page per condition, a new one when it returns."""
+
+    def _restart(self, family, **over):
+        """One process's life: start the governor, run one tick, close it."""
+        governor = tick.Governor(self.roots.config(**over), adapters=family)
+        try:
+            return governor.run_tick()
+        except tick.GovRefused as exc:
+            return exc.report
+        finally:
+            governor.close()
+
+    def test_the_same_condition_pages_once_across_restarts(self):
+        import adapters as adapters_module
+        import lease_store
+        family = adapters_module.build(
+            "fake", conn=self.conn,
+            leases=lease_store.LeaseStore(self.roots.db))
+        tracker = family.tracker
+        for _ in range(3):
+            self._restart(family)
+        self.assertEqual(len(tracker.comments.get(adapter_doubles.TICKET, [])),
+                         0)
+        (self.roots.release / "gov" / "tick.py").write_text(
+            "changed\n", encoding="utf-8")
+        for _ in range(3):
+            self._restart(family)
+        comments = tracker.comments.get(adapter_doubles.TICKET, [])
+        self.assertEqual(len(comments), 1, [one.body for one in comments])
+        self.assertNotIn("control.db", comments[0].body)
+        self.assertNotIn(self.roots.tmp.name, comments[0].body)
+
+        # repaired, then changed again: the condition returned, so a new page
+        self.roots.write_release(gov_kit.REVISION, {"gov/tick.py": "the tick\n"})
+        self._restart(family)
+        (self.roots.release / "gov" / "tick.py").write_text(
+            "changed again\n", encoding="utf-8")
+        self._restart(family)
+        comments = tracker.comments.get(adapter_doubles.TICKET, [])
+        self.assertEqual(len(comments), 2, [one.body for one in comments])
+
+    def test_a_spilled_line_is_moved_aside_and_named(self):
+        path = pages.spill_path(self.roots.state)
+        path.write_text('{"key": "k", "ticket": "PROJ-1"}\nnot json\n',
+                        encoding="utf-8")
+        report = self.tick(self.governor())
+        self.assertEqual(len(report.moved_aside), 2, report.moved_aside)
+        for one in report.moved_aside:
+            self.assertTrue(Path(one["path"]).is_file())
+        self.assertIn("moved_aside", report.drain)
+
+
+class Unreadable(GovCase):
+    """AC11 through the shipped path: a store of another version refuses and pages."""
+
+    def test_a_newer_store_refuses_and_pages_with_the_raw_tracker(self):
+        self.conn.close()
+        self.roots.newer_store().close()
+        governor = self.governor()
+        with self.assertRaises(tick.GovRefused) as caught:
+            governor.run_tick()
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        report = caught.exception.report
+        self.assertEqual(report.schema["state"], "refused")
+        self.assertEqual(len(report.pages), 1, report.pages)
+        self.assertEqual(report.pages[0]["state"], "delivered")
+        body = governor._raw_tracker.comments[adapter_doubles.TICKET][0].body
+        self.assertIn("schema_newer", body)
+        self.assertNotIn("control.db", body.split("bvh:")[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

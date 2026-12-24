@@ -1,24 +1,23 @@
 #!/usr/bin/env python3
-"""caps — the dynamic cap's slots, the pause, and the one remote-write holder.
+"""caps — the slot gate, the pause, the slot's own session and the writer lease.
 
-GOV-6 says what this module answers, and `core/cap_meter.py` owns the formula:
+GOV-6 and STO-2, in the shapes the tick and the session adapter need:
 
-  * **a slot is taken before every start and before every wake** (`take_slot`,
-    through `CapMeter.request_slot`): a retained session that is idle holds none,
-    and waking it is a start, so the slot is taken first;
-  * an **idle** retained session's slot is released (`release_idle`); a session
-    whose activity **cannot be read keeps its slot** (unreadable is held, never
-    "idle");
-  * a slot whose session is **dead** is freed by the meter's own sweep
-    (`free_dead` -> `CapMeter.tick` -> `LeaseStore.reclaim_slot`), and a slot the
-    sweep cannot decide stays held and is named;
-  * **per class quota and the disk floor pause dispatch in the same tick**
-    (`pause` -> `quota.decide_tick`), with the reading named;
-  * one **remote-write holder per repo** (`remote_write`), the second refused by
-    the store.
+  * **`SlotGate`** is the gate the session adapter takes its slot through
+    (`session_host.SlotGate`'s interface): `take(lane, session_id, agent, ttl,
+    lease_id)` goes to `CapMeter.request_slot`, so the slot is taken **before**
+    the create, and its refusal names the reading. A wake goes through the same
+    gate, so a wake is a start;
+  * **`rename_slot`** moves a slot from the start intent's key to the host
+    session id in **one** `BEGIN IMMEDIATE` unit, as soon as the id is known (B7);
+    the session row and the slot row then name one session;
+  * **`release_idle`** frees the slot of an idle retained session and keeps the
+    one whose activity cannot be read; a working session keeps its own;
+  * **`pause`** is the disk floor and the per-class quota, in the same tick;
+  * **`free_dead`** is the meter's own sweep;
+  * **`remote_write`** is the one remote-write holder per repo.
 
-Nothing here decides the formula and nothing here writes a slot row: every slot
-is taken, released and reclaimed through `core/lease_store.py`'s public calls.
+Nothing here writes a slot row by hand: the meter and `core/lease_store.py` do.
 
 Stdlib only, Python 3.10.
 """
@@ -37,7 +36,7 @@ import quota  # noqa: E402
 
 INTERFACE = "Caps"
 DEFAULT_SLOT_TTL = 900
-#: A session's activity states, as the adapter reports them (SES-1).
+#: A session activity that holds nothing. `running` is not one of them.
 IDLE = ("idle", "completed", "interrupted")
 
 
@@ -51,37 +50,88 @@ class CapsRefused(RuntimeError):
         super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
 
 
-def take_slot(meter, lane, session_id, *, ttl=DEFAULT_SLOT_TTL, agent=None,
-              now=None):
-    """One slot, before a start or a wake; the meter's refusal names the reading."""
-    if meter is None:
-        raise CapsRefused("take_slot", ifc.POLICY_REFUSED,
-                          "no cap meter is configured, so no start is counted "
-                          "and none is allowed")
-    try:
-        return meter.request_slot(lane, session_id, agent, ttl, now=now)
-    except ifc.InterfaceRefused as exc:
-        raise CapsRefused("take_slot", exc.code, exc.detail) from None
+class SlotGate:
+    """The session adapter's slot gate, answered by the cap meter (GOV-6)."""
+
+    def __init__(self, meter):
+        if meter is None:
+            raise CapsRefused("SlotGate", ifc.POLICY_REFUSED,
+                              "no cap meter, so no start could be counted")
+        self.meter = meter
+
+    def take(self, lane, session_id, agent=None, ttl_seconds=DEFAULT_SLOT_TTL,
+             lease_id=None):
+        try:
+            return self.meter.request_slot(lane, session_id, agent,
+                                           ttl_seconds)
+        except ifc.InterfaceRefused as exc:
+            raise ifc.InterfaceRefused(INTERFACE, "take_slot", exc.code,
+                                       exc.detail) from None
+
+    def release(self, slot_id, session_id):
+        try:
+            return self.meter._leases.release_slot(slot_id, session_id)
+        except ifc.InterfaceRefused as exc:
+            raise ifc.InterfaceRefused(INTERFACE, "release", exc.code,
+                                       exc.detail) from None
 
 
-def release(meter, leases, slot):
-    """Give one slot back, by its own session id (the store's rule)."""
+def rename_slot(leases, slot_id, from_key, session_id):
+    """The slot's own session, from the start intent's key to the host's id.
+
+    One unit: the row is read and rewritten inside one `BEGIN IMMEDIATE`, so a
+    kill leaves either the start intent's key or the session id, never half a
+    rename, and the tick after it can finish the job from the row it finds.
+    """
+    for name, value in (("slot_id", slot_id), ("from_key", from_key),
+                        ("session_id", session_id)):
+        if not isinstance(value, str) or not value.strip():
+            raise CapsRefused("rename_slot", ifc.ARGUMENT_MISSING,
+                              "no %s" % name)
+    conn = leases._conn
     try:
-        return leases.release_slot(slot.slot_id, slot.session_id)
-    except ifc.InterfaceRefused as exc:
-        raise CapsRefused("release", exc.code, exc.detail) from None
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT session_id, state FROM slot_leases "
+                           "WHERE id=?", (slot_id,)).fetchone()
+        if row is None or row["state"] != "held":
+            raise CapsRefused("rename_slot", ifc.LEASE_NOT_HELD,
+                              "the slot is not held")
+        if str(row["session_id"]).casefold() == str(session_id).casefold():
+            conn.execute("COMMIT")
+            return {"slot_id": slot_id, "session_id": session_id,
+                    "renamed": False}
+        if str(row["session_id"]).casefold() != str(from_key).casefold():
+            raise CapsRefused(
+                "rename_slot", ifc.LEASE_INVALID,
+                "the slot belongs to %r, not to the start intent %r"
+                % (row["session_id"], from_key))
+        changed = conn.execute(
+            "UPDATE slot_leases SET session_id=? WHERE id=? AND state='held'",
+            (session_id, slot_id))
+        if changed.rowcount != 1:
+            raise CapsRefused("rename_slot", ifc.LEASE_NOT_HELD,
+                              "the slot moved under the rename")
+        conn.execute("COMMIT")
+    except CapsRefused:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    except Exception as exc:                    # noqa: BLE001 - one refusal
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise CapsRefused("rename_slot", ifc.SCHEMA_REFUSED,
+                          "%s: %s" % (type(exc).__name__, exc)) from None
+    return {"slot_id": slot_id, "session_id": session_id, "renamed": True}
 
 
 def pause(reading, caps=None, floor=quota.DISK_FLOOR, at=None):
-    """One tick's dispatch decision from the injected readings (STO-1/GOV-6).
-
-    `reading` is `CapMeter.reading()`'s dict (or None). An absent reading is not
-    zero: it pauses with the reading named, so a meter that stopped being fed
-    stops dispatch in the same tick.
-    """
+    """One tick's dispatch decision from the readings (STO-1/GOV-6)."""
     if reading is None:
-        decision = quota.decide_tick({}, None, caps=caps, floor=floor, at=at)
-        return decision
+        return quota.decide_tick({}, None, caps=caps, floor=floor, at=at)
     usage = {"wt": reading.get("wt_bytes"),
              "cache": reading.get("cache_bytes"),
              "session": reading.get("session_bytes")}
@@ -89,15 +139,8 @@ def pause(reading, caps=None, floor=quota.DISK_FLOOR, at=None):
                              floor=floor, at=at)
 
 
-def release_idle(leases, read_activity, *, at=None):
-    """Release the slot of an idle retained session; keep an unreadable one's.
-
-    `read_activity(session_id)` returns a mapping with `state` (one of `IDLE`,
-    `working`, …) and optionally `queued`; it raises for a session the adapter
-    cannot read. An unreadable activity is **held** (GOV-6 R20), never read as
-    idle; a session that is working keeps its slot; a slot whose row cannot be
-    read keeps it and is named.
-    """
+def release_idle(leases, read_activity):
+    """Free the slot of an idle retained session; keep an unreadable one's."""
     released, kept, named = [], [], []
     for slot in leases.held_slots():
         try:
@@ -107,18 +150,19 @@ def release_idle(leases, read_activity, *, at=None):
                          "session_id": slot.session_id, "why": "unreadable",
                          "detail": "%s: %s" % (type(exc).__name__, exc)})
             continue
-        if not isinstance(activity, dict):
+        view = _activity(activity)
+        if view is None:
+            kept.append({"slot": slot.slot_id, "lane": slot.lane,
+                         "session_id": slot.session_id, "why": "unreadable",
+                         "detail": "the activity is neither a mapping nor the "
+                                   "adapter's Activity"})
+            continue
+        if view["state"] not in IDLE:
             kept.append({"slot": slot.slot_id, "lane": slot.lane,
                          "session_id": slot.session_id,
-                         "why": "unreadable",
-                         "detail": "the activity is not a mapping"})
+                         "why": view["state"] or "unknown"})
             continue
-        state = str(activity.get("state") or "").strip().lower()
-        if state not in IDLE:
-            kept.append({"slot": slot.slot_id, "lane": slot.lane,
-                         "session_id": slot.session_id, "why": state or "unknown"})
-            continue
-        if activity.get("queued"):
+        if view["queued"]:
             kept.append({"slot": slot.slot_id, "lane": slot.lane,
                          "session_id": slot.session_id, "why": "queued"})
             continue
@@ -132,6 +176,19 @@ def release_idle(leases, read_activity, *, at=None):
                          "session_id": slot.session_id,
                          "state": getattr(after, "state", "released")})
     return {"released": released, "kept": kept, "named": named}
+
+
+def _activity(value):
+    """The adapter's `Activity`, or a mapping, as one small dict; else None."""
+    if isinstance(value, dict):
+        return {"state": str(value.get("state") or "").strip().lower(),
+                "queued": bool(value.get("queued"))}
+    state = getattr(value, "activity", None)
+    if state is None:
+        return None
+    return {"state": str(state).strip().lower(),
+            "queued": bool(getattr(value, "queued", ())
+                           or getattr(value, "turn", None))}
 
 
 def free_dead(meter):
@@ -152,5 +209,5 @@ def remote_write(leases, repo, owner_id, processes, ttl=DEFAULT_SLOT_TTL):
         return leases.acquire_remote_write(repo, owner_id, processes, ttl)
     except ifc.InterfaceRefused as exc:
         raise CapsRefused("remote_write", exc.code,
-                          "another holder of %r, or the store is busy: %s"
+                          "%r already has a holder, or the store is busy: %s"
                           % (repo, exc.detail or exc.code)) from None
