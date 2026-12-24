@@ -1624,3 +1624,211 @@ class KnownLimit(Base):
     def test_a_renamed_name_skipped_in_silence_still_reads_as_a_pass(self):
         out = self.running.result()
         self.assertEqual(out.verdict, "PASS", str(out))
+
+
+class LostBehindARename(Base):
+    """B1: a test A ran and B did not needs a name B ran, or a dropped row."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._old_results = _ORIGINAL_RESULTS
+        lib.results = _marked_results
+        repo = cls.repo
+        base = lib.base_files()[BUOY]
+
+        def left_out(text, owner, name):
+            return text + ("\ndef load_tests(l, t, p): return t\n#- %s.%s\n"
+                           % (owner, name)).encode()
+
+        scenes = {}
+        line = Line(repo)
+        line.pr(21, {BUOY: None, BEACON: base}, [ren(BUOY, BEACON)])
+        line.pr(22, {BEACON: left_out(base, "Buoy", "test_light")},
+                [row(BEACON, "changed")])
+        scenes["r1"] = Scene(line)
+        scenes["r2"] = Scene(Line(repo).pr(
+            21, {BUOY: None, BEACON: left_out(base, "Buoy", "test_light")},
+            [ren(BUOY, BEACON), row(BEACON, "changed")]))
+        lamp = source("Buoy", "test_ring", "test_lamp")
+        scenes["r3"] = Scene(Line(repo).pr(
+            21, {BUOY: left_out(lamp, "Buoy", "test_lamp")},
+            [row(BUOY, "changed"), ren(LIGHT, BUOY + "::Buoy.test_lamp")]))
+        a = BUOY + "::Buoy.test_a"
+        t = BUOY + "::Buoy.test_t"
+        c = BUOY + "::Buoy.test_c"
+        line = Line(repo, {BUOY: source("Buoy", "test_a")})
+        line.pr(21, {BUOY: source("Buoy", "test_t")}, [row(BUOY, "changed"), ren(a, t)])
+        line.pr(22, {BUOY: source("Buoy", "test_c")}, [row(BUOY, "changed"), ren(t, c)])
+        scenes["chain"] = Scene(line)
+        line = Line(repo, {BUOY: source("Buoy", "test_a")})
+        line.pr(21, {BUOY: source("Buoy", "test_t")}, [row(BUOY, "changed"), ren(a, t)])
+        line.pr(22, {BUOY: b"import unittest\n"},
+                [row(BUOY, "changed"), row(t, "dropped")])
+        scenes["dropped"] = Scene(line)
+        line = Line(repo, {BUOY: source("Buoy", "test_ring", "test_light")})
+        line.pr(21, {BUOY: None, BEACON: base}, [ren(BUOY, BEACON)])
+        line.pr(22, {BEACON: source("Bell", "test_ring", "test_light")},
+                [row(BEACON, "changed"),
+                 ren(BEACON + "::Buoy.test_ring", BEACON + "::Bell.test_ring"),
+                 ren(BEACON + "::Buoy.test_light", BEACON + "::Bell.test_light")])
+        scenes["moved_renamed"] = Scene(line)
+        dyn = b"\n#@ Bea.test_dyn\n"
+        scenes["v1"] = Scene(Line(repo, {BEACON: source("Bea", "test_a") + dyn}).pr(
+            21, {BEACON: None, HULL: source("Bea", "test_a")},
+            [ren(BEACON, HULL), row(HULL, "changed")]))
+        z = BUOY + "::Buoy.test_z"
+        q = BUOY + "::Buoy.test_q"
+        line = Line(repo, {BUOY: source("Buoy", "test_a", "test_z!skipped")})
+        line.pr(21, {BUOY: source("Buoy", "test_t", "test_z!skipped")},
+                [row(BUOY, "changed"), ren(a, t)])
+        line.pr(22, {BUOY: source("Buoy", "test_t", "test_a!skipped")},
+                [row(BUOY, "changed"), ren(z, a)])
+        line.pr(23, {BUOY: source("Buoy", "test_t", "test_q!skipped")},
+                [row(BUOY, "changed"), ren(a, q)])
+        scenes["order"] = Scene(line)
+        line = Line(repo, {BUOY: source("Buoy", "test_a", "test_b!skipped", "test_z")})
+        line.pr(21, {BUOY: source("Buoy", "test_t", "test_b!skipped", "test_z")},
+                [row(BUOY, "changed"), ren(a, t)])
+        line.pr(22, {BUOY: source("Buoy", "test_t", "test_b!skipped", "test_a")},
+                [row(BUOY, "changed"), ren(z, a)])
+        line.pr(23, {BUOY: source("Buoy", "test_t", "test_b!skipped")},
+                [row(BUOY, "changed")])
+        scenes["two_steps"] = Scene(line)
+        repo.flush()
+        cls.scenes = scenes
+        cls.running = {name: repo.pool.submit(one.go) for name, one in scenes.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        lib.results = cls._old_results
+
+    def out(self, name):
+        return self.running[name].result()
+
+    def test_b1_r1_a_test_left_out_after_a_file_move_is_undeclared(self):
+        out = self.out("r1")
+        self.assertEqual((out.verdict, out.reason),
+                         ("FAIL", "undeclared_change"), str(out))
+        self.assertIn(LIGHT, out.data["undeclared"], str(out))
+
+    def test_b1_r2_the_same_inside_one_move_and_edit(self):
+        out = self.out("r2")
+        self.assertEqual(out.reason, "undeclared_change", str(out))
+        self.assertIn(LIGHT, out.data["undeclared"], str(out))
+
+    def test_b1_r3_a_test_renamed_onto_a_name_that_never_ran_is_undeclared(self):
+        out = self.out("r3")
+        self.assertEqual(out.reason, "undeclared_change", str(out))
+        self.assertIn(LIGHT, out.data["undeclared"], str(out))
+
+    def test_b1_an_honest_chain_of_two_renames_passes(self):
+        self.assertEqual(self.out("chain").verdict, "PASS", str(self.out("chain")))
+
+    def test_b1_renamed_then_dropped_with_its_row_passes(self):
+        self.assertEqual(self.out("dropped").verdict, "PASS", str(self.out("dropped")))
+
+    def test_b1_a_moved_file_whose_class_is_renamed_passes(self):
+        out = self.out("moved_renamed")
+        self.assertEqual(out.verdict, "PASS", str(out))
+
+    def test_b1_a_setattr_test_lost_behind_a_move_and_edit_is_undeclared(self):
+        out = self.out("v1")
+        self.assertEqual(out.reason, "undeclared_change", str(out))
+        self.assertIn(BEACON + "::Bea.test_dyn", out.data["undeclared"], str(out))
+
+    def test_b1_names_used_again_in_step_order_stay_honest(self):
+        out = self.out("order")
+        self.assertEqual(out.verdict, "PASS", str(out))
+
+    def test_b1_two_steps_that_reuse_a_name_lose_the_second_one(self):
+        out = self.out("two_steps")
+        self.assertEqual((out.verdict, out.reason),
+                         ("FAIL", "undeclared_change"), str(out))
+        self.assertEqual(out.data["undeclared"], [BUOY + "::Buoy.test_a"], str(out))
+
+
+class IntakeEdges(Base):
+    """B5 and the small rules: a declaration from main, an octopus, a new test not run."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._old_results = _ORIGINAL_RESULTS
+        lib.results = _marked_results
+        repo = cls.repo
+        scenes = {}
+        dropped = json.dumps([row(BUOY, "changed"), row(LIGHT, "dropped")]).encode()
+        line = Line(repo)
+        line.pr(21, {BUOY: source("Buoy", "test_ring")}, None)
+        main = repo.commit({**repo.trees[line.base], "wf.yml": b"x",
+                            lib.DECLARED % 21: dropped}, line.base)
+        merge = repo.commit({**line.tree(), "wf.yml": b"x",
+                             lib.DECLARED % 21: dropped}, line.head, main)
+        scenes["late_from_main"] = cls.intake(repo, line, merge, main)
+
+        line = Line(repo)
+        line.pr(21, {ROPE: source("Rope", "test_knot", note="7")},
+                [row(ROPE, "changed")])
+        main = repo.commit({**repo.trees[line.base], "wf.yml": b"x"}, line.base)
+        side = repo.commit({**line.tree(), BUOY: source("Buoy", "test_ring")},
+                           line.head)
+        tree = repo.commit({**line.tree(), "wf.yml": b"x"}, line.head)
+
+        grown = Line(repo)
+        grown.pr(21, {BEACON: source("Bea", "test_a", "test_b")
+                      + b"\ndef load_tests(l, t, p): return t\n#- Bea.test_b\n"},
+                 [row(BEACON, "added")])
+        scenes["not_run"] = Scene(grown)
+        repo.flush()
+        # the fixture writes two parents at most; a real octopus needs plumbing,
+        # and it is registered after the last flush (one drops the marks' numbers)
+        octo = repo.git("commit-tree", repo.tree_shas[tree], "-p",
+                        repo.shas[line.head], "-p", repo.shas[main], "-p",
+                        repo.shas[side], "-m", "octopus").strip()
+        number = len(repo.trees) + 1
+        repo.trees[number] = repo.trees[tree]
+        repo.parents[number] = (line.head, main, side)
+        repo.shas[number] = octo
+        repo.tree_shas[number] = repo.tree_shas[tree]
+        scenes["octopus"] = cls.intake(repo, line, number, main)
+        cls.octopus_sha = octo
+        cls.scenes = scenes
+        cls.running = {name: repo.pool.submit(one.go) for name, one in scenes.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        lib.results = cls._old_results
+
+    @staticmethod
+    def intake(repo, line, merge, main):
+        repo.flush()
+        other = Line(repo, base=main)
+        other.head = merge
+        other.prs = list(line.prs)
+        scene = Scene(other)
+        scene.pin_base = main
+        return scene
+
+    def out(self, name):
+        return self.running[name].result()
+
+    def test_b5_a_declaration_that_only_main_brought_is_late(self):
+        out = self.out("late_from_main")
+        self.assertIn(out.reason, ("not_measured", "declared_change_missing"), str(out))
+        self.assertTrue(any("late" in note for note in out.data.get("notes") or []),
+                        str(out))
+
+    def test_an_octopus_merge_is_no_intake(self):
+        out = self.out("octopus")
+        self.assertEqual(out.reason, "unattributed_commit", str(out))
+        record = json.loads(Path(self.scenes["octopus"].record).read_text(
+            encoding="utf-8"))
+        row = record["facts"]["git"]["attribution"][self.octopus_sha]
+        self.assertEqual(row["kind"], "unattributed", str(row))
+
+    def test_a_new_test_that_never_ran_is_named_but_no_fail(self):
+        out = self.out("not_run")
+        self.assertEqual(out.verdict, "PASS", str(out))
+        self.assertTrue(any("declared, but not run" in note
+                            for note in out.data.get("notes") or []), str(out))
