@@ -34,6 +34,7 @@ FAKES = ROOT / "core" / "tests" / "fakes"
 TRACKER = FAKES / "fake_tracker.py"
 HOST = FAKES / "fake_code_host.py"
 ENTRY = ROOT / "core" / "conformance.py"
+READY = ("PROJ-1", "PROJ-7", "PROJ-8")
 
 REFUSING = '''
 import interfaces
@@ -88,18 +89,44 @@ class Suite(unittest.TestCase):
 
 
 class Pagination(unittest.TestCase):
-    def test_every_page_is_read(self):
+    def test_every_page_is_read_until_an_empty_one(self):
         fake = tracker()
         seeds = fake.contract_seed()
         selection = list(seeds["ready_keys"]) + list(seeds["cycle_keys"])
-        order = fake.list_ready({"keys": selection})
-        self.assertEqual([ticket.key for ticket in order],
+        seen = []
+        for page in range(1, 20):
+            answer = fake.list_ready({"keys": selection, "page": page,
+                                      "page_size": 3})
+            if not answer:
+                break
+            seen.extend(answer)
+        self.assertEqual([ticket.key for ticket in seen],
                          list(seeds["ready_keys"]))
-        self.assertEqual(fake.pages_read,
-                         -(-len(selection) // fake.page_size),
-                         "the fixture was not read one page at a time")
         self.assertGreater(fake.pages_read, 1,
                            "one page is not a paged read")
+
+    def test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end(self):
+        """Three ready keys, a cap of two, a reader that asked for three."""
+        fake = tracker()
+        self.assertEqual(fake.list_ready({"keys": list(READY), "page": 1,
+                                          "page_size": 3})[0].key, "PROJ-1")
+        self.assertEqual([len(page) for page in fake.pages_served], [2],
+                         "the fixture served a page wider than its cap")
+        second = fake.list_ready({"keys": list(READY), "page": 2, "page_size": 3})
+        self.assertEqual([ticket.key for ticket in second], ["PROJ-8"],
+                         "the rest of the board is on the next page, and a "
+                         "reader that stopped at the short first page lost it")
+        self.assertEqual(fake.list_ready({"keys": list(READY), "page": 3,
+                                          "page_size": 3}), [],
+                         "the read ends on an empty page")
+
+    def test_a_page_below_one_or_a_size_below_one_is_refused(self):
+        for query in ({"keys": list(READY), "page": 0},
+                      {"keys": list(READY), "page": 1, "page_size": 0}):
+            with self.subTest(query=query):
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    tracker().list_ready(query)
+                self.assertEqual(caught.exception.code, ifc.ADAPTER_REFUSED)
 
 
 class Cycle(unittest.TestCase):

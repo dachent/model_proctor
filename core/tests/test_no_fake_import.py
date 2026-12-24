@@ -27,8 +27,6 @@ PRODUCT = ("core", "packages", "harnesses", "scripts", "evals")
 def product_files():
     for folder in PRODUCT:
         for path in sorted((ROOT / folder).rglob("*.py")):
-            if "tests" in path.parts[len(ROOT.parts):]:
-                continue
             if "tests" in path.relative_to(ROOT).parts:
                 continue
             yield path

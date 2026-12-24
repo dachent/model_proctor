@@ -395,11 +395,14 @@ class StrictTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no selection in the query")
+        page = query.get("page") or 1
+        size = query.get("page_size") or 50
         done = {key for key, view in self.tickets.items() if view.state == "DONE"}
-        return [self.tickets[key] for key in query["keys"]
-                if key in self.tickets
-                and all(blocker in done
-                        for blocker in self.tickets[key].dependencies)]
+        ready = [self.tickets[key] for key in query["keys"]
+                 if key in self.tickets
+                 and all(blocker in done
+                         for blocker in self.tickets[key].dependencies)]
+        return ready[(page - 1) * size:page * size]
 
     def read_settings(self):
         stated = self.contract_seed()["tracker_settings"]
