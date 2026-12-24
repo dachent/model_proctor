@@ -159,9 +159,9 @@ seed refused through the shipped entry point and a twin that passes it.
 ## Pending rows this lane needs (not this lane's file)
 
 `docs/controls/pending.json` gains one row per module, with the codes each one can
-raise: `core/assignment.py` (`argument_missing`, `adapter_unknown`,
-`adapter_refused`, `policy_refused`, `schema_refused`, `grant_missing`,
-`grant_expired`, `version_conflict`, `duplicate_event`, `key_lookup_missing`) and
+raise, as the walk derives them: `core/assignment.py` (`argument_missing`,
+`adapter_unknown`, `adapter_refused`, `policy_refused`, `schema_refused`,
+`grant_missing`, `grant_expired`, `version_conflict`, `duplicate_event`) and
 `core/settings_preflight.py` (`argument_missing`, `request_invalid`,
 `schema_refused`, `policy_refused`, `adapter_unknown`). `test_control_codes` is
 red on this branch on exactly those two lines until the merge turn adds them.
