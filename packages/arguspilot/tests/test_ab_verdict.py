@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""The A/B gate at its shipped entry point: the exit, the brief, the Done ask.
+
+Every scene is honest evidence of one sprint, built by the shipped fixture the
+compare's own acceptance tests use (`core/tests/ab_acceptance_lib.py`): a
+throw-away repository, the host's saved runs, the three arms' reports and the
+manifest. The gate is then run the way the lead runs it -- as a command, in a
+clean environment -- and the tests look at its exit status, its JSON and the
+brief it prints.
+
+A docstring says what a sprint would get away with if the test were red.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from _support import PKG, REPO_ROOT, import_package
+
+import_package()
+CORE_TESTS = REPO_ROOT / "core" / "tests"
+if str(CORE_TESTS) not in sys.path:
+    sys.path.insert(0, str(CORE_TESTS))
+
+import ab_acceptance_lib as lib  # noqa: E402
+from ab_acceptance_lib import (BASKET, CI, PINNED, PRESS, R1, R3,  # noqa: E402
+                               Evidence, host_run, tests)
+
+PASS, FAIL, NO_CHANGE = "PASS", "FAIL", "NO OUTPUT CHANGE"
+NOT_MEASURED, INCOMPLETE = "NOT_MEASURED", "INCOMPLETE"
+EXITS = {PASS: 0, NO_CHANGE: 0, FAIL: 1, NOT_MEASURED: 3, INCOMPLETE: 3}
+
+NEW_SOURCE = {"src/basket.py": "def add():\n    return 2\n"}
+NEW_BASKET = {BASKET: tests("Basket", "test_add", "test_weigh", note="edited")}
+NEW_PRESS = {PRESS: tests("Press", "test_squeeze", note="edited")}
+OUT_R1 = json.dumps({"schema": "bvh.replay.output/1", "family": "R1",
+                     "verdict": "not_measured", "owner_step": "S2",
+                     "counts": {"pass": 0, "fail": 0, "not_measured": 1}}).encode()
+OUT_R3 = json.dumps({"schema": "bvh.replay.output/1", "family": "R3",
+                     "verdict": "PASS", "owner_step": "S6",
+                     "counts": {"pass": 1, "fail": 0, "not_measured": 0}}).encode()
+
+#: The scenes are built once and judged side by side; eight at a time keeps this
+#: file well under its own time budget on a busy machine.
+WORKERS = 8
+EVIDENCE = {}
+RUNNING = {}
+POOL = ThreadPoolExecutor(max_workers=WORKERS)
+
+
+def row(test, kind):
+    return {"test": test, "kind": kind}
+
+
+def quiet(shop, **changes):
+    """A sprint that changes one source file and nothing the compare looks at."""
+    return Evidence(shop.line(**changes).pr(11, NEW_SOURCE))
+
+
+def edited(shop, declarations=None, changes=None):
+    """A sprint that edits test files; `declarations` is what it declared."""
+    return Evidence(shop.line().pr(11, changes or NEW_BASKET, declarations))
+
+
+def hosted(shop, *states, attempt=None):
+    """A sprint whose own runs are the host's attempts on the frozen head."""
+    line = quiet(shop).line
+    one = Evidence(line).host(host_run(7001, CI, *states, start=2),
+                              host_run(8001, PINNED, "success", start=1))
+    one.b["attempt"] = attempt or len(states)
+    return one
+
+
+class Answer:
+    """What the gate command answered: its exit, its JSON, and its brief."""
+
+    def __init__(self, done, written):
+        self.exit = done.returncode
+        self.stdout = done.stdout
+        self.stderr = done.stderr
+        self.json = written or {}
+        self.verdict = self.json.get("verdict", "CRASH")
+
+    def __str__(self):
+        return "%s exit %s: %s" % (self.verdict, self.exit, self.stderr[-500:])
+
+
+def gate(record, waivers=()):
+    """Run the gate as the lead does: one command, one clean environment."""
+    out = Path(record).with_name("verdict-%s.json" % Path(record).stem)
+    argv = [sys.executable, "-B", str(PKG / "ab_verdict.py"), "gate",
+            "--record", str(record), "--json-out", str(out)]
+    for item in waivers:
+        argv += ["--waiver", item]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=300,
+                          env=lib.ENV, cwd=str(out.parent))
+    written = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
+    if written is None:               # a refusal writes no verdict file
+        try:
+            written = json.loads(done.stdout)
+        except ValueError:
+            written = {}
+    return Answer(done, written)
+
+
+def done_ask(state, sprint=None, verdict_id=None):
+    argv = [sys.executable, "-B", str(PKG / "ab_verdict.py"), "done",
+            "--state", str(state)]
+    if sprint:
+        argv += ["--sprint", sprint]
+    if verdict_id:
+        argv += ["--verdict-id", verdict_id]
+    answer = subprocess.run(argv, capture_output=True, text=True, timeout=300,
+                            env=lib.ENV)
+    try:
+        data = json.loads(answer.stdout or "{}")
+    except ValueError:
+        data = {"code": "not_json", "stdout": answer.stdout[-400:]}
+    return answer.returncode, data
+
+
+def judged(one, waivers=()):
+    """Collect the sprint's record with the compare's own command, then gate it."""
+    done = one.collect()
+    if done.exit:
+        raise AssertionError("the fixture's collect refused: %s" % done.text)
+    return gate(one.record, waivers)
+
+
+def setUpModule():
+    shop = lib.shop()
+    scenes = EVIDENCE
+    scenes["quiet"] = one = quiet(shop)
+    for arm in (one.a, one.r, one.b):
+        arm["outputs"] = dict(arm["outputs"])
+    one.output(R1, OUT_R1, "arb").output(R3, OUT_R3, "arb")
+    scenes["undeclared test file"] = edited(shop)
+    scenes["one of two declared"] = edited(shop, [row(BASKET, "changed")],
+                                           {**NEW_BASKET, **NEW_PRESS})
+    scenes["declared, all of it"] = edited(shop, [row(BASKET, "changed")])
+    scenes["lost runner"] = hosted(shop, "cancelled")
+    scenes["failed run"] = hosted(shop, "failure")
+    scenes["flip"] = hosted(shop, "failure", "success")
+    scenes["missing output"] = quiet(shop).output(R3, None, "arb")
+    scenes["one output never in A"] = quiet(shop).output(R3, None, "a")
+    shop.flush()
+    RUNNING.update({name: POOL.submit(judged, one)
+                    for name, one in scenes.items()})
+
+
+def tearDownModule():
+    POOL.shutdown()
+    lib.close_shop()
+
+
+class Case(unittest.TestCase):
+    maxDiff = None
+
+    def out(self, name):
+        return RUNNING[name].result()
+
+    def verdict(self, answer, verdict, reason=None):
+        self.assertEqual(answer.verdict, verdict, str(answer))
+        self.assertEqual(answer.exit, EXITS[verdict], str(answer))
+        if reason:
+            self.assertEqual(answer.json.get("reason"), reason, str(answer))
+
+
+class Verdict(Case):
+    def test_no_output_change_when_nothing_moved(self):
+        """Red: the quiet sprint is called a PASS, or a FAIL."""
+        answer = self.out("quiet")
+        self.verdict(answer, NO_CHANGE)
+        self.assertEqual(answer.json.get("undeclared"), [], str(answer))
+
+    def test_not_measured_is_an_exit_3_refusal(self):
+        """Red: a NOT_MEASURED verdict exits 0 and a Done is given on nothing."""
+        answer = self.out("missing output")
+        self.verdict(answer, NOT_MEASURED)
+        self.assertEqual(answer.json.get("exit"), 3, str(answer))
+
+    def test_a_declared_change_is_a_pass_at_exit_0(self):
+        """Red: honest work is refused (the gate that refuses everything)."""
+        self.verdict(self.out("declared, all of it"), PASS)
+
+
+class Declarations(Case):
+    def test_an_undeclared_changed_test_file_fails(self):
+        """Red: a sprint edits a test of A and the record says PASS."""
+        self.verdict(self.out("undeclared test file"), FAIL, "undeclared_change")
+
+    def test_one_undeclared_change_still_fails(self):
+        """Red: one declared row covers the change beside it."""
+        answer = self.out("one of two declared")
+        self.verdict(answer, FAIL)
+        self.assertIn(PRESS, answer.json.get("undeclared") or [], str(answer))
+
+
+class Host(Case):
+    def test_a_rerun_after_a_fail_is_a_same_tree_flip(self):
+        """Red: the second green run on one head is reported as PASS."""
+        self.verdict(self.out("flip"), FAIL, "same_tree_flip")
+
+    def test_a_lost_runner_is_incomplete_and_repeated(self):
+        """Red: a lost attempt is stored as a FAIL, or a verdict is given."""
+        answer = self.out("lost runner")
+        self.verdict(answer, INCOMPLETE, "runner_lost")
+        self.assertIn("exit 3", answer.stdout)
+
+    def test_a_failed_test_is_not_repeated(self):
+        """Red: a red run is retried until it is green."""
+        answer = self.out("failed run")
+        self.verdict(answer, FAIL, "b_failed")
+        attempts = [line for line in answer.stdout.splitlines()
+                    if line.startswith("- run `7001`")]
+        self.assertEqual(len(attempts), 1, answer.stdout[-1200:])
+
+
+class Waivers(Case):
+    def test_an_unwaived_not_measured_item_fails(self):
+        """Red: exit 0 with an unwaived not-measured item."""
+        answer = self.out("missing output")
+        self.verdict(answer, NOT_MEASURED)
+        self.assertIn(R3, answer.json.get("items") or {}, str(answer))
+        record = EVIDENCE["missing output"].record
+        waived = gate(record, ["%s=github:comment:4711" % R3])
+        self.assertIn(waived.verdict, (PASS, NO_CHANGE), str(waived))
+        self.assertEqual(waived.exit, 0, str(waived))
+        nobody = gate(record, ["%s=nobody" % R3])
+        self.assertEqual(nobody.verdict, NOT_MEASURED, str(nobody))
+        self.assertEqual(nobody.json.get("reason"), "invalid_waiver", str(nobody))
+
+
+class Planted(Case):
+    def test_two_paths_one_missed_is_not_measured(self):
+        """Red: a verdict is produced while one manifest path was never planted."""
+        answer = self.out("one output never in A")
+        self.assertNotIn(answer.verdict, (PASS, NO_CHANGE), str(answer))
+        self.assertIn(R3, answer.stdout, answer.stdout[-1500:])
+
+
+class Brief(Case):
+    def test_the_pinned_summary_and_the_host_runs_are_printed_beside_it(self):
+        """Red: the brief prints a verdict without both, or one in place of the other."""
+        text = self.out("quiet").stdout
+        self.assertIn("## Pinned check (its own saved summary)", text)
+        self.assertIn("attempt 1 on", text)
+        self.assertIn("## Attempts on the frozen head", text)
+        self.assertIn("run `7001` CI attempt 1", text)
+        self.assertIn("## Replay outputs, by what each file says it measured", text)
+        self.assertIn("`%s`: reference: not_measured (0 pass, 0 fail, 1 not "
+                      "measured); candidate: not_measured" % R1, text)
+        self.assertIn("`%s`: reference: PASS (1 pass, 0 fail, 0 not measured)"
+                      % R3, text)
+        self.assertLess(text.index("## Pinned check"), text.index("## Verdict"),
+                        "the pinned summary is printed below the verdict")
+
+
+class DoneAsk(Case):
+    def store(self, name):
+        """Store one scene's verdict in a fresh store, by the compare's command."""
+        database = lib.shop().database()
+        done = EVIDENCE[name].store(database)
+        self.assertEqual(done.exit, 0, done.text)
+        return database
+
+    def test_the_done_ask_is_refused_without_a_verdict_or_a_waiver(self):
+        """Red: S6 closes an item on nothing, or on an unwaived NOT_MEASURED."""
+        empty = lib.shop().database()
+        code, answer = done_ask(empty, sprint="s1")
+        self.assertEqual(code, 1, answer)
+        self.assertFalse(answer["may_close"])
+        self.assertIn("no_verdict", answer["why"])
+
+        code, answer = done_ask(self.store("missing output"), sprint="s1")
+        self.assertEqual(code, 1, answer)
+        self.assertFalse(answer["may_close"], answer)
+        self.assertEqual(answer["verdict"], NOT_MEASURED)
+        self.assertIn(R3, answer["open_items"])
+
+        code, answer = done_ask(self.store("declared, all of it"), sprint="s1")
+        self.assertEqual(code, 0, answer)
+        self.assertTrue(answer["may_close"], answer)
+        self.assertEqual(answer["verdict"], PASS)
+
+    def test_a_waived_verdict_still_needs_its_own_items_named(self):
+        """Red: the Done ask reads any verdict, not this sprint's own."""
+        database = self.store("declared, all of it")
+        code, answer = done_ask(database, verdict_id="V-404")
+        self.assertEqual(code, 1, answer)
+        self.assertFalse(answer["may_close"], answer)
+
+
+class Shipped(Case):
+    def test_the_command_runs_as_it_ships(self):
+        """Red: the gate only works with a stand-in: an injected clock, a made-up
+        environment, or a path form the lead's own command never uses."""
+        record = Path(EVIDENCE["quiet"].record)
+        folder = record.parent
+        done = subprocess.run(
+            [sys.executable, "-B", str(PKG / "ab_verdict.py"), "gate",
+             "--record", record.name],
+            capture_output=True, text=True, timeout=300, cwd=str(folder),
+            env={key: value for key, value in os.environ.items()
+                 if not key.startswith("GIT_")})
+        self.assertEqual(done.returncode, 0, done.stdout[-1500:] + done.stderr[-800:])
+        self.assertIn("NO OUTPUT CHANGE", done.stdout)
+        self.assertIn("## Pinned check (its own saved summary)", done.stdout)
+        database = self.store_now()
+        asked = subprocess.run(
+            [sys.executable, "-B", str(PKG / "ab_verdict.py"), "done",
+             "--state", database.name, "--sprint", "s1"],
+            capture_output=True, text=True, timeout=300, cwd=str(database.parent),
+            env={key: value for key, value in os.environ.items()
+                 if not key.startswith("GIT_")})
+        self.assertEqual(asked.returncode, 0, asked.stdout[-600:] + asked.stderr[-600:])
+        self.assertTrue(json.loads(asked.stdout)["may_close"])
+
+    def store_now(self):
+        database = lib.shop().database()
+        done = EVIDENCE["declared, all of it"].store(database)
+        self.assertEqual(done.exit, 0, done.text)
+        return database
+
+    def test_every_wrong_shape_is_one_typed_refusal(self):
+        """Red: a record or a store of the wrong shape raises instead of answering."""
+        with tempfile.TemporaryDirectory(prefix="ab-gate-") as folder:
+            root = Path(folder)
+            as_list = root / "record.json"
+            as_list.write_text("[1, 2, 3]\n", encoding="utf-8")
+            empty = root / "empty.json"
+            empty.write_text("", encoding="utf-8")
+            for path in (as_list, empty):
+                with self.subTest(path.name):
+                    answer = gate(path)
+                    self.assertEqual(answer.exit, 2, str(answer))
+                    self.assertEqual(answer.json.get("code"), "record_invalid")
+            a_folder = root / "a-folder"
+            a_folder.mkdir()
+            not_a_store = root / "not-a-store.db"
+            not_a_store.write_text("not a store\n", encoding="utf-8")
+            for state in (a_folder, not_a_store):
+                with self.subTest(state.name):
+                    code, data = done_ask(state, sprint="s1")
+                    self.assertEqual(code, 2, data)
+                    self.assertEqual(data.get("code"), "store_unreadable")
+
+
+class Refusals(unittest.TestCase):
+    def test_a_missing_record_and_a_missing_store_are_refused_by_name(self):
+        """Red: a record or a store that is not there reads as "nothing to see"."""
+        with tempfile.TemporaryDirectory(prefix="ab-gate-") as folder:
+            answer = gate(Path(folder) / "nowhere.json")
+            self.assertEqual(answer.exit, 2, str(answer))
+            self.assertEqual(answer.json.get("code"), "record_invalid")
+            code, data = done_ask(Path(folder) / "no-such.db", sprint="s1")
+            self.assertEqual(code, 2, data)
+            self.assertEqual(data.get("code"), "store_missing")
+
+
+if __name__ == "__main__":
+    unittest.main()
