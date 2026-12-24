@@ -193,9 +193,6 @@ def _judge(family: str, corpus: Path, decide, label: str, expectations) -> dict:
     """One family through the runner; its verdict is taken whole, never re-judged."""
     report = replay_suite.run_suite(corpus, decide, detector_label=label,
                                     families=[family], expectations=expectations)
-    if not report.entries:
-        raise OutputsRefused("family_empty",
-                             f"{family}: the corpus holds no case of it")
     return {"detector": label, "verdict": report.verdict,
             "counts": dict(report.counts), "quiet_cases": report.quiet,
             "selection": report.selection, "summary": report.summary(),
@@ -234,6 +231,11 @@ def produce(corpus, out, detectors=None, expectations=None,
                                  "%s: %s" % (expectations,
                                              type(exc).__name__)) from None
     detectors = dict(detectors or {})
+    unknown = sorted(set(detectors) - set(wanted))
+    if unknown:
+        raise OutputsRefused("detector_unknown",
+                             "%s: not one of the families this run judges (%s)"
+                             % (", ".join(unknown), ", ".join(wanted)))
 
     # One run is one result: the folder this run writes is cleared first, so a
     # file of an earlier run can never be read as this one's -- not after a
@@ -270,6 +272,8 @@ def produce(corpus, out, detectors=None, expectations=None,
                 detail = _judge(family, corpus, decide, label, expectations)
             except replay_suite.ReplaySuiteRefused as exc:
                 raise OutputsRefused(exc.code, exc.detail) from None
+            except SystemExit as exc:
+                detail = _ended(family, present[family], label, exc)
             detail["expectations_sha256"] = expectations_sha
         detail["sidecars"] = sidecars.get(family, [])
         detail["run_id"] = run_id
@@ -315,6 +319,20 @@ def _write_documents(out: Path, documents, run_id: str) -> None:
         shutil.rmtree(staged, ignore_errors=True)
         raise OutputsRefused("outputs_unwritable",
                              f"{folder}: {type(exc).__name__}") from None
+
+
+def _ended(family: str, paths, label: str, exc) -> dict:
+    """A detector that ended the process is that family's FAIL, not the run's."""
+    reason = ("the detector %s ended the run (%s); a case it can not finish is a "
+              "FAIL of that case" % (label, type(exc).__name__))
+    cases = [{"case_id": path.stem, "path": path.name, "family": family,
+              "status": FAIL, "rows": _rows_of(path), "sha256": _sha_of(path),
+              "owner_step": replay_suite.OWNER_STEPS.get(family),
+              "detail": reason} for path in paths]
+    return {"detector": label, "verdict": "FAIL",
+            "counts": {PASS: 0, FAIL: len(cases), NOT_MEASURED: 0},
+            "quiet_cases": 0, "selection": "all", "summary": reason,
+            "cases": cases}
 
 
 def exit_code(documents) -> int:

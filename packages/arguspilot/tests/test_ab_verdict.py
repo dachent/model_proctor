@@ -107,13 +107,9 @@ def gate(record, waivers=()):
     return Answer(done, written)
 
 
-def done_ask(state, sprint=None, verdict_id=None):
+def done_ask(state, *args):
     argv = [sys.executable, "-B", str(PKG / "ab_verdict.py"), "done",
-            "--state", str(state)]
-    if sprint:
-        argv += ["--sprint", sprint]
-    if verdict_id:
-        argv += ["--verdict-id", verdict_id]
+            "--state", str(state), *args]
     answer = subprocess.run(argv, capture_output=True, text=True, timeout=300,
                             env=lib.ENV)
     try:
@@ -260,39 +256,161 @@ class Brief(Case):
                         "the pinned summary is printed below the verdict")
 
 
+def seeded(database, verdict="PASS", items=(), waivers=(), sprint="s1",
+           tree="1" * 40, manifest="a" * 64, verdict_id="V-1", at="2026-01-01T00:00:00Z"):
+    """One verdict written into a fresh store, the way the store writes it."""
+    import sqlite3
+    conn = sqlite3.connect(str(database))
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        for run_id, arm in (("A-1#1", "A"), ("A-2#1", "A"), ("B-1#1", "B")):
+            conn.execute(
+                "INSERT OR IGNORE INTO ab_runs (id, arm, tree_sha, manifest_hash, "
+                "status) VALUES (?, ?, ?, ?, 'complete')", (run_id, arm, tree, manifest))
+        conn.execute(
+            "INSERT INTO ab_verdicts (id, sprint, a_run, a_repeat_run, b_run, "
+            "a_tree_sha, b_tree_sha, verdict, planted_checked, compared_paths, "
+            "created_at) VALUES (?, ?, 'A-1#1', 'A-2#1', 'B-1#1', ?, ?, ?, 1, '', ?)",
+            (verdict_id, sprint, tree, tree, verdict, at))
+        for path in items:
+            conn.execute(
+                "INSERT INTO ab_items (id, verdict_id, path, result) "
+                "VALUES (?, ?, ?, ?)", ("%s:%s" % (verdict_id, path), verdict_id,
+                                        path, "not_measured"))
+        for item, source in waivers:
+            conn.execute(
+                "INSERT INTO waivers (id, verdict_id, item, owner_source_id, text, "
+                "created_at) VALUES (?, ?, ?, ?, 'waived', ?)",
+                ("%s:%s" % (verdict_id, item), verdict_id, item, source, at))
+        conn.commit()
+    finally:
+        conn.close()
+    return Path(database)
+
+
 class DoneAsk(Case):
-    def store(self, name):
-        """Store one scene's verdict in a fresh store, by the compare's command."""
-        database = lib.shop().database()
-        done = EVIDENCE[name].store(database)
-        self.assertEqual(done.exit, 0, done.text)
-        return database
+    TREE = "1" * 40
+    MANIFEST = "a" * 64
+
+    def ask(self, database, tree=None, manifest=None, verdict_id=None):
+        argv = [str(database), "--sprint", "s1",
+                "--tree", tree or self.TREE, "--manifest", manifest or self.MANIFEST]
+        if verdict_id:
+            argv += ["--verdict-id", verdict_id]
+        return done_ask(*argv)
 
     def test_the_done_ask_is_refused_without_a_verdict_or_a_waiver(self):
-        """Red: S6 closes an item on nothing, or on an unwaived NOT_MEASURED."""
-        empty = lib.shop().database()
-        code, answer = done_ask(empty, sprint="s1")
-        self.assertEqual(code, 1, answer)
-        self.assertFalse(answer["may_close"])
-        self.assertIn("no_verdict", answer["why"])
+        """Red: S6 closes on nothing, or on a not-measured item nobody waived."""
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            empty = lib.shop().database()
+            code, answer = self.ask(empty)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"])
+            self.assertIn("no_verdict", answer["why"])
 
-        code, answer = done_ask(self.store("missing output"), sprint="s1")
-        self.assertEqual(code, 1, answer)
-        self.assertFalse(answer["may_close"], answer)
-        self.assertEqual(answer["verdict"], NOT_MEASURED)
-        self.assertIn(R3, answer["open_items"])
+            database = seeded(lib.shop().database(), verdict="NOT_MEASURED",
+                              items=["pear/tests/test_basket.py::Basket.test_add"])
+            code, answer = self.ask(database)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+            self.assertIn("pear/tests/test_basket.py::Basket.test_add",
+                          answer["open_items"])
 
-        code, answer = done_ask(self.store("declared, all of it"), sprint="s1")
+    def test_a_pass_on_this_tree_closes_and_names_what_it_closed(self):
+        """Red: a pass closes without saying which tree and manifest it stands on."""
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            database = seeded(lib.shop().database(), verdict="PASS")
+            code, answer = self.ask(database)
+            self.assertEqual(code, 0, answer)
+            self.assertTrue(answer["may_close"], answer)
+            self.assertEqual(answer["sprint"], "s1")
+            self.assertEqual(answer["tree_sha"], self.TREE)
+            self.assertEqual(answer["manifest_sha256"], self.MANIFEST)
+
+    def test_an_incomplete_verdict_never_closes(self):
+        """Red: INCOMPLETE (a run nobody finished) is closed like a pass."""
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            database = seeded(lib.shop().database(), verdict="INCOMPLETE")
+            code, answer = self.ask(database)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+            self.assertIn("INCOMPLETE is no verdict", answer["why"])
+
+    def test_one_waiver_does_not_cover_the_items_beside_it(self):
+        """Red: one owner waiver opens the whole verdict."""
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            database = seeded(
+                lib.shop().database(), verdict="NOT_MEASURED",
+                items=["replay/r1.json", "replay/r3.json"],
+                waivers=[("replay/r1.json", "github:comment:4711")])
+            code, answer = self.ask(database)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+            self.assertEqual(answer["open_items"], ["replay/r3.json"])
+            seeded(database, verdict="NOT_MEASURED", verdict_id="V-2",
+                   items=["replay/r1.json", "replay/r3.json"],
+                   waivers=[("replay/r1.json", "github:comment:4711"),
+                            ("replay/r3.json", "github:comment:4712")])
+            code, answer = self.ask(database)
+            self.assertEqual(code, 0, answer)
+            self.assertTrue(answer["may_close"], answer)
+
+    def test_a_waiver_needs_an_owner_source(self):
+        """Red: a waiver nobody owns is read as the owner's."""
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            database = seeded(
+                lib.shop().database(), verdict="NOT_MEASURED",
+                items=["replay/r1.json"],
+                waivers=[("replay/r1.json", "nobody")])
+            code, answer = self.ask(database)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+            self.assertEqual(answer["open_items"], ["replay/r1.json"])
+            self.assertIn("owner source", answer["why"])
+
+    def test_a_verdict_of_another_tree_does_not_close_this_one(self):
+        """Red: a PASS of an earlier head closes a later one."""
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            database = seeded(lib.shop().database(), verdict="PASS")
+            code, answer = self.ask(database, tree="2" * 40)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+            self.assertIn("not on what is being closed", answer["why"])
+            code, answer = self.ask(database, manifest="b" * 64)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+
+    def test_an_older_verdict_may_not_replace_the_newest(self):
+        """Red: naming an old verdict closes over a newer one of the same sprint."""
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            database = seeded(lib.shop().database(), verdict="PASS")
+            seeded(database, verdict="FAIL", verdict_id="V-2",
+                   items=["pear/tests/test_basket.py::Basket.test_add"],
+                   waivers=[("pear/tests/test_basket.py::Basket.test_add",
+                             "github:comment:4711")])
+            code, answer = self.ask(database, verdict_id="V-1")
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+            self.assertIn("is not the newest", answer["why"])
+            code, answer = self.ask(database)
+            self.assertEqual(answer["verdict_id"], "V-2", answer)
+
+    def test_the_store_name_the_shipped_command_writes_is_read_back(self):
+        """Red: the Done ask reads a store the store command did not write."""
+        scene = EVIDENCE["declared, all of it"]
+        self.out("declared, all of it")          # its record is collected by now
+        database = lib.shop().database()
+        done = scene.store(database)
+        self.assertEqual(done.exit, 0, done.text)
+        record = json.loads(Path(scene.record).read_text(encoding="utf-8"))
+        runs = record["facts"]["runs"]
+        candidate = runs["candidate"]
+        code, answer = done_ask(database, "--sprint", "s1",
+                                "--tree", candidate["tree_sha"],
+                                "--manifest", candidate["manifest_sha256"])
         self.assertEqual(code, 0, answer)
         self.assertTrue(answer["may_close"], answer)
-        self.assertEqual(answer["verdict"], PASS)
-
-    def test_a_waived_verdict_still_needs_its_own_items_named(self):
-        """Red: the Done ask reads any verdict, not this sprint's own."""
-        database = self.store("declared, all of it")
-        code, answer = done_ask(database, verdict_id="V-404")
-        self.assertEqual(code, 1, answer)
-        self.assertFalse(answer["may_close"], answer)
+        self.assertEqual(answer["verdict"], "PASS")
 
 
 class Shipped(Case):
@@ -311,9 +429,13 @@ class Shipped(Case):
         self.assertIn("NO OUTPUT CHANGE", done.stdout)
         self.assertIn("## Pinned check (its own saved summary)", done.stdout)
         database = self.store_now()
+        record = json.loads(Path(EVIDENCE["declared, all of it"].record).read_text(
+            encoding="utf-8"))["facts"]["runs"]["candidate"]
         asked = subprocess.run(
             [sys.executable, "-B", str(PKG / "ab_verdict.py"), "done",
-             "--state", database.name, "--sprint", "s1"],
+             "--state", database.name, "--sprint", "s1",
+             "--tree", record["tree_sha"], "--manifest",
+             record["manifest_sha256"]],
             capture_output=True, text=True, timeout=300, cwd=str(database.parent),
             env={key: value for key, value in os.environ.items()
                  if not key.startswith("GIT_")})
@@ -325,6 +447,55 @@ class Shipped(Case):
         done = EVIDENCE["declared, all of it"].store(database)
         self.assertEqual(done.exit, 0, done.text)
         return database
+
+    # Red: a record of any of these shapes gives a traceback and exit 1, which
+    # reads as FAIL; and a --brief-out in a folder that is not there is not
+    # checked before the run.
+    def test_every_shape_of_a_broken_record_is_one_typed_refusal(self):
+        record = json.loads(Path(EVIDENCE["quiet"].record).read_text(
+            encoding="utf-8"))
+        shapes = {
+            "facts as a list": dict(record, facts=[]),
+            "facts.runs as a list": dict(record, facts=dict(record["facts"],
+                                                            runs=[])),
+            "spec as a list": dict(record, spec=["s1"]),
+        }
+        with tempfile.TemporaryDirectory(prefix="ab-shape-") as folder:
+            for name, document in shapes.items():
+                with self.subTest(name):
+                    path = Path(folder) / (name.replace(" ", "-") + ".json")
+                    path.write_text(json.dumps(document), encoding="utf-8")
+                    answer = gate(path)
+                    # a refused record (2) or one the compare cannot use (3), never
+                    # a traceback and never an exit of 1, which reads as FAIL
+                    self.assertIn(answer.exit, (2, 3), str(answer))
+                    self.assertNotIn("Traceback", answer.stdout + answer.stderr)
+                    self.assertTrue(answer.stdout.strip(), str(answer))
+
+    def test_an_output_file_of_the_wrong_shape_is_named_not_crashed_on(self):
+        count_file = Path(EVIDENCE["quiet"].record).parent / "out-reference" / R1
+        saved = count_file.read_bytes()
+        try:
+            count_file.write_text(json.dumps({"verdict": "PASS", "counts": []}),
+                                  encoding="utf-8")
+            answer = gate(EVIDENCE["quiet"].record)
+            self.assertNotIn("Traceback", answer.stdout + answer.stderr)
+            self.assertNotEqual(answer.exit, 1, str(answer))
+            self.assertIn("counts are not an object", answer.stdout)
+        finally:
+            count_file.write_bytes(saved)
+
+    def test_an_output_folder_that_is_not_there_is_refused_before_the_run(self):
+        with tempfile.TemporaryDirectory(prefix="ab-folder-") as folder:
+            blocked = Path(folder) / "nowhere" / "brief.md"
+            argv = [sys.executable, "-B", str(PKG / "ab_verdict.py"), "gate",
+                    "--record", str(EVIDENCE["quiet"].record),
+                    "--brief-out", str(blocked)]
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=300,
+                                  env=lib.ENV)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["code"], "outputs_unwritable")
+            self.assertFalse(blocked.parent.exists())
 
     def test_every_wrong_shape_is_one_typed_refusal(self):
         """Red: a record or a store of the wrong shape raises instead of answering."""
@@ -345,7 +516,9 @@ class Shipped(Case):
             not_a_store.write_text("not a store\n", encoding="utf-8")
             for state in (a_folder, not_a_store):
                 with self.subTest(state.name):
-                    code, data = done_ask(state, sprint="s1")
+                    code, data = done_ask(state, "--sprint", "s1",
+                                          "--tree", "1" * 40,
+                                          "--manifest", "a" * 64)
                     self.assertEqual(code, 2, data)
                     self.assertEqual(data.get("code"), "store_unreadable")
 
@@ -357,7 +530,8 @@ class Refusals(unittest.TestCase):
             answer = gate(Path(folder) / "nowhere.json")
             self.assertEqual(answer.exit, 2, str(answer))
             self.assertEqual(answer.json.get("code"), "record_invalid")
-            code, data = done_ask(Path(folder) / "no-such.db", sprint="s1")
+            code, data = done_ask(Path(folder) / "no-such.db", "--sprint", "s1",
+                                  "--tree", "1" * 40, "--manifest", "a" * 64)
             self.assertEqual(code, 2, data)
             self.assertEqual(data.get("code"), "store_missing")
 
