@@ -77,14 +77,25 @@ def _name(value) -> str:
     return name
 
 
+_CONTENT: Dict[Tuple[str, str], Tuple[str, bytes]] = {}
+_FLAT: Dict[Tuple[str, str], Dict[str, str]] = {}
+
+
 class Objects:
-    """One repository, one process: every object read, resolved and parsed here."""
+    """One repository, one process: every object read, resolved and parsed here.
+
+    `get_many` puts every request of a round on the one pipe before reading any
+    answer, so a scene pays a few round trips, not one per object. Objects and
+    flat listings are immutable, so the module keeps them by (repository, id):
+    the collect a compare rebuilds, and a second command in the same process,
+    read nothing twice.
+    """
 
     def __init__(self, path):
         self.path = str(path)
         self._process = None
         self._timer = None
-        self._cache: Dict[str, Tuple[str, bytes]] = {}
+        self._cache: Dict[str, Tuple[str, bytes]] = _CONTENT
         self._flat: Dict[str, Dict[str, str]] = {}
 
     # -- the process -------------------------------------------------------
@@ -108,34 +119,57 @@ class Objects:
             except OSError:
                 pass
 
+    def _key(self, oid: str) -> Tuple[str, str]:
+        return (self.path, oid)
+
     def get(self, name) -> Optional[Tuple[str, str, bytes]]:
         """(object id, type, content) for a ref or a full id; None when absent."""
         key = _name(name)
-        if SHA40.match(key) and key in self._cache:
-            kind, data = self._cache[key]
-            return key, kind, data
+        return self.get_many([key])[key]
+
+    def get_many(self, names: Sequence[str]) -> Dict[str, Any]:
+        """Every answer of one round; missing names map to None."""
+        out: Dict[str, Any] = {}
+        wanted = []
+        for name in names:
+            key = _name(name)
+            if SHA40.match(key) and self._key(key) in self._cache:
+                kind, data = self._cache[self._key(key)]
+                out[key] = (key, kind, data)
+            elif key not in out:
+                wanted.append(key)
+        if wanted:
+            out.update(self._round(wanted))
+        return out
+
+    def _round(self, wanted: Sequence[str]) -> Dict[str, Any]:
         if self._process is None:
             self._start()
+        out: Dict[str, Any] = {}
         try:
-            self._process.stdin.write(key.encode("utf-8", "surrogateescape") + b"\n")
+            self._process.stdin.write(b"".join(
+                one.encode("utf-8", "surrogateescape") + b"\n" for one in wanted))
             self._process.stdin.flush()
-            header = self._process.stdout.readline()
-            if not header:
-                raise AbRefused("git_failed", "cat-file answered nothing for %r" % key)
-            parts = header.split()
-            if len(parts) == 2 and parts[1] == b"missing":
-                return None
-            if len(parts) != 3:
-                raise AbRefused("git_failed", "cat-file answered out of step for %r" % key)
-            oid = parts[0].decode("ascii", "replace")
-            kind = parts[1].decode("ascii", "replace")
-            size = int(parts[2])
-            data = self._process.stdout.read(size)
-            self._process.stdout.read(1)
-            if len(data) != size:
-                raise AbRefused("git_failed", "cat-file answered short for %r" % key)
-            self._cache[oid] = (kind, data)
-            return oid, kind, data
+            for key in wanted:
+                header = self._process.stdout.readline()
+                if not header:
+                    raise AbRefused("git_failed", "cat-file answered nothing for %r" % key)
+                parts = header.split()
+                if len(parts) == 2 and parts[1] == b"missing":
+                    out[key] = None
+                    continue
+                if len(parts) != 3:
+                    raise AbRefused("git_failed", "cat-file answered out of step for %r" % key)
+                oid = parts[0].decode("ascii", "replace")
+                kind = parts[1].decode("ascii", "replace")
+                size = int(parts[2])
+                data = self._process.stdout.read(size)
+                self._process.stdout.read(1)
+                if len(data) != size:
+                    raise AbRefused("git_failed", "cat-file answered short for %r" % key)
+                self._cache[self._key(oid)] = (kind, data)
+                out[key] = (oid, kind, data)
+            return out
         except (OSError, ValueError) as exc:
             raise AbRefused("git_failed", "cat-file: %s" % type(exc).__name__) from None
 
@@ -162,8 +196,9 @@ class Objects:
     def commit(self, ref) -> Dict[str, Any]:
         """{sha, tree, parents} for a commit or a ref that names one."""
         key = str(ref)
-        if SHA40.match(key) and key in self._cache and self._cache[key][0] == "commit":
-            return self._commit_of(key, self._cache[key][1])
+        cached = self._cache.get(self._key(key))
+        if SHA40.match(key) and cached is not None and cached[0] == "commit":
+            return self._commit_of(key, cached[1])
         found = self.get("%s^{commit}" % _name(ref))
         if found is None or found[1] != "commit":
             raise AbRefused("git_failed", "%r is not a commit" % (ref,))
@@ -187,7 +222,88 @@ class Objects:
         found = self.get(tree_sha if SHA40.match(str(tree_sha)) else str(tree_sha))
         if found is None or found[1] != "tree":
             raise AbRefused("git_failed", "%s is not a tree" % tree_sha)
-        data = found[2]
+        return self._entries(found[2])
+
+    def walk(self, start) -> Dict[str, Dict[str, Any]]:
+        """Every commit reachable from `start`, a frontier per round on the one pipe.
+
+        A short history needs a handful of rounds and no second process; a deep
+        one is cheaper from `git rev-list --parents` in one go.
+        """
+        key = _name(start)
+        graph: Dict[str, Dict[str, Any]] = {}
+        frontier, depth = [key], 0
+        while frontier and depth < 40:
+            found = self.get_many(sorted(set(frontier)))
+            below = []
+            for sha in sorted(set(frontier)):
+                if sha in graph:
+                    continue
+                item = found.get(sha)
+                if item is None or item[1] != "commit":
+                    raise AbRefused("git_failed", "%s is not a commit" % sha[:7])
+                graph[sha] = self._commit_of(sha, item[2])
+                below.extend(parent for parent in graph[sha]["parents"]
+                             if parent not in graph)
+            frontier = below
+            depth += 1
+        if not frontier:
+            return graph
+        try:
+            run = subprocess.run(
+                ["git", "--no-replace-objects", "-C", self.path, "rev-list",
+                 "--parents", key], capture_output=True, env=_clean_env(),
+                timeout=BATCH_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise AbRefused("git_failed", "rev-list: %s" % type(exc).__name__) from None
+        if run.returncode:
+            raise AbRefused("git_failed", "rev-list %s: %s"
+                            % (key[:7], run.stderr[-200:].decode("utf-8", "replace")))
+        shas = [line.split()[0].decode("ascii", "replace")
+                for line in run.stdout.splitlines() if line.strip()]
+        found = self.get_many(sorted(set(shas) - set(graph)))
+        for sha in shas:
+            if sha in graph:
+                continue
+            item = found.get(sha)
+            if item is None or item[1] != "commit":
+                raise AbRefused("git_failed", "%s is not a commit" % sha[:7])
+            graph[sha] = self._commit_of(sha, item[2])
+        return graph
+
+    def flat(self, tree_sha: str) -> Dict[str, str]:
+        """Every file under a tree, by path, as "mode id" — a chmod is a change too.
+
+        One round of the pipe per depth: every directory of a level is read at
+        once, and the whole listing is kept by (repository, tree id).
+        """
+        cached = _FLAT.get(self._key(tree_sha))
+        if cached is not None:
+            return cached
+        if tree_sha in self._flat:
+            return self._flat[tree_sha]
+        out: Dict[str, str] = {}
+        frontier = [("", tree_sha)]
+        while frontier:
+            answers = self.get_many([oid for _prefix, oid in frontier])
+            below = []
+            for prefix, oid in frontier:
+                found = answers.get(oid)
+                if found is None or found[1] != "tree":
+                    raise AbRefused("git_failed", "%s is not a tree" % oid)
+                for mode, name, child in self._entries(found[2]):
+                    label = name.decode("utf-8", "surrogateescape")
+                    if mode == TREE_MODE:
+                        below.append((prefix + label + "/", child))
+                    else:
+                        out[prefix + label] = "%s %s" % (mode, child)
+            frontier = below
+        self._flat[tree_sha] = out
+        _FLAT[self._key(tree_sha)] = out
+        return out
+
+    @staticmethod
+    def _entries(data: bytes) -> List[Tuple[str, bytes, str]]:
         out, number = [], 0
         while number < len(data):
             space = data.index(b" ", number)
@@ -197,21 +313,6 @@ class Objects:
             oid = data[zero + 1:zero + 21].hex()
             number = zero + 21
             out.append((mode, name, oid))
-        return out
-
-    def flat(self, tree_sha: str) -> Dict[str, str]:
-        """Every file under a tree, by path, as "mode id" — a chmod is a change too."""
-        if tree_sha in self._flat:
-            return self._flat[tree_sha]
-        out: Dict[str, str] = {}
-        for mode, name, oid in self.listing(tree_sha):
-            label = name.decode("utf-8", "surrogateescape")
-            if mode == TREE_MODE:
-                for path, blob in self.flat(oid).items():
-                    out[label + "/" + path] = blob
-            else:
-                out[label] = "%s %s" % (mode, oid)
-        self._flat[tree_sha] = out
         return out
 
     def content(self, path: str, blobs: Dict[str, str]) -> Optional[bytes]:
@@ -292,18 +393,7 @@ def in_pinned_scope(path: str) -> bool:
 
 def _walk(objs: Objects, start: str) -> Dict[str, Dict[str, Any]]:
     """Every commit reachable from `start`, in the order the walk met them."""
-    seen: Dict[str, Dict[str, Any]] = {}
-    stack = [start]
-    while stack:
-        sha = stack.pop()
-        if sha in seen:
-            continue
-        info = objs.commit(sha)
-        seen[sha] = info
-        for parent in info["parents"]:
-            if parent not in seen:
-                stack.append(parent)
-    return seen
+    return objs.walk(start)
 
 
 def _reachable(sha: str, graph: Dict[str, Dict[str, Any]]) -> set:
@@ -481,9 +571,9 @@ def _tree_ids(objs: Objects, blobs: Dict[str, str]):
     """({file: [ids]}, {file: {class: modules}}) for every test file of one tree."""
     ids: Dict[str, List[str]] = {}
     modules: Dict[str, Dict[str, List[str]]] = {}
-    for path in sorted(blobs):
-        if not is_test_py(path):
-            continue
+    paths = [path for path in sorted(blobs) if is_test_py(path)]
+    objs.get_many([blobs[path].split()[-1] for path in paths])
+    for path in paths:
         ids[path], modules[path] = read_at(objs, blobs, path)
     return ids, modules
 

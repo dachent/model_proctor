@@ -22,10 +22,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import sys
-import tempfile
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -392,24 +389,26 @@ def compare_arms(x: Dict[str, Any], y: Dict[str, Any],
 # the verdict object (R5, the table as data, is core/ab_table.py)
 
 
-@dataclass
 class Result:
-    record: Dict[str, Any]
-    verdict: str = NOT_MEASURED
-    reason: str = ""
-    items: Dict[str, str] = field(default_factory=dict)
-    undeclared: List[str] = field(default_factory=list)
-    missing_declared: List[str] = field(default_factory=list)
-    declared: List[str] = field(default_factory=list)
-    waived: Dict[str, str] = field(default_factory=dict)
-    notes: List[str] = field(default_factory=list)
-    problems: List[str] = field(default_factory=list)
-    planted: List[str] = field(default_factory=list)
-    planted_checked: bool = False
-    attempts: List[Dict[str, Any]] = field(default_factory=list)
-    compared: List[str] = field(default_factory=list)
-    suggest: Dict[str, str] = field(default_factory=dict)
-    trusted: Tuple[str, ...] = TRUSTED
+    """One verdict: what compare decided and the brief's own notes."""
+
+    def __init__(self, record: Dict[str, Any]):
+        self.record = record
+        self.verdict: str = NOT_MEASURED
+        self.reason: str = ""
+        self.items: Dict[str, str] = {}
+        self.undeclared: List[str] = []
+        self.missing_declared: List[str] = []
+        self.declared: List[str] = []
+        self.waived: Dict[str, str] = {}
+        self.notes: List[str] = []
+        self.problems: List[str] = []
+        self.planted: List[str] = []
+        self.planted_checked: bool = False
+        self.attempts: List[Dict[str, Any]] = []
+        self.compared: List[str] = []
+        self.suggest: Dict[str, str] = {}
+        self.trusted: Tuple[str, ...] = TRUSTED
 
 
 
@@ -841,6 +840,9 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     # G6: a report that may still be a good verdict must plant every output path A
     # has; a path added by a declaration or missing under a waiver is handled and
     # named, and a path neither planted nor handled is no verdict.
+    import shutil
+    import tempfile
+
     work = Path(tempfile.mkdtemp(prefix="s11-plant-"))
     try:
         planted, untried = plant(a, in_a, work, compare_arms)
