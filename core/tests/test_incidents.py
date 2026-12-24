@@ -930,14 +930,38 @@ class AppearingStoreTest(IncidentCase):
         held = [one for one in self.incident_rows() if one["lane"] == "s1/race"]
         self.assertEqual(len(held), 1)
 
-    def write_json_row(self, state):
+    def write_json_row(self, state, status="open", record=None, source=None):
         state.mkdir(parents=True, exist_ok=True)
+        row = {"id": "INC-JSON", "lane": "s1/json", "session": None,
+               "target": "j.txt", "rules": ["openai-style-key"],
+               "status": status, "opened_at": "2026-12-21T00:00:00",
+               "closed": None}
+        if status == "closed":
+            row["closed"] = {"at": "2026-12-21T01:00:00",
+                             "record": record, "source_id": source,
+                             "role": "owner", "channel": "possible"}
         (state / "incidents.json").write_text(
-            json.dumps({"schema": "bvh.incidents/v1", "incidents": [
-                {"id": "INC-JSON", "lane": "s1/json", "session": None,
-                 "target": "j.txt", "rules": ["openai-style-key"],
-                 "status": "open", "opened_at": "2026-12-21T00:00:00",
-                 "closed": None}]}), encoding="utf-8")
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": [row]}),
+            encoding="utf-8")
+        return row
+
+    def test_follow_close_accepts_only_this_record_and_source(self):
+        """B2: the store appears after the JSON close, before the second look."""
+        row = self.write_json_row(self.state, status="closed",
+                                  record="closed INC-JSON", source="owner-1")
+        migrate_from_json(self.db)
+        same = incidents._follow_close(self.state, row, "INC-JSON",
+                                       "closed INC-JSON", "owner-1", None)
+        self.assertEqual(same["status"], "closed")
+        self.assertEqual(same["closed"]["source_id"], "owner-1")
+        with self.assertRaises(ValueError) as caught:
+            incidents._follow_close(self.state, row, "INC-JSON",
+                                    "another record INC-JSON", "owner-1", None)
+        self.assertIn("already closed", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            incidents._follow_close(self.state, row, "INC-JSON",
+                                    "closed INC-JSON", "owner-2", None)
+        self.assertIn("already closed", str(caught.exception))
 
     def test_a_closed_row_with_this_id_opens_a_new_incident(self):
         """B2: the store holds this id closed, so the new hit gets a new id."""
@@ -1190,6 +1214,278 @@ class OrphanTest(IncidentCase):
         self.addCleanup(conn.close)
         self.assertEqual(incidents_store.orphans(conn), [])
 
+    def test_a_takeover_between_the_two_looks_is_still_seen(self):
+        """n4-1: the JSON first, then the store's rows and ids in one statement."""
+        lane = "s1/raced"
+        self.orphan(lane=lane, target=str(self.tmp / "t.txt"),
+                    incident_id="INC-raced")
+        real = incidents_store.json_rows
+        state = {"done": False}
+
+        def hooked(path):
+            if not state["done"]:
+                state["done"] = True
+                # another writer takes the orphan over right now, before the
+                # JSON is read: the store's own statement then holds the id
+                incidents.open_incident(self.state, lane="s1/elsewhere",
+                                        target="e.txt", rules=["k"])
+            return real(path)
+
+        with mock.patch.object(incidents_store, "json_rows", hooked):
+            self.assertTrue(self.mod.lane_blocked(self.state, lane),
+                            "the lane reads as free")
+
+    def test_an_unknown_status_word_counts_as_open(self):
+        for word in ("reopened", None, "OPEN", ""):
+            with self.subTest(word=word):
+                lane = "s1/word-%s" % str(word).replace("None", "none")
+                self.orphan(lane=lane, status=word,
+                            incident_id="INC-w-" + lane.split("/")[-1])
+                self.assertTrue(self.mod.lane_blocked(self.state, lane), word)
+
+    def test_an_orphan_without_a_lane_or_a_target_is_malformed(self):
+        row = {"id": "INC-bad", "lane": None, "session": None, "target": "t.txt",
+               "rules": ["k"], "status": "open",
+               "opened_at": "2026-12-21T00:00:00", "closed": None}
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": [row]}),
+            encoding="utf-8")
+        with self.assertRaises(self.mod.StoreUnreadable) as caught:
+            self.mod.open_incidents(self.state)
+        self.assertIn("names no lane", str(caught.exception))
+        self.assertIn("incidents.json", str(caught.exception))
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/x"))
+        with self.assertRaises(self.mod.StoreUnreadable):
+            self.mod.open_incident(self.state, lane="s1/x", target="a.txt",
+                                   rules=["k"])
+
+    def test_one_bad_orphan_does_not_stop_another_lane(self):
+        row = {"id": "INC-bad", "lane": "s1/bad", "session": None,
+               "target": "a\udc80", "rules": ["k"], "status": "open",
+               "opened_at": "2026-12-21T00:00:00", "closed": None}
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": [row]}),
+            encoding="utf-8")
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/bad"))
+        opened = self.mod.open_incident(self.state, lane="s1/clean",
+                                        target="c.txt", rules=["k"])
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/clean"))
+        self.assertEqual([one["id"] for one in self.incident_rows()
+                          if one["id"] == opened["id"]], [opened["id"]])
+
+    def test_two_rows_of_one_id_in_the_json_refuse(self):
+        row = {"id": "INC-dup", "lane": "s1/a", "session": None,
+               "target": "a.txt", "rules": ["k"], "status": "open",
+               "opened_at": "2026-12-21T00:00:00", "closed": None}
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1",
+                        "incidents": [row, dict(row, lane="s1/b")]}),
+            encoding="utf-8")
+        with self.assertRaises(self.mod.StoreUnreadable) as caught:
+            self.mod.open_incidents(self.state)
+        self.assertIn("two rows share the id", str(caught.exception))
+
+    def test_a_json_store_with_another_schema_refuses(self):
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "other", "incidents": []}), encoding="utf-8")
+        with self.assertRaises(self.mod.StoreUnreadable) as caught:
+            self.mod.open_incidents(self.state)
+        self.assertIn("schema", str(caught.exception))
+
+    def test_a_json_open_row_without_its_opened_at_is_malformed(self):
+        row = {"id": "INC-noat", "lane": "s1/a", "session": None,
+               "target": "a.txt", "rules": ["k"], "status": "open",
+               "closed": None}
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": [row]}),
+            encoding="utf-8")
+        with self.assertRaises(self.mod.StoreUnreadable) as caught:
+            self.mod.open_incidents(self.state)
+        self.assertIn("opened_at", str(caught.exception))
+
+    def test_a_deeply_nested_json_is_malformed(self):
+        (self.state / "incidents.json").write_text("[" * 200000,
+                                                   encoding="utf-8")
+        with self.assertRaises(self.mod.StoreUnreadable):
+            self.mod.open_incidents(self.state)
+
+    def test_closing_the_orphan_that_waits_names_the_one_to_close_first(self):
+        target = str(self.tmp / "pair.txt")
+        survivor = self.mod.open_incident(self.state, lane="s1/pair",
+                                          target=target, rules=["k"])
+        self.orphan(lane="s1/pair", target=target, incident_id="INC-later")
+        with self.assertRaises(ValueError) as caught:
+            self.mod.close(self.state, "INC-later",
+                           record="closed INC-later", source_id="owner-1",
+                           role="owner")
+        self.assertIn(survivor["id"], str(caught.exception))
+        self.assertIn("close", str(caught.exception))
+
+    def test_a_surrogate_in_the_close_record_is_typed(self):
+        incident = self.mod.open_incident(self.state, lane="s1/r",
+                                          target="a.txt", rules=["k"])
+        with self.assertRaises(self.mod.ItemRefused) as caught:
+            self.mod.close(self.state, incident["id"],
+                           record="done \udc80 " + incident["id"],
+                           source_id="owner-1", role="owner")
+        self.assertEqual(caught.exception.code, "incident_text_invalid")
+        self.assertEqual([row["status"] for row in self.incident_rows()],
+                         ["open"])
+
+    def test_an_interrupt_passes_through_after_the_rollback(self):
+        real = incidents_store.open_incident
+
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with mock.patch.object(incidents_store, "open_incident", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.mod.open_incident(self.state, lane="s1/i", target="a.txt",
+                                       rules=["k"])
+        self.assertEqual(self.incident_rows(), [])
+        with mock.patch.object(incidents_store, "open_incident",
+                               lambda *a, **k: (_ for _ in ()).throw(SystemExit(3))):
+            with self.assertRaises(SystemExit):
+                self.mod.open_incident(self.state, lane="s1/i", target="a.txt",
+                                       rules=["k"])
+        self.assertEqual(self.incident_rows(), [])
+
+
+class RepeatHitTest(IncidentCase):
+    """B1: a repeat hit while the store is away is a hit of its own.
+
+    The sequence the review ran: hit, import, close, away, repeat hit, restore,
+    close, away, repeat again — and two repeats in one absence.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.wire = self.tmp / "wire.jsonl"
+        self.wire.write_text(synthetic("openai"), encoding="utf-8")
+
+    def away(self):
+        """The store is taken away: its files are kept aside and deleted."""
+        self.saved = {}
+        for suffix in ("", "-wal", "-shm"):
+            source = Path(str(self.db) + suffix)
+            if source.exists():
+                self.saved[suffix] = source.read_bytes()
+                source.unlink()
+
+    def back(self):
+        """The store comes back as it was: the files put back, no import at all."""
+        for suffix, data in self.saved.items():
+            Path(str(self.db) + suffix).write_bytes(data)
+
+    def test_a_repeat_hit_while_the_store_is_away_survives_the_restore(self):
+        # the JSON row exists first, is imported, and its incident is closed;
+        # the repeat then merges into that same row while the store is away
+        unmigrated_store(self.db)
+        row = {"id": "INC-J", "lane": "s1/w", "session": None,
+               "target": str(self.wire), "rules": ["openai-style-key"],
+               "status": "open", "opened_at": "2026-12-21T00:00:00",
+               "closed": None}
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": [row]}),
+            encoding="utf-8")
+        conn = incidents_store.open_store(self.db)
+        try:
+            incidents_migrate.import_json(conn)
+        finally:
+            conn.close()
+        self.mod.close(self.state, "INC-J", record="closed INC-J",
+                       source_id="owner-1", role="owner")
+        self.away()
+        self.wire.write_text(synthetic("github"), encoding="utf-8")
+        repeat = self.mod.scan_transcript(self.state, self.wire, lane="s1/w")
+        self.assertEqual(repeat["status"], "open")
+        self.assertNotEqual(repeat["id"], "INC-J")
+        self.assertEqual([one["id"] for one in self.json_rows()], ["INC-J"])
+        self.assertEqual(self.json_rows()[0]["hit_id"], repeat["id"])
+        self.back()
+        self.assertTrue(self.mod.lane_blocked(self.state, "s1/w"),
+                        "the repeat hit is forgotten")
+        listed = self.mod.open_incidents(self.state, lane="s1/w")
+        self.assertEqual([one["id"] for one in listed], [repeat["id"]])
+        self.assertIn("github-token", listed[0]["rules"])
+        self.assertIn("openai-style-key", listed[0]["rules"])
+        # the hit is in the store under its own id once a writer runs
+        self.mod.open_incident(self.state, lane="s1/clean", target="c.txt",
+                               rules=["k"])
+        self.assertEqual([one["id"] for one in self.incident_rows()
+                          if one["id"] == repeat["id"]], [repeat["id"]])
+        closed = self.mod.close(self.state, repeat["id"],
+                                record=f"closed {repeat['id']}",
+                                source_id="owner-2", role="owner")
+        self.assertEqual(closed["status"], "closed")
+        # and the row that carried it settles: nothing is left to take over
+        conn = incidents_store.open_store(self.db)
+        try:
+            self.assertEqual(incidents_store.orphans(conn), [])
+        finally:
+            conn.close()
+
+    def test_two_repeats_in_one_absence_leave_the_last_one(self):
+        first = self.mod.scan_transcript(self.state, self.wire, lane="s1/w")
+        self.mod.close(self.state, first["id"], record=f"closed {first['id']}",
+                       source_id="owner-1", role="owner")
+        self.away()
+        self.wire.write_text(synthetic("github"), encoding="utf-8")
+        one = self.mod.scan_transcript(self.state, self.wire, lane="s1/w")
+        self.wire.write_text(synthetic("openai"), encoding="utf-8")
+        two = self.mod.scan_transcript(self.state, self.wire, lane="s1/w")
+        self.assertNotEqual(one["id"], two["id"])
+        self.back()
+        listed = self.mod.open_incidents(self.state, lane="s1/w")
+        # the row the first repeat made is the incident; the second repeat merged
+        # into it and brought its own rule
+        self.assertEqual([row["id"] for row in listed], [one["id"]])
+        self.assertIn("github-token", listed[0]["rules"])
+        self.assertIn("openai-style-key", listed[0]["rules"])
+
+    def test_a_repeat_on_a_pair_the_store_holds_open_keeps_the_rules(self):
+        unmigrated_store(self.db)
+        row = {"id": "INC-open", "lane": "s1/o", "session": None,
+               "target": str(self.wire), "rules": ["openai-style-key"],
+               "status": "open", "opened_at": "2026-12-21T00:00:00",
+               "closed": None}
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": [row]}),
+            encoding="utf-8")
+        conn = incidents_store.open_store(self.db)
+        try:
+            incidents_migrate.import_json(conn)
+        finally:
+            conn.close()
+        self.away()
+        self.wire.write_text(synthetic("github"), encoding="utf-8")
+        self.mod.scan_transcript(self.state, self.wire, lane="s1/o")
+        self.back()
+        rules = self.mod.open_incidents(self.state, lane="s1/o")[0]["rules"]
+        self.assertEqual(rules, ["openai-style-key"], "the store's own row")
+        # the takeover adds the rule the store's own row lacks
+        self.mod.open_incident(self.state, lane="s1/clean", target="c.txt",
+                               rules=["k"])
+        rules = [row for row in self.mod.open_incidents(self.state,
+                                                        lane="s1/o")][0]["rules"]
+        self.assertIn("github-token", rules)
+        self.assertIn("openai-style-key", rules)
+        self.assertEqual([row["id"] for row in self.incident_rows()
+                          if row["id"] == "INC-open"], ["INC-open"])
+
+    def test_an_import_then_a_close_leaves_no_orphan(self):
+        unmigrated_store(self.db)
+        first = self.mod.scan_transcript(self.state, self.wire, lane="s1/n")
+        migrate_from_json(self.db)
+        self.mod.close(self.state, first["id"], record=f"closed {first['id']}",
+                       source_id="owner-1", role="owner")
+        conn = incidents_store.open_store(self.db)
+        try:
+            self.assertEqual(incidents_store.orphans(conn), [])
+            self.assertFalse(incidents_store.lane_blocked(conn, "s1/n"))
+        finally:
+            conn.close()
+
 
 class NoSecretTextTest(IncidentCase):
     """The record is the rule, the path and the position — never the text."""
@@ -1229,15 +1525,19 @@ class NoSecretTextTest(IncidentCase):
 class SurvivedMutantTest(IncidentCase):
     """N1: the three rules the review's mutations showed no test for."""
 
-    def test_the_json_store_merges_a_new_rule(self):
+    def test_the_json_store_merges_a_new_rule_and_keeps_the_hit_id(self):
         unmigrated_store(self.db)
         first = self.mod.open_incident(self.state, lane="s1/j",
                                        target="j.txt", rules=["one"])
         second = self.mod.open_incident(self.state, lane="s1/j",
                                         target="j.txt", rules=["two"])
-        self.assertEqual(first["id"], second["id"])
+        self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(len(self.json_rows()), 1)
-        self.assertEqual(self.json_rows()[0]["rules"], ["one", "two"])
+        row = self.json_rows()[0]
+        self.assertEqual(row["id"], first["id"], "the row keeps its own id")
+        self.assertEqual(row["rules"], ["one", "two"])
+        self.assertEqual(row["hit_id"], second["id"])
+        self.assertTrue(row["last_hit_at"])
 
     def test_two_spellings_of_one_target_are_one_incident(self):
         target = self.tmp / "dir" / "a.txt"

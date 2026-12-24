@@ -27,7 +27,10 @@ from it); `_control_path` is the store in force.
 What each state of `control.db` means here:
 
   * **marker `control.db`** — every read and every write goes to the store, and
-    `incidents.json` is never read or written again, whatever it holds;
+    an open row of the `incidents.json` beside it that the store does not hold is
+    an **orphan**, which is an open incident (the store's own rule; see
+    `incidents_store`). A repeat hit recorded while the store was away is found
+    again by its `hit_id` after the store returns;
   * **marker `unmigrated`** — every gate refuses with the schema's own
     `incidents_unmigrated`, and a writer still records its hit in
     `incidents.json`: the hit must not be lost. It does so **while holding the
@@ -310,8 +313,11 @@ def _typed(exc, path=None):
     Every refusal this module raises on purpose passes through unchanged; what
     this catches is the store's own `sqlite3.Error` (a read-only file, a closed
     connection, a busy one, a value it cannot bind) and a file system error, and
-    it becomes `StoreUnreadable` with the reason kept.
+    it becomes `StoreUnreadable` with the reason kept. `KeyboardInterrupt` and
+    `SystemExit` are not exceptions a store raised: they pass through.
     """
+    if not isinstance(exc, Exception):
+        return exc
     if isinstance(exc, _KEEP_BUILTIN):
         return exc
     for name in _KEEP:
@@ -383,6 +389,8 @@ def _load(state_dir):
         raise StoreUnreadable(path, f"{type(exc).__name__}: {exc}") from None
     try:
         data = json.loads(raw)
+    except RecursionError:
+        raise StoreUnreadable(path, "nested too deeply to read") from None
     except ValueError as exc:
         raise StoreUnreadable(path, f"not JSON: {exc}") from None
     if (not isinstance(data, dict) or data.get("schema") != SCHEMA
@@ -438,7 +446,14 @@ def _replace_with_retry(temporary, target, path, seconds=2.0):
 
 
 def _json_open(state_dir, incident_id, lane, target, rules, session, stamp):
-    """Record one open incident in `incidents.json`, never doubling its pair."""
+    """Record one open incident in `incidents.json`, never doubling its pair.
+
+    A repeat hit on a pair the JSON already holds open keeps that row, adds the
+    rules it lacks, and writes two fields into it: `hit_id` (this hit's own
+    incident id) and `last_hit_at`. They are what lets the store find the later
+    hit once the store comes back: the row's own id may be an incident the store
+    already closed. The call returns the row under the id the hit is found by.
+    """
     store = _store()
     data = _load(state_dir)
     held = None
@@ -456,10 +471,12 @@ def _json_open(state_dir, incident_id, lane, target, rules, session, stamp):
                 "status": "open", "closed": None}
         data["incidents"].append(held)
     else:
-        merged = sorted(set(held.get("rules") or []) | set(rules))
-        if merged != list(held.get("rules") or []):
-            held["rules"] = merged
+        held["rules"] = sorted(set(held.get("rules") or []) | set(rules))
+        held["hit_id"] = incident_id
+        held["last_hit_at"] = stamp
     _save(state_dir, data)
+    if held.get("hit_id") == incident_id:
+        return dict(held, id=incident_id)
     return held
 
 
@@ -566,6 +583,8 @@ def _rollback(conn):
 
 def _with_note(exc, json_path):
     """A refusal after the JSON row was written says where the row is recorded."""
+    if not isinstance(exc, Exception):
+        return exc
     store = _store()
     if not isinstance(exc, (store.WriteRefused, store.StoreUnreadable,
                             StoreUnreadable, sqlite3.Error,
@@ -706,6 +725,8 @@ def close(state_dir, incident_id, record, source_id, role="agent", at=None):
     if str(source_id) == str(incident_id):
         raise RecordRequired("the source id must be the owner channel's id, "
                              "not the incident id")
+    _text(record, "close record")
+    _text(source_id, "source id")
     path = _control_path(state_dir)
     if not path.exists():
         with _exclusive(state_dir):

@@ -183,7 +183,8 @@ class Import(_Base):
                                   self.row("INC-2", lane="s1/b")])
         migrate.import_json(self.conn, path)
         self.assertEqual(migrate.source_state(self.conn, path), "unchanged")
-        path.write_text(json.dumps({"incidents": [self.row("INC-1")]}),
+        path.write_text(json.dumps({"schema": "bvh.incidents/v1",
+                                    "incidents": [self.row("INC-1")]}),
                         encoding="utf-8")
         self.assertEqual(migrate.source_state(self.conn, path), "changed")
         with self.assertRaises(store.ImportAlreadyDone):
