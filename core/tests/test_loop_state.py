@@ -1217,7 +1217,10 @@ class ImportTest(_Sources, _Base):
             "SELECT * FROM journal_entries ORDER BY seq").fetchall()
         self.assertEqual(len(rows), 3)
         for row in rows:
-            self.assertEqual(row["journal_id"], str(runner))
+            # the store keeps the resolved path, and a short TEMP differs from
+            # it in case alone (CI's runner); the comparison is the path's
+            self.assertEqual(os.path.normcase(row["journal_id"]),
+                             os.path.normcase(str(runner)))
             for field in ("task_id", "dispatch_id", "agent", "timeout_s",
                           "runner_pid", "lane", "reinit", "reinit_count"):
                 self.assertIn(field, journal_names)
