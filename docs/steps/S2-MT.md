@@ -18,7 +18,7 @@ Rule numbers are MRG-3's R15 (plan 2, row MRG-3).
 | Rule | What this module does |
 |---|---|
 | 1 Entry | A PR is composed only when the host's run result for its **own head** is `success` and is for that exact head SHA. That run id is the entry ticket; it is read, never re-run. |
-| 2 Order | Dependency order from each PR's declared `depends_on`, then ready time, then PR number. A dependency counts as met when it is placed earlier in the batch, or its head is an ancestor of the integration head (merged in this process or an earlier one) and the records do not name its change lost; one function answers that question everywhere, so a lost PR takes its dependents with it, in chains too. A dependency that is neither holds the PR; a PR removed for any other reason holds everything that depends on it, transitively; a cycle holds only the PRs in it. |
+| 2 Order | Dependency order from each PR's declared `depends_on`, then ready time, then PR number. A dependency counts as met when it is placed earlier in the batch, or its head is an ancestor of the integration head (merged in this process or an earlier one) and the records do not name its change lost; one function answers that question everywhere, so a lost PR takes its dependents with it, in chains too. A dependency that is neither holds the PR; a PR removed for any other reason holds everything that depends on it, transitively — in the same run too, where the PR it removed is still in the queue and not answered from an old record (its lane may have pushed over the head that record names); a cycle holds only the PRs in it. |
 | 3 Compose | The train merges the queued heads onto the current integration head in its own scratch clone, one merge commit per PR. A PR that conflicts is left out at once and spends no CI run; its dependents are left out with it. No lane rebases or re-pushes. Merge behaviour comes from the base: a PR whose own diff edits `.gitattributes` is left out and named. |
 | 4 Derived | The declaration is `derived.json` at the **base** commit (read from the integration branch, never from a PR). A PR whose diff touches the declaration, a declared file or any declared output is left out. Each declared command runs as `python -I -B T/<script>` with the base tree as its code and the composed tree's declared inputs as its data, and only its declared outputs are read back; then the command runs again on the committed tree: a difference is red. A PR that changes a file the base's command runs is named in the record (`derived_tool_changed`) and left out of a batch with a derived run: it needs a run of its own. |
 | 5 Test | The composed head is pushed to one batch branch, one run is started for **exactly that SHA** with the base ref pointing at that SHA, the run result is re-read from the host, and only `success` for that SHA lands. A dry run starts no run at all. |
@@ -76,6 +76,11 @@ reports them; a path that is a case twin of a base path is refused by name
 rather than merged, and a name Windows cannot write is a refusal of that PR, not
 a rewrite of the name.
 
+**A 404 in the last moment before the merge.** A branch that disappears between
+the last head read and the merge call ends that run with a refusal, and nothing
+of the batch lands; the next run leaves the gone PR out by name and lands the
+rest.
+
 **The derived run is untrusted end to end.** Its code comes only from the base
 tree exported whole, its data only from the composed tree's declared inputs, and
 it runs as a disposable process: an export with no `.git` and no remote, an
@@ -105,8 +110,16 @@ outputs is red and names the file and line-ending attributes play no part. **`T`
 is exported once and hashed before and after the first round**: a command that
 leaves anything in it (a cache beside its own script) is red and named by that
 path, because the second round would read the command's own state instead of
-the base and agree with the first round for that reason. The second run (same
-inputs, same outputs) stays. Only base code runs, so the
+the base and agree with the first round for that reason. Each round also gets
+its own folder tree: nothing above the data folder is shared with the other
+round (a `../../state.txt` one round writes is nowhere the next one can read)
+except `T`, which is passed by absolute path. The second run (same inputs, same
+outputs) stays. **A PR's own change is read against every merge base it shares
+with the base**: a stacked PR that merged the base into itself has more than one,
+and `git diff base...head` picks one of them, so without this the base's
+regenerated file would look like the PR's own change; a path is the PR's own
+only when it differs from every merge base, and the same rule covers a declared
+file, a script folder and `.gitattributes`. Only base code runs, so the
 repository's state around a run is not compared: there is nothing untrusted to
 compare it against.
 
