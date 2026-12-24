@@ -4,8 +4,8 @@ Lane S6-A of sprint 2 (`briefs/S6-A.txt`). Base: `integration/s1` = `1c011f4`.
 Packages, in this order: **S6-IF (reduced, ruling S2-2)**, **P04**, **P03**. This
 document grows one section per package as each lands.
 
-The step draft is `C:/Dev/scratch/bvharness/lanes/s1/S6-plan-draft.md`; the lead's
-rulings that change it are in `briefs/sprint2-rulings.md`. Where the draft and a
+The step draft and the lead's rulings that change it are the sprint's brief and
+ruling files, kept outside this repository. Where the draft and a
 ruling differ, the ruling is followed and the difference is named here.
 
 ## What the rulings changed for this lane
@@ -40,8 +40,11 @@ Two entity types on the one ledger, and no table:
 
 The record event carries what CLO-1 R24 names: `acceptance_text_hash` (the
 ledger's canonical text hash, so CRLF and LF agree), `landed_commit`, `verdict_id`
-or `waiver_ids`, the acceptance items each with its own `text_hash`, and
-`record_hash` over exactly those (`record_hash`, `canonical_record`). The hash
+or `waiver_ids`, the acceptance items each with its own `text_hash`, the ruling's
+source id, and `record_hash` over exactly those — both lists sorted, and each item
+with its `receipt_id` and `observed`, so a swapped receipt or observable is a
+different record (N1). **Every read recomputes the hash**: a stored hash that
+does not recompute is `record_undecodable`, never a record. The hash
 covers what the record was issued for, never when or by whom — so P05 can compare
 a record with the ticket as it is now, and P07 can find a record stale by another
 hash rather than by trust.
@@ -56,7 +59,17 @@ store's).
 A read returns a `Reading` with `found`, `read` and `failed`; an event whose
 payload cannot be decoded is `failed` and the read **refuses** with the counts
 (`record_undecodable`) — it is never "no record", which is the shape a cleared
-field would have.
+field would have. Every event is decoded in one place (`_record`, `_finding`), and
+every field is checked there: an event holding only `{"action": "issued"}` is
+undecodable, not a record with empty fields, and a payload whose `items` is a
+string or a number is refused there rather than raising out of the reader (B7).
+
+`issue_record`, `clear_record`, `record_finding` and `close_finding` build the
+value they return **inside their own unit**, so a second writer's record is never
+returned as this caller's, and a read-back that fails rolls the whole write back
+(B8). A store that is busy surfaces as the ledger's `InterfaceRefused` with
+`lock_held` — the frozen word — not as a `ClosureRefused`, and wave 2 must catch
+both (N8).
 
 What wave 2 may rely on (frozen for this sprint):
 
@@ -93,7 +106,7 @@ Tests (`packages/arguspilot/tests/test_closure_store.py`, 32 tests, 5.2 s):
 `Cli.*`, `Ordinary.test_the_normal_way`.
 
 Guard mutants (each broken once, each red; output kept in
-`C:/Dev/scratch/bvharness/lanes/s1/S6-A/probe/mutants-closure-store.txt`):
+the lane's own mutation log (outside the repository)):
 the revision compare, the failed-read refusal, the items requirement, the
 verdict-or-waiver requirement, the caller-hash agreement, the closed-finding rule,
 the close reason.
@@ -150,7 +163,7 @@ shapes the writer refuses are written directly, which is the store the reader
 must not trust.
 
 Guard mutants (each broken once, each red on the named test; output kept in
-`C:/Dev/scratch/bvharness/lanes/s1/S6-A/probe/mutants-closure-verdict.txt`):
+the lane's own mutation log (outside the repository)):
 INCOMPLETE never closes, the manifest is required, the two arms must share one
 manifest, a waiver covers exactly its item, an undeclared change refuses a PASS, a
 FAIL of all-`same` items explains nothing, a waiver needs its owner, every
@@ -230,7 +243,7 @@ the others are injected through `read_branch` so a run does not pay a git proces
 per case — on this machine a single git call costs about 1.5 s.
 
 Guard mutants (each broken once, each red; output kept in
-`C:/Dev/scratch/bvharness/lanes/s1/S6-A/probe/mutants-closure-residual.txt`): an
+the lane's own mutation log (outside the repository)): an
 unowned residual refuses, ownership is an open ticket, each of the seven sources is
 a residual, the remote read-back, a branch with no remote, healed needs the same
 tree, healed needs the same check, a failed source refuses with the counts, a

@@ -35,6 +35,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -70,6 +71,14 @@ def seeded_store():
             bootstrap.close()
         _SEEDED["path"] = path
     return _SEEDED["path"]
+
+
+def run_in(cwd, script, *args):
+    """The shipped module with no stand-in: default environment, this cwd."""
+    return subprocess.run(
+        [sys.executable,
+         str(ROOT / "packages" / "arguspilot" / script), *args],
+        cwd=str(cwd), capture_output=True, text=True, timeout=180)
 
 
 def items(*texts):
@@ -138,8 +147,9 @@ class Record(Base):
             "acceptance_text_hash": closure_store.item_text_hash(
                 "the owner's rule"),
             "landed_commit": LANDED, "verdict_id": "V-1", "waiver_ids": [],
-            "items": [{"item": one["item"], "text_hash": one["text_hash"]}
-                      for one in record.items]})
+            "items": [dict(one, text_hash=one["text_hash"])
+                      for one in record.items],
+            "source_id": None})
         self.assertEqual(record.record_hash, expected)
         read = self.store.read_record(self.conn, TICKET)
         self.assertTrue(read.ok)
@@ -412,3 +422,258 @@ class Ordinary(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelfReported(Base):
+    """Never believe what the record says about itself: recompute it."""
+
+    def test_a_tampered_record_hash_is_refused(self):
+        self.issue()
+        # the same record with a hash that is not its own, written behind the
+        # store's back: a reader that trusts the field would accept it
+        self.conn.execute(
+            "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+            "revision_before, revision_after, payload) VALUES(?, (SELECT "
+            "COALESCE(MAX(seq), 0) + 1 FROM events), ?, 'decision', ?, ?, 1, 2, "
+            "?)",
+            ("forged:1", NOW, closure_store.RECORD_ENTITY, TICKET,
+             json.dumps({"action": "issued", "ticket_key": TICKET,
+                         "acceptance_text_hash": "0" * 64,
+                         "landed_commit": "9" * 40, "verdict_id": "V-9",
+                         "waiver_ids": [],
+                         "items": [{"item": "row-1", "text_hash": "8" * 64}],
+                         "record_hash": "7" * 64, "at": NOW})))
+        exc = self.assertRefused("record_undecodable", self.store.current,
+                                 self.conn, TICKET)
+        self.assertEqual(exc.counts, {"found": 2, "read": 1, "failed": 1})
+        self.assertIn("hashes to", str(exc))
+
+    def test_a_record_that_recomputes_is_read(self):
+        record = self.issue()
+        read = self.store.read_record(self.conn, TICKET)
+        self.assertEqual(read.rows[0].record_hash, record.record_hash)
+        self.assertEqual(read.counts, {"found": 1, "read": 1, "failed": 0})
+
+
+class Shapes(Base):
+    """Every wrong shape is one typed refusal, never a traceback."""
+
+    def test_a_string_is_not_a_list_of_items(self):
+        self.assertRefused("record_incomplete", self.issue, items="row one")
+
+    def test_a_number_is_not_a_list_of_items(self):
+        self.assertRefused("record_incomplete", self.issue, items=5)
+
+    def test_a_number_is_not_a_list_of_waivers(self):
+        self.assertRefused("record_incomplete", self.issue, verdict_id=None,
+                           waiver_ids=7)
+        self.assertEqual(self.events(), 0)
+
+    def test_a_number_is_not_a_ticket(self):
+        self.assertRefused("closure_argument_missing", self.store.read_record,
+                           self.conn, 5)
+
+    def test_a_number_is_not_an_expected_revision(self):
+        self.assertRefused("closure_argument_missing", self.issue,
+                           expected_revision=True)
+
+
+class Clock(Base):
+    def test_the_default_clock_stamps_a_utc_time(self):
+        record = self.issue(at="")
+        self.assertRegex(record.issued_at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertNotEqual(record.issued_at, NOW)
+
+
+class Relative(Base):
+    """The shipped entry point with a relative path and nothing injected."""
+
+    def test_the_cli_reads_a_relative_path(self):
+        self.issue(at="")
+        done = run_in(self.dir, "closure_store.py", "--db", "control.db",
+                      "--ticket", TICKET)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        body = json.loads(done.stdout)
+        self.assertTrue(body["current"])
+        self.assertRegex(body["record"]["issued_at"],
+                         r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+
+    def test_no_record_is_not_a_close(self):
+        done = run_in(self.dir, "closure_store.py", "--db", "control.db",
+                      "--ticket", TICKET)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        body = json.loads(done.stdout)
+        self.assertTrue(body["ok"])
+        self.assertFalse(body["current"])
+        self.assertIsNone(body["record"])
+
+
+CHILD = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+import closure_store as C
+import ledger as L
+ledger = L.Ledger.open(sys.argv[3])
+try:
+    record = C.ClosureStore(ledger).issue_record(
+        ledger.connection(), "PROJ-1", "text", "1" * 40, 0, verdict_id="V-1",
+        items=[("row-1", "one", "R-1", "seen")], at="2026-12-24T09:00:00")
+    print("ISSUED", record.record_hash)
+except Exception as exc:
+    print("REFUSED", getattr(exc, "code", type(exc).__name__))
+finally:
+    ledger.close()
+'''
+
+
+class Twice(Base):
+    """Run it twice at once: one object, one event, nothing dropped."""
+
+    def test_two_processes_issuing_at_one_revision_land_one_record(self):
+        script = self.dir / "issue.py"
+        script.write_text(CHILD, encoding="utf-8")
+        args = [sys.executable, str(script), str(ROOT / "core"),
+                str(ROOT / "packages" / "arguspilot"), str(self.path)]
+        first = subprocess.Popen(args, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        second = subprocess.Popen(args, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+        out = []
+        for child in (first, second):
+            stdout, stderr = child.communicate(timeout=180)
+            out.append((stdout.strip(), stderr.strip()))
+        issued = [line for line, _err in out if line.startswith("ISSUED")]
+        refused = [line for line, _err in out if line.startswith("REFUSED")]
+        self.assertEqual(len(issued), 1, out)
+        self.assertEqual(len(refused), 1, out)
+        self.assertIn(refused[0].split()[1],
+                      ("record_stale", "lock_held"), out)
+        self.assertEqual(self.events(), 1)
+        self.assertEqual(self.store.revision(self.conn, TICKET), 1)
+
+    def test_the_same_read_twice_gives_the_same_record(self):
+        self.issue()
+        first = self.store.read_record(self.conn, TICKET)
+        second = self.store.read_record(self.conn, TICKET)
+        self.assertEqual(first.rows[0].record_hash, second.rows[0].record_hash)
+        self.assertEqual(first.counts, second.counts)
+
+
+class OneShapePlace(Base):
+    """Every event is decoded in one place, with its shape checked (B7)."""
+
+    def test_an_event_holding_only_an_action_is_undecodable(self):
+        self.conn.execute(
+            "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+            "revision_before, revision_after, payload) VALUES('thin:1', "
+            "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?, 'decision', ?, "
+            "?, 0, 1, ?)",
+            (NOW, closure_store.RECORD_ENTITY, TICKET,
+             json.dumps({"action": "issued"})))
+        exc = self.assertRefused("record_undecodable", self.store.current,
+                                 self.conn, TICKET)
+        self.assertIn("does not carry ticket_key", str(exc))
+
+    def stored(self, payload):
+        self.conn.execute(
+            "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+            "revision_before, revision_after, payload) VALUES('bad:1', "
+            "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?, 'decision', ?, "
+            "?, 0, 1, ?)",
+            (NOW, closure_store.RECORD_ENTITY, TICKET, json.dumps(payload)))
+        return payload
+
+    def base(self, **overrides):
+        values = {"action": "issued", "ticket_key": TICKET,
+                  "acceptance_text_hash": "0" * 64,
+                  "landed_commit": "9" * 40, "verdict_id": "V-1",
+                  "waiver_ids": [], "record_hash": "7" * 64,
+                  "items": [{"item": "row-1", "text_hash": "8" * 64}]}
+        values.update(overrides)
+        return values
+
+    def test_a_list_of_strings_for_items_is_undecodable(self):
+        self.stored(self.base(items=["x"]))
+        self.assertRefused("record_undecodable", self.store.current, self.conn,
+                           TICKET)
+
+    def test_a_number_for_items_is_undecodable(self):
+        self.stored(self.base(items=5))
+        self.assertRefused("record_undecodable", self.store.current, self.conn,
+                           TICKET)
+
+    def test_a_number_for_waivers_is_undecodable(self):
+        self.stored(self.base(verdict_id=None, waiver_ids=5))
+        self.assertRefused("record_undecodable", self.store.current, self.conn,
+                           TICKET)
+
+    def test_a_number_for_a_hash_is_undecodable(self):
+        self.stored(self.base(acceptance_text_hash=7))
+        self.assertRefused("record_undecodable", self.store.current, self.conn,
+                           TICKET)
+
+    def test_as_dict_answers(self):
+        self.issue()
+        body = self.store.read_record(self.conn, TICKET).as_dict()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["found"], 1)
+        self.assertEqual(body["rows"][0]["landed_commit"], LANDED)
+        json.dumps(body)          # it is what the shipped CLI prints
+
+
+class Hash(Base):
+    """The hash covers the receipts and observables, and both list orders (N1)."""
+
+    def test_another_receipt_is_another_record(self):
+        first = self.issue()
+        second = self.issue(expected_revision=1,
+                            items=[("row-1", "row one", "R-9", "observed"),
+                                   ("row-2", "row two", "R-2", "observed")])
+        self.assertNotEqual(first.record_hash, second.record_hash)
+
+    def test_another_observable_is_another_record(self):
+        first = self.issue()
+        second = self.issue(expected_revision=1,
+                            items=[("row-1", "row one", "R-1", "exit 1"),
+                                   ("row-2", "row two", "R-2", "observed")])
+        self.assertNotEqual(first.record_hash, second.record_hash)
+
+    def test_the_order_of_items_and_waivers_does_not_change_it(self):
+        first = self.issue(verdict_id=None, waiver_ids=("W-1", "W-2"))
+        second = self.issue(expected_revision=1, verdict_id=None,
+                            waiver_ids=("W-2", "W-1"),
+                            items=[("row-2", "row two", "R-2", "observed"),
+                                   ("row-1", "row one", "R-1", "observed")])
+        self.assertEqual(first.record_hash, second.record_hash)
+
+    def test_the_source_id_is_covered(self):
+        first = self.issue(source_id="C-1")
+        second = self.issue(expected_revision=1, source_id="C-2")
+        self.assertNotEqual(first.record_hash, second.record_hash)
+
+
+class Written(Base):
+    """The answer is the write, built inside its unit (B8)."""
+
+    def test_the_returned_record_is_the_one_written(self):
+        record = self.issue()
+        stored = self.store.current(self.conn, TICKET)
+        self.assertEqual(record.revision, stored.revision)
+        self.assertEqual(record.record_hash, stored.record_hash)
+        self.assertEqual(self.events(), 1)
+
+    def test_a_read_back_that_fails_inside_the_unit_commits_nothing(self):
+        from unittest import mock
+        original = closure_store.ClosureStore.current
+
+        def refuse_after_the_write(store, conn, ticket_key):
+            original(store, conn, ticket_key)
+            raise closure_store.ClosureRefused(
+                "issue_record", "record_stale", "the read-back failed")
+
+        with mock.patch.object(closure_store.ClosureStore, "current",
+                               refuse_after_the_write):
+            self.assertRefused("record_stale", self.issue)
+        self.assertEqual(self.events(), 0)
+        self.assertEqual(self.store.revision(self.conn, TICKET), 0)

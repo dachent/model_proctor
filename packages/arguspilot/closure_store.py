@@ -30,6 +30,10 @@ and a row that cannot be decoded is `failed`, never absent. A failed read is a
 refusal — an unreadable record event must not read as "no record", which is the
 way a cleared field would look like a closeable ticket.
 
+A store that is busy surfaces as the ledger's own `InterfaceRefused` with
+`lock_held` (the frozen word for it), not as a `ClosureRefused`: a caller that
+catches only this module's refusal would read a busy store as a clean one (N8).
+
 Every write runs inside the caller's transaction (`store.unit(conn)`, the
 ledger's own unit) and re-reads the revision inside it: the CAS the caller
 supplied is compared where the event is written, so a lost race writes nothing.
@@ -68,8 +72,10 @@ FINDING_KIND = "note"
 #: What the record hash covers: the artefact the record was issued for, not the
 #: moment it was issued or who issued it.
 HASH_FIELDS = ("ticket_key", "acceptance_text_hash", "landed_commit",
-               "verdict_id", "waiver_ids", "items")
-ITEM_FIELDS = ("item", "text_hash")
+               "verdict_id", "waiver_ids", "items", "source_id")
+#: Every field of an item: a swapped receipt or observable is another hash, so a
+#: record made stale by one is never the record that was issued (N1, CLO-1 R24).
+ITEM_FIELDS = ("item", "text_hash", "receipt_id", "observed")
 CLOSING_SUFFIX = "-closed"
 
 CODES = (
@@ -172,7 +178,7 @@ class Reading:
         return self.rows
 
     def as_dict(self):
-        out = {"ok": self.ok(), "found": self.counts.get("found", 0),
+        out = {"ok": self.ok, "found": self.counts.get("found", 0),
                "read": self.counts.get("read", 0),
                "failed": self.counts.get("failed", 0),
                "rows": [row.as_dict() for row in self.rows]}
@@ -187,14 +193,34 @@ class Reading:
 # ---------------------------------------------------------------------------
 
 def canonical_record(values):
-    """The canonical text the record hash covers (no `repr`, sorted keys)."""
+    """The canonical text the record hash covers (no `repr`, sorted keys).
+
+    Both lists are sorted first, so the order a caller happened to pass cannot
+    change the hash: two writers of one record give one number.
+    """
     body = {name: values.get(name) for name in HASH_FIELDS}
     body["items"] = sorted(
-        [{"item": one.get("item"), "text_hash": one.get("text_hash")}
+        [{"item": one.get("item"), "text_hash": one.get("text_hash"),
+          "receipt_id": one.get("receipt_id"),
+          "observed": one.get("observed")}
          for one in (body.get("items") or [])],
-        key=lambda one: (str(one["item"]), str(one["text_hash"])))
+        key=lambda one: tuple(str(one[name]) for name in ITEM_FIELDS))
+    body["waiver_ids"] = sorted(str(one) for one in (body.get("waiver_ids") or ()))
     return json.dumps(body, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=True)
+
+
+def _hash_values(record):
+    """The values the record hash covers, taken from a Record or a mapping."""
+    if isinstance(record, dict):
+        return {name: record.get(name) for name in HASH_FIELDS}
+    return {"ticket_key": record.ticket_key,
+            "acceptance_text_hash": record.acceptance_text_hash,
+            "landed_commit": record.landed_commit,
+            "verdict_id": record.verdict_id,
+            "waiver_ids": list(record.waiver_ids or ()),
+            "items": [dict(one) for one in (record.items or ())],
+            "source_id": record.source_id}
 
 
 def record_hash(values):
@@ -263,39 +289,98 @@ def _decode(text):
     return payload, None
 
 
+def _text_field(call, payload, name, required=True):
+    """One text field of a stored payload, or a refusal that says which."""
+    value = payload.get(name)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if required:
+            raise ClosureRefused(call, "record_undecodable",
+                                 f"the event does not carry {name}")
+        return None
+    if not isinstance(value, str):
+        raise ClosureRefused(call, "record_undecodable",
+                             f"{name} is {type(value).__name__}, not text")
+    return value
+
+
 def _record(call, payload, revision):
+    """The one place a record event is turned into a Record (B7).
+
+    Every field is checked here: an event that holds only `{"action": "issued"}`
+    is not a record with empty fields, it is `record_undecodable`.
+    """
     action = payload.get("action")
     if action not in RECORD_ACTIONS:
         raise ClosureRefused(call, "record_undecodable",
                              f"the record event carries no action it knows: "
                              f"{action!r}")
-    items = payload.get("items") or []
+    ticket_key = _text_field(call, payload, "ticket_key")
+    if action == "cleared":
+        return Record(ticket_key=ticket_key, revision=revision, action=action,
+                      reason=_text_field(call, payload, "reason"),
+                      record_hash=_text_field(call, payload, "record_hash", False),
+                      issued_at=_text_field(call, payload, "at", False),
+                      issued_by=_text_field(call, payload, "by", False))
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        raise ClosureRefused(
+            call, "record_undecodable",
+            f"items is a non-empty list of items, not "
+            f"{type(items).__name__}")
+    stamped = []
+    for one in items:
+        if not isinstance(one, dict):
+            raise ClosureRefused(
+                call, "record_undecodable",
+                f"an item is an object, not {type(one).__name__}")
+        item_id = _text_field(call, one, "item")
+        digest = _text_field(call, one, "text_hash")
+        receipt_id = _text_field(call, one, "receipt_id", False)
+        observed = _text_field(call, one, "observed", False)
+        stamped.append({"item": item_id, "text_hash": digest,
+                        "receipt_id": receipt_id, "observed": observed})
+    waivers = payload.get("waiver_ids", [])
+    if waivers is None:
+        waivers = []
+    if not isinstance(waivers, list) or             any(not isinstance(one, str) or not one.strip() for one in waivers):
+        raise ClosureRefused(
+            call, "record_undecodable",
+            f"waiver_ids is a list of ids, not {type(waivers).__name__}")
+    verdict_id = _text_field(call, payload, "verdict_id", False)
+    if not verdict_id and not waivers:
+        raise ClosureRefused(
+            call, "record_undecodable",
+            "the record names neither a verdict nor a waiver (AB-1)")
     return Record(
-        ticket_key=payload.get("ticket_key"), revision=revision, action=action,
-        acceptance_text_hash=payload.get("acceptance_text_hash"),
-        landed_commit=payload.get("landed_commit"),
-        verdict_id=payload.get("verdict_id"),
-        waiver_ids=tuple(payload.get("waiver_ids") or ()),
-        items=tuple(dict(one) for one in items),
-        record_hash=payload.get("record_hash"), issued_at=payload.get("at"),
-        issued_by=payload.get("by"), source_id=payload.get("source_id"),
-        reason=payload.get("reason"))
+        ticket_key=ticket_key, revision=revision, action=action,
+        acceptance_text_hash=_text_field(call, payload, "acceptance_text_hash"),
+        landed_commit=_text_field(call, payload, "landed_commit"),
+        verdict_id=verdict_id, waiver_ids=tuple(waivers),
+        items=tuple(stamped), record_hash=_text_field(call, payload, "record_hash"),
+        issued_at=_text_field(call, payload, "at", False),
+        issued_by=_text_field(call, payload, "by", False),
+        source_id=_text_field(call, payload, "source_id", False))
 
 
 def _finding(call, payload, revision):
+    """The one place a finding event is turned into a Finding (B7)."""
     state = payload.get("state")
     if state not in FINDING_STATES:
         raise ClosureRefused(call, "record_undecodable",
                              f"the finding event carries no state it knows: "
                              f"{state!r}")
     return Finding(
-        finding_id=payload.get("finding_id"), ticket_key=payload.get("ticket_key"),
-        source=payload.get("source"), summary=payload.get("summary"),
-        owner_ticket=payload.get("owner_ticket"), state=state,
-        revision=revision, opened_at=payload.get("opened_at"),
-        opened_by=payload.get("opened_by"), closed_at=payload.get("closed_at"),
-        closed_by=payload.get("closed_by"),
-        close_reason=payload.get("close_reason"))
+        finding_id=_text_field(call, payload, "finding_id"),
+        ticket_key=_text_field(call, payload, "ticket_key"),
+        source=_text_field(call, payload, "source"),
+        summary=_text_field(call, payload, "summary"),
+        owner_ticket=_text_field(call, payload, "owner_ticket", False),
+        state=state, revision=revision,
+        opened_at=_text_field(call, payload, "opened_at", False),
+        opened_by=_text_field(call, payload, "opened_by", False),
+        closed_at=_text_field(call, payload, "closed_at", False),
+        closed_by=_text_field(call, payload, "closed_by", False),
+        close_reason=_text_field(call, payload, "close_reason", False))
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +435,13 @@ class ClosureStore:
 
     # -- the record --------------------------------------------------------
     def read_record(self, conn, ticket_key):
-        """The ticket's current record (`None` when cleared), with the counts."""
+        """The ticket's current record (`None` when cleared), with the counts.
+
+        The stored `record_hash` is **recomputed** from the record's own fields:
+        a record that says it is the record for one acceptance text, one commit,
+        one verdict and these receipts is not believed, it is checked. A hash
+        that does not recompute is `record_undecodable`, never a record (N1).
+        """
         _text("read_record", "ticket_key", ticket_key, required=True)
         conn = conn if conn is not None else self._conn
         rows = self._events(conn, RECORD_ENTITY, ticket_key, "read_record")
@@ -362,10 +453,19 @@ class ClosureStore:
                 failed.append(why)
                 continue
             try:
-                records.append(_record("read_record", payload,
-                                       int(row["revision_after"] or 0)))
+                record = _record("read_record", payload,
+                                 int(row["revision_after"] or 0))
             except ClosureRefused as exc:
                 failed.append(exc.detail)
+                continue
+            if record.action == "issued":
+                recomputed = record_hash(_hash_values(record))
+                if recomputed != record.record_hash:
+                    failed.append(
+                        f"revision {record.revision}: it carries "
+                        f"{record.record_hash!r} and hashes to {recomputed!r}")
+                    continue
+            records.append(record)
         counts = {"found": len(rows), "read": len(records),
                   "failed": len(failed)}
         if failed:
@@ -413,6 +513,10 @@ class ClosureStore:
             _text("issue_record", name, value, required=True)
         _text("issue_record", "issued_by", issued_by)
         _revision("issue_record", expected_revision)
+        if waiver_ids is not None and not isinstance(waiver_ids, (list, tuple)):
+            raise ClosureRefused(
+                "issue_record", "record_incomplete",
+                f"waiver_ids is a list of ids, not {type(waiver_ids).__name__}")
         waiver_ids = tuple(_text("issue_record", "a waiver id", one,
                                  required=True) for one in (waiver_ids or ()))
         verdict_id = _text("issue_record", "verdict_id", verdict_id)
@@ -432,6 +536,7 @@ class ClosureStore:
             "acceptance_text_hash": item_text_hash(acceptance_text),
             "landed_commit": landed_commit, "verdict_id": verdict_id or None,
             "waiver_ids": list(waiver_ids), "items": stamped,
+            "source_id": source_id,
         }
         payload = dict(values, action="issued", at=at, by=issued_by,
                        source_id=source_id,
@@ -449,7 +554,14 @@ class ClosureStore:
                                              expected_revision + 1),
                          RECORD_ENTITY, ticket_key, ticket_key, payload,
                          expected_revision, at)
-        return self.current(conn, ticket_key)
+            # the answer is the record this call wrote, read inside its own unit:
+            # a later writer's record is never returned as this caller's (B8)
+            written = self.current(conn, ticket_key)
+            if written is None or written.record_hash != payload["record_hash"]:
+                raise ClosureRefused(
+                    "issue_record", "record_stale",
+                    "the record just written is not the current one")
+            return written
 
     def clear_record(self, conn, ticket_key, reason, expected_revision,
                      cleared_by="governor", at=""):
@@ -478,11 +590,20 @@ class ClosureStore:
                                               revision, CLOSING_SUFFIX),
                          RECORD_ENTITY, ticket_key, ticket_key, payload,
                          revision, at)
-        return self.current(conn, ticket_key)
+            written = self.current(conn, ticket_key)
+            if written is not None:
+                raise ClosureRefused(
+                    "clear_record", "record_stale",
+                    "the clear is written and a record is still current")
+            return written
 
     @staticmethod
     def _items(items):
         """Every item with its own text hash; a caller's hash must agree."""
+        if items is not None and not isinstance(items, (list, tuple)):
+            raise ClosureRefused(
+                "issue_record", "record_incomplete",
+                f"items is a list of items, not {type(items).__name__}")
         stamped = []
         seen = set()
         for entry in items or ():
@@ -543,7 +664,12 @@ class ClosureStore:
                        "opened_at": at, "opened_by": opened_by}
             self._append(conn, "%s:%s:1" % (FINDING_ENTITY, finding_id),
                          FINDING_ENTITY, finding_id, ticket_key, payload, 0, at)
-        return self._finding_by_id(conn, finding_id)
+            written = self._finding_by_id(conn, finding_id)
+            if written is None:
+                raise ClosureRefused(
+                    "record_finding", "finding_unknown",
+                    "the finding just written cannot be read")
+            return written
 
     def close_finding(self, conn, finding_id, by, reason, expected_revision,
                       at=""):
@@ -585,7 +711,12 @@ class ClosureStore:
                                             revision + 1),
                          FINDING_ENTITY, finding_id, current.ticket_key,
                          payload, revision, at)
-        return self._finding_by_id(conn, finding_id)
+            written = self._finding_by_id(conn, finding_id)
+            if written is None or written.state != "closed":
+                raise ClosureRefused(
+                    "close_finding", "finding_unknown",
+                    "the close just written is not the finding")
+            return written
 
     def _finding_revision(self, conn, finding_id):
         rows = self._events(conn, FINDING_ENTITY, finding_id, "findings")
@@ -693,7 +824,10 @@ def main(argv=None):
                     "findings": [one.as_dict() for one in reading.rows]}
         else:
             reading = store.read_record(conn, args.ticket)
+            # `ok` is the read, and only the read: `current` is whether a record
+            # stands. A missing record is not a close and not a fault.
             body = {"ok": reading.ok, "ticket": args.ticket,
+                    "current": bool(reading.rows),
                     "counts": reading.counts,
                     "record": reading.rows[0].as_dict() if reading.rows else None}
     except ClosureRefused as exc:
