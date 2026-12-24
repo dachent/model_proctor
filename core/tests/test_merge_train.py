@@ -3347,7 +3347,8 @@ class LandingGuardTest(TrainCase):
         self.assertIn("no head", row["decision"])
 
     def test_an_unreadable_head_refuses_and_lands_nothing(self):
-        # a host that cannot answer (5xx) is still a refusal for the train
+        # a host that cannot answer (5xx) is still a refusal for the train, for
+        # the base's head and for a PR's head alike
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
         fx.branch("pr/1", {"inputs/1.txt": "a\n"})
@@ -3361,6 +3362,19 @@ class LandingGuardTest(TrainCase):
         report = self.train(fx, host=Blind(fx.remote, runs_dir=self.runs,
                                            base_ref=BASE_REF)).run(lambda: entries)
         self.assertIsNotNone(report["refused"])
+        self.assertIn("read_head", report["refused"])
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(fx.head(BASE_REF), base)
+
+        class BlindToAPr(mt.LocalGitHost):
+            def read_head(self, ref):
+                if ref == BASE_REF:
+                    return super().read_head(ref)
+                raise mt.HostUnreadable("503 from the host")
+
+        report = self.train(fx, host=BlindToAPr(fx.remote, runs_dir=self.runs,
+                                                base_ref=BASE_REF)).run(lambda: entries)
+        self.assertIsNotNone(report["refused"], report)
         self.assertIn("read_head", report["refused"])
         self.assertEqual(report["landed"], [])
         self.assertEqual(fx.head(BASE_REF), base)
