@@ -507,10 +507,14 @@ def tick(governor, report, comparison, at=None):
     if decision.paused:
         body["state"] = "paused"
         return body
-    if governor.host is not None and hasattr(governor.host, "activity"):
+    active_now = hold_eval.active(governor.register())
+    ready = [target for target in good if _dispatchable(conn, target, active_now)]
+    if governor.host is not None and hasattr(governor.host, "session"):
+        wake = _will_wake(governor, ready)
         try:
-            body["idle"] = caps.release_idle(governor.leases(),
-                                             governor.host.activity)
+            body["idle"] = caps.release_idle(
+                governor.leases(),
+                lambda sid: governor.host.session(sid), keep=wake)
         except Exception as exc:                # noqa: BLE001 - named
             body["named"].append({"idle": getattr(exc, "code",
                                                   type(exc).__name__)})
@@ -518,7 +522,7 @@ def tick(governor, report, comparison, at=None):
         body["red_main"].append(red_main(
             governor.store(), conn, governor.code_host, repo=target.repo,
             base_ref=target.base_ref, at=stamp))
-    active = hold_eval.active(governor.register())
+    active = active_now
     for target in good:
         verdict = preflight_verdict(conn, target.key)
         if verdict is not None and verdict.get("verdict") not in (None, "passed"):
@@ -614,6 +618,30 @@ def _lease(governor, key, lane):
             governor.host.ttl_seconds if governor.host is not None else 14400)
     except ifc.InterfaceRefused as exc:
         raise DispatchRefused("start", exc.code, exc.detail) from None
+
+
+def _dispatchable(conn, target, holds):
+    """No recorded preflight refusal and no gating hold: this target may start."""
+    verdict = preflight_verdict(conn, target.key)
+    if verdict is not None and verdict.get("verdict") not in (None, "passed"):
+        return False
+    return hold_eval.gating(holds, lane=target.lane,
+                            ticket=target.tracker_ticket, action="dispatch"
+                            ) is None
+
+
+def _will_wake(governor, good):
+    """The session ids this tick will wake: release_idle keeps their slot (B7)."""
+    conn = governor.store().connection()
+    out = set()
+    for target in good:
+        part = str(target.lane).split("/")[-1]
+        row = conn.execute("SELECT sid FROM sessions WHERE lane IN (?, ?) AND "
+                           "state IN ('active', 'idle') ORDER BY rowid DESC "
+                           "LIMIT 1", (target.lane, part)).fetchone()
+        if row is not None:
+            out.add(row["sid"])
+    return out
 
 
 def _activity(host, sid):

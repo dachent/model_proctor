@@ -72,11 +72,21 @@ class SlotGate:
                 if row is not None and row["lease_id"] == lease_id:
                     return slot
         try:
-            return self.meter.request_slot(lane, session_id, agent,
-                                           ttl_seconds)
+            slot = self.meter.request_slot(lane, session_id, agent, ttl_seconds)
         except ifc.InterfaceRefused as exc:
             raise ifc.InterfaceRefused(INTERFACE, "take_slot", exc.code,
                                        exc.detail) from None
+        # one slot per session: a second held slot for the same session is a
+        # fault, so the new one is given back and the take refuses
+        same = [one for one in self.meter._leases.held_slots()
+                if str(one.session_id).casefold() == str(session_id).casefold()]
+        if len(same) > 1:
+            self.meter._leases.release_slot(slot.slot_id, slot.session_id)
+            raise ifc.InterfaceRefused(
+                INTERFACE, "take_slot", ifc.LEASE_HELD,
+                "one slot per session: %r already holds %d"
+                % (session_id, len(same) - 1))
+        return slot
 
     def release(self, slot_id, session_id):
         try:
@@ -149,10 +159,19 @@ def pause(reading, caps=None, floor=quota.DISK_FLOOR, at=None):
                              floor=floor, at=at)
 
 
-def release_idle(leases, read_activity):
-    """Free the slot of an idle retained session; keep an unreadable one's."""
+def release_idle(leases, read_activity, keep=()):
+    """Free the slot of an idle retained session; keep an unreadable one's.
+
+    `keep` names the sessions this tick will wake: their slot is not freed (a
+    wake reuses the session's own slot), and the release never races the wake.
+    """
     released, kept, named = [], [], []
+    keep = {str(one).casefold() for one in keep or ()}
     for slot in leases.held_slots():
+        if str(slot.session_id).casefold() in keep:
+            kept.append({"slot": slot.slot_id, "lane": slot.lane,
+                         "session_id": slot.session_id, "why": "woken this tick"})
+            continue
         try:
             activity = read_activity(slot.session_id)
         except Exception as exc:               # noqa: BLE001 - unreadable is held

@@ -61,19 +61,31 @@ class Story(GovCase):
                                     ["payload"])["release_revision"],
                          gov_kit.REVISION)
 
-        # AC18: the session goes idle, its slot is given back by the tick
-        self.host(governor).sessions = {}
-        self.tick(governor)
-        self.assertEqual(governor.leases().held_slots(), [])
-
-        # AC20: a recorded preflight refusal stops that target and only it
+        # the turn ends, and the target is refused: nothing will wake the idle
+        # session this tick, so its slot goes back (AC18) ...
+        self.host(governor).finish(session)
         dispatch.record_preflight(governor.store(), self.conn, "t-1", "refused",
                                   detail="a dead leg", at=governor.now())
         fourth = self.tick(governor)
-        self.assertEqual([row["target"] for row in fourth.dispatch["refused"]], ["t-1"])
+        self.assertEqual([row["target"] for row in fourth.dispatch["refused"]],
+                         ["t-1"])
         self.assertEqual(fourth.dispatch["started"], [])
+        # ... and the idle session no wake will use gives its slot back (AC18)
+        self.assertEqual(governor.leases().held_slots(), [],
+                         "an idle session that is not woken holds no slot")
         self.assertTrue(gov_kit.events(self.conn, "tick"),
                         "the tick record is written even when a target is refused")
+
+        # AC18's other half: an unreadable activity keeps the slot it has
+        dispatch.record_preflight(governor.store(), self.conn, "t-1", "passed",
+                                  at=governor.now())
+        self.tick(governor)                     # woken again, one slot
+        self.assertEqual(len(governor.leases().held_slots()), 1)
+        self.host(governor).sessions = {}       # the host cannot be read now
+        fifth = self.tick(governor)
+        self.assertEqual(len(governor.leases().held_slots()), 1,
+                         "an unreadable session keeps its slot: %r"
+                         % (fifth.dispatch.get("idle"),))
 
         # the record names the release revision of the tick that ran
         for record in gov_kit.events(self.conn, "tick"):
@@ -126,6 +138,31 @@ class Lock(GovCase):
             capture_output=True, text=True, timeout=120)
         self.assertEqual(child.stdout.strip(), "refused lease_held",
                          child.stderr[-400:])
+
+
+class OneSlot(GovCase):
+    """B7: a session holds at most one slot, and a second take is a reuse."""
+
+    def test_one_slot_per_session_through_the_gate(self):
+        """Red when a wake takes a second slot: the gate returns the session's own.
+
+        The store's `slot_leases_one_per_session` index is the first line (a
+        second row for one session refuses `lease_held`); the gate's own check
+        is the second, for a path that would take one without the store.
+        """
+        import caps
+        governor = self.governor()
+        meter = governor.meter()
+        meter.record_reading(dict(reading(), provider_in_flight=0,
+                                  provider_input_tokens=0), at=governor.now())
+        gate = caps.SlotGate(meter)
+        first = gate.take("s7a/lane-a", "session_001", None, 3600)
+        again = gate.take("s7a/lane-a", "session_001", None, 3600)
+        self.assertEqual(first.slot_id, again.slot_id,
+                         "a second take for one session is the same slot")
+        self.assertEqual(len(governor.leases().held_slots()), 1)
+        gov_kit.refused(self, meter.request_slot, ifc.LEASE_HELD,
+                        "s7a/lane-a", "session_001", None, 3600)
 
 
 class Conditions(GovCase):
