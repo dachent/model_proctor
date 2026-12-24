@@ -194,6 +194,42 @@ class Config(unittest.TestCase):
             with self.assertRaises(launch_gate.LaunchRefused):
                 launch_gate.load_config(unknown)
 
+    def test_every_wrong_shape_is_one_named_refusal(self):
+        """A list for the document, a null for a surface, a number for a name."""
+        with tempfile.TemporaryDirectory(prefix="launch-shapes-") as tmp:
+            folder = Path(tmp)
+            shapes = {
+                "list.json": '["bvh.launch/1"]',
+                "null.json": '{"schema": "bvh.launch/1", "surfaces": null}',
+                "number.json": '{"schema": "bvh.launch/1", "lock": 7}',
+                "surface-null.json": ('{"schema": "bvh.launch/1", '
+                                      '"surfaces": {"runner": null}}'),
+                "enabled-text.json": ('{"schema": "bvh.launch/1", "surfaces": '
+                                      '{"runner": {"enabled": "yes"}}}'),
+                "credential-list.json": ('{"schema": "bvh.launch/1", '
+                                         '"credentials": ["a"]}'),
+            }
+            for name, text in shapes.items():
+                path = folder / name
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(shape=name):
+                    with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                        launch_gate.load_config(path)
+                    self.assertEqual(caught.exception.code,
+                                     "launch_config_refused")
+                    self.assertTrue(caught.exception.problems or
+                                    caught.exception.detail)
+            # One bad item does not hide the others: three faults, three problems.
+            many = folder / "many.json"
+            many.write_text(json.dumps({
+                "schema": "wrong/1", "lock": 7, "extra": True,
+                "surfaces": {"runner": {"enabled": "yes"}}}), encoding="utf-8")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.load_config(many)
+            self.assertGreaterEqual(len(caught.exception.problems), 4,
+                                    caught.exception.problems)
+            self.assertNotIn("Traceback", str(caught.exception))
+
 
 class Shipped(unittest.TestCase):
     def test_the_shipped_config_passes_its_own_gate(self):
@@ -207,6 +243,31 @@ class Shipped(unittest.TestCase):
         self.assertTrue(report["surfaces"], "the shipped config enables nothing")
         for name, surface in report["surfaces"].items():
             self.assertTrue(surface["exists"], f"{name} has no producer")
+
+    def test_the_gate_on_this_machine_is_a_report_not_a_crash(self):
+        """The entry point as it ships: real readings, relative config, no stand-in."""
+        import os
+        with tempfile.TemporaryDirectory(prefix="launch-prod-") as scratch:
+            env = dict(os.environ, TEMP=scratch, TMP=scratch, TMPDIR=scratch,
+                       PYTHONIOENCODING="utf-8")
+            done = subprocess.run([sys.executable, str(PKG / "launch_gate.py"),
+                                   "--config", "launch.json", "--json"],
+                                  cwd=str(PKG), env=env, capture_output=True,
+                                  text=True, timeout=180)
+            self.assertIn(done.returncode, (launch_gate.EXIT_OK,
+                                            launch_gate.EXIT_REFUSED),
+                          done.stdout + done.stderr)
+            self.assertNotIn("Traceback", done.stdout + done.stderr)
+            report = json.loads(done.stdout)
+            self.assertEqual(report["ok"], done.returncode == launch_gate.EXIT_OK)
+            self.assertTrue(report["lock"].endswith("versions.lock.json"))
+            if done.returncode == launch_gate.EXIT_REFUSED:
+                self.assertEqual(report["code"], "preflight_refused")
+                # Every problem names the component it is about.
+                for problem in report["problems"]:
+                    self.assertRegex(problem, r"^(kimi_code|superpowers|gitleaks|python)")
+            else:
+                self.assertTrue(report["components"])
 
 
 if __name__ == "__main__":

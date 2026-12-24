@@ -1,9 +1,10 @@
-"""P02: the brief on disk and the argv wrappers (RUN-2, LED-3, AUT-2, 5 #56).
+"""P02: the brief on disk and the argv it travels in (RUN-2, LED-3, AUT-2, 5 #56).
 
-The fixtures carry a hand-written body in three byte shapes — plain, BOM'd and
-CRLF — so the digest rule is exercised on real bytes, never on this machine's
-idea of them.
+The byte shapes are built at run time: `core.autocrlf` rewrites a committed LF
+fixture on checkout, so a fixture that was meant to be the LF copy could arrive
+as the CRLF one and the digest test would prove nothing.
 """
+import hashlib
 import os
 import subprocess
 import sys
@@ -40,21 +41,45 @@ def shapes(folder):
     return plain, bom, crlf
 
 
-
-def cli(*args):
+def cli(*args, cwd=None):
     with tempfile.TemporaryDirectory(prefix="brief-cli-") as scratch:
         env = dict(os.environ, TEMP=scratch, TMP=scratch, TMPDIR=scratch,
                    PYTHONIOENCODING="utf-8")
         return subprocess.run([sys.executable, str(PKG / "brief.py"), *args],
-                              cwd=scratch, env=env, capture_output=True,
-                              text=True, timeout=120)
+                              cwd=str(cwd or scratch), env=env,
+                              capture_output=True, text=True, timeout=120)
 
 
 class Wrapper(unittest.TestCase):
-    # 5 #56: a BOM, a batch file, and 8191 characters are each refused before a
-    # spawn. No docstring: core/seed_runner.py reads the verdict from the line
-    # that carries the method name, and unittest prints a docstring in its place.
-    def test_bom_cmd_and_8191_characters(self):
+    # 5 #56: a batch file, a shell and 8191 characters are each refused before a
+    # spawn, and there is no shell form to make the first two work. No docstring
+    # on the first test: core/seed_runner.py reads the verdict from the method
+    # line, and unittest prints a docstring in its place.
+    def test_a_batch_file_and_a_shell_are_refused_as_the_target(self):
+        for target in ("run.cmd", "run.bat", "run.cmd ", "run.bat.",
+                       r"scripts\run.cmd", "cmd.exe", "CMD.EXE", "powershell.exe",
+                       "pwsh", "cmd "):
+            with self.subTest(target=target):
+                with self.assertRaises(brief.BriefRefused) as caught:
+                    brief.argv(target, ["--suite", "core/tests"])
+                self.assertIn(caught.exception.code,
+                              ("cmd_target_refused", "shell_target_refused"))
+                self.assertIn("python", caught.exception.detail)
+        # There is no shell form: the surface is gone, not merely unused.
+        with self.assertRaises(TypeError):
+            brief.argv("run.cmd", [], shell_form=True)
+        # A normal program is passed through, arguments and all.
+        self.assertEqual(brief.argv("python.exe", ["-m", "x"]),
+                         ["python.exe", "-m", "x"])
+
+        done = cli("argv", "--target", "run.cmd")
+        self.assertEqual(done.returncode, brief.EXIT_REFUSED, done.stdout)
+        self.assertIn("cmd_target_refused", done.stdout)
+        done = cli("argv", "--target", "report.py", "--arg=--suite")
+        self.assertEqual(done.returncode, brief.EXIT_OK, done.stdout)
+        self.assertEqual(done.stdout.strip(), "report.py --suite")
+
+    def test_bom_and_the_8191_character_window(self):
         with tempfile.TemporaryDirectory(prefix="brief-wrap-") as tmp:
             written = brief.write(TEXT, tmp, session_id="relay-one",
                                   output_file="report.json",
@@ -62,25 +87,13 @@ class Wrapper(unittest.TestCase):
             raw = written.path.read_bytes()
             self.assertFalse(raw.startswith(brief.BOM), "the brief carries a BOM")
             self.assertNotIn(b"\r\n", raw, "the brief was written with CRLF")
-
-            # A BOM'd input is read and stripped: same body, same digest.
             plain, bom, _crlf = shapes(tmp)
             from_bom = brief.read(bom)
             from_plain = brief.read(plain)
             self.assertEqual(from_bom["body"], from_plain["body"])
             self.assertEqual(from_bom["digest"], from_plain["digest"])
 
-            # A batch file is not handed to CreateProcess unnamed.
-            with self.assertRaises(brief.BriefRefused) as caught:
-                brief.argv(r"scripts\run.cmd", ["--suite", "core/tests"])
-            self.assertEqual(caught.exception.code, "cmd_target_refused")
-            built = brief.argv("run.bat", ["x"], shell_form=True)
-            self.assertEqual(built[:3], ["cmd.exe", "/c", "run.bat"])
-            self.assertEqual(built[3], "x")
-
-            # The window: 8190 characters fit, 8191 is refused and not echoed.
-            self.assertEqual(len(brief.argv("python.exe", ["a" * 8190][0:])[1]),
-                             8190)
+            self.assertEqual(len(brief.argv("python.exe", ["a" * 8190])[1]), 8190)
             long_text = "b" * 8191
             with self.assertRaises(brief.BriefRefused) as caught:
                 brief.argv("python.exe", [long_text])
@@ -90,13 +103,6 @@ class Wrapper(unittest.TestCase):
             with self.assertRaises(brief.BriefRefused):
                 brief.argv("python.exe", ["c" * 8192])
 
-            done = cli("argv", "--target", "run.cmd")
-            self.assertEqual(done.returncode, brief.EXIT_REFUSED, done.stdout)
-            self.assertIn("cmd_target_refused", done.stdout)
-            done = cli("argv", "--target", "run.cmd", "--shell-form")
-            self.assertEqual(done.returncode, brief.EXIT_OK, done.stdout)
-            self.assertTrue(done.stdout.strip().startswith("cmd.exe /c"))
-
 
 class Digest(unittest.TestCase):
     def test_a_long_brief_arrives_whole_with_digest_output_and_limits(self):
@@ -105,7 +111,8 @@ class Digest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="brief-long-") as tmp:
             written = brief.write(body, tmp, session_id="session_A7",
                                   output_file="report.json",
-                                  limits={"timeout_s": 600, "max_output_bytes": 4096})
+                                  limits={"timeout_s": 600,
+                                          "max_output_bytes": 4096})
             read_back = brief.read(written.path)
             self.assertEqual(read_back["session_id"], "session_A7")
             self.assertEqual(read_back["output"], "report.json")
@@ -123,16 +130,15 @@ class Digest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="brief-eol-") as tmp:
             plain, bom, crlf = shapes(tmp)
             plain_digest = brief.digest_of(plain)
-            crlf_digest = brief.digest_of(crlf)
-            bom_digest = brief.digest_of(bom)
             self.assertNotEqual(crlf.read_bytes(), plain.read_bytes())
-            self.assertEqual(plain_digest, crlf_digest, "one brief, two digests")
-            self.assertEqual(plain_digest, bom_digest, "a BOM changed the digest")
-            # The rule is the frozen one, not a second implementation.
-            self.assertEqual(plain_digest, interface_freeze.canonical_hash(plain))
+            self.assertEqual(plain_digest, brief.digest_of(crlf),
+                             "one brief, two digests")
+            self.assertEqual(plain_digest, brief.digest_of(bom),
+                             "a BOM changed the digest")
+            self.assertEqual(plain_digest,
+                             interface_freeze.canonical_hash(plain))
             self.assertNotEqual(plain_digest,
-                                __import__("hashlib").sha256(
-                                    crlf.read_bytes()).hexdigest())
+                                hashlib.sha256(crlf.read_bytes()).hexdigest())
 
     def test_one_changed_byte_is_found(self):
         with tempfile.TemporaryDirectory(prefix="brief-byte-") as tmp:
@@ -141,15 +147,23 @@ class Digest(unittest.TestCase):
                                   limits={"timeout_s": 60})
             self.assertTrue(brief.matches(written.path, written.digest))
             raw = bytearray(written.path.read_bytes())
-            index = raw.index(b"line 001")
-            raw[index] = ord("L")
+            raw[raw.index(b"line 001")] = ord("L")
             written.path.write_bytes(bytes(raw))
             self.assertFalse(brief.matches(written.path, written.digest))
             with self.assertRaises(brief.BriefRefused) as caught:
                 brief.verify(written.path, written.digest)
             self.assertEqual(caught.exception.code, "brief_digest_mismatch")
-            # The header still parses, so the fault is the byte, not the shape.
             self.assertEqual(brief.read(written.path)["session_id"], "relay-one")
+
+    def test_a_brief_that_is_not_utf8_is_one_typed_refusal(self):
+        with tempfile.TemporaryDirectory(prefix="brief-utf8-") as tmp:
+            path = Path(tmp) / "bad.md"
+            path.write_bytes(b"# brief x\n\xff\xfe\nbody\n")
+            with self.assertRaises(brief.BriefRefused) as caught:
+                brief.read(path)
+            self.assertEqual(caught.exception.code, "brief_unreadable")
+            with self.assertRaises(brief.BriefRefused):
+                brief.digest_of(path)
 
 
 class Identity(unittest.TestCase):
@@ -167,25 +181,29 @@ class Identity(unittest.TestCase):
             self.assertEqual(brief.read(first.path)["session_id"], "session_1")
             self.assertEqual(brief.read(second.path)["session_id"], "session_2")
             self.assertEqual(brief.read(first.path)["name"], "lane-beta")
-            # Re-writing the same brief is the same brief, not a third one.
             again = brief.write("the same body\n", tmp, session_id="session_1",
                                 output_file="report.json",
                                 limits={"timeout_s": 60}, name="lane-beta")
             self.assertEqual(again.path, first.path)
             self.assertEqual(again.digest, first.digest)
+            # One relay, two display names: two briefs, never an overwritten one.
+            renamed = brief.write("the same body\n", tmp, session_id="session_1",
+                                  output_file="report.json",
+                                  limits={"timeout_s": 60}, name="lane-gamma")
+            self.assertNotEqual(renamed.path, first.path)
+            self.assertTrue(brief.matches(first.path, first.digest))
 
 
 class Parts(unittest.TestCase):
-    # AUT-2 (a brief that does not say where its output goes or what bounds it
-    # is not a brief) and the two refusals a caller meets. No docstring: see
-    # Wrapper above.
+    # AUT-2: a brief that does not say where its output goes or what bounds it is
+    # not a brief, and what it says must read back the same. No docstring on the
+    # first test: see Wrapper above.
     def test_a_brief_without_its_parts_is_refused(self):
         self.assertEqual(brief.delivery("file"), "file")
         self.assertEqual(brief.delivery("stdin"), "stdin")
         with self.assertRaises(brief.BriefRefused) as caught:
             brief.delivery("argument")
         self.assertEqual(caught.exception.code, "brief_delivery_refused")
-        # The refusal names why: the argv window, not a generic bad value.
         self.assertIn("8191", caught.exception.detail)
         with tempfile.TemporaryDirectory(prefix="brief-parts-") as tmp:
             with self.assertRaises(brief.BriefRefused) as caught:
@@ -199,6 +217,64 @@ class Parts(unittest.TestCase):
             with self.assertRaises(brief.BriefRefused) as caught:
                 brief.read(FIXTURES / "no-limits.md")
             self.assertEqual(caught.exception.code, "brief_incomplete")
+
+    def test_a_limit_reads_back_as_it_was_given(self):
+        with tempfile.TemporaryDirectory(prefix="brief-limits-") as tmp:
+            written = brief.write("body\n", tmp, session_id="s",
+                                  output_file="r.json",
+                                  limits={"suite": "core tests",
+                                          "timeout_s": "60"})
+            self.assertEqual(brief.read(written.path)["limits"],
+                             {"suite": "core tests", "timeout_s": "60"})
+            for bad in ({"suite": 'a"b'}, {"suite": "a\nb"}, {"na me": "x"},
+                        {"timeout_s": "   "}):
+                with self.subTest(limits=bad):
+                    with self.assertRaises(brief.BriefRefused) as caught:
+                        brief.write("body\n", tmp, session_id="s",
+                                    output_file="r.json", limits=bad)
+                    self.assertEqual(caught.exception.code, "brief_incomplete")
+
+    def test_a_header_that_cannot_be_written_is_refused_not_written_cut(self):
+        with tempfile.TemporaryDirectory(prefix="brief-header-") as tmp:
+            with self.assertRaises(brief.BriefRefused) as caught:
+                brief.write("body\n", tmp, session_id="s\noutput: other",
+                            output_file="r.json", limits={"t": "1"})
+            self.assertEqual(caught.exception.code, "brief_incomplete")
+            with self.assertRaises(brief.BriefRefused) as caught:
+                brief.write("body\n", tmp, session_id="s", output_file="r\nx",
+                            limits={"t": "1"})
+            self.assertEqual(caught.exception.code, "brief_incomplete")
+            with self.assertRaises(brief.BriefRefused) as caught:
+                brief.write("a lone \ud800 surrogate\n", tmp, session_id="s",
+                            output_file="r.json", limits={"t": "1"})
+            self.assertEqual(caught.exception.code, "brief_unencodable")
+
+
+class Production(unittest.TestCase):
+    def test_the_shipped_cli_writes_through_relative_paths(self):
+        """The entry point as it ships: relative paths, default clock, no stand-in."""
+        with tempfile.TemporaryDirectory(prefix="brief-prod-") as tmp:
+            folder = Path(tmp)
+            (folder / "text.md").write_text("read me\nand write report.json\n",
+                                            encoding="utf-8")
+            done = cli("write", "--text-file", "text.md", "--folder", "out",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60", "--json", cwd=folder)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            import json as json_module
+            report = json_module.loads(done.stdout)
+            path = Path(report["path"])
+            self.assertTrue(path.is_file(), path)
+            self.assertTrue(brief.matches(path, report["digest"]))
+            self.assertEqual(brief.read(path)["limits"], {"timeout_s": "60"})
+            # A text file that is not UTF-8 is a typed refusal, not a traceback.
+            (folder / "bad.md").write_bytes(b"\xff\xfe")
+            done = cli("write", "--text-file", "bad.md", "--folder", "out",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "t=1", cwd=folder)
+            self.assertEqual(done.returncode, brief.EXIT_REFUSED)
+            self.assertIn("brief_unreadable", done.stdout)
+            self.assertNotIn("Traceback", done.stdout + done.stderr)
 
 
 if __name__ == "__main__":

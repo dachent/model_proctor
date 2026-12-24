@@ -3,7 +3,7 @@
   "module": "packages/arguspilot/run_lease.py",
   "controls": [
     {
-      "id": "ctl-sto-2-run-lease",
+      "id": "ctl-sto-2-run-ttl",
       "requirement": "STO-2",
       "owner_step": "S10",
       "module": "packages/arguspilot/run_lease.py",
@@ -30,20 +30,9 @@
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
           "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
-          "brief.txt": "read the tree and write report.json\n"
+          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n"
         },
         "args": [
-          "--brief-file",
-          "{tree}/brief.txt",
-          "--session-id",
-          "s-1",
-          "--output",
-          "report.json",
-          "--out",
-          "{tree}/run",
-          "--limit",
-          "timeout_s=60",
           "--",
           "{python}",
           "{repo}/packages/arguspilot/tests/fixtures/run_lease/child.py",
@@ -55,26 +44,17 @@
           "{tree}/marker.json"
         ],
         "expect_exit": 4,
-        "expect_code": "brief_not_named"
+        "expect_code": "ttl_required"
       },
       "twin": {
         "files": {
           "launch.json": "{\n  \"schema\": \"bvh.launch/1\",\n  \"lock\": \"versions.lock.json\",\n  \"credentials\": {},\n  \"surfaces\": {}\n}\n",
           "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\"version\": \"2.10.1\", \"licence\": \"proprietary\"},\n    \"superpowers\": {\"version\": \"7.0.1\", \"licence\": \"MIT\"},\n    \"gitleaks\": {\"version\": \"8.28.0\", \"licence\": \"MIT\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n    \"python\": {\"version\": \"3.10\", \"licence\": \"PSF-2.0\"}\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n",
-          "brief.txt": "read the tree and write report.json\n"
+          "observed.json": "{\n  \"kimi_code\": {\"version\": \"2.10.1\", \"sha256\": null},\n  \"superpowers\": {\"version\": \"7.0.1\", \"sha256\": null},\n  \"gitleaks\": {\"version\": \"8.28.0\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"python\": {\"version\": \"3.10.7\", \"sha256\": null}\n}\n"
         },
         "args": [
-          "--brief-file",
-          "{tree}/brief.txt",
-          "--session-id",
-          "s-1",
-          "--output",
-          "report.json",
-          "--out",
-          "{tree}/run",
-          "--limit",
-          "timeout_s=60",
+          "--ttl-seconds",
+          "60",
           "--",
           "{python}",
           "{repo}/packages/arguspilot/tests/fixtures/run_lease/child.py",
@@ -83,16 +63,15 @@
           "--lib",
           "{repo}/core",
           "--marker",
-          "{tree}/marker.json",
-          "{brief}"
+          "{tree}/marker.json"
         ],
         "expect_exit": 0
       },
-      "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Launcher::test_the_lease_is_taken_before_the_first_process",
-      "note": "a brief that the argv does not name starts nothing (exit 4, brief_not_named); with the {brief} element the child runs, the lease is recorded and released"
+      "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Refusals::test_a_run_without_a_ttl_is_refused",
+      "note": "a run that names no end for its lease is refused before any store or process (exit 4, ttl_required); with a ttl the same run takes the lease and completes"
     },
     {
-      "id": "ctl-sto-2-run-exit",
+      "id": "ctl-sto-2-run-child-exit",
       "requirement": "STO-2",
       "owner_step": "S10",
       "module": "packages/arguspilot/run_lease.py",
@@ -105,6 +84,8 @@
         "suite",
         "--owner",
         "lane-a",
+        "--ttl-seconds",
+        "60",
         "--config",
         "{tree}/launch.json",
         "--db",
@@ -134,8 +115,8 @@
           "--exit",
           "3"
         ],
-        "expect_exit": 3,
-        "expect_code": "run_failed"
+        "expect_exit": 5,
+        "expect_code": "child_failed"
       },
       "twin": {
         "files": {
@@ -158,8 +139,8 @@
         ],
         "expect_exit": 0
       },
-      "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Launcher::test_two_runs_one_lease_through_the_launcher",
-      "note": "a child that fails is a failed run with the child's own exit code and the code run_failed; a clean child exits 0 and the lease is released"
+      "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Exit::test_a_failing_child_is_a_launcher_failure",
+      "note": "a child that exits 3 is the launcher's own failure code (exit 5, child_failed, child_exit 3), never the child's number mistaken for a refusal; a child that exits 0 is exit 0"
     }
   ]
 }

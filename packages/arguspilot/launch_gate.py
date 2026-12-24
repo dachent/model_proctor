@@ -263,7 +263,7 @@ def require_launch(config=None, lock=None, observed=None, environ=None):
     return report
 
 
-def _readings(path):
+def readings(path):
     source = gate_base.Source("observed", str(path), kind="json-object")
     try:
         return gate_base.read_required([source]).value("observed")
@@ -281,7 +281,7 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
-        observed = _readings(args.observed) if args.observed else None
+        observed = readings(args.observed) if args.observed else None
         report = require_launch(args.config, lock=args.lock, observed=observed)
     except LaunchRefused as exc:
         report = dict(exc.report)

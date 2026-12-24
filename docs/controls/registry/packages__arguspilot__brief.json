@@ -40,10 +40,10 @@
         "expect_exit": 0
       },
       "acceptance_test": "packages/arguspilot/tests/test_brief.py::Parts::test_a_brief_without_its_parts_is_refused",
-      "note": "a brief that does not say what bounds the run is refused, and the same brief with its limits is written and its digest read back"
+      "note": "a brief that does not say what bounds the run is refused; the same brief with its limits is written and its digest read back from the file"
     },
     {
-      "id": "ctl-run-2-argv-window",
+      "id": "ctl-run-2-argv-target",
       "requirement": "RUN-2",
       "owner_step": "S10",
       "module": "packages/arguspilot/brief.py",
@@ -63,12 +63,14 @@
       },
       "twin": {
         "args": [
-          "--shell-form"
+          "--target",
+          "report.py",
+          "--arg=--suite"
         ],
         "expect_exit": 0
       },
-      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Wrapper::test_bom_cmd_and_8191_characters",
-      "note": "a batch file is refused as a bare target and travels as cmd.exe /c when the shell form is asked for; an element at the 8191-character window is refused"
+      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Wrapper::test_a_batch_file_and_a_shell_are_refused_as_the_target",
+      "note": "a batch file is refused as the target (a shell would cut its arguments), with the program to name instead; an ordinary program with an option-shaped argument builds the argv unchanged"
     }
   ]
 }
