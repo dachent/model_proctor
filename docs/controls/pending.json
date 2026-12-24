@@ -1329,50 +1329,6 @@
       "reason": "plan 4.3 S5: the path that ships this control refuses lock_held through outbound_gate.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
-      "id": "ctl-owner-coverage-log-empty",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_empty"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_an_empty_log_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_empty through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-missing",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_missing"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_missing_log_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_missing through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-refused",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_refused"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Reparse::test_a_log_reached_through_a_junction_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_refused through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-unreadable",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_unreadable"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_line_that_is_not_an_object_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_unreadable through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
       "id": "ctl-owner-coverage-record-invalid",
       "module": "core/owner_coverage.py",
       "owner_step": "S7a",
@@ -2712,6 +2668,380 @@
       "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero \u2014 a missing reading is not a free call",
       "codes": [
         "usage_unknown"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-request-invalid",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Attribution::test_a_recorded_prompt_is_idempotent_then_refused_with_other_text",
+      "reason": "SES-1: a governor prompt is kind prompt or steer; another word is a request_invalid, so a notice cannot enter the prompt record.",
+      "codes": [
+        "request_invalid"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-request-not-bound",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Attribution::test_mark_unread_names_an_unknown_id",
+      "reason": "LED-6 R8: an unread reason hangs from a message of that session; an id the session does not hold is request_not_bound, not a stored reason.",
+      "codes": [
+        "request_not_bound"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-argument-missing",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_closed_connection_refuses",
+      "reason": "plan 4.3 S7a: a closed connection refuses before anything is read, so no capture silently succeeds against no store.",
+      "codes": [
+        "argument_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-lock-held",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_locked_store_is_lock_held",
+      "reason": "plan 4.3 S7a: a busy trace store is lock_held (the retryable refusal), not a lost message.",
+      "codes": [
+        "lock_held"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-schema-refused",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_control_store_is_not_a_trace_store",
+      "reason": "plan 4.3 S7a: a connection that is not a session trace store refuses schema_refused; it is never written into as if it were one.",
+      "codes": [
+        "schema_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-missing",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_missing_log_refuses",
+      "reason": "LED-6 R9: the count is an independent reader; a log that is not there refuses rather than counting zero. S11-inc renders the pass it feeds.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-empty",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_an_empty_log_refuses",
+      "reason": "LED-6 R9: an empty log is not zero owner messages; it refuses, so the pass cannot call it matched.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_line_that_is_not_json_refuses",
+      "reason": "LED-6 R9: a line that is not JSON refuses with its line number; the oracle never skips what it cannot read.",
+      "codes": [
+        "log_unreadable"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-truncated",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_half_last_line_is_named_not_counted",
+      "reason": "LED-6 R9 (custody item 5): a half last line is truncated, so the count does not silently miss the message it holds.",
+      "codes": [
+        "log_truncated"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-locked",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_locked_log_is_lock_held",
+      "reason": "LED-6 R9 (custody item 5): a locked log is lock_locked's named answer; it is not read as empty and not counted as zero.",
+      "codes": [
+        "log_locked"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-refused",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "LED-6 R9: the oracle refuses a log reached through a reparse point, so it never counts another session's messages.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-changed-during-copy",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_log_that_changes_while_it_is_copied_is_named",
+      "reason": "LED-6 R9 (custody): a log that moves under the copy is named, so the custody file is never a mix of two lengths presented as one hash.",
+      "codes": [
+        "log_changed_during_copy"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-custody-copy-exists",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_other_bytes_at_the_digest_name_are_not_overwritten",
+      "reason": "STO-1 custody is append-only: other bytes at the destination are refused, never overwritten, and the existing copy stays as it was.",
+      "codes": [
+        "custody_copy_exists"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-custody-unwritable",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_destination_that_cannot_take_the_bytes_is_named",
+      "reason": "STO-1: a custody destination that cannot take the bytes is named, so a failed copy never reads as a completed one.",
+      "codes": [
+        "custody_unwritable"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-custody-folder-changed",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Folder::test_a_close_into_another_folder_is_refused_by_name",
+      "reason": "Point 2: the custody folder of a session is recorded in control.db before its first file; a close into another folder refuses by name and names the folder in force, so no file ever lands where the pass does not look.",
+      "codes": [
+        "custody_folder_changed"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-request-id-reused",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_the_same_bytes_under_another_custody_root_are_refused",
+      "reason": "LED-6 R9: one copy of one byte string has one row; the same hash under another custody root is request_id_reused, not a second record.",
+      "codes": [
+        "request_id_reused"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-request-not-bound",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_session_that_is_not_imported_is_not_bound",
+      "reason": "SES-1 R21: a custody row hangs from an imported session (S2-P01); a session the register does not hold is request_not_bound.",
+      "codes": [
+        "request_not_bound"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-request-invalid",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_lane_input_that_is_not_an_object_refuses",
+      "reason": "LED-6 R8: a lane input is an object naming its session and ids; anything else is request_invalid, so no coverage is inferred from nothing.",
+      "codes": [
+        "request_invalid"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-argument-missing",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_session_without_an_id_refuses",
+      "reason": "LED-6 R8: a pass entry with no session id refuses; a session is never guessed from a path.",
+      "codes": [
+        "argument_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-lock-held",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_locked_control_store_is_lock_held",
+      "reason": "plan 4.3 S7a: a busy control store is lock_held when the count row is written, so a copy is never reported as counted.",
+      "codes": [
+        "lock_held"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-schema-refused",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_control_store_that_is_not_a_control_store_refuses",
+      "reason": "plan 4.3 S7a: a control store of the wrong shape refuses; a missing count table never reads as no mismatch.",
+      "codes": [
+        "schema_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-request-id-reused",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Repeat::test_another_session_is_refused",
+      "reason": "B9: a message id belongs to one session; a row stored for another session refuses, and a stored row is never rewritten with another session or hash.",
+      "codes": [
+        "request_id_reused"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-rewritten",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_rewritten_log_is_named_and_both_copies_stay",
+      "reason": "B7: the newest custody copy must be a prefix of the new bytes; a log rewritten inside names both copies and keeps them, rather than a shrink.",
+      "codes": [
+        "log_rewritten"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-copy-changed",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_replaced_custody_copy_is_named",
+      "reason": "B6: the pass hashes the custody file again; a file that does not hash to its recorded row is named, so the pass never counts a replaced copy.",
+      "codes": [
+        "copy_changed"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-missing",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-empty",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_unreadable"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-truncated",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_half_last_line_is_read_to_its_last_full_line",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_truncated"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-locked",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_locked_log_is_lock_held",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_locked"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-refused",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-empty",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-missing",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-refused",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_unreadable"
       ]
     }
   ]

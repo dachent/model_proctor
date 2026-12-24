@@ -1,6 +1,6 @@
 {
   "core/tests": {
-    "ran": 2377,
+    "ran": 2604,
     "skipped": 0,
     "failed": 0
   },
@@ -40,7 +40,7 @@
     "failed": 0
   },
   "scripts/tests": {
-    "ran": 176,
+    "ran": 188,
     "skipped": 2,
     "failed": 0
   }
