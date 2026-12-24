@@ -142,9 +142,26 @@ class Settings(unittest.TestCase):
     def test_a_setting_whose_outcome_is_not_shown_reads_unknown(self):
         stated = {one.name: one.state for one in tracker().read_settings()}
         self.assertEqual(stated["smart_commits_off"], "unknown")
-        self.assertEqual(stated["owner_only_done"], "present")
+        self.assertEqual(stated["transition_automations_off"], "present")
         for state in stated.values():
             self.assertIn(state, ifc.SETTING_STATES)
+
+    def test_the_done_category_is_named_status_by_status(self):
+        stated = {one.name: one for one in tracker().read_settings()}
+        names = [line.strip() for line
+                 in (stated["done_statuses"].value or "").splitlines()
+                 if line.strip()]
+        self.assertEqual(len(names), 2,
+                         "one name for the whole category hides a transition")
+        for name in names:
+            self.assertEqual(stated["owner_only:" + name].state, "present",
+                             f"{name} has no restriction stated")
+
+    def test_a_rule_with_no_effect_is_stated_absent(self):
+        stated = {one.name: one for one in host().read_settings("main")}
+        self.assertEqual(stated["required_approvals"].state, "absent",
+                         "zero approvals is no rule, and 'present' would hide it")
+        self.assertEqual(stated["required_approvals"].value, "0")
 
     def test_a_ref_the_host_does_not_know_is_refused_not_unfettered(self):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
@@ -157,6 +174,40 @@ class Settings(unittest.TestCase):
         self.assertNotIn("governor_approval", stated,
                          "the fixture's release branch is the ref whose set "
                          "differs; a copy of the integration set is not a read")
+
+
+class Plans(unittest.TestCase):
+    def test_a_planless_home_is_an_answer_and_a_first_publish_uses_it(self):
+        fake = tracker()
+        key = fake.contract_seed()["planless_key"]
+        empty = fake.read_plan(key)
+        self.assertEqual((empty.locator, empty.digest, empty.body), ("", "", None))
+        fake.publish_plan(key, ifc.PlanView("comment:9", "digest-1", "v1"),
+                          empty.version, "bvh:first")
+        self.assertEqual(fake.read_plan(key).digest, "digest-1")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            fake.publish_plan(key, ifc.PlanView("comment:9", "digest-2", "v2"),
+                              empty.version, "bvh:second")
+        self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
+
+    def test_an_unknown_ticket_is_adapter_unknown_and_not_an_empty_home(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            tracker().read_plan("PROJ-404")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+
+
+class Runs(unittest.TestCase):
+    def test_two_runs_of_one_commit_keep_their_order_and_their_z(self):
+        fake = host()
+        seeds = fake.contract_seed()
+        listed = fake.runs_for_commit(seeds["repo"], seeds["run_commit"])
+        self.assertEqual([run.run_id for run in listed], list(seeds["run_ids"]))
+        for run in listed:
+            self.assertRegex(run.started_at, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+    def test_a_run_the_host_says_nothing_about_state_none(self):
+        self.assertIsNone(ifc.RunView("run-9", "sha", "success").started_at,
+                          "None is the honest 'the host does not say'")
 
 
 class FieldWrite(unittest.TestCase):
@@ -238,6 +289,78 @@ class Refusals(unittest.TestCase):
         answer = json.loads(done.stdout)
         self.assertTrue(answer["ok"])
         self.assertEqual(answer["interface"], "CodeHost")
+
+    def test_the_entry_point_runs_as_it_ships(self):
+        """Relative paths, the real clock, no injected stand-in, nothing else.
+
+        The command is the one the registry runs: the shipped module, the
+        shipped fake by a path relative to the repository root.
+        """
+        done = subprocess.run(
+            [sys.executable, "core/conformance.py", "--interface",
+             "TrackerAdapter", "--adapter",
+             "core/tests/fakes/fake_tracker.py:FakeTracker"],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+            cwd=str(ROOT))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertTrue(answer["ok"])
+        self.assertEqual(answer["scenarios"], 6)
+
+    def test_two_runs_of_the_entry_point_answer_the_same(self):
+        first = conformance.conform("TrackerAdapter", tracker)
+        second = conformance.conform("TrackerAdapter", tracker)
+        self.assertEqual(first, second)
+
+    def test_a_directory_is_not_an_adapter(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            conformance.load_adapter(f"{self.tmp}:Fake")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+
+    def test_an_attribute_that_is_not_callable_is_refused(self):
+        module = self.tmp / "quiet.py"
+        module.write_text("number = 3\n", encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            conformance.load_adapter(f"{module}:number")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+        self.assertIn("not a constructible adapter", caught.exception.detail)
+
+    def test_a_constructor_that_raises_is_one_refusal_without_a_traceback(self):
+        module = self.tmp / "broken.py"
+        module.write_text(
+            "class BrokenTracker:\n"
+            "    def __init__(self):\n"
+            "        raise RuntimeError('half built')\n", encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, str(ENTRY), "--interface", "TrackerAdapter",
+             "--adapter", f"{module}:BrokenTracker"],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+            cwd=str(ROOT))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn("Traceback", done.stdout + done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["code"], "adapter_refused")
+        self.assertIn("RuntimeError", answer["detail"])
+
+    def test_every_failing_point_is_named_not_only_the_first(self):
+        adapter = conformance.load_adapter(f"{self.worked()}:RefusingTracker")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            conformance.conform("TrackerAdapter", adapter)
+        self.assertIn("more)", caught.exception.detail,
+                      "the run stopped at its first failing point")
+
+    def test_the_cli_refuses_its_own_wrong_shape_with_a_code(self):
+        for args in ([], ["--interface", "TrackerAdapter"],
+                     ["--interface", "", "--adapter", f"{TRACKER}:FakeTracker"]):
+            with self.subTest(args=args):
+                done = subprocess.run([sys.executable, str(ENTRY), *args],
+                                      capture_output=True, text=True,
+                                      encoding="utf-8", timeout=120,
+                                      cwd=str(ROOT))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertNotIn("Traceback", done.stdout + done.stderr)
+                self.assertEqual(json.loads(done.stdout)["code"],
+                                 "argument_missing")
 
 
 class NotInTheProduct(unittest.TestCase):

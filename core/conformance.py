@@ -57,8 +57,13 @@ DETAIL_LIMIT = 400
 class _Case(unittest.TestCase):
     """A bare case: `check_interface` needs a test case to assert into."""
 
+    interface = None
+    factory = None
+
     def runTest(self):
-        pass
+        contract_suite.check_interface(self, self.interface,
+                                       expect="implemented",
+                                       factory=self.factory)
 
 
 def _one_line(exc):
@@ -66,6 +71,20 @@ def _one_line(exc):
     text = str(exc).strip().splitlines()
     first = text[0] if text else type(exc).__name__
     return first[:DETAIL_LIMIT]
+
+
+def _points(result):
+    """Every contract point that failed, in the suite's own words.
+
+    A run that stopped at its first failure would hide the rest behind it, so
+    the whole suite runs and each failing point is named (bounded).
+    """
+    points = []
+    for _test, text in result.failures + result.errors:
+        lines = [line for line in text.strip().splitlines() if line.strip()]
+        if lines:
+            points.append(lines[-1][:DETAIL_LIMIT])
+    return points
 
 
 def load_adapter(spec):
@@ -123,21 +142,24 @@ def conform(interface, factory):
             f"{interface!r} is not one of the frozen interfaces "
             f"({sorted(ifc.INTERFACE_METHODS)})")
     case = _Case()
+    case.interface = interface
+    case.factory = factory
     case.maxDiff = None
+    result = unittest.TestResult()
     try:
-        contract_suite.check_interface(case, interface, expect="implemented",
-                                       factory=factory)
-    except AssertionError as exc:
+        case.run(result)
+    except Exception as exc:  # the harness around the suite, not the adapter
+        raise ifc.InterfaceRefused(
+            "Conformance", interface, ifc.ADAPTER_REFUSED,
+            f"the suite could not run: {type(exc).__name__}: {_one_line(exc)}"
+        ) from None
+    points = _points(result)
+    if points:
+        detail = points[0]
+        if len(points) > 1:
+            detail += f" (and {len(points) - 1} more)"
         raise ifc.InterfaceRefused("Conformance", interface,
-                                   ifc.ADAPTER_REFUSED, _one_line(exc)) from None
-    except ifc.InterfaceRefused as exc:
-        raise ifc.InterfaceRefused(
-            "Conformance", interface, ifc.ADAPTER_REFUSED,
-            f"the adapter cannot be constructed or read: {exc.code}") from None
-    except Exception as exc:  # the adapter raised where the suite did not expect
-        raise ifc.InterfaceRefused(
-            "Conformance", interface, ifc.ADAPTER_REFUSED,
-            f"{type(exc).__name__}: {_one_line(exc)}") from None
+                                   ifc.ADAPTER_REFUSED, detail)
     return {"interface": interface,
             "methods": len(ifc.INTERFACE_METHODS[interface]),
             "cases": len([one for one in contract_suite.CASES
@@ -151,18 +173,24 @@ def conform(interface, factory):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="run the frozen contract suite against one adapter")
-    parser.add_argument("--interface", required=True,
+    parser.add_argument("--interface",
                         help="one of: " + ", ".join(sorted(ifc.INTERFACE_METHODS)))
-    parser.add_argument("--adapter", required=True,
+    parser.add_argument("--adapter",
                         help="<path to a .py file>:<the class to construct>")
     args = parser.parse_args(argv)
     try:
+        if not args.interface or not args.adapter:
+            raise ifc.InterfaceRefused(
+                "Conformance", "main", ifc.ARGUMENT_MISSING,
+                "--interface <Name> and --adapter <path>:<Attr> are both "
+                "required")
         factory = load_adapter(args.adapter)
         summary = conform(args.interface, factory)
     except ifc.InterfaceRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code, "detail": exc.detail,
                           "interface": args.interface,
-                          "adapter": os.path.basename(args.adapter)}, indent=2))
+                          "adapter": os.path.basename(str(args.adapter))},
+                         indent=2))
         return 1
     print(json.dumps(dict(summary, ok=True,
                           adapter=os.path.basename(args.adapter)), indent=2))

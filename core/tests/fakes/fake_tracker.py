@@ -43,6 +43,9 @@ TICKET = "PROJ-1"
 READY = (TICKET, "PROJ-7", "PROJ-8")
 CYCLE = ("PROJ-4", "PROJ-5")
 ASSIGNMENT_FIELD = "assignment"
+# What publish_plan takes as its expected_version for a first publish: the
+# version a home that holds no plan answers with.
+FIRST_VERSION = ""
 
 
 class FakeTracker:
@@ -61,7 +64,9 @@ class FakeTracker:
             "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 1,
                                      dependencies=("PROJ-4",)),
         }
-        self.settings = {"owner_only_done": ("present", "owner only"),
+        self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
+                         "owner_only:Done": ("present", "owner only"),
+                         "owner_only:Won't Do": ("present", "owner only"),
                          "transition_automations_off": ("present", None),
                          "smart_commits_off": ("unknown", None)}
         self.comments = {}
@@ -73,6 +78,7 @@ class FakeTracker:
 
     def contract_seed(self):
         return {"ticket_key": TICKET,
+                "planless_key": "PROJ-7",
                 "ready_keys": READY,
                 "cycle_keys": CYCLE,
                 "field_name": ASSIGNMENT_FIELD,
@@ -123,14 +129,17 @@ class FakeTracker:
         return list(self.comments.get(key, ()))
 
     def read_plan(self, key):
+        """The plan, or the empty answer for a ticket whose home holds none."""
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
                                        ifc.ARGUMENT_MISSING)
         plan = self.plans.get(key)
-        if plan is None:
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, key)
-        return plan
+        if plan is not None:
+            return plan
+        if key in self.tickets:
+            return ifc.PlanView("", "", FIRST_VERSION, None)
+        raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                   ifc.ADAPTER_UNKNOWN, key)
 
     def read_settings(self):
         return [ifc.SettingView(name, state, value)
@@ -202,10 +211,11 @@ class FakeTracker:
                                        ifc.INTENT_KEY_REQUIRED)
         self.read_ticket(key)
         current = self.plans.get(key)
-        if current is not None and current.version != expected_version:
+        version = FIRST_VERSION if current is None else current.version
+        if version != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
-                                       f"the tracker is at {current.version}")
+                                       f"the tracker is at {version!r}")
         self.plans[key] = plan
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,

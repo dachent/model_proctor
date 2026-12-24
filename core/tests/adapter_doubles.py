@@ -23,6 +23,9 @@ import interfaces as ifc  # noqa: E402
 
 BASE_REF = "integration/s1"
 TICKET = "PROJ-1"
+# What publish_plan takes as its expected_version for a first publish: the
+# version a home that holds no plan answers with.
+FIRST_VERSION = ""
 
 
 def sha_of(text):
@@ -53,8 +56,12 @@ class StrictCodeHost:
         self.prs = {}
         self.keys = {}
         self.comments = {}
-        self.runs = {RUN_ID: ifc.RunView(RUN_ID, BASE_SHA, "success",
-                                        jobs=("suites",))}
+        self.runs = {
+            RUN_ID: ifc.RunView(RUN_ID, BASE_SHA, "success", jobs=("suites",),
+                                started_at="2026-12-24T09:00:00Z"),
+            "run-2": ifc.RunView("run-2", BASE_SHA, "failure", jobs=("suites",),
+                                 started_at="2026-12-24T10:00:00Z"),
+        }
         self._number = 0
         self._commit = 0
         self.open_pairs = set()
@@ -83,6 +90,7 @@ class StrictCodeHost:
         return {"base_ref": BASE_REF, "base_sha": BASE_SHA,
                 "head_sha": HEAD_SHA, "blob_path": "AGENTS.md",
                 "run_id": RUN_ID, "repo": "example/repo",
+                "run_ids": (RUN_ID, "run-2"), "run_commit": BASE_SHA,
                 "host_settings": {BASE_REF: {"pr_only": "present",
                                              "required_checks": "present",
                                              "no_force_push": "present",
@@ -371,9 +379,12 @@ class StrictTracker:
 
     def contract_seed(self):
         return {"ticket_key": TICKET,
+                "planless_key": "PROJ-2",
                 "ready_keys": (TICKET, "PROJ-2", "PROJ-3"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
-                "tracker_settings": {"owner_only_done": "present",
+                "tracker_settings": {"done_statuses": "present",
+                                     "owner_only:Done": "present",
+                                     "owner_only:Won't Do": "present",
                                      "transition_automations_off": "present",
                                      "smart_commits_off": "unknown"}}
 
@@ -406,7 +417,10 @@ class StrictTracker:
 
     def read_settings(self):
         stated = self.contract_seed()["tracker_settings"]
-        return [ifc.SettingView(name, state)
+        values = {"done_statuses": "Done\nWon't Do",
+                  "owner_only:Done": "owner only",
+                  "owner_only:Won't Do": "owner only"}
+        return [ifc.SettingView(name, state, values.get(name))
                 for name, state in sorted(stated.items())]
 
     def set_field(self, key, field, value, intent_key):
@@ -492,10 +506,11 @@ class StrictTracker:
                                        ifc.INTENT_KEY_REQUIRED)
         self._ticket(key)
         current = self.plans.get(key)
-        if current is not None and current.version != expected_version:
+        version = FIRST_VERSION if current is None else current.version
+        if version != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
-                                       f"the tracker is at {current.version}")
+                                       f"the tracker is at {version!r}")
         self.plans[key] = plan
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,
@@ -506,10 +521,12 @@ class StrictTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
                                        ifc.ARGUMENT_MISSING)
         plan = self.plans.get(key)
-        if plan is None:
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, key)
-        return plan
+        if plan is not None:
+            return plan
+        if key in self.tickets:
+            return ifc.PlanView("", "", FIRST_VERSION, None)
+        raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                   ifc.ADAPTER_UNKNOWN, key)
 
     def validate_delivery(self, key, expected):
         if not key or expected is None:
