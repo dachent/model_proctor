@@ -227,6 +227,14 @@ the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
   it (`core/tests/test_hull.py::Hull.test_dry`), never under the mixin it is
   written in. The reader is `core/ab_ids.py`, and it is the same collection
   `scripts/count_tests.py` does.
+- **Who writes `repo.base_ref`, and how.** The sprint's starting point is the
+  merge base of main as it stood when the sprint started and the frozen head:
+  `git merge-base origin/main <frozen head>` — put that sha (or its ref) in
+  `repo.base_ref`. The tool does not chase main itself: it reads A's tree from
+  the base it is given and refuses a base the head does not contain
+  (`base_not_contained`), so a main that moved after the sprint started cannot
+  silently change the comparison. Example:
+  `git merge-base origin/main 990c576   # a30aa82…, the base of sprint 1`.
 - **What `manifest_sha256` hashes.** The bytes of `docs/ab/manifest.json` as the
   blob has them (the sha256 of that file at the revision the manifest is read
   at), not its parsed form.

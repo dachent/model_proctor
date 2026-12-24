@@ -347,6 +347,16 @@ class Duplicates(unittest.TestCase):
     def tearDownClass(cls):
         cls.repo.close()
 
+    def test_a_moved_ids_item_is_changed_not_added(self):
+        """The display of a move: the id on the new side is `changed`."""
+        base = lib.base_files()[BUOY]
+        line = Line(self.repo).pr(21, {BUOY: None, BEACON: base},
+                                  [ren(BUOY, BEACON)])
+        self.repo.flush()
+        out = Scene(line).go()
+        self.assertEqual(out.data["items"].get(BEACON + "::Buoy.test_light"),
+                         "changed", str(out))
+
     def test_one_rename_cannot_have_two_destinations_end_to_end(self):
         base = lib.base_files()[BUOY]
         line = Line(self.repo).pr(21, {BUOY: None, BEACON: base, PIER: base},
@@ -902,23 +912,29 @@ class Ownership(Base):
 
 
 class Store(Base):
-    """The store under another sprint name."""
+    """The store under another sprint name, and a waived PASS stored as said."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        waived = Line(cls.repo).pr(21, {BUOY: buoy("test_ring")})
+        quiet = Line(cls.repo).pr(21, {lib.SOURCE: b"LEVEL = 3"})
+        cls.repo.flush()
+        cls.scenes = {"waived": Scene(waived).waive(BUOY, BUOY + "::Buoy.test_light"),
+                      "quiet": Scene(quiet)}
+        cls.running = {name: cls.repo.pool.submit(one.go)
+                       for name, one in cls.scenes.items()}
 
     def test_a_waived_undeclared_pass_is_stored(self):
         """The owner's waiver makes compare say PASS; the store must not refuse it."""
-        line = Line(self.repo).pr(21, {BUOY: buoy("test_ring")})
-        self.repo.flush()
-        one = Scene(line).waive(BUOY, BUOY + "::Buoy.test_light")
-        out = one.go()
-        self.assertEqual(out.verdict, "PASS", str(out))
+        one = self.scenes["waived"]
+        self.assertEqual(self.running["waived"].result().verdict, "PASS")
         answer = one.store(self.repo.database(), "V-1")
         self.assertEqual((answer.exit, answer.data.get("stored")), (0, True), str(answer))
 
     def test_a_sprint_name_that_is_not_the_records_is_refused(self):
-        line = Line(self.repo).pr(21, {lib.SOURCE: b"LEVEL = 3\n"})
-        self.repo.flush()
-        one = Scene(line)
-        one.go()
+        one = self.scenes["quiet"]
+        self.running["quiet"].result()
         database = self.repo.database()
         self.assertEqual(one.store(database, "V-1").exit, 0)
         answer = one.store(database, "V-2", "--sprint", "other")
@@ -1147,6 +1163,25 @@ class Unseen(unittest.TestCase):
         verdict, _reason, missing, undeclared = judge(
             facts, {21: [row(BUOY, "changed"), row(ghost, "added")]})
         self.assertEqual((verdict, missing, undeclared), ("PASS", [], []))
+
+
+class OneStepRows(unittest.TestCase):
+    """A row is judged against the steps that name its PR, not against every step."""
+
+    def test_a_row_of_one_step_does_not_cover_another_steps_loss(self):
+        """Red: PR 21's dropped row vouches for PR 22's own, silent loss."""
+        facts = sprint(
+            [step([21], files={BUOY: "M"}, gone={LIGHT: BUOY}),
+             step([22], files={BUOY: "M"}, gone={LIGHT: BUOY}),
+             step([23])],
+            {}, {RING: "pass", LIGHT: "pass"}, {RING: "pass"},
+            ({BUOY: "1 a"}, {BUOY: "1 b"}),
+            ids=([RING, LIGHT], [RING]))
+        verdict, reason, _m, undeclared = judge(facts, {
+            21: [row(BUOY, "changed"), row(LIGHT, "dropped")],
+            22: [row(BUOY, "changed")], 23: []})
+        self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
+        self.assertEqual(undeclared, [LIGHT])
 
 
 class Coverage(unittest.TestCase):
