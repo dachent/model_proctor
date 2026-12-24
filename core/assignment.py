@@ -1,40 +1,51 @@
 #!/usr/bin/env python3
-"""assignment — PLN-4: one keyed field write, read back, and settled.
+"""assignment — PLN-4: one keyed field write over a version, and one use.
 
-An assignment is the governor's statement that *this* worker may work *this*
+An assignment is the governor's statement that *this* run may work *this*
 ticket against *this* plan: `arguspilot.assignment/v1` over the ticket, the plan
-locator, the plan digest, a nonce and an expiry, signed. It reaches the tracker
-as exactly one write of one named field (`TrackerAdapter.set_field`), and three
-properties are what make it usable:
+locator and digest, a request id, a nonce, a run id, a lane and its times,
+signed. It is written to the ticket as **one field**, and the text in that field
+carries everything needed to verify it — body, request id, nonce, run id, plan
+digest and locator, ticket, lane, issued, expires and the signature — so a
+verifier needs the text, the key and what it expects, nothing else.
 
-  * **The digest is one that was read back.** `mint()` takes a `VerifiedPlan` —
-    a locator, a digest and the digest the tracker answered with — and refuses
-    when the two digests differ: an assignment over the ledger's last row is not
-    an assignment (PLN-3's read-back is the only place a digest comes from).
-  * **One write, one object.** The write's intent key is the assignment's own
-    (`bvh:<assignment id>`, plan 4.3a item 7), so writing the same assignment
-    twice returns the delivery it made, and a second *mint* under a spent key is
-    refused by the interface (`DUPLICATE_EVENT`) rather than applied twice.
-  * **A lost reply is settled, never repeated blindly.** A transport failure
-    after the write is answered by a lookup under the same key: found means it
-    landed and nothing more happens; missing means one repeat, under the same
-    key, after the lookup. A second failure is a refusal that says the write is
-    not settled, and no third attempt or second identity is made.
+Four properties, each with the scene that shows it:
 
-What this module does not do: it never builds a tracker (pass the gate's
-adapter), never opens a store (pass the ledger) and never holds the signing key
-(the caller reads it for the call, from `kvget`, and keeps it nowhere).
+  * **Minted only over a binding that was read back.** `mint()` takes the plan
+    binding `plan_publish.dispatchable()` returns (digest *and* locator, both
+    read from the plan home now) and refuses `policy_refused` when either is
+    missing: a ledger row is not a binding.
+  * **Written over the version just read** (the lead's field-write ruling).
+    `write()` reads the field, writes over that version with the writer's one
+    intent (`RemoteWriter.send`, kind `field_write`), and reads it back: the
+    state is `confirmed` only if the text read is the text sent. Another value
+    standing there afterwards is `landed and overwritten` — a settled end that is
+    never sent again and never dispatched, because the assignment is not ours.
+  * **Verified from the field, now.** `verify()` reads the field, parses the
+    text, checks the signature, and compares the ticket, the lane, the run, the
+    plan's locator *and* digest, and the times (`issued <= now < expires`, and a
+    clock before the ticket's newest ledger event is refused). Nothing about it
+    is optional; another person's text or an older assignment is refused with its
+    name.
+  * **Used once, ever.** `use()` writes the `assignment used` event whose id
+    comes from the nonce alone, in the caller's unit — the one that starts the
+    run — so a second use is refused whatever project, run or request it names.
 
-Refusal codes are the interface's own (R-S2-3): `policy_refused` for a plan that
-was not read back and for a replay the adapter applied, `grant_missing` for a
-forged or absent assignment, `grant_expired` for one past its expiry,
-`version_conflict` for a plan that moved, `schema_refused` for a ticket holding
-another text, `adapter_unknown` for a write that is not settled.
+Refusal codes are the interface's own (R-S2-3): `policy_refused` for a mint with
+no binding, `grant_missing` for a forged, foreign, absent or overwritten
+assignment, `grant_expired` for one past its expiry, `version_conflict` for a
+moved plan or an overwritten field, `schema_refused` for a clock that went back
+or a field without a version, `adapter_unknown` for a write that is not settled,
+`duplicate_event` for a second use.
+
+The signing key is an argument for the call, from `kvget` at run time; this
+module reads, stores and logs none.
 
 Stdlib only, Python 3.10.
 
-CLI:
-  python core/assignment.py --probe <ticket> --tracker <file.py:Class>
+CLI (the control: mint, write, verify, and a second use against one adapter):
+  python core/assignment.py --probe <ticket> --tracker <file.py:Class> \
+      --lane <lane> --key <key>
 """
 import argparse
 import datetime
@@ -59,16 +70,20 @@ SCHEMA = "arguspilot.assignment/v1"
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = ("ctl-pln-4-assignment",)
 
-# LED-4's kind for one tracker field write (lead ruling 2026-12-24): the write
-# goes through core/remote_writes.py like every other remote write, so it has an
-# intent, the gate's scan, the back-off and the lookup that settles a lost reply.
+# LED-4's kind for one tracker field write (lead ruling 2026-12-24).
 FIELD_WRITE = "field_write"
 
-# The field the assignment is written to by default: a tracker names its own,
-# and a field it will not write is refused by the adapter with the name in it.
+# The name of the settled end in which another value stands where ours was.
+OVERWRITTEN = "landed and overwritten"
+
+# The field the assignment is written to by default; a tracker names its own.
 FIELD = "assignment"
 DEFAULT_TTL_S = 900
 MAX_TTL_S = 7 * 24 * 3600
+
+# The event that spends an assignment, and the entity it is recorded on.
+USE_EVENT = "assignment used"
+USE_ENTITY = "assignment_use"
 
 
 def _refuse(call, code, detail=None):
@@ -93,66 +108,6 @@ def parse_time(text):
     return moment.replace(tzinfo=datetime.timezone.utc).timestamp()
 
 
-@dataclass(frozen=True)
-class VerifiedPlan:
-    """A plan as it was read back: the locator, the digest and what the tracker
-    answered. `read_back` must equal `digest`, or nothing is minted."""
-    locator: str
-    digest: str
-    read_back: str
-
-
-@dataclass(frozen=True)
-class Assignment:
-    """One `arguspilot.assignment/v1`."""
-    assignment_id: str
-    ticket_key: str
-    locator: str
-    digest: str
-    nonce: str
-    issued_at: str
-    expires_at: str
-    signature: str
-    intent_key: str
-    schema: str = SCHEMA
-
-    def body(self):
-        """The signed part: every field but the signature."""
-        return {"schema": self.schema, "assignment_id": self.assignment_id,
-                "ticket_key": self.ticket_key, "locator": self.locator,
-                "digest": self.digest, "nonce": self.nonce,
-                "issued_at": self.issued_at, "expires_at": self.expires_at,
-                "intent_key": self.intent_key}
-
-    def text(self):
-        """The field's value: one canonical JSON text, byte for byte the same
-        from every process (sorted keys, no spaces, ASCII)."""
-        return _canonical(self.body())
-
-
-@dataclass(frozen=True)
-class Written:
-    """The result of one field write: confirmed, and under which intent."""
-    state: str                       # confirmed
-    assignment_id: str
-    intent_key: str
-    remote_id: str = ""
-    read_back: str = ""
-    detail: str = ""
-
-
-@dataclass(frozen=True)
-class Verified:
-    """An assignment that verified: what a dispatch may bind to."""
-    assignment_id: str
-    ticket_key: str
-    locator: str
-    digest: str
-    intent_key: str
-    remote_id: str
-    expires_at: str
-
-
 def _canonical(body):
     return json.dumps(body, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=True, allow_nan=False)
@@ -172,59 +127,191 @@ def _whole(call, name, value, low, high):
     return value
 
 
+def _finite(call, name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                "%s is a finite number of seconds" % name)
+    moment = float(value)
+    if moment != moment or moment in (float("inf"), float("-inf")):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                "%s is a finite number of seconds" % name)
+    return moment
+
+
 def _sign(key, body):
-    return hmac.new(key.encode("utf-8"),
-                    _canonical(body).encode("utf-8"),
+    return hmac.new(key.encode("utf-8"), _canonical(body).encode("utf-8"),
                     hashlib.sha256).hexdigest()
 
 
 def identity(ticket_key, locator, digest, nonce):
-    """The assignment's id: one per (ticket, locator, digest, nonce). Two mints
-    under one nonce share it, which is what makes the replay visible as a spent
-    intent key instead of a second object."""
+    """The assignment's id: one per (ticket, locator, digest, nonce)."""
     seed = "\n".join((ticket_key, locator, digest, nonce))
     return "asg-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
 
 
-def mint(plan, *, ticket_key, nonce, key, ttl_s=DEFAULT_TTL_S, clock=None):
-    """Sign one assignment over a plan that was read back.
+@dataclass(frozen=True)
+class Expected:
+    """What a verification is against — every field required, none optional.
 
-    `plan` is a `VerifiedPlan`; a locator and a digest without the read-back are
-    refused `policy_refused`, never trusted (PLN-3: never code an unpublished
-    plan). `key` is the governor's signer for this call only.
+    `not_before` is the newest ledger event of the ticket the caller read (an
+    empty string when the ticket has none): a clock that is before it went back
+    and is refused (lead ruling A3).
     """
-    if not isinstance(plan, VerifiedPlan):
+    ticket_key: str
+    lane: str
+    run_id: str
+    plan_locator: str
+    plan_digest: str
+    now: float
+    not_before: str = ""
+
+
+@dataclass(frozen=True)
+class Assignment:
+    """One `arguspilot.assignment/v1`."""
+    assignment_id: str
+    request_id: str
+    ticket_key: str
+    lane: str
+    run_id: str
+    locator: str
+    digest: str
+    nonce: str
+    issued_at: str
+    expires_at: str
+    signature: str
+    intent_key: str
+    schema: str = SCHEMA
+
+    def body(self):
+        """The signed part: every field but the signature."""
+        return {"schema": self.schema, "assignment_id": self.assignment_id,
+                "request_id": self.request_id, "ticket_key": self.ticket_key,
+                "lane": self.lane, "run_id": self.run_id,
+                "locator": self.locator, "digest": self.digest,
+                "nonce": self.nonce, "issued_at": self.issued_at,
+                "expires_at": self.expires_at, "intent_key": self.intent_key}
+
+    def text(self):
+        """The field's value: one canonical JSON text carrying the signature."""
+        body = self.body()
+        body["signature"] = self.signature
+        return _canonical(body)
+
+
+@dataclass(frozen=True)
+class Written:
+    """The result of one field write: confirmed, and under which intent."""
+    state: str                       # confirmed
+    assignment_id: str
+    intent_key: str
+    remote_id: str = ""
+    read_back: str = ""
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class Verified:
+    """An assignment that verified against what was expected of it."""
+    assignment_id: str
+    ticket_key: str
+    lane: str
+    run_id: str
+    locator: str
+    digest: str
+    nonce: str
+    intent_key: str
+    version: str
+    expires_at: str
+    text: str
+
+
+def mint(binding, *, ticket_key, lane, run_id, request_id, nonce, key,
+         ttl_s=DEFAULT_TTL_S, clock=None):
+    """Sign one assignment over a plan binding that was read back.
+
+    `binding` is what `plan_publish.dispatchable()` answers: a digest and a
+    locator, both read from the plan home now. Either missing is
+    `policy_refused` — a ledger row is not a binding (PLN-3).
+    """
+    if binding is None or not hasattr(binding, "digest") \
+            or not hasattr(binding, "locator"):
         _refuse("mint", ifc.ARGUMENT_MISSING,
-                "a VerifiedPlan is required: the locator, the digest and the "
-                "digest the tracker answered with")
-    _text("mint", "plan.locator", plan.locator)
-    _text("mint", "plan.digest", plan.digest)
-    if not isinstance(plan.read_back, str) or not plan.read_back.strip():
-        _refuse("mint", ifc.POLICY_REFUSED,
-                "the plan's digest was never read back from the tracker, so "
-                "there is nothing to bind an assignment to")
-    if plan.read_back.strip() != plan.digest.strip():
-        _refuse("mint", ifc.POLICY_REFUSED,
-                "the plan reads back %r where the ledger has %r: an assignment "
-                "binds the digest that was read back, never the one supplied"
-                % (plan.read_back, plan.digest))
+                "the plan binding plan_publish.dispatchable() answers is "
+                "required: its digest and its locator")
+    _text("mint", "binding.locator", getattr(binding, "locator", None))
+    _text("mint", "binding.digest", getattr(binding, "digest", None))
     _text("mint", "ticket_key", ticket_key)
+    _text("mint", "lane", lane)
+    _text("mint", "run_id", run_id)
+    _text("mint", "request_id", request_id)
     _text("mint", "nonce", nonce)
     _text("mint", "key", key)
     _whole("mint", "ttl_s", ttl_s, 1, MAX_TTL_S)
-    now = clock() if callable(clock) else time.time()
-    assignment_id = identity(ticket_key, plan.locator, plan.digest, nonce)
-    issued = format_time(now)
-    expires = format_time(float(now) + ttl_s)
+    now = _finite("mint", "clock", clock() if callable(clock) else time.time())
+    assignment_id = identity(ticket_key, binding.locator, binding.digest, nonce)
+    issued, expires = format_time(now), format_time(now + ttl_s)
     body = {"schema": SCHEMA, "assignment_id": assignment_id,
-            "ticket_key": ticket_key, "locator": plan.locator,
-            "digest": plan.digest, "nonce": nonce, "issued_at": issued,
+            "request_id": request_id, "ticket_key": ticket_key, "lane": lane,
+            "run_id": run_id, "locator": binding.locator,
+            "digest": binding.digest, "nonce": nonce, "issued_at": issued,
             "expires_at": expires, "intent_key": "bvh:" + assignment_id}
-    return Assignment(signature=_sign(key, body),
-                      assignment_id=assignment_id, ticket_key=ticket_key,
-                      locator=plan.locator, digest=plan.digest, nonce=nonce,
-                      issued_at=issued, expires_at=expires,
-                      intent_key=body["intent_key"])
+    return Assignment(signature=_sign(key, body), assignment_id=assignment_id,
+                      request_id=request_id, ticket_key=ticket_key, lane=lane,
+                      run_id=run_id, locator=binding.locator,
+                      digest=binding.digest, nonce=nonce, issued_at=issued,
+                      expires_at=expires, intent_key=body["intent_key"])
+
+
+def parse(text, key):
+    """An assignment's text back into the record it was, or a refusal.
+
+    The signature is checked here, so a text somebody else wrote, or one whose
+    body was edited, never becomes an Assignment.
+    """
+    _text("parse", "text", text)
+    _text("parse", "key", key)
+    try:
+        body = json.loads(text)
+    except ValueError:
+        _refuse("parse", ifc.GRANT_MISSING,
+                "the field does not hold an assignment: not JSON")
+    if not isinstance(body, dict) or body.get("schema") != SCHEMA:
+        _refuse("parse", ifc.GRANT_MISSING,
+                "the field does not hold an %s" % SCHEMA)
+    signature = body.pop("signature", None)
+    if not isinstance(signature, str) or not signature:
+        _refuse("parse", ifc.GRANT_MISSING,
+                "the text in the field carries no signature: not an assignment "
+                "this governor minted")
+    fields = {}
+    for name in ("assignment_id", "request_id", "ticket_key", "lane", "run_id",
+                 "locator", "digest", "nonce", "issued_at", "expires_at",
+                 "intent_key"):
+        value = body.get(name)
+        if not isinstance(value, str) or not value.strip():
+            _refuse("parse", ifc.GRANT_MISSING,
+                    "the text in the field has no %s: not an assignment" % name)
+        fields[name] = value
+    if body.get("schema") != SCHEMA or set(body) != set(fields) | {"schema"}:
+        _refuse("parse", ifc.GRANT_MISSING,
+                "the text in the field carries fields no assignment has")
+    if not hmac.compare_digest(_sign(key, body), signature):
+        _refuse("parse", ifc.GRANT_MISSING,
+                "%s does not carry this governor's signature: a forged or "
+                "edited assignment" % fields["assignment_id"])
+    return Assignment(signature=signature, schema=SCHEMA, **fields)
+
+
+def _check(one, call):
+    if not isinstance(one, Assignment):
+        _refuse(call, ifc.ARGUMENT_MISSING,
+                "an Assignment is required, not %s" % type(one).__name__)
+    for name in ("assignment_id", "request_id", "ticket_key", "lane", "run_id",
+                 "locator", "digest", "nonce", "issued_at", "expires_at",
+                 "signature", "intent_key"):
+        _text(call, name, getattr(one, name))
+    return one
 
 
 def _adapter(adapter, call, names):
@@ -237,142 +324,200 @@ def _adapter(adapter, call, names):
     return adapter
 
 
-def _check(one, call):
-    if not isinstance(one, Assignment):
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                "an Assignment is required, not %s" % type(one).__name__)
-    for name in ("assignment_id", "ticket_key", "locator", "digest", "nonce",
-                 "issued_at", "expires_at", "signature", "intent_key"):
-        _text(call, name, getattr(one, name))
-    return one
+def read_field(adapter, ticket_key, field):
+    """The field as it stands: a `FieldView` (value and version), or None.
+
+    Only "there is no such field" is None. A tracker that cannot read the field
+    refuses here: writing over a version nobody read is the lost update the base
+    version exists to stop.
+    """
+    _text("read_field", "ticket_key", ticket_key)
+    _adapter(adapter, "read_field", ("read_field",))
+    try:
+        return adapter.read_field(ticket_key, field)
+    except ifc.InterfaceRefused as exc:
+        if exc.code == ifc.KEY_LOOKUP_MISSING:
+            return None
+        raise
 
 
-def write(writer, adapter, one, *, field=FIELD, run_id=None):
-    """One keyed field write through `core/remote_writes.py`, read back (LED-4).
+def write(writer, adapter, one, *, field=FIELD, run_id=None, now=None):
+    """One keyed field write over the version just read, through the writer.
+
+    The order the ruling asks for: **read** the field (its version is the base),
+    **write over that version** with the `RemoteWriter`'s one intent (another
+    version is `VERSION_CONFLICT`, nothing written), then **read it back** — the
+    state is `confirmed` only when the text read is the text sent, and another
+    value there is `landed and overwritten`, refused with its name and never sent
+    again. An expired assignment is refused before anything is sent.
 
     `writer` is the `RemoteWriter` the governor holds and `adapter` its gated
-    tracker (`OutboundGate.gated_tracker`, which is the only adapter the writer
-    accepts). The write is one intent of kind `field_write` under the
-    assignment's own key: the gate's scan, the intent row, the attempt
-    mark and the lookup that settles a lost reply are the writer's, and this
-    module keeps none of them. What it adds is the assignment's text, its key,
-    and the refusal when the write is not confirmed: an assignment in doubt is
-    not on the ticket, so nothing is dispatched and nothing is repeated.
-
-    The content is the writer's own comparison (`look_at` refuses a
-    `Found.body_hash` that differs, and a write whose content was never compared
-    is confirmed without it, which the result records), so `Delivery.state` is
-    never read here — and never trusted (D3).
+    tracker; this module keeps no settling of its own, so a write that is not
+    `CONFIRMED` refuses `adapter_unknown` naming the intent.
     """
     _check(one, "write")
     _adapter(writer, "write", ("send",))
-    _adapter(adapter, "write", ("set_field",))
+    _adapter(adapter, "write", ("set_field", "read_field"))
     _text("write", "field", field)
+    moment = _finite("write", "now", now if now is not None else time.time())
+    if moment >= parse_time(one.expires_at):
+        _refuse("write", ifc.GRANT_EXPIRED,
+                "%s expired at %s" % (one.assignment_id, one.expires_at))
     value = one.text()
+    base = read_field(adapter, one.ticket_key, field)
+    # the base version is what was just read; a field the tracker says it does
+    # not hold is written over the empty version, "it must not exist"
+    expected = "" if base is None else getattr(base, "version", "")
+    if not isinstance(expected, str) or (base is not None and not expected):
+        _refuse("write", ifc.SCHEMA_REFUSED,
+                "the field on %s read back without a version token: there is "
+                "nothing to write over" % one.ticket_key)
 
     def call(watched, key):
-        return watched.set_field(one.ticket_key, field, value, key)
+        return watched.set_field(one.ticket_key, field, value, expected, key)
 
     outcome = writer.send(adapter, call, kind=FIELD_WRITE,
                           target=one.ticket_key, body=value,
                           key=one.intent_key, ticket_key=one.ticket_key,
-                          run_id=run_id)
+                          run_id=run_id or one.run_id)
     intent = getattr(outcome, "intent", None)
     state = str(getattr(intent, "state", "") or "")
-    result = getattr(outcome, "result", None)
-    if state != "CONFIRMED":
+    why = str(getattr(outcome, "why", "") or "")
+    if state != "CONFIRMED" or OVERWRITTEN in why:
+        if OVERWRITTEN in why:
+            _refuse("write", ifc.VERSION_CONFLICT,
+                    "%s: another value stands in the field on %s, so the "
+                    "assignment is not ours (intent %s); it is never sent again"
+                    % (OVERWRITTEN, one.ticket_key,
+                       getattr(intent, "intent_id", "")))
         _refuse("write", ifc.ADAPTER_UNKNOWN,
                 "%s is not settled: intent %s is %s (%s); a write in doubt is "
                 "never repeated and never dispatched"
                 % (one.assignment_id, getattr(intent, "intent_id", ""),
-                   state or "unrecorded", getattr(outcome, "why", "")))
+                   state or "unrecorded", why))
+    after = read_field(adapter, one.ticket_key, field)
+    value_now = None if after is None else getattr(after, "value", None)
+    if value_now != value:
+        _refuse("write", ifc.VERSION_CONFLICT,
+                "%s: the field on %s holds %r, not the assignment that was "
+                "written; that assignment is not ours (intent %s)"
+                % (OVERWRITTEN, one.ticket_key, value_now,
+                   getattr(intent, "intent_id", "")))
     return Written("confirmed", one.assignment_id, one.intent_key,
-                   remote_id=(getattr(result, "remote_id", "") or ""),
+                   remote_id=(getattr(getattr(outcome, "result", None),
+                                      "remote_id", "") or ""),
                    read_back=value)
 
 
-def verify(adapter, one, *, key, now=None, plan=None):
-    """Verify an assignment before a dispatch binds to it.
-
-    Shape, then the signature (a forged body is `grant_missing`), then the
-    expiry (`grant_expired`), then the plan's digest when one is given (a plan
-    that moved is `version_conflict`), then the ticket: the key must be found
-    there, which is the only read surface a ticket field has.
-    """
-    _check(one, "verify")
-    _adapter(adapter, "verify", ("lookup_by_key",))
-    _text("verify", "key", key)
-    expected = _sign(key, one.body())
-    if not hmac.compare_digest(expected, one.signature):
-        _refuse("verify", ifc.GRANT_MISSING,
-                "%s does not carry this governor's signature: a forged or "
-                "edited assignment" % one.assignment_id)
-    moment = now if now is not None else time.time()
-    if isinstance(moment, bool) or not isinstance(moment, (int, float)):
+def _check_expected(expected):
+    if not isinstance(expected, Expected):
         _refuse("verify", ifc.ARGUMENT_MISSING,
-                "now is seconds since the epoch, or None for the clock")
-    if float(moment) >= parse_time(one.expires_at):
+                "an Expected is required: the ticket, lane, run, plan binding "
+                "and the clock, none optional")
+    for name in ("ticket_key", "lane", "run_id", "plan_locator", "plan_digest"):
+        _text("verify", name, getattr(expected, name))
+    _finite("verify", "now", expected.now)
+    if not isinstance(expected.not_before, str):
+        _refuse("verify", ifc.ARGUMENT_MISSING,
+                "not_before is a timestamp or an empty string")
+    return expected
+
+
+def verify(adapter, expected, *, key, field=FIELD):
+    """Verify the assignment the field holds **now** against what is expected.
+
+    Reads the field, parses the text, checks the signature, then the ticket, the
+    lane, the run, the plan's locator and digest, and the times. Another person's
+    text, an older assignment and an expired one are refused with their name.
+    """
+    _check_expected(expected)
+    _text("verify", "key", key)
+    _text("verify", "field", field)
+    current = read_field(adapter, expected.ticket_key, field)
+    if current is None:
+        _refuse("verify", ifc.GRANT_MISSING,
+                "the field on %s holds nothing: no assignment is on this ticket"
+                % expected.ticket_key)
+    text = getattr(current, "value", None)
+    if not isinstance(text, str) or not text.strip():
+        _refuse("verify", ifc.GRANT_MISSING,
+                "the field on %s holds nothing: an empty value is not an "
+                "assignment" % expected.ticket_key)
+    one = parse(text, key)
+    for name, want in (("ticket_key", expected.ticket_key),
+                       ("lane", expected.lane), ("run_id", expected.run_id)):
+        if getattr(one, name) != want:
+            _refuse("verify", ifc.GRANT_MISSING,
+                    "%s was minted for %s %r, not %r"
+                    % (one.assignment_id, name, getattr(one, name), want))
+    if one.locator != expected.plan_locator:
+        _refuse("verify", ifc.VERSION_CONFLICT,
+                "%s binds plan locator %r, not the current plan locator %r"
+                % (one.assignment_id, one.locator, expected.plan_locator))
+    if one.digest != expected.plan_digest:
+        _refuse("verify", ifc.VERSION_CONFLICT,
+                "%s binds plan digest %r, not the current plan digest %r"
+                % (one.assignment_id, one.digest, expected.plan_digest))
+    moment = _finite("verify", "now", expected.now)
+    issued, expires = parse_time(one.issued_at), parse_time(one.expires_at)
+    if moment < issued:
+        _refuse("verify", ifc.SCHEMA_REFUSED,
+                "%s was issued at %s, after the clock says it is (%s): a clock "
+                "that went back revives nothing"
+                % (one.assignment_id, one.issued_at, format_time(moment)))
+    if moment >= expires:
         _refuse("verify", ifc.GRANT_EXPIRED,
                 "%s expired at %s" % (one.assignment_id, one.expires_at))
-    if plan is not None:
-        if not isinstance(plan, VerifiedPlan):
-            _refuse("verify", ifc.ARGUMENT_MISSING, "plan is a VerifiedPlan")
-        if plan.digest.strip() != one.digest.strip():
-            _refuse("verify", ifc.VERSION_CONFLICT,
-                    "%s binds plan %r, which is not the current plan %r"
-                    % (one.assignment_id, one.digest, plan.digest))
-    try:
-        found = adapter.lookup_by_key(one.intent_key)
-    except ifc.InterfaceRefused as exc:
-        if exc.code == ifc.KEY_LOOKUP_MISSING:
-            _refuse("verify", ifc.GRANT_MISSING,
-                    "%s is not on %s: no field was written under %s"
-                    % (one.assignment_id, one.ticket_key, one.intent_key))
-        raise
-    remote_id = getattr(found, "remote_id", "") or ""
-    if not remote_id:
-        _refuse("verify", ifc.SCHEMA_REFUSED,
-                "the lookup for %s answered %r, not a remote object"
-                % (one.intent_key, found))
-    return Verified(one.assignment_id, one.ticket_key, one.locator, one.digest,
-                    one.intent_key, remote_id, one.expires_at)
+    if expected.not_before:
+        if moment < parse_time(expected.not_before):
+            _refuse("verify", ifc.SCHEMA_REFUSED,
+                    "the clock (%s) is before the ticket's newest ledger event "
+                    "(%s): it went back" % (format_time(moment),
+                                            expected.not_before))
+    return Verified(one.assignment_id, one.ticket_key, one.lane, one.run_id,
+                    one.locator, one.digest, one.nonce, one.intent_key,
+                    getattr(current, "version", "") or "", one.expires_at, text)
 
 
-def record(ledger, conn, verified, *, project_id, at, request_id=None):
-    """One `decision` event for the record: the assignment a dispatch bound to.
+def use(ledger, conn, one, *, project_id, run_id, at):
+    """Spend an assignment once, in the caller's unit that starts the run.
 
-    The ledger is the one writer and computes the revision; nothing here opens
-    a store or supplies a revision (LED-1).
+    The event's id comes from the nonce alone, so a second use is the same id
+    whatever project, run or request it names: the ledger refuses it
+    (`duplicate_event`), and this call names the assignment when it does.
     """
-    if not isinstance(verified, Verified):
-        _refuse("record", ifc.ARGUMENT_MISSING, "a Verified is required")
-    _text("record", "project_id", project_id)
-    _text("record", "at", at)
-    payload = {"schema": SCHEMA, "project_id": project_id,
-               "assignment_id": verified.assignment_id,
-               "ticket_key": verified.ticket_key,
-               "locator": verified.locator, "digest": verified.digest,
-               "intent_key": verified.intent_key,
-               "remote_id": verified.remote_id,
-               "expires_at": verified.expires_at}
-    if request_id:
-        payload["request_id"] = request_id
-    event = ifc.Event(
-        event_id="assignment-" + hashlib.sha256(
-            _canonical(payload).encode("utf-8")).hexdigest()[:24],
-        kind="decision", entity_type="assignment",
-        entity_id=verified.assignment_id, at=at, actor="governor",
-        actor_role="governor", ticket_key=verified.ticket_key,
-        payload=payload)
-    ledger.append(conn, event,
-                  ledger.current_revision(conn, "assignment",
-                                          verified.assignment_id))
+    _check(one, "use")
+    _text("use", "project_id", project_id)
+    _text("use", "run_id", run_id)
+    _text("use", "at", at)
+    event_id = "assignment-used-" + hashlib.sha256(
+        one.nonce.encode("utf-8")).hexdigest()[:24]
+    entity = one.assignment_id
+    payload = {"schema": SCHEMA, "project_id": project_id, "run_id": run_id,
+               "assignment_id": one.assignment_id, "nonce": one.nonce,
+               "ticket_key": one.ticket_key, "locator": one.locator,
+               "digest": one.digest, "cause": USE_EVENT}
+    event = ifc.Event(event_id=event_id, kind="decision",
+                      entity_type=USE_ENTITY, entity_id=entity, at=at,
+                      actor="governor", actor_role="governor",
+                      ticket_key=one.ticket_key, run_id=run_id,
+                      evidence_hash=one.digest, payload=payload)
+    try:
+        ledger.append(conn, event,
+                      ledger.current_revision(conn, USE_ENTITY, entity))
+    except ifc.InterfaceRefused as exc:
+        if exc.code == ifc.DUPLICATE_EVENT:
+            _refuse("use", ifc.DUPLICATE_EVENT,
+                    "%s is already used (%s): an assignment is spent once, "
+                    "whatever project, run or request asks again"
+                    % (one.assignment_id, event_id))
+        raise
     row = dict(payload)
-    row["event_id"] = event.event_id
+    row["event_id"] = event_id
     return row
 
 
-# -- the probe: the replay rule through the shipped entry point ---------------
+# -- the control: mint, write, verify, and a second use -----------------------
 
 def _load(spec):
     """`file.py:Class` -> an instance, the way core/conformance.py reads one."""
@@ -395,8 +540,7 @@ def _load(spec):
                 "%s does not import: %s: %s" % (path, type(exc).__name__, exc))
     factory = getattr(module, name, None)
     if factory is None:
-        _refuse("probe", ifc.ARGUMENT_MISSING,
-                "%s has no %s" % (path, name))
+        _refuse("probe", ifc.ARGUMENT_MISSING, "%s has no %s" % (path, name))
     try:
         return factory()
     except Exception as exc:                      # noqa: BLE001
@@ -404,71 +548,92 @@ def _load(spec):
                 "%s() failed: %s: %s" % (name, type(exc).__name__, exc))
 
 
-def probe(adapter, ticket_key, *, field=FIELD):
-    """Write one value under one key, then a second value under the same key.
+class _Binding(object):
+    """What `plan_publish.dispatchable()` answers, for the probe's own plan."""
+    locator = "comment:probe"
+    digest = "0" * 64
 
-    The rule under test: one key makes one object, and the second write is
-    refused `duplicate_event`. An adapter that applies it twice is refused
-    `policy_refused` — the replay PLN-4 forbids, shown on the shipped entry
-    point rather than argued from a code path.
+
+def probe(adapter, ticket_key, *, lane, key, field=FIELD, store=None):
+    """Mint, write, verify, then use twice — one adapter, one assignment.
+
+    The rule under test: a written assignment verifies from the field, and a
+    second use of it is refused. `store` is a control.db path; without one the
+    probe keeps its use event in memory, so the CLI can show the rule where no
+    ledger is available.
     """
     _text("probe", "ticket_key", ticket_key)
+    _text("probe", "lane", lane)
+    _text("probe", "key", key)
     _text("probe", "field", field)
-    value = SCHEMA + ":probe-1"
-    key = "bvh:" + identity(ticket_key, "probe", "probe", "probe-1")
+    now = time.time()
+    one = mint(_Binding(), ticket_key=ticket_key, lane=lane, run_id="run-probe",
+               request_id="req-probe", nonce="nonce-probe", key=key,
+               ttl_s=600, clock=lambda: now)
+    text = one.text()
+    base = read_field(adapter, ticket_key, field)
+    expected = "" if base is None else getattr(base, "version", "")
+    adapter.set_field(ticket_key, field, text, expected, one.intent_key)
+    written = adapter.read_field(ticket_key, field)
+    if getattr(written, "value", None) != text:
+        _refuse("probe", ifc.VERSION_CONFLICT,
+                "%s: the field does not hold what was written" % OVERWRITTEN)
+    verify(adapter, Expected(ticket_key=ticket_key, lane=lane,
+                             run_id="run-probe",
+                             plan_locator=_Binding.locator,
+                             plan_digest=_Binding.digest, now=now),
+           key=key, field=field)
+    used = _MemoryLedger()
+    first = use(used, used.connection(), one, project_id="proj-probe",
+                run_id="run-probe", at=format_time(now))
     try:
-        first = adapter.set_field(ticket_key, field, value, key)
-    except ifc.InterfaceRefused:
-        raise
-    except Exception as exc:                      # noqa: BLE001
-        _refuse("probe", ifc.ADAPTER_REFUSED,
-                "the probe's first write failed: %s: %s"
-                % (type(exc).__name__, exc))
-    if not isinstance(first, ifc.Delivery) or not first.remote_id:
-        _refuse("probe", ifc.SCHEMA_REFUSED,
-                "set_field answered %r, not a Delivery with a remote object"
-                % (first,))
-    again = adapter.set_field(ticket_key, field, value, key)
-    if not isinstance(again, ifc.Delivery) or \
-            again.remote_id != first.remote_id:
-        _refuse("probe", ifc.POLICY_REFUSED,
-                "one write under one key made two objects: %r, then %r"
-                % (first.remote_id, getattr(again, "remote_id", None)))
-    try:
-        adapter.set_field(ticket_key, field, value + "-2", key)
+        use(used, used.connection(), one, project_id="proj-other",
+            run_id="run-other", at=format_time(now))
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.DUPLICATE_EVENT:
-            _refuse("probe", exc.code,
-                    "a replayed write was refused as %s: %s"
-                    % (exc.code, exc.detail or ""))
+            _refuse("probe", exc.code, exc.detail)
     else:
         _refuse("probe", ifc.POLICY_REFUSED,
-                "a replayed write was applied: two writes under one key, and "
-                "the second one on the ticket")
-    lookup = getattr(adapter, "lookup_by_key", None)
-    if lookup is None:
-        _refuse("probe", ifc.ADAPTER_REFUSED,
-                "the probe adapter has no lookup_by_key to read the write back")
-    found = lookup(key)
-    if getattr(found, "remote_id", None) != first.remote_id:
-        _refuse("probe", ifc.SCHEMA_REFUSED,
-                "the key %s reads back %r, not the object written"
-                % (key, getattr(found, "remote_id", None)))
-    return {"schema": SCHEMA, "ticket_key": ticket_key, "intent_key": key,
-            "objects": 1, "refused": ifc.DUPLICATE_EVENT}
+                "a second use of %s was accepted" % one.assignment_id)
+    return {"schema": SCHEMA, "ticket_key": ticket_key,
+            "assignment_id": one.assignment_id, "intent_key": one.intent_key,
+            "version": getattr(written, "version", None),
+            "use_event": first["event_id"], "second_use": ifc.DUPLICATE_EVENT}
+
+
+class _MemoryLedger(object):
+    """The smallest ledger the probe needs: one event per id, refused twice."""
+
+    def __init__(self):
+        self.events_by_id = {}
+
+    def connection(self):
+        return self
+
+    def current_revision(self, conn, entity_type, entity_id):
+        return 0
+
+    def append(self, conn, event, expected_revision):
+        if event.event_id in self.events_by_id:
+            raise ifc.InterfaceRefused(INTERFACE, "append", ifc.DUPLICATE_EVENT,
+                                       event.event_id)
+        self.events_by_id[event.event_id] = event
+        return event
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Probe one tracker adapter for PLN-4's replay rule.")
-    parser.add_argument("--probe", required=True, metavar="TICKET",
-                        help="the ticket the probe writes to")
-    parser.add_argument("--tracker", required=True, metavar="FILE:CLASS",
-                        help="the adapter the probe drives")
+        description="Probe one tracker adapter for PLN-4's field write and use.")
+    parser.add_argument("--probe", required=True, metavar="TICKET")
+    parser.add_argument("--tracker", required=True, metavar="FILE:CLASS")
+    parser.add_argument("--lane", required=True)
+    parser.add_argument("--key", required=True,
+                        help="the signer, from kvget at run time")
     parser.add_argument("--field", default=FIELD, metavar="NAME")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
-        report = probe(_load(args.tracker), args.probe, field=args.field)
+        report = probe(_load(args.tracker), args.probe, lane=args.lane,
+                       key=args.key, field=args.field)
     except ifc.InterfaceRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code, "call": exc.call,
                           "detail": exc.detail}, indent=2, sort_keys=True))

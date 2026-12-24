@@ -1,32 +1,33 @@
 #!/usr/bin/env python3
-"""PLN-4: the assignment is one keyed field write, and the writer settles it.
+"""PLN-4: the field write over a version, the verification, and one use.
 
-What this suite pins (plan line 191, PLN-4; cells "unpublished plan never
-dispatched" and "forged or stale assignment refused, unmanaged golden tests
-pass"):
+Every ruling of the 2026-12-24 review has its scene here:
 
-  * an assignment is minted only over a plan digest that was *read back*, never
-    over a locator and a digest the caller supplies on trust;
-  * the assignment reaches the ticket as **one** remote write of **one** keyed
-    field, through `core/remote_writes.py` with kind `field_write` (the lead's
-    ruling): one intent row under the assignment's own key, the gate's scan, and
-    the writer's own lookup when a reply is lost — this module keeps no settling
-    code beside it, and a write it cannot confirm refuses instead of repeating;
-  * the same assignment written twice is one intent and one object, and a second
-    body under a spent key is refused by the writer (`REQUEST_ID_REUSED`);
-  * a forged, expired or moved-plan assignment verifies as nothing, and one that
-    is not on the ticket refuses;
-  * the unmanaged `runner.py` verbs are unchanged: its parser's verbs and
-    options are a recorded golden, and neither it nor the delegate imports this
-    module or consults an assignment.
+  * the field's text carries everything a verifier needs (A1): the body, the
+    request id, the nonce, the run, the lane, the plan's locator and digest and
+    the signature, so `parse()` rebuilds and re-signs it;
+  * mint takes the plan binding `dispatchable()` answers (A2) and refuses a
+    digest or a locator that was not read back;
+  * the times: `issued <= now < expires`, finite, and a clock before the
+    ticket's newest ledger event is refused (A3); `write()` refuses an expired
+    assignment;
+  * `write()` reads the field, writes over that version, and reads it back: one
+    value then another is `landed and overwritten`, refused with its name (A5);
+  * `verify()` reads the field now and compares the ticket, the lane, the run,
+    the locator *and* the digest (A2): another person's text, an older assignment
+    and a moved plan are each refused with their name;
+  * `use()` spends an assignment once, and a second use is refused whatever
+    project or run it names (A4);
+  * the control drives mint, write, verify and a second use (A6).
 
-The tracker here is S-PLN-A's shipped fake (`core/tests/fakes/fake_tracker.py`)
-behind the real gate and the real `RemoteWriter` on a real `control.db`; every
-key, digest and signer is invented. Databases live under a temporary directory.
+The tracker here is a local fake with one value and one version per field, since
+S-PLN-A's `read_field` is not in this branch yet; the writer, the gate and the
+store are the real ones. Keys, digests and times are invented.
 
 Run: python -m unittest discover -s core/tests -v
 """
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -35,12 +36,12 @@ import sys
 import tempfile
 import unittest
 import warnings
-from dataclasses import replace
+from collections import namedtuple
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "core"))
-sys.path.insert(0, str(ROOT / "core" / "tests" / "fakes"))   # the fake, by path
+sys.path.insert(0, str(ROOT / "core" / "tests" / "fakes"))   # the fakes, by path
 
 import assignment  # noqa: E402
 import incidents_migrate  # noqa: E402
@@ -50,7 +51,6 @@ import ledger as ledger_module  # noqa: E402
 import outbound_gate  # noqa: E402
 import remote_writes  # noqa: E402
 import state_schema  # noqa: E402
-from fake_tracker import ASSIGNMENT_FIELD, TICKET, FakeTracker  # noqa: E402
 
 CLI = ROOT / "core" / "assignment.py"
 RUNNER = ROOT / "harnesses" / "kimi-code" / "runner" / "runner.py"
@@ -58,97 +58,117 @@ DELEGATE = ROOT / "harnesses" / "kimi-code" / "delegate" / "delegate.py"
 
 KEY = "not-a-real-key-2f4c9d"      # an invented signer, never a credential
 NONCE = "nonce-0001"
+TICKET = "PROJ-1"
+LANE = "s1/pln-d"
+RUN = "run-0001"
 DIGEST = "d" * 64
 LOCATOR = "comment:1"
-LANE = "s1/pln-d"
+FIELD = "assignment"
 POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
+NOW = 1798000000.0
+
+# What `TrackerAdapter.read_field` answers (S-PLN-A's `FieldView`): the value and
+# the adapter's own version token.
+View = namedtuple("View", "value version")
 
 
-def plan(digest=DIGEST, read_back=None, locator=LOCATOR):
-    return assignment.VerifiedPlan(locator=locator, digest=digest,
-                                   read_back=digest if read_back is None
-                                   else read_back)
+class Binding(object):
+    """What plan_publish.dispatchable() answers: a digest and a locator."""
+    locator = LOCATOR
+    digest = DIGEST
+    version = "v1"
+
+    def __init__(self, locator=LOCATOR, digest=DIGEST):
+        self.locator = locator
+        self.digest = digest
+        self.version = "v1"
 
 
-def minted(**kwargs):
-    fields = dict(ticket_key=TICKET, nonce=NONCE, key=KEY, ttl_s=600)
-    fields.update(kwargs)
-    return assignment.mint(plan(), **fields)
+class FakeFields(object):
+    """One value and one version per field, with the key in a note comment.
+
+    The convention S-PLN-A's frozen text fixes: a write keeps the key in a note
+    comment written *after* the field, and a lookup answers `Found(kind="field")`
+    with the hash of the field's current value, alone.
+    """
+
+    def __init__(self):
+        self.fields = {}
+        self.notes = {}
+        self.keys = {}
+        self.writes = 0
+        self.replace_after_write = False
+
+    def _now(self, key, field):
+        return self.fields.get((key, field))
+
+    def read_field(self, key, field):
+        if not key or not field:
+            raise ifc.InterfaceRefused("FakeFields", "read_field",
+                                       ifc.ARGUMENT_MISSING)
+        found = self._now(key, field)
+        if found is None:
+            return View("", "0")
+        value, version = found
+        return View(value, version)
+
+    def read_comments(self, key):
+        return list(self.notes.get(key, ()))
+
+    def lookup_by_key(self, intent_key):
+        if not intent_key:
+            raise ifc.InterfaceRefused("FakeFields", "lookup_by_key",
+                                       ifc.ARGUMENT_MISSING)
+        if intent_key not in self.keys:
+            raise ifc.InterfaceRefused("FakeFields", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
+        return self.keys[intent_key]
+
+    def set_field(self, key, field, value, expected_version, intent_key):
+        if not key or not field or not value:
+            raise ifc.InterfaceRefused("FakeFields", "set_field",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("FakeFields", "set_field",
+                                       ifc.INTENT_KEY_REQUIRED)
+        found = self._now(key, field)
+        current = "0" if found is None else found[1]
+        if current != expected_version:
+            raise ifc.InterfaceRefused(
+                "FakeFields", "set_field", ifc.VERSION_CONFLICT,
+                "%r is at %r, not %r" % (field, current, expected_version))
+        self.writes += 1
+        self.fields[(key, field)] = (value, "v%d" % self.writes)
+        self.notes.setdefault(key, []).append(
+            ifc.Comment("c-%d" % self.writes, "author-1",
+                        "2026-12-24T00:00:00", body=value, key=intent_key))
+        remote_id = "field:%s:%s" % (key, field)
+        self.keys[intent_key] = ifc.Found(
+            intent_key, remote_id, "field",
+            body_hash=hashlib.sha256(value.encode("utf-8")).hexdigest())
+        if self.replace_after_write:
+            self.fields[(key, field)] = (value + "-other", "v-over")
+        return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
+                            read_back=value)
 
 
-class LostReplyTracker(FakeTracker):
-    """The fake, with one field write whose reply was lost on the way back."""
-
-    def __init__(self, landed=True, times=1):
-        FakeTracker.__init__(self)
-        self.landed = landed
-        self.times = times
-        self.attempts = 0
-
-    def set_field(self, key, field, value, intent_key):
-        if self.attempts < self.times:
-            self.attempts += 1
-            if self.landed:
-                FakeTracker.set_field(self, key, field, value, intent_key)
-            raise RuntimeError("the connection went away after the write")
-        return FakeTracker.set_field(self, key, field, value, intent_key)
+def expected(**over):
+    fields = dict(ticket_key=TICKET, lane=LANE, run_id=RUN,
+                  plan_locator=LOCATOR, plan_digest=DIGEST, now=NOW + 30)
+    fields.update(over)
+    return assignment.Expected(**fields)
 
 
-class Mint(unittest.TestCase):
-    def test_a_verified_plan_is_what_mint_binds(self):
-        one = minted()
-        self.assertEqual(one.ticket_key, TICKET)
-        self.assertEqual(one.locator, LOCATOR)
-        self.assertEqual(one.digest, DIGEST)
-        self.assertEqual(one.nonce, NONCE)
-        self.assertLess(one.issued_at, one.expires_at)
-        self.assertTrue(one.signature)
-        self.assertEqual(one.schema, assignment.SCHEMA)
-        self.assertEqual(one.intent_key, "bvh:" + one.assignment_id)
-        body = json.loads(one.text())
-        self.assertEqual(body["schema"], "arguspilot.assignment/v1")
-        self.assertEqual(body["digest"], DIGEST)
-
-    def test_no_assignment_without_a_verified_plan(self):
-        # row 2: mint over the ledger's last row instead of a read-back is not
-        # an assignment
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.mint(plan(read_back="e" * 64), ticket_key=TICKET,
-                            nonce=NONCE, key=KEY)
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
-        self.assertIn("read back", str(caught.exception))
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.mint(plan(read_back=""), ticket_key=TICKET,
-                            nonce=NONCE, key=KEY)
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
-
-    def test_a_plan_record_that_is_not_one_is_refused(self):
-        for value in (None, {"digest": DIGEST}, "d" * 64):
-            with self.assertRaises(ifc.InterfaceRefused) as caught:
-                assignment.mint(value, ticket_key=TICKET, nonce=NONCE, key=KEY)
-            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
-
-    def test_a_missing_signer_or_subject_is_refused(self):
-        for kwargs in ({"key": ""}, {"nonce": ""}, {"ticket_key": ""},
-                       {"ttl_s": 0}, {"ttl_s": "600"}, {"ttl_s": True}):
-            with self.assertRaises(ifc.InterfaceRefused) as caught:
-                minted(**kwargs)
-            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
-
-    def test_two_signers_make_two_assignments(self):
-        one = minted()
-        two = minted(key=KEY + "-other")
-        self.assertNotEqual(one.signature, two.signature)
-
-    def test_an_assignment_that_is_not_one_is_refused(self):
-        for value in (None, "asg-1", {"assignment_id": "asg-1"}):
-            with self.assertRaises(ifc.InterfaceRefused) as caught:
-                assignment.write(None, None, value, field=ASSIGNMENT_FIELD)
-            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+def minted(**over):
+    fields = dict(binding=Binding(), ticket_key=TICKET, lane=LANE, run_id=RUN,
+                  request_id="req-0001", nonce=NONCE, key=KEY, ttl_s=600,
+                  clock=lambda: NOW)
+    fields.update(over)
+    return assignment.mint(**fields)
 
 
 class _Store(unittest.TestCase):
-    """A real control.db, the real gate, the real writer, the shipped fake."""
+    """A real control.db, the real gate, the real writer, a fake tracker."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="asgw-"))
@@ -166,196 +186,284 @@ class _Store(unittest.TestCase):
         self.addCleanup(self.leases.close)
         self.gate = outbound_gate.OutboundGate(conn=self.ledger.connection(),
                                                lane=LANE, policy=POLICY)
-
-    def writer(self, marker=""):
-        return remote_writes.RemoteWriter(
+        self.tracker = FakeFields()
+        self.adapter = self.gate.gated_tracker(self.tracker)
+        self.writer = remote_writes.RemoteWriter(
             self.db, lane=LANE, policy=POLICY, repo="example/repo",
             settle_seconds=30, lease_store=self.leases,
             sleep=lambda seconds: None)
-
-    def wired(self, tracker=None, marker=""):
-        tracker = tracker if tracker is not None else FakeTracker()
-        writer = self.writer(marker)
-        self.addCleanup(writer.close)
-        return writer, self.gate.gated_tracker(tracker), tracker
+        self.addCleanup(self.writer.close)
 
     def intents(self):
-        return [row for row in self.ledger.connection().execute(
-            "SELECT * FROM remote_write_intents").fetchall()]
+        return self.ledger.connection().execute(
+            "SELECT * FROM remote_write_intents").fetchall()
+
+
+class Mint(unittest.TestCase):
+    def test_the_field_text_carries_everything_a_verifier_needs(self):
+        one = minted()
+        body = json.loads(one.text())
+        for name in ("schema", "assignment_id", "request_id", "ticket_key",
+                     "lane", "run_id", "locator", "digest", "nonce",
+                     "issued_at", "expires_at", "intent_key", "signature"):
+            self.assertIn(name, body)
+        self.assertEqual(body["run_id"], RUN)
+        self.assertEqual(body["lane"], LANE)
+        self.assertEqual(assignment.parse(one.text(), KEY).text(), one.text())
+
+    def test_no_assignment_without_a_binding_that_was_read_back(self):
+        for binding in (None, {"digest": DIGEST, "locator": LOCATOR},
+                        Binding(digest=""), Binding(locator=""),
+                        Binding(locator=None)):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                minted(binding=binding)
+            self.assertIn(caught.exception.code,
+                          (ifc.ARGUMENT_MISSING, ifc.POLICY_REFUSED),
+                          binding)
+
+    def test_a_nan_clock_is_refused_not_a_value_error(self):
+        for clock in (float("nan"), float("inf"), "now", True):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                minted(clock=lambda value=clock: value)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_a_missing_subject_or_signer_is_refused(self):
+        for kwargs in ({"key": ""}, {"nonce": ""}, {"ticket_key": ""},
+                       {"lane": ""}, {"run_id": ""}, {"request_id": ""},
+                       {"ttl_s": 0}, {"ttl_s": "600"}, {"ttl_s": True}):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                minted(**kwargs)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_two_signers_make_two_assignments(self):
+        self.assertNotEqual(minted().signature, minted(key=KEY + "-x").signature)
+
+    def test_a_text_that_is_not_an_assignment_is_refused(self):
+        one = minted()
+        text = json.loads(one.text())
+        for broken in ("not json", json.dumps({"schema": assignment.SCHEMA}),
+                       json.dumps(dict(text, ticket_key="")),
+                       json.dumps(dict(text, signature="" ))):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                assignment.parse(broken, KEY)
+            self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+
+    def test_a_text_signed_with_another_key_is_refused(self):
+        one = minted()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.parse(one.text(), KEY + "-other")
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        self.assertIn("signature", str(caught.exception))
 
 
 class Write(_Store):
-    def test_one_keyed_field_write_is_one_intent(self):
-        writer, adapter, tracker = self.wired()
+    def test_one_field_write_over_the_version_read(self):
         one = minted()
-        wrote = assignment.write(writer, adapter, one, field=ASSIGNMENT_FIELD)
-        self.assertEqual(wrote.state, "confirmed")
-        self.assertEqual(wrote.intent_key, one.intent_key)
-        self.assertEqual(list(tracker.fields.values()),
-                         [(TICKET, ASSIGNMENT_FIELD, one.text())])
+        first = assignment.write(self.writer, self.adapter, one, now=NOW + 30)
+        self.assertEqual(first.state, "confirmed")
+        self.assertEqual(first.read_back, one.text())
+        self.assertEqual(self.tracker.fields[(TICKET, FIELD)][0], one.text())
         rows = self.intents()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["key"], one.intent_key)
         self.assertEqual(rows[0]["kind"], assignment.FIELD_WRITE)
-        self.assertEqual(rows[0]["state"], "CONFIRMED")
 
-    def test_the_same_assignment_twice_is_one_intent_and_one_object(self):
-        writer, adapter, tracker = self.wired()
+    def test_a_write_over_the_version_it_read_keeps_another_edit_visible(self):
+        # nobody's value is destroyed: a version that moved between the read and
+        # the write is VERSION_CONFLICT and nothing is written
+        class Moving(FakeFields):
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self.fields[(key, field)] = ("someone else", "v-moved")
+                return FakeFields.set_field(self, key, field, value,
+                                            expected_version, intent_key)
+
+        self.tracker.replace_after_write = False
+        moving = Moving()
+        adapter = self.gate.gated_tracker(moving)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.write(self.writer, adapter, minted(), now=NOW + 30)
+        self.assertIn(caught.exception.code,
+                      (ifc.VERSION_CONFLICT, ifc.ADAPTER_UNKNOWN))
+        self.assertEqual(moving.fields[(TICKET, FIELD)][0], "someone else")
+
+    def test_the_same_assignment_twice_is_one_intent(self):
         one = minted()
-        first = assignment.write(writer, adapter, one, field=ASSIGNMENT_FIELD)
-        again = assignment.write(writer, adapter, one, field=ASSIGNMENT_FIELD)
-        self.assertEqual(again.remote_id, first.remote_id)
+        first = assignment.write(self.writer, self.adapter, one, now=NOW + 30)
+        again = assignment.write(self.writer, self.adapter, one, now=NOW + 30)
+        self.assertEqual(again.intent_key, first.intent_key)
         self.assertEqual(len(self.intents()), 1)
-        self.assertEqual(len(tracker.fields), 1)
+        self.assertEqual(len(self.tracker.fields), 1)
 
     def test_a_second_body_under_a_spent_key_is_refused(self):
-        writer, adapter, tracker = self.wired()
         first = minted()
-        assignment.write(writer, adapter, first, field=ASSIGNMENT_FIELD)
-        other = assignment.mint(plan(), ticket_key=TICKET, nonce=NONCE,
-                                key=KEY, ttl_s=600, clock=lambda: 2)
+        assignment.write(self.writer, self.adapter, first, now=NOW + 30)
+        other = minted(clock=lambda: NOW + 5)
         self.assertEqual(other.intent_key, first.intent_key)
         self.assertNotEqual(other.text(), first.text())
         with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            assignment.write(writer, adapter, other, field=ASSIGNMENT_FIELD)
+            assignment.write(self.writer, self.adapter, other, now=NOW + 30)
         self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
-        self.assertEqual(len(tracker.fields), 1)
 
-    def test_a_lost_reply_is_settled_by_the_writer_and_not_repeated(self):
-        tracker = LostReplyTracker(landed=True)
-        writer, adapter, _ = self.wired(tracker)
-        wrote = assignment.write(writer, adapter, minted(),
-                                 field=ASSIGNMENT_FIELD)
-        self.assertEqual(wrote.state, "confirmed")
-        self.assertEqual(tracker.attempts, 1)
-        self.assertEqual(len(tracker.fields), 1)
-        rows = self.intents()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["state"], "CONFIRMED")
+    def test_an_overwritten_assignment_is_not_ours(self):
+        self.tracker.replace_after_write = True
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.write(self.writer, self.adapter, minted(), now=NOW + 30)
+        self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
+        self.assertIn(assignment.OVERWRITTEN, str(caught.exception))
+
+    def test_an_expired_assignment_is_not_written(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.write(self.writer, self.adapter, minted(),
+                             now=NOW + 601)
+        self.assertEqual(caught.exception.code, ifc.GRANT_EXPIRED)
+        self.assertEqual(self.tracker.fields, {})
 
     def test_a_write_nobody_can_confirm_is_not_settled(self):
-        class Deaf(FakeTracker):
+        class Deaf(FakeFields):
             def lookup_by_key(self, intent_key):
-                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                raise ifc.InterfaceRefused("FakeFields", "lookup_by_key",
                                            ifc.ADAPTER_UNKNOWN, "502")
 
-        tracker = Deaf()
-        writer, adapter, _ = self.wired(tracker)
+            def set_field(self, key, field, value, expected_version, intent_key):
+                raise RuntimeError("no reply")
+
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.write(writer, adapter, minted(), field=ASSIGNMENT_FIELD)
+            assignment.write(self.writer, self.gate.gated_tracker(Deaf()),
+                             minted(), now=NOW + 30)
         self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
         self.assertIn("not settled", str(caught.exception))
-        self.assertNotEqual(self.intents()[0]["state"], "CONFIRMED")
 
-    def test_an_object_with_another_content_is_not_the_assignment(self):
-        # the writer's own comparison: a field whose hash is not the hash of what
-        # was written is doubt, and a write in doubt is not settled
-        class Other(FakeTracker):
-            def lookup_by_key(self, intent_key):
-                return ifc.Found(intent_key, "field:" + TICKET, "field",
-                                 body_hash="f" * 64)
+    def test_a_field_without_a_version_cannot_be_written_over(self):
+        class NoVersion(FakeFields):
+            def read_field(self, key, field):
+                return View("something", "")
 
-        writer, adapter, _ = self.wired(Other())
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.write(writer, adapter, minted(), field=ASSIGNMENT_FIELD)
-        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
-        self.assertIn("content differs", str(caught.exception))
-
-    def test_a_field_the_adapter_will_not_write_writes_nothing(self):
-        writer, adapter, tracker = self.wired()
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.write(writer, adapter, minted(), field="not-a-field")
-        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
-        self.assertEqual(tracker.fields, {})
-
-    def test_the_default_clock_mints_a_usable_assignment(self):
-        writer, adapter, tracker = self.wired()
-        one = assignment.mint(plan(), ticket_key=TICKET, nonce=NONCE, key=KEY)
-        assignment.write(writer, adapter, one, field=ASSIGNMENT_FIELD)
-        checked = assignment.verify(adapter, one, key=KEY)
-        self.assertEqual(checked.assignment_id, one.assignment_id)
-
+            assignment.write(self.writer, self.gate.gated_tracker(NoVersion()),
+                             minted(), now=NOW + 30)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("version", str(caught.exception))
 
 
 class Verify(_Store):
-    def written(self, tracker=None):
-        writer, adapter, tracker = self.wired(tracker)
-        one = minted()
-        assignment.write(writer, adapter, one, field=ASSIGNMENT_FIELD)
-        return adapter, tracker, one
+    def written(self, one=None, **over):
+        one = one or minted()
+        assignment.write(self.writer, self.adapter, one, now=NOW + 30)
+        return one
 
-    def test_the_minted_assignment_verifies(self):
-        adapter, tracker, one = self.written()
-        checked = assignment.verify(adapter, one, key=KEY)
+    def test_the_assignment_on_the_field_verifies(self):
+        one = self.written()
+        checked = assignment.verify(self.adapter, expected(), key=KEY)
         self.assertEqual(checked.assignment_id, one.assignment_id)
-        self.assertEqual(checked.intent_key, one.intent_key)
+        self.assertEqual(checked.run_id, RUN)
+        self.assertEqual(checked.text, one.text())
 
-    def test_a_forged_expired_or_replayed_assignment_is_refused(self):
-        adapter, tracker, one = self.written()
-        forged = replace(one, digest="e" * 64)
+    def test_another_persons_text_is_refused(self):
+        # a second assignment written over ours: forged for this key, so the
+        # signature is the refusal
+        self.written()
+        other = minted(nonce="nonce-0002", key=KEY + "-other")
+        self.tracker.fields[(TICKET, FIELD)] = (other.text(), "v-other")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(adapter, forged, key=KEY)
+            assignment.verify(self.adapter, expected(), key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
         self.assertIn("signature", str(caught.exception))
 
+    def test_an_older_assignment_is_refused(self):
+        self.written()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(adapter, one, key=KEY,
-                              now=assignment.parse_time(one.expires_at))
-        self.assertEqual(caught.exception.code, ifc.GRANT_EXPIRED)
-        self.assertIn(one.expires_at, str(caught.exception))
-
-        # replayed: the same nonce minted again carries another body under the
-        # spent key, and the writer refuses the second write
-        other = assignment.mint(plan(), ticket_key=TICKET, nonce=NONCE,
-                                key=KEY, ttl_s=600, clock=lambda: 2)
-        self.assertEqual(other.intent_key, one.intent_key)
-        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
-            assignment.write(self.writer("replay"),
-                             *self.wired()[1:2],
-                             one=other, field=ASSIGNMENT_FIELD) \
-                if False else assignment.write(
-                    self.writer("replay"), adapter, other,
-                    field=ASSIGNMENT_FIELD)
-        self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
-
-    def test_an_assignment_that_is_not_on_the_ticket_is_refused(self):
-        adapter, tracker, one = self.written()
-        stranger = minted(nonce="nonce-0002")
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(adapter, stranger, key=KEY)
+            assignment.verify(self.adapter, expected(run_id="run-0002"), key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
-        self.assertIn("not on", str(caught.exception))
-
-    def test_a_moved_plan_digest_is_refused(self):
-        adapter, tracker, one = self.written()
+        self.assertIn("run_id", str(caught.exception))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(adapter, one, key=KEY, plan=plan(digest="e" * 64))
-        self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
-        self.assertIn(one.assignment_id, str(caught.exception))
-        checked = assignment.verify(adapter, one, key=KEY, plan=plan())
-        self.assertEqual(checked.digest, DIGEST)
+            assignment.verify(self.adapter, expected(ticket_key="PROJ-2"),
+                              key=KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, expected(lane="s1/other"), key=KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
 
-    def test_a_now_that_is_not_a_time_is_refused(self):
-        adapter, tracker, one = self.written()
-        for moment in ("soon", True, [1]):
+    def test_a_moved_plan_is_refused_in_locator_and_digest(self):
+        self.written()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, expected(plan_locator="comment:2"),
+                              key=KEY)
+        self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
+        self.assertIn("locator", str(caught.exception))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, expected(plan_digest="e" * 64),
+                              key=KEY)
+        self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
+        self.assertIn("digest", str(caught.exception))
+
+    def test_a_clock_that_went_back_is_refused(self):
+        self.written()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, expected(now=NOW - 10), key=KEY)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("issued", str(caught.exception))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter,
+                              expected(now=NOW + 1,
+                                       not_before="2026-12-24T00:00:00"),
+                              key=KEY)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("went back", str(caught.exception))
+
+    def test_an_expired_assignment_is_refused(self):
+        self.written()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, expected(now=NOW + 600), key=KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_EXPIRED)
+
+    def test_a_field_that_holds_nothing_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, expected(), key=KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        self.assertIn("holds nothing", str(caught.exception))
+
+    def test_a_nan_now_is_refused(self):
+        self.written()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, expected(now=float("nan")), key=KEY)
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_nothing_about_the_expectation_is_optional(self):
+        for over in ({"ticket_key": ""}, {"lane": ""}, {"run_id": ""},
+                     {"plan_locator": ""}, {"plan_digest": ""}):
             with self.assertRaises(ifc.InterfaceRefused) as caught:
-                assignment.verify(adapter, one, key=KEY, now=moment)
+                assignment.verify(self.adapter, expected(**over), key=KEY)
             self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
-    def test_the_record_is_one_event_in_a_real_ledger(self):
-        adapter, tracker, one = self.written()
-        checked = assignment.verify(adapter, one, key=KEY)
-        row = assignment.record(self.ledger, self.ledger.connection(), checked,
-                                project_id="proj-fixture",
-                                at="2026-12-24T00:00:00")
-        self.assertEqual(row["schema"], assignment.SCHEMA)
-        self.assertEqual(row["assignment_id"], one.assignment_id)
-        events = self.ledger.events("assignment", one.assignment_id)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].kind, "decision")
-        self.assertEqual(events[0].payload["intent_key"], one.intent_key)
-        self.assertEqual(events[0].payload["digest"], DIGEST)
-        self.assertEqual(events[0].event_id, row["event_id"])
+
+class Use(_Store):
+    def used(self, one, **over):
+        fields = dict(project_id="proj-fixture", run_id=RUN,
+                      at="2026-12-24T00:00:00")
+        fields.update(over)
+        return assignment.use(self.ledger, self.ledger.connection(), one,
+                              **fields)
+
+    def test_one_use_ever(self):
+        one = minted()
+        row = self.used(one)
+        self.assertEqual(row["event_id"], "assignment-used-" + hashlib.sha256(
+            NONCE.encode("utf-8")).hexdigest()[:24])
+        for over in ({}, {"project_id": "proj-other"},
+                     {"run_id": "run-other"}):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                self.used(one, **over)
+            self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+            self.assertIn(one.assignment_id, str(caught.exception))
+        rows = self.ledger.events(assignment.USE_ENTITY, one.assignment_id)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].payload["run_id"], RUN)
+
+    def test_a_use_without_a_subject_is_refused(self):
+        for over in ({"project_id": ""}, {"run_id": ""}, {"at": ""}):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                self.used(minted(), **over)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
 
 class Unmanaged(unittest.TestCase):
@@ -363,8 +471,6 @@ class Unmanaged(unittest.TestCase):
 
     GOLDEN_VERBS = ("lane", "init", "dispatch", "verify", "accept", "record",
                     "status")
-    # (gate, option): the gate is the `if name ...` a parser's flag sits behind,
-    # so a flag that moves to another verb is a different entry.
     GOLDEN_PAIRS = (
         ("!= lane", "--state-dir"), ("!= lane", "--workspace"),
         ("!= status", "--task"), ("*", "--ack"), ("*", "--delegate"),
@@ -378,8 +484,6 @@ class Unmanaged(unittest.TestCase):
     )
 
     def surface(self):
-        # runner.py carries a legacy "\\D" in a docstring: the parse warns, the
-        # text is not this lane's to change
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             warnings.simplefilter("ignore", DeprecationWarning)
@@ -443,7 +547,78 @@ class Unmanaged(unittest.TestCase):
                              "%s imports the assignment module" % path.name)
 
 
+COMPLETE_ADAPTER = '''
+import interfaces as ifc
+
+View = ifc.FieldView
+
+
+class Probe:
+    # one value and one version per field: the honest twin
+
+    def __init__(self):
+        self.fields = {}
+        self.notes = {}
+
+    def read_field(self, key, field):
+        found = self.fields.get((key, field))
+        if found is None:
+            return View("", "0")
+        return View(found[0], found[1])
+
+    def read_comments(self, key):
+        return list(self.notes.get(key, ()))
+
+    def set_field(self, key, field, value, expected_version, intent_key):
+        found = self.fields.get((key, field))
+        current = "0" if found is None else found[1]
+        if current != expected_version:
+            raise ifc.InterfaceRefused("FakeFields", "set_field",
+                                       ifc.VERSION_CONFLICT, field)
+        self.fields[(key, field)] = (value, "v%d" % (len(self.notes) + 1))
+        self.notes.setdefault(key, []).append(
+            ifc.Comment("c-%d" % (len(self.notes) + 1), "author-1",
+                        "2026-12-24T00:00:00", body=value, key=intent_key))
+        return ifc.Delivery("read_back", key=intent_key,
+                            remote_id="field:" + field, read_back=value)
+'''
+
+BROKEN_ADAPTER = '''
+import interfaces as ifc
+
+View = ifc.FieldView
+
+
+class Probe:
+    # reads a version, writes, then shows another value
+
+    def __init__(self):
+        self.value = None
+        self.version = "0"
+        self.notes = []
+
+    def read_field(self, key, field):
+        if self.value is None:
+            return View("", "0")
+        return View(self.value, self.version)
+
+    def read_comments(self, key):
+        return list(self.notes)
+
+    def set_field(self, key, field, value, expected_version, intent_key):
+        self.version = "v1"
+        self.value = value + "-other"
+        self.notes.append(ifc.Comment("c-1", "author-1",
+                                      "2026-12-24T00:00:00", body=value,
+                                      key=intent_key))
+        return ifc.Delivery("read_back", key=intent_key,
+                            remote_id="field:" + field, read_back=self.value)
+'''
+
+
 class Cli(unittest.TestCase):
+    """The control, as it ships: mint, write, verify, and a second use."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="asgcli-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -456,64 +631,33 @@ class Cli(unittest.TestCase):
 
     def run_cli(self, spec):
         return subprocess.run([sys.executable, str(CLI), "--probe", TICKET,
-                               "--tracker", spec],
+                               "--tracker", spec, "--lane", LANE,
+                               "--key", KEY],
                               capture_output=True, text=True, timeout=120,
                               cwd=str(self.tmp))
 
-    def test_the_shipped_fake_refuses_the_replay(self):
-        spec = str(ROOT / "core" / "tests" / "fakes" / "fake_tracker.py") + \
-            ":FakeTracker"
-        done = self.run_cli(spec)
+    def test_the_control_mints_writes_verifies_and_refuses_a_second_use(self):
+        done = self.run_cli(self.adapter(COMPLETE_ADAPTER))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         report = json.loads(done.stdout)
-        self.assertTrue(report["ok"], report)
-        self.assertEqual(report["objects"], 1)
-        self.assertEqual(report["refused"], ifc.DUPLICATE_EVENT)
+        self.assertEqual(report["second_use"], ifc.DUPLICATE_EVENT)
+        self.assertTrue(report["use_event"])
+        self.assertTrue(report["assignment_id"].startswith("asg-"))
 
-    def test_an_adapter_that_applies_the_replay_twice_is_refused(self):
-        # one object per key -- so the idempotent repeat is fine -- and the
-        # second *value* under that key lands, which is the replay
-        spec = self.adapter(
-            "import sys\n"
-            "sys.path.insert(0, %r)\n"
-            "import interfaces as ifc\n"
-            "\n"
-            "\n"
-            "class Probe:\n"
-            "    \"\"\"One object per key; the latest value wins.\"\"\"\n"
-            "\n"
-            "    def __init__(self):\n"
-            "        self.stored = {}\n"
-            "\n"
-            "    def set_field(self, key, field, value, intent_key):\n"
-            "        self.stored[intent_key] = value\n"
-            "        return ifc.Delivery('read_back', key=intent_key,\n"
-            "                             remote_id='obj-' + field,\n"
-            "                             read_back=value)\n"
-            "\n"
-            "    def lookup_by_key(self, intent_key):\n"
-            "        if intent_key not in self.stored:\n"
-            "            raise ifc.InterfaceRefused('TrackerAdapter',\n"
-            "                                       'lookup_by_key',\n"
-            "                                       ifc.KEY_LOOKUP_MISSING,\n"
-            "                                       intent_key)\n"
-            "        return ifc.Found(intent_key, 'obj-assignment', 'field')\n"
-            % str(ROOT / "core"))
-        done = self.run_cli(spec)
+    def test_an_adapter_that_keeps_another_value_is_refused(self):
+        done = self.run_cli(self.adapter(BROKEN_ADAPTER))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         report = json.loads(done.stdout)
-        self.assertFalse(report["ok"], report)
-        self.assertEqual(report["code"], ifc.POLICY_REFUSED)
-        self.assertIn("replayed write was applied", report["detail"])
+        self.assertEqual(report["code"], ifc.VERSION_CONFLICT)
+        self.assertIn(assignment.OVERWRITTEN, report["detail"])
 
     def test_the_entry_point_runs_from_a_relative_path(self):
-        # as it ships: a relative spec, the default clock, no injected stand-in
         done = subprocess.run(
             [sys.executable, "core/assignment.py", "--probe", TICKET,
-             "--tracker", "core/tests/fakes/fake_tracker.py:FakeTracker"],
+             "--tracker", "core/tests/fakes/fake_tracker.py:FakeTracker",
+             "--lane", LANE, "--key", KEY],
             capture_output=True, text=True, timeout=120, cwd=str(ROOT))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertTrue(json.loads(done.stdout)["ok"])
 
 
 if __name__ == "__main__":
