@@ -41,6 +41,7 @@ Stdlib only, Python 3.10.
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -81,6 +82,7 @@ RECORD_STALE = "record_stale"
 VERDICT_NOT_USABLE = "verdict_not_usable"
 FINDINGS_UNREADABLE = "findings_unreadable"
 RESIDUAL_NOT_GIVEN = "residual_not_given"
+RESIDUAL_UNREADABLE = "residual_unreadable"
 RESIDUAL_UNOWNED = "residual_unowned"
 CLOSE_AT_OWN_MERGE = "close_at_own_merge"
 DONE_WITHOUT_PR = "done_without_pr"
@@ -88,9 +90,9 @@ ASK_NOT_DELIVERED = "ask_not_delivered"
 TICKET_NOT_READY = "ticket_not_ready"
 
 CODES = (BATCH_REFUSED, RECORD_UNISSUED, RECORD_STALE, VERDICT_NOT_USABLE,
-         FINDINGS_UNREADABLE, RESIDUAL_NOT_GIVEN, RESIDUAL_UNOWNED,
-         CLOSE_AT_OWN_MERGE, DONE_WITHOUT_PR, ASK_NOT_DELIVERED,
-         TICKET_NOT_READY)
+         FINDINGS_UNREADABLE, RESIDUAL_NOT_GIVEN, RESIDUAL_UNREADABLE,
+         RESIDUAL_UNOWNED, CLOSE_AT_OWN_MERGE, DONE_WITHOUT_PR,
+         ASK_NOT_DELIVERED, TICKET_NOT_READY)
 REFUSALS = set(ifc.CODES) | set(CODES) | set(transition_wrapper.REFUSALS)
 #: Codes the stores and the register raise, which travel unchanged.
 STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
@@ -148,6 +150,59 @@ def _takes_git(source):
         return True
     return any(one.kind is __import__("inspect").Parameter.VAR_KEYWORD
                for one in parameters.values())
+
+
+def _store_path(conn):
+    """The file the connection's `main` database lives in, or "" (a memory store)."""
+    try:
+        for row in conn.execute("PRAGMA database_list").fetchall():
+            if row[1] == "main":
+                return str(row[2] or "")
+    except sqlite3.Error:
+        return ""
+    return ""
+
+
+def _source_refusal(call, error):
+    """A residual source's own refusal, mapped to the close's codes.
+
+    P03 (`closure_residual.check`) names its two: a source it was not given
+    (`sources_not_given`) and one that failed or was half read
+    (`sources_incomplete`). Both refuse the close with the counts, and a close
+    that cannot read the residual set never reads as "no residuals" (CTL-2).
+    """
+    if type(error).__name__ != "ResidualRefused":
+        return None
+    code = getattr(error, "code", None)
+    counts = getattr(error, "counts", None)
+    detail = getattr(error, "detail", None) or str(error)
+    if code == "sources_not_given":
+        return DoneRefused(call, RESIDUAL_NOT_GIVEN, detail, counts=counts)
+    return DoneRefused(call, RESIDUAL_UNREADABLE,
+                       "%s: %s" % (code or "refused", detail), counts=counts)
+
+
+def _residual_answer(answer):
+    """(rows, counts, ok, refusals) from any shape a residual source answers with."""
+    refusals = ()
+    if isinstance(answer, dict):
+        rows = tuple(answer.get("rows") or ())
+        counts = dict(answer.get("counts") or {"found": len(rows),
+                                               "read": len(rows), "failed": 0})
+        ok = bool(answer.get("ok", answer.get("code") is None))
+        return rows, counts, ok, refusals
+    if hasattr(answer, "residuals") and hasattr(answer, "refusals"):
+        # P03's Result: the set, its per-residual refusals and the source counts
+        rows = tuple(answer.residuals or ())
+        counts = dict(getattr(answer, "counts", None) or {})
+        ok = True
+        refusals = tuple(detail for _code, detail in (answer.refusals or ()))
+        return rows, counts, ok, refusals
+    if hasattr(answer, "ok") and hasattr(answer, "rows"):
+        rows = tuple(answer.rows)
+        counts = dict(getattr(answer, "counts", None) or {})
+        return rows, counts, bool(answer.ok), refusals
+    return tuple(answer or ()), {}, True, refusals
 
 
 def _tickets(value, call, batch=False):
@@ -347,42 +402,61 @@ class DoneGate:
             return None
         return getattr(closure_residual, "check", None)
 
-    def _residuals(self, ticket, residual, git, call, inside=None):
+    def _residuals(self, ticket, residual, git, call, extra=None):
         """The ticket's residual set, from its own source; the ticket owns none.
 
-        The git read-back is done before the unit and handed in (`git`), and the
-        check runs where the write happens: with `inside` it runs in that unit.
-        A residual whose owning ticket is this ticket is unowned for this
-        purpose (the closing ticket owns nothing), and a set that cannot be read
-        is not an empty one.
+        `residual` is a callable the caller hands in (the shape P03's `check`
+        has, plus the options); by default it is P03's `check` itself, called
+        with the store's path and the options in `extra` (`repo`, `host`,
+        `claims`, `evidence`), and with the git read-back handed in as
+        `read_branch` (N2). The closing ticket owns nothing: a residual whose
+        owner is this ticket refuses (B1), and a source that failed or was not
+        given refuses with its counts — never "no residuals" (CTL-2).
         """
-        source = residual if callable(residual) else self.residual_source()
-        if source is None:
-            raise DoneRefused(
-                call, RESIDUAL_NOT_GIVEN,
-                "the residual set is read from the store's own residual source "
-                "(P03's check); without it a close would rest on the closer's "
-                "list (CLO-3)")
-        try:
-            answer = (source(self._conn, ticket, git=git)
-                      if _takes_git(source) else source(self._conn, ticket))
-        except ifc.InterfaceRefused as exc:
-            raise DoneRefused(call, RESIDUAL_UNOWNED,
-                              "the residual source refused: %s: %s"
-                              % (exc.code, exc.detail)) from None
-        if isinstance(answer, dict):
-            rows = tuple(answer.get("rows") or ())
-            counts = dict(answer.get("counts") or {})
-            ok = bool(answer.get("ok", answer.get("code") is None))
-        elif hasattr(answer, "ok") and hasattr(answer, "rows"):
-            rows = tuple(answer.rows)
-            counts = dict(getattr(answer, "counts", None) or {})
-            ok = bool(answer.ok)
+        extra = dict(extra or {})
+        if callable(residual):
+            source = residual
+            try:
+                answer = (source(self._conn, ticket, git=git)
+                          if _takes_git(source) else source(self._conn, ticket))
+            except ifc.InterfaceRefused as exc:
+                raise DoneRefused(call, RESIDUAL_UNREADABLE,
+                                  "the residual source refused: %s: %s"
+                                  % (exc.code, exc.detail)) from None
+            except Exception as exc:                      # noqa: BLE001
+                mapped = _source_refusal(call, exc)
+                if mapped is not None:
+                    raise mapped from None
+                raise
         else:
-            rows, counts, ok = tuple(answer or ()), {}, True
+            source = self.residual_source()
+            if source is None:
+                raise DoneRefused(
+                    call, RESIDUAL_NOT_GIVEN,
+                    "the residual set is read from the store's own residual "
+                    "source (P03's check); without it a close would rest on the "
+                    "closer's list (CLO-3)")
+            path = _store_path(self._conn) or str(getattr(self._ledger, "path",
+                                                          "") or "")
+            try:
+                answer = source(
+                    self._conn, ticket, path, repo=extra.get("repo"),
+                    host=extra.get("host"), claims=tuple(extra.get("claims")
+                                                         or ()),
+                    evidence=tuple(extra.get("evidence") or ()),
+                    read_branch=git)
+            except Exception as exc:                      # noqa: BLE001
+                mapped = _source_refusal(call, exc)
+                if mapped is not None:
+                    raise mapped from None
+                raise
+        rows, counts, ok, refusals = _residual_answer(answer)
+        if refusals:
+            raise DoneRefused(call, RESIDUAL_UNOWNED, "; ".join(refusals[:3]),
+                              counts=counts)
         if not ok:
             raise DoneRefused(
-                call, RESIDUAL_UNOWNED,
+                call, RESIDUAL_UNREADABLE,
                 "the residual set of %r could not be read; a failed read is "
                 "not an empty set" % (ticket,), counts=counts)
         unowned = []
@@ -392,10 +466,13 @@ class DoneGate:
             if isinstance(row, dict):
                 owner = row.get("owner_ticket") or row.get("owner")
                 what = row.get("what") or row.get("summary") or row.get("id")
+                owned = bool(row.get("owned", True))
             else:
-                owner = getattr(row, "owner_ticket", None)
-                what = getattr(row, "summary", None)
-            if not owner or str(owner).strip() == ticket:
+                owner = getattr(row, "owner_ticket", None) or getattr(
+                    row, "owner", None)
+                what = getattr(row, "what", None) or getattr(row, "summary", None)
+                owned = bool(getattr(row, "owned", True))
+            if not owned or not owner or str(owner).strip() == ticket:
                 unowned.append(str(what or "?"))
         if unowned:
             raise DoneRefused(
@@ -489,13 +566,15 @@ class DoneGate:
 
     # -- the close ---------------------------------------------------------
     def close(self, tickets, source_id, *, ruling_id, intent_key=None,
-              evidence=None, residual=None, git=None, at=""):
+              evidence=None, residual=None, residual_options=None, git=None,
+              at=""):
         """One Done, for one ticket, on the owner's own comment.
 
         `git` is the git read-back of the ticket's branch, read before the unit
-        and handed in; the residual source reads it where the write happens
-        (N2). A residual whose owner is this ticket is unowned: the closing
-        ticket owns nothing (B1).
+        and handed in as P03's `read_branch`; `residual_options` carries the
+        facts the residual source needs (`repo`, `host`, `claims`, `evidence`).
+        A residual whose owner is this ticket is unowned: the closing ticket
+        owns nothing (B1, N2).
         """
         keys = _tickets(tickets, "close")
         ticket = keys[0]
@@ -520,7 +599,7 @@ class DoneGate:
             raise DoneRefused("close", RECORD_STALE,
                               "%s: the record is not current" % why)
         self._findings(ticket, "close")
-        self._residuals(ticket, residual, git, "close")
+        self._residuals(ticket, residual, git, "close", residual_options)
         state = self._ledger.current_state(self._conn, "ticket", ticket)
         if state != "INTEGRATE":
             raise DoneRefused(
@@ -551,7 +630,7 @@ class DoneGate:
         with self._ledger.unit(self._conn):
             # the residual set is read where the Done is recorded, with the git
             # read-back the caller took before this unit (N2)
-            self._residuals(ticket, residual, git, "close", inside=True)
+            self._residuals(ticket, residual, git, "close", residual_options)
             self._register.consume_grant(
                 grant.grant_id, action_id="done:%s" % ticket,
                 event_id="grant:%s:done:%s" % (grant.grant_id, ticket))

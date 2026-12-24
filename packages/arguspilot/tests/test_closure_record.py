@@ -159,13 +159,13 @@ class Verbatim(Base):
         self.assertEqual(record.source_id, closure_record.SCENE_SOURCE)
         self.assertEqual(world.store.revision(world.conn, TICKET), 1)
         # the record's own hash recomputes from what the record names, rather
-        # than being believed because the field says so
-        self.assertEqual(record.record_hash, closure_store.record_hash({
-            "ticket_key": TICKET,
-            "acceptance_text_hash": record.acceptance_text_hash,
-            "landed_commit": COMMIT, "verdict_id": "V-1", "waiver_ids": [],
-            "items": [{"item": one["item"], "text_hash": one["text_hash"]}
-                      for one in record.items]}))
+        # than being believed because the field says so (N1: it covers the
+        # receipts, what each observed and the source, over sorted lists)
+        values = {name: getattr(record, name)
+                  for name in closure_store.HASH_FIELDS if name != "items"}
+        values["items"] = [dict(one) for one in record.items]
+        self.assertEqual(record.record_hash,
+                         closure_store.record_hash(values))
 
     def test_a_proxy_receipt_for_the_owner_rule_item_is_refused(self):
         # only the green suite was observed: a proxy for the rule's item

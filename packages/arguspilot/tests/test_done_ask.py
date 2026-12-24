@@ -492,12 +492,17 @@ class Residuals(Base):
         closed = world.do_close()
         self.assertTrue(closed.confirmed, closed.as_dict())
 
-    def test_no_residual_source_at_all_refuses(self):
+    def test_the_default_residual_source_is_p03_and_a_source_it_lacks_refuses(self):
+        # P03 is here now: no callable is handed in, and its own refusal about a
+        # source it was not given (the branch read-back, no repo here) refuses
+        # the close with the counts — never "no residuals"
         world = self.world()
         world.issue()
+        self.assertEqual(done_ask.DoneGate.residual_source().__module__,
+                         "closure_residual")
         refused = self.assertRefused(done_ask.RESIDUAL_NOT_GIVEN,
-                                     world.do_close, residual=False)
-        self.assertIn("P03", refused.detail)
+                                     world.do_close, residual=None)
+        self.assertIn("branch", refused.detail)
         self.assertEqual(world.tracker.keys, {})
 
 
