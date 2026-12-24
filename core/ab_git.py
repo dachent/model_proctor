@@ -594,7 +594,9 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
             elif sha in chain and main_commit:
                 heads = graph[sha]["parents"]
                 first, second = heads[0], heads[1]
-                if second == main_commit or second in main_reach:
+                if len(heads) != 2:
+                    why = "%d parents: an octopus is no intake" % len(heads)
+                elif second == main_commit or second in main_reach:
                     good, why = _intake(
                         objs, graph, first, second,
                         objs.flat(graph[first]["tree"]), objs.flat(graph[sha]["tree"]))
@@ -956,13 +958,16 @@ def _declarations(objs: Objects, base_blobs: Dict[str, str], head_blobs: Dict[st
                 raise AbRefused("declaration_invalid", "%s: kind %r" % (path, kind))
             entries.append({"test": row["test"], "kind": kind})
         touches = touched.get(path) or []
-        added = [sha for sha, status in touches if status == "A"]
         after = _reachable(str(merge), graph)
-        later = [sha for sha, status in touches if status not in () and sha not in after]
-        on_branch = bool(head_sha) and bool(SHA40.match(str(head_sha))) \
-            and any(sha in _reachable(str(head_sha), graph) for sha in added)
-        if later or (added and not on_branch):
-            registered = "late"      # touched after its merge, or not this PR's file
+        later = [sha for sha, status in touches if sha not in after]
+        own = _reachable(str(head_sha), graph) if head_sha and SHA40.match(str(head_sha)) \
+            else set()
+        # positive evidence, never the absence of a touch: the file as it stands
+        # came with a commit of the PR's own branch or its own merge. A file that
+        # only main brought (an intake) is late for this PR.
+        brought = [sha for sha, status in touches if sha == str(merge) or sha in own]
+        if later or not brought:
+            registered = "late"
         else:
             registered = "preregistered"
         out.append({"pr": number, "path": path, "registered": registered,
