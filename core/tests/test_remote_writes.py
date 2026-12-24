@@ -1005,6 +1005,69 @@ class Round4Test(_Base):
         self.assertIn("raised", outcome.why)
 
     # 4 [transition]
+    def test_a_transition_that_landed_while_the_search_lags_is_sent_once(self):
+        """S6-B's finding: the state is read, so a lagging search is not absence.
+
+        The tracker moves the ticket into the state and its comment listing and
+        its search both lag past the settle window. Without the ticket's state in
+        the reading, the write is "absent" and goes out a second time.
+        """
+        tracker = adapter_doubles.StrictTracker()
+        transitions = []
+
+        class Lags(adapter_doubles.StrictTracker):
+            def transition(self, key, state, source_id, intent_key):
+                transitions.append((key, state))
+                result = super().transition(key, state, source_id, intent_key)
+                # the search and the listing do not show it yet, at all
+                self.keys.pop(intent_key, None)
+                self.comments.pop(key, None)
+                return result
+
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING)
+
+            def read_comments(self, key):
+                return []
+
+        lags = Lags()
+        adapter = self.project.gate.gated_tracker(lags)
+
+        def call(gated, intent_key):
+            return gated.transition("PROJ-1", "VERIFY", "github:comment:1",
+                                    intent_key)
+
+        outcome = self.project.writer.send(adapter, call, kind="status_write",
+                                           target="PROJ-1", body="VERIFY",
+                                           key="bvh:lags", ttl_seconds=60)
+        self.assertEqual(len(transitions), 1,
+                         "the transition was sent twice")
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN", outcome.why)
+        self.assertIn("VERIFY", outcome.why)
+        self.assertEqual(lags.read_ticket("PROJ-1").state, "VERIFY")
+
+    def test_a_status_write_reads_the_listing_before_calling_it_absent(self):
+        """The listing check on KIND_TABLE's row: a lagging search is not absence."""
+        class ListingOnly(adapter_doubles.StrictTracker):
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING)
+
+            def read_comments(self, key):
+                return [ifc.Comment("c-1", "author-1", "t", body="VERIFY",
+                                    key="bvh:listed")]
+
+        remote = ListingOnly()
+        adapter = self.project.gate.gated_tracker(remote)
+        intent, mode, _ = self.project.writer.begin(
+            adapter, "status_write", "PROJ-1", body="VERIFY", key="bvh:listed")
+        self.assertEqual(mode, "new")
+        reading = self.project.writer.look_at(adapter, intent)
+        self.assertEqual(reading.verdict, "doubt",
+                         "a listing that shows the key is not an absence")
+        self.assertIn("listing", reading.why)
+
     def test_a_tracker_status_write_confirms_on_transition(self):
         remote = Remote(self.project.remote_path, kind="transition")
         outcome = send(self.project.writer,
