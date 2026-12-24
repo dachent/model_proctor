@@ -811,6 +811,14 @@ class ScratchRepo:
 
     def __del__(self):
         try:
+            if sys.is_finalizing():
+                # the pump thread and the buffered pipe are being torn down:
+                # closing the pipe here aborts the process (_enter_buffered_busy)
+                # instead of ending it quietly. Kill the child, which is what
+                # holds the clone's folder, and let the OS close the pipes.
+                if self._cats is not None and self._cats.proc is not None:
+                    _kill_tree(self._cats.proc.pid)
+                return
             self.close()
         except Exception:
             pass
