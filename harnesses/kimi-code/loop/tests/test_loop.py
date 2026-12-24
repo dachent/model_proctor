@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -212,6 +213,57 @@ class SpecValidationTestCase(unittest.TestCase):
             spec = spec_for(Path(tmp) / "state", cadence_minutes=1)
             with self.assertRaises(SystemExit):
                 loopctl.bind(spec, workspace=tmp)
+
+
+class WholeNumberTestCase(unittest.TestCase):
+    """B2 a (review r8): every numeric field the store writes is a whole
+    number in the store's range — no float, bool, list or text — and both the
+    CLI and an in-process caller refuse it before anything is written."""
+
+    def test_a_numeric_field_may_not_be_a_float_text_bool_or_list(self):
+        state = "C:/Dev/scratch/x"
+        for value in (500_000.5, "600000", True, [600_000], 2 ** 70, -1):
+            spec = spec_for(state, job0_max_age_ms=value)
+            problems = loop_spec.validate_spec(spec)
+            self.assertTrue(any("job0_max_age_ms" in one for one in problems),
+                            (value, problems))
+
+    def test_every_numeric_field_the_store_writes_is_checked(self):
+        base = spec_for("C:/Dev/scratch/x")
+        for name in ("cadence_minutes", "fire_budget_s",
+                     "job0_inline_max_bytes", "job0_inline_max_wires",
+                     "max_output_lines"):
+            spec = replace(base, **{name: 1.5})
+            problems = loop_spec.validate_spec(spec)
+            self.assertTrue(any(name in one for one in problems),
+                            (name, problems))
+
+    def test_the_in_process_bind_refuses_it_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory(prefix="loop-whole-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "ws").mkdir()
+            state = tmp / "state"
+            spec = spec_for(state, job0_max_age_ms=500_000.5)
+            with self.assertRaises(SystemExit) as caught:
+                loopctl.bind(spec, workspace=tmp / "ws")
+            self.assertIn("spec_invalid", str(caught.exception))
+            self.assertFalse((state / "installed.json").is_file())
+
+    def test_the_cli_refuses_it_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory(prefix="loop-cli-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "ws").mkdir()
+            state = tmp / "state"
+            spec_path = tmp / "spec.json"
+            spec_path.write_text(json.dumps({"session_id": "cli-s",
+                                             "state_dir": str(state),
+                                             "job0_max_age_ms": 500000.5}),
+                                 encoding="utf-8")
+            run = run_cli("bind", "--spec", spec_path, "--workspace",
+                          tmp / "ws")
+            self.assertNotEqual(run.returncode, 0, run.stdout)
+            self.assertIn("spec_invalid", run.stderr + run.stdout)
+            self.assertFalse((state / "installed.json").is_file())
 
 
 # ── (b) drift guard ─────────────────────────────────────────────────────
