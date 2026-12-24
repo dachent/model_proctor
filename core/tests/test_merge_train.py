@@ -1461,6 +1461,27 @@ class DerivedDesignTest(TrainCase):
         self.assertIsNone(regeneration)
 
 
+    def test_a_command_that_keeps_state_above_its_data_folder_is_red(self):
+        # N3: each round has its own folder tree, so ../../state.txt from one
+        # round is nowhere the next round can read it: round two makes a fresh
+        # value and the tree does not regenerate
+        nl = chr(10)
+        gen = ("import pathlib, random" + nl
+               + "state = pathlib.Path('../../state.txt')" + nl
+               + "value = state.read_text() if state.exists() else str(random.random())" + nl
+               + "state.write_text(value)" + nl
+               + "pathlib.Path('counts.txt').write_text(value + chr(10),"
+               + " newline=chr(10))" + nl)
+        fx = self._rule([sys.executable, "tools/g.py"], base={"tools/g.py": gen})
+        host, runner, repo = self.setup(fx)
+        base = fx.head(BASE_REF)
+        train = self.train(fx, land=False)
+        red, _regeneration, _scripts = train._derived(
+            mt.read_derived(repo, base), base, base)
+        self.assertIsNotNone(red)
+        self.assertIn("after the regeneration commit", red)
+
+
 class DerivedTest(TrainCase):
     """Rule 4: the declaration is the base's, and its files are never a lane's."""
 

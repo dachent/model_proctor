@@ -2650,21 +2650,25 @@ class MergeTrain:
         outputs is red and named. `T` is exported once and its bytes are hashed
         around the first round: a command that left something beside its own
         script would have the second round read that, not the base, so a
-        changed `T` is refused by name. Then the command runs again on the
-        committed tree: a difference is red. Returns (red reason, regeneration,
-        scripts).
+        changed `T` is refused by name. Each round has its own folder tree, so
+        nothing above `D` is shared with the other round (a `../../state.txt`
+        one round writes is nowhere the next one can read) except `T`, which is
+        passed by absolute path. Then the command runs again on the committed
+        tree: a difference is red. Returns (red reason, regeneration, scripts).
         """
         if not rules:
             return None, None, []
         scripts = sorted({rule.script for rule in rules})
-        work = Path(tempfile.mkdtemp(dir=str(self.repo.path.parent),
-                                     prefix="derived-"))
+        parent = str(self.repo.path.parent)
+        tree_root = Path(tempfile.mkdtemp(dir=parent, prefix="derived-T-"))
+        first_root = Path(tempfile.mkdtemp(dir=parent, prefix="derived-1-"))
+        second_root = None
         try:
-            tree = work / "T"
+            tree = tree_root / "T"
             self.repo.export(base_sha, tree)
             before_tree = _hash_dir(tree)
             red, _ = self._derive_round(rules, composed_sha, base_sha,
-                                        work / "first", apply=True, tree=tree)
+                                        first_root / "p", apply=True, tree=tree)
             if red:
                 return red, None, scripts
             after_tree = _hash_dir(tree)
@@ -2679,13 +2683,16 @@ class MergeTrain:
             if committed == composed_sha:
                 # nothing was regenerated: the tree is the one just run
                 return None, None, scripts
+            second_root = Path(tempfile.mkdtemp(dir=parent, prefix="derived-2-"))
             red, _ = self._derive_round(rules, committed, base_sha,
-                                        work / "second", apply=False, tree=tree)
+                                        second_root / "p", apply=False, tree=tree)
             if red:
                 return red, None, scripts
             return None, (committed if committed != composed_sha else None), scripts
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            for folder in (tree_root, first_root, second_root):
+                if folder is not None:
+                    shutil.rmtree(folder, ignore_errors=True)
 
     def _derive_round(self, rules, tree_sha, base_sha, place, apply, tree=None):
         """One derived round; returns (red reason, the outputs that differed)."""
