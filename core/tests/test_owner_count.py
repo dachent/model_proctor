@@ -87,6 +87,16 @@ def write_log(path, records, newline="\n"):
     return path
 
 
+def write_custody_stray(root, body):
+    """A custody file under `root`/<session>, named by its own hash."""
+    path = (Path(root) / SESSION /
+            ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
+    os.makedirs(sweeper.extended_path(path.parent), exist_ok=True)
+    with open(sweeper.extended_path(path), "wb") as stream:
+        stream.write(body)
+    return path
+
+
 def _make_junction(link, target):
     if os.name != "nt":
         return False
@@ -1993,10 +2003,96 @@ class Folder(_Registered):
         shutil.rmtree(self.custody)
         result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
-        self.assertIn("cannot be listed", " ".join(result["reasons"]))
+        self.assertIn("the copy", " ".join(result["reasons"]))
         self.deep_close(self.custody)
         done = self.pass_over(["m-1"])
         self.assertTrue(done["complete"], done["reasons"])
+
+    # -- follow-up: network folders, every note, a folder unreadable now ---
+    def test_a_network_path_keeps_its_unc_form(self):
+        """The text alone: `\\?\\UNC\\srv\\share` is `\\srv\\share` again."""
+        self.assertEqual(owner_count._plain_prefix("\\\\?\\UNC\\srv\\share\\x"),
+                         "\\\\srv\\share\\x")
+        self.assertEqual(owner_count._plain_prefix("\\\\?\\C:\\x"), "C:\\x")
+        self.assertEqual(owner_count._plain_prefix("\\\\srv\\share\\x"),
+                         "\\\\srv\\share\\x")
+        self.assertEqual(owner_count._real_path(self.tmp),
+                         owner_count._plain_prefix(os.path.realpath(
+                             sweeper.extended_path(self.tmp))))
+
+    def test_a_custody_folder_on_the_local_admin_share_keeps_its_unc_form(self):
+        share = Path("\\\\localhost\\C$")
+        if not share.is_dir():
+            self.skipTest("\\\\localhost\\C$ is not reachable")
+        unc = share / str(self.tmp)[3:]
+        if not unc.is_dir():
+            self.skipTest("the admin share does not hold this folder")
+        self.capture(self.p())
+        self.deep_close(unc / "custody")
+        recorded = self.note()["payload"]["folder"]
+        self.assertEqual(recorded,
+                         str(owner_count._real_path(unc / "custody" / SESSION)))
+        self.assertTrue(recorded.startswith("\\\\"),
+                        "a share keeps its UNC form: %s" % recorded)
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_folder_of_an_older_note_is_scanned_too(self):
+        """A note the next close replaced: the first folder's file is still read."""
+        self.capture(self.p())
+        older = self.tmp / "older"
+        self.control.execute("BEGIN IMMEDIATE")
+        owner_count._record_custody_folder(
+            self.control, SESSION, str(owner_count._real_path(older / SESSION)),
+            "2026-01-01T00:00:00.000000")
+        self.control.execute("COMMIT")
+        self.deep_close(self.custody)          # the empty note is replaced
+        self.assertEqual(self.note()["payload"]["folder"],
+                         owner_count._real_path(self.custody / SESSION))
+        body = (json.dumps(prompt("m-2", "two", at=self.A + 5000))
+                + "\n").encode()
+        path = write_custody_stray(older, body)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("m-2 is in %s" % path, " ".join(result["reasons"]))
+
+    def test_a_recorded_folder_that_does_not_exist_is_no_reason(self):
+        self.capture(self.p())
+        self.deep_close(self.custody)
+        self.control.execute("BEGIN IMMEDIATE")
+        owner_count._record_custody_folder(
+            self.control, SESSION,
+            str(owner_count._real_path(self.tmp / "gone" / SESSION)),
+            "2026-01-01T00:00:00.000000")
+        self.control.execute("COMMIT")
+        done = self.pass_over(["m-1"])
+        self.assertTrue(done["complete"], done["reasons"])
+
+    def test_a_note_whose_folder_cannot_be_read_is_not_replaced(self):
+        self.capture(self.p())
+        original = owner_count._write_copy
+        owner_count._write_copy = lambda *args: (_ for _ in ()).throw(
+            KeyboardInterrupt())
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.deep_close(self.tmp / "first")
+        finally:
+            owner_count._write_copy = original
+        self.assertIsNotNone(self.note())
+        self.assertEqual(self.copies(), [], "no file and no row")
+        real = os.scandir
+
+        def bad(path):
+            if Path(str(path)).name == SESSION:
+                raise PermissionError("no listing")
+            return real(path)
+        owner_count.os.scandir = bad
+        try:
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                self.deep_close(self.custody)
+        finally:
+            owner_count.os.scandir = real
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
 
 
 class Deep(_Registered):
@@ -2034,12 +2130,7 @@ class Deep(_Registered):
                                          self.log_path, root)
 
     def stray(self, root, body):
-        path = (root / SESSION /
-                ("wire.jsonl.%s" % hashlib.sha256(body).hexdigest()))
-        os.makedirs(sweeper.extended_path(path.parent), exist_ok=True)
-        with open(sweeper.extended_path(path), "wb") as stream:
-            stream.write(body)
-        return path
+        return write_custody_stray(root, body)
 
     def test_a_file_name_past_260_is_complete(self):
         root = self.deep_root()
@@ -2055,7 +2146,7 @@ class Deep(_Registered):
         self.close_into(root)
         body = (json.dumps(prompt("m-2", "two", at=self.A + 5000))
                 + "\n").encode()
-        path = self.stray(root, body)
+        path = write_custody_stray(root, body)
         result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
         self.assertIn("m-2 is in %s and not in the store: capture that file"
@@ -2069,7 +2160,7 @@ class Deep(_Registered):
         root = self.deep_root()
         self.capture(self.p())
         self.close_into(root)
-        self.stray(root, b"\xff\xfe not utf-8\n")
+        write_custody_stray(root, b"\xff\xfe not utf-8\n")
         result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
         self.assertIn("cannot be read", " ".join(result["reasons"]))

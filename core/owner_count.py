@@ -921,15 +921,23 @@ def settle_rewrite(control_conn, sid, actor, reason, *, at=None):
             "event_id": event_id}
 
 
-def _real_path(path):
-    """The one real path: junction, 8.3, dots, case and prefix all give one text."""
-    text = str(path)
+def _plain_prefix(text):
+    """A leading `\\\\?\\UNC\\` or `\\\\?\\` turned back into the plain form.
+
+    A share keeps its UNC form: `\\\\?\\UNC\\srv\\share` is `\\\\srv\\share`.
+    """
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[len("\\\\?\\UNC\\"):]
     while text.startswith("\\\\?\\"):
         text = text[4:]
+    return text
+
+
+def _real_path(path):
+    """The one real path: junction, 8.3, dots, case, prefix and share all give one text."""
+    text = _plain_prefix(str(path))
     real = os.path.realpath(sweeper.extended_path(text))
-    while real.startswith("\\\\?\\"):
-        real = real[4:]
-    return real.rstrip("\\/") or real
+    return _plain_prefix(real).rstrip("\\/") or real
 
 
 def _same_folder(one, two):
@@ -965,11 +973,17 @@ def _prepare_folder(folder):
 
 
 def _folder_holds_nothing(folder):
-    """True when a folder has no regular file in it (a lost or empty folder)."""
+    """True only when the folder does not exist, or is listed with no file.
+
+    A folder that exists and cannot be read now is **not** empty: the note
+    stays and a close into another folder refuses by name.
+    """
+    if not os.path.exists(sweeper.extended_path(folder)):
+        return True
     try:
         entries = os.scandir(sweeper.extended_path(folder))
     except OSError:
-        return True
+        return False
     with entries:
         for entry in entries:
             try:
@@ -990,13 +1004,43 @@ def _folder_named_by_a_row(control_conn, session, folder):
     return any(_same_folder(Path(path).parent, folder) for path in rows)
 
 
+def _custody_folder_notes(control_conn, session):
+    """The folder of every custody_folder note of this session, oldest first."""
+    try:
+        rows = control_conn.execute(
+            "SELECT payload FROM events WHERE entity_type='session' "
+            "AND entity_id=? AND kind='note' ORDER BY seq", (session,)).fetchall()
+    except sqlite3.Error as exc:
+        raise _store_refusal("evidence_pass", exc) from None
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(payload, dict) \
+                or payload.get("control") != "custody_folder":
+            continue
+        if payload.get("folder"):
+            yield payload["folder"]
+
+
+def _recorded_custody_folders(control_conn, session):
+    """Every distinct folder a custody_folder note records, for the pass."""
+    out, seen = [], set()
+    for folder in _custody_folder_notes(control_conn, session):
+        key = os.path.normcase(_real_path(folder))
+        if key not in seen:
+            seen.add(key)
+            out.append(folder)
+    return out
+
+
 def _recorded_custody_folder(control_conn, session):
-    """The folder recorded before the session's first file, or None (older rows)."""
-    event = _last_control_event(control_conn, session, "custody_folder")
-    if event is None:
-        return None
-    folder = event["payload"].get("folder")
-    return folder or None
+    """The folder in force before a close: the last note, or None (older rows)."""
+    folder = None
+    for folder in _custody_folder_notes(control_conn, session):
+        pass
+    return folder
 
 
 def _custody_folder_in_force(control_conn, session, call="copy_to_custody"):
@@ -1337,8 +1381,8 @@ def _copy_rows(control_conn, session):
     return reasons, rows
 
 
-def _custody_folders(closed, rows, recorded=None):
-    """Every folder that holds a copy: recorded first, then the closed and each row.
+def _custody_folders(closed, rows, recorded=()):
+    """Every folder that holds a copy: each recorded one, the closed copy and rows.
 
     Folders are one however they are spelled: the list is deduplicated on the
     real path, so a junction and its target are scanned once.
@@ -1351,8 +1395,8 @@ def _custody_folders(closed, rows, recorded=None):
             seen.add(key)
             folders.append(Path(folder))
 
-    if recorded:
-        add(recorded)
+    for folder in recorded or ():
+        add(folder)
     for item in ([closed] if closed else []) + list(rows):
         path = item.get("path") if isinstance(item, dict) else None
         if path:
@@ -1463,6 +1507,10 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others,
     reasons, notes = [], []
     infos = {}
     for folder in _custody_folders(closed, rows, recorded):
+        if not os.path.exists(sweeper.extended_path(folder)):
+            # a recorded folder that no longer exists names nothing to read; a
+            # row whose file is gone is named by _copy_rows instead
+            continue
         try:
             entries = sorted(os.scandir(sweeper.extended_path(folder)),
                              key=lambda one: one.name)
@@ -1672,7 +1720,7 @@ def evidence_pass(control_conn, sessions, lane_inputs=(), **unexpected):
         row_reasons, rows = _copy_rows(control_conn, session)
         reasons.extend(row_reasons)
         unread_ids = {str(one["id"]) for one in entry.get("unread") or []}
-        recorded = _recorded_custody_folder(control_conn, session)
+        recorded = _recorded_custody_folders(control_conn, session)
         scan_reasons, scan_notes, excused, comparison = _scan_custody(
             session, closed, rows, stored, covered.get(session, set()),
             unread_ids, others, recorded)
