@@ -127,7 +127,8 @@ class Roots:
                 "manifest": str(self.manifest),
                 "authorized": str(self.authorized_path),
                 "adapters": "fake", "page_ticket": adapter_doubles.TICKET,
-                "targets": [dict(TARGET)], "cap": dict(CAP)}
+                "targets": [dict(TARGET)], "cap": dict(CAP),
+                "roster": ["fake/one", "fake/two"]}
         body.update(over)
         return body
 

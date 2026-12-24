@@ -30,6 +30,7 @@ Stdlib only, Python 3.10.
 import hashlib
 import json
 import os
+import subprocess
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -411,6 +412,48 @@ def red_main(store, conn, code_host, *, repo, base_ref, at=None):
     return body
 
 
+# -- the model roster (n2 b) ----------------------------------------------
+CATALOG = os.path.join(_REPO, "harnesses", "kimi-code", "delegate", "catalog.py")
+ROSTER_TIMEOUT = 120
+
+
+def roster(timeout=ROSTER_TIMEOUT, catalog=None):
+    """The model ids, from the shipped catalog run as its own process.
+
+    A fault of any kind is one typed refusal: a catalog that cannot be started,
+    times out, exits non-zero, prints no JSON or names no model gives no roster,
+    and no roster means no start.
+    """
+    path = catalog or CATALOG
+    try:
+        done = subprocess.run([sys.executable, "-X", "utf8", path, "--json"],
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise DispatchRefused("roster", ifc.ADAPTER_UNKNOWN,
+                              "the catalog did not answer within %ss" % timeout
+                              ) from None
+    except OSError as exc:
+        raise DispatchRefused("roster", ifc.ADAPTER_UNKNOWN,
+                              "the catalog cannot be started (%s)"
+                              % type(exc).__name__) from None
+    if done.returncode != 0:
+        raise DispatchRefused("roster", ifc.ADAPTER_REFUSED,
+                              "the catalog exited %d: %s"
+                              % (done.returncode,
+                                 (done.stderr or "").strip()[-300:]))
+    try:
+        body = json.loads(done.stdout)
+    except ValueError:
+        raise DispatchRefused("roster", ifc.REQUEST_INVALID,
+                              "the catalog printed no JSON") from None
+    models = [one.get("model") for one in body.get("models") or ()
+              if isinstance(one, dict) and one.get("model")]
+    if not models:
+        raise DispatchRefused("roster", ifc.ARGUMENT_MISSING,
+                              "the catalog names no model")
+    return sorted(set(models))
+
+
 # -- the tick's two stages -------------------------------------------------
 def holds(governor, report, at=None):
     """Every hold, every tick, before any pause or stop (B13)."""
@@ -439,6 +482,19 @@ def tick(governor, report, comparison, at=None):
     body["targets"] = [one.key for one in good]
     if not good:
         body["state"] = "no_targets"
+        return body
+    try:
+        body["models"] = list(governor.config.get("roster") or roster())
+    except DispatchRefused as exc:
+        body["models"] = []
+        body["roster"] = {"code": exc.code, "detail": exc.detail}
+    if not body["models"]:
+        body["state"] = "no_roster"
+        for target in good:
+            body["refused"].append(
+                {"target": target.key, "code": ifc.ARGUMENT_MISSING,
+                 "detail": "no model roster, so no start (the catalog said %s)"
+                           % body.get("roster", {}).get("detail", "")})
         return body
     body["asks_withdrawn"] = _withdraw_stale(governor, good, stamp)
     if comparison is not None and getattr(comparison, "ok", None) is False:
@@ -471,8 +527,8 @@ def tick(governor, report, comparison, at=None):
                            % (verdict.get("detail") or verdict.get("verdict"))})
             continue
         try:
-            targets_module.require_dispatchable(target,
-                                                preflight=_seat(governor, target))
+            targets_module.require_dispatchable(
+                target, preflight=_seat(governor, target, models=body["models"]))
         except targets_module.TargetRefused as exc:
             body["refused"].append({"target": target.key, "code": exc.code,
                                     "detail": exc.detail})
@@ -495,7 +551,8 @@ def tick(governor, report, comparison, at=None):
     return body
 
 
-def _seat(governor, target):
+def _seat(governor, target, models=None):
+    """S7a-C's seat verdict, given the roster; no hook is no verdict (None)."""
     try:
         import gov
     except ImportError:
@@ -503,7 +560,11 @@ def _seat(governor, target):
     call = gov.hook("seats")
     if call is None:
         return None
-    body = call(target)
+    try:
+        body = call(target, models=models)
+    except TypeError:
+        raise DispatchRefused("seat", ifc.ADAPTER_REFUSED,
+                              "the seats hook does not take the model roster")
     return body if isinstance(body, dict) else None
 
 
@@ -515,9 +576,12 @@ def _start(governor, target, at=None):
                 "code": ifc.NOT_IMPLEMENTED,
                 "detail": "no session adapter in this family"}
     conn = governor.store().connection()
-    row = conn.execute("SELECT * FROM sessions WHERE lane=? AND state IN "
-                       "('active', 'idle') ORDER BY rowid DESC LIMIT 1",
-                       (target.lane,)).fetchone()
+    # the ruling names a session's lane `sprint/lane`; until S7a-A writes that,
+    # a row may carry the lane part alone, so both spellings are read
+    part = str(target.lane).split("/")[-1]
+    row = conn.execute("SELECT * FROM sessions WHERE lane IN (?, ?) AND state "
+                       "IN ('active', 'idle') ORDER BY rowid DESC LIMIT 1",
+                       (target.lane, part)).fetchone()
     stamp = clock.now(at)
     if row is not None:
         try:
