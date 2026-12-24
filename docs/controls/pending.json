@@ -3043,6 +3043,116 @@
       "codes": [
         "log_unreadable"
       ]
+    },
+    {
+      "id": "ctl-ab-compare",
+      "requirement": "AB-1",
+      "module": "core/sprint_ab.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "attempt_data_missing",
+        "attempt_disagrees",
+        "host_incomplete",
+        "host_invalid",
+        "pinned_summary_invalid",
+        "pinned_summary_missing",
+        "run_elsewhere",
+        "run_incomplete",
+        "run_invalid",
+        "run_manifest_differs",
+        "spec_invalid",
+        "waiver_invalid"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "spec_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
+        "run_incomplete": "core/tests/test_ab_refusals.py::SprintAb::test_run_incomplete_a_report_without_a_field",
+        "run_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_run_invalid_a_report_with_an_unknown_result",
+        "run_elsewhere": "core/tests/test_ab_refusals.py::SprintAb::test_run_elsewhere_a_report_of_another_tree",
+        "run_manifest_differs": "core/tests/test_ab_refusals.py::SprintAb::test_run_manifest_differs_a_report_of_another_manifest",
+        "host_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_host_invalid_a_run_file_without_a_list",
+        "host_incomplete": "core/tests/test_ab_refusals.py::SprintAb::test_host_incomplete_a_run_list_that_is_cut_off",
+        "attempt_data_missing": "core/tests/test_ab_refusals.py::SprintAb::test_attempt_data_missing_an_attempt_that_was_not_saved",
+        "attempt_disagrees": "core/tests/test_ab_refusals.py::SprintAb::test_attempt_disagrees_a_saved_attempt_that_is_not_the_list",
+        "pinned_summary_missing": "core/tests/test_ab_refusals.py::SprintAb::test_pinned_summary_missing_no_saved_summary",
+        "pinned_summary_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_pinned_summary_invalid_a_summary_that_is_not_there",
+        "waiver_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_waiver_invalid_a_waiver_row_without_an_item"
+      }
+    },
+    {
+      "id": "ctl-ab-git-half",
+      "requirement": "AB-1",
+      "module": "core/ab_git.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "baseline_invalid",
+        "baseline_missing",
+        "declaration_invalid",
+        "derived_invalid",
+        "empty_range",
+        "git_failed",
+        "manifest_invalid",
+        "manifest_missing",
+        "pinned_summary_invalid",
+        "spec_invalid"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "spec_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_spec_invalid_a_ref_with_a_line_break",
+        "git_failed": "core/tests/test_ab_refusals.py::GitHalf::test_git_failed_a_folder_that_is_not_a_repository",
+        "empty_range": "core/tests/test_ab_refusals.py::GitHalf::test_empty_range_base_and_head_are_one_commit",
+        "manifest_missing": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
+        "manifest_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_invalid_a_manifest_without_a_suite",
+        "baseline_missing": "core/tests/test_ab_refusals.py::GitHalf::test_baseline_missing_a_head_without_one",
+        "baseline_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_baseline_invalid_a_baseline_that_is_not_an_object",
+        "derived_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_derived_invalid_a_derived_list_that_is_not_json",
+        "declaration_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_declaration_invalid_a_row_without_a_test",
+        "pinned_summary_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_pinned_summary_invalid_a_summary_without_its_lists"
+      }
+    },
+    {
+      "id": "ctl-ab-store",
+      "requirement": "AB-1",
+      "module": "core/ab_store.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "alias_run_missing",
+        "lock_held",
+        "run_differs",
+        "schema_refused",
+        "sprint_missing",
+        "verdict_differs"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "sprint_missing": "core/tests/test_ab_refusals.py::Store::test_sprint_missing_a_record_without_a_sprint",
+        "verdict_differs": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
+        "run_differs": "core/tests/test_ab_refusals.py::Store::test_run_differs_a_used_run_id_with_another_tree",
+        "alias_run_missing": "core/tests/test_ab_refusals.py::Store::test_alias_run_missing_an_alias_of_a_run_that_was_never_stored",
+        "lock_held": "core/tests/test_ab_refusals.py::Store::test_lock_held_another_writer_holds_the_store",
+        "schema_refused": "core/tests/test_ab_refusals.py::Store::test_schema_refused_a_connection_that_cannot_begin"
+      }
+    },
+    {
+      "id": "ctl-ab-cli",
+      "requirement": "AB-1",
+      "module": "core/ab_cli.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "record_invalid",
+        "store_missing",
+        "waiver_invalid"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "store_missing": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
+        "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
+        "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
+      }
     }
   ]
 }

@@ -195,6 +195,9 @@ class Module:
                         _refuse("count_undecidable", where, node.lineno,
                                 "an assignment into a class outside a function")
                     continue
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    self._unpack(target, node.value, where, node.lineno)
+                    continue
                 if not isinstance(target, ast.Name):
                     _refuse("count_undecidable", where, node.lineno,
                             "an assignment outside a function that could add a test")
@@ -232,6 +235,65 @@ class Module:
             base = self.bindings.get(value.value.id)
             if base and base[0] == "module": return ("ref", base[1], value.attr)
         return ("plain",)
+
+    def _plain(self, value):
+        """A value that provably cannot be a class: text built from text, nothing else."""
+        if isinstance(value, ast.Constant):
+            return True
+        if isinstance(value, ast.Name):
+            return self.bindings.get(value.id, ("plain",))[0] == "plain"
+        if isinstance(value, (ast.Tuple, ast.List)):
+            return all(self._element(one) for one in value.elts)
+        return False
+
+    def _texty(self, value):
+        """An expression over names and constants: its result is text, never a class.
+
+        If a class stood in one of these operands the module would not import at
+        all, so accepting the expression cannot hide a test class.
+        """
+        if isinstance(value, (ast.Constant, ast.Name)):
+            return True
+        if isinstance(value, ast.BinOp):
+            return self._texty(value.left) and self._texty(value.right)
+        if isinstance(value, ast.JoinedStr):
+            return all(isinstance(one, ast.Constant)
+                       or (isinstance(one, ast.FormattedValue)
+                           and self._texty(one.value))
+                       for one in value.values)
+        return False
+
+    def _element(self, value):
+        """One element of a tuple target: a constant, or text built from names."""
+        if isinstance(value, (ast.BinOp, ast.JoinedStr)):
+            return self._texty(value)
+        return isinstance(value, ast.Constant)
+
+    def _unpack(self, target, value, where, line):
+        """`a, b = "x", "y"` binds plain names; anything else at a tuple target is refused.
+
+        A tuple of plain values (and text built from them, `BASKET + "::x"`) cannot
+        add a test, so the closed list understands it. `B, C = A, A`,
+        `A, B = make()` and `A, B = some_module.PAIR` can bind a test class, so all
+        three are refused.
+        """
+        names = []
+        for element in target.elts:
+            if not isinstance(element, ast.Name):
+                _refuse("count_undecidable", where, line,
+                        "an assignment outside a function that could add a test")
+            names.append(element.id)
+        if not (isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(names)):
+            _refuse("count_undecidable", where, line,
+                    "a tuple target needs a tuple of plain values, not an expression")
+        for element in value.elts:
+            if not self._element(element):
+                _refuse("count_undecidable", where, line,
+                        "an assignment outside a function that could add a test")
+        for name in names:
+            if name == "__dir__":
+                _refuse("count_undecidable", where, line, "an assigned __dir__")
+            self.bindings[name] = ("plain",)
     def _conditional(self, node, where):
         if isinstance(node, ast.If) and isinstance(node.test, ast.Constant):
             live = node.body if node.test.value else getattr(node, "orelse", [])
