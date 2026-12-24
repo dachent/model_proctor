@@ -2067,6 +2067,70 @@ class Folder(_Registered):
         self.control.execute("COMMIT")
         done = self.pass_over(["m-1"])
         self.assertTrue(done["complete"], done["reasons"])
+        self.deep_close(self.custody)
+        self.assertEqual(self.note()["payload"]["folder"],
+                         owner_count._real_path(self.custody / SESSION),
+                         "a folder really gone is replaced by the next close")
+
+    # -- a drive or a share away for a moment is not "gone" ----------------
+    def free_drive(self):
+        for letter in "QRSTUVWXYZ":
+            if not os.path.exists(letter + ":\\"):
+                return letter + ":"
+        self.skipTest("every drive letter Q..Z is in use on this machine")
+
+    def record_note(self, folder):
+        self.control.execute("BEGIN IMMEDIATE")
+        owner_count._record_custody_folder(
+            self.control, SESSION, folder, "2026-01-01T00:00:00.000000")
+        self.control.execute("COMMIT")
+
+    def test_a_drive_that_is_not_there_is_named_not_skipped(self):
+        missing = self.free_drive() + "\\nodrive\\custody\\" + SESSION
+        self.capture(self.p())
+        self.deep_close(self.custody)
+        self.record_note(missing)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("cannot be listed", " ".join(result["reasons"]))
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.deep_close(self.tmp / "another")
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
+        self.assertIn(missing, str(caught.exception.detail))
+
+    def test_a_share_that_is_not_there_is_named_not_skipped(self):
+        if os.path.isdir("\\\\localhost\\nosuchshare"):
+            self.skipTest("\\\\localhost\\nosuchshare exists on this machine")
+        missing = "\\\\localhost\\nosuchshare\\custody\\" + SESSION
+        self.capture(self.p())
+        self.deep_close(self.custody)
+        self.record_note(missing)
+        result = self.pass_over(["m-1"])
+        self.assertFalse(result["complete"])
+        self.assertIn("cannot be listed", " ".join(result["reasons"]))
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            self.deep_close(self.tmp / "another")
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
+
+    def test_a_folder_whose_stat_is_refused_is_named_not_skipped(self):
+        self.capture(self.p())
+        self.deep_close(self.custody)
+        real = os.stat
+
+        def bad(path, *args, **kwargs):
+            if Path(str(path)).name == SESSION:
+                raise PermissionError("no stat")
+            return real(path, *args, **kwargs)
+        owner_count.os.stat = bad
+        try:
+            result = self.pass_over(["m-1"])
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                self.deep_close(self.tmp / "another")
+        finally:
+            owner_count.os.stat = real
+        self.assertFalse(result["complete"])
+        self.assertIn("cannot be listed", " ".join(result["reasons"]))
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
 
     def test_a_note_whose_folder_cannot_be_read_is_not_replaced(self):
         self.capture(self.p())

@@ -972,14 +972,42 @@ def _prepare_folder(folder):
     return real
 
 
+def _folder_state(folder):
+    """`(state, why)`: 'gone', 'unreadable' or 'there'.
+
+    A drive or a share that is away for a moment raises `FileNotFoundError` too,
+    so the root is asked: only a folder absent under a root that is there is
+    gone. Everything else that cannot be read is 'unreadable' — the pass names
+    it and a note over it is kept.
+    """
+    try:
+        os.stat(sweeper.extended_path(folder))
+    except FileNotFoundError:
+        root = os.path.splitdrive(str(folder))[0]
+        if not root:
+            return "unreadable", "FileNotFoundError"
+        probe = root if root.endswith("\\") else root + "\\"
+        try:
+            os.stat(sweeper.extended_path(probe))
+        except OSError as exc:
+            return "unreadable", type(exc).__name__
+        return "gone", "FileNotFoundError"
+    except OSError as exc:
+        return "unreadable", type(exc).__name__
+    return "there", ""
+
+
 def _folder_holds_nothing(folder):
-    """True only when the folder does not exist, or is listed with no file.
+    """True only when the folder is gone, or is listed with no file in it.
 
     A folder that exists and cannot be read now is **not** empty: the note
     stays and a close into another folder refuses by name.
     """
-    if not os.path.exists(sweeper.extended_path(folder)):
+    state, _ = _folder_state(folder)
+    if state == "gone":
         return True
+    if state == "unreadable":
+        return False
     try:
         entries = os.scandir(sweeper.extended_path(folder))
     except OSError:
@@ -1507,9 +1535,15 @@ def _scan_custody(session, closed, rows, stored, covered, unread, others,
     reasons, notes = [], []
     infos = {}
     for folder in _custody_folders(closed, rows, recorded):
-        if not os.path.exists(sweeper.extended_path(folder)):
-            # a recorded folder that no longer exists names nothing to read; a
-            # row whose file is gone is named by _copy_rows instead
+        state, why = _folder_state(folder)
+        if state == "gone":
+            # a folder really gone names nothing to read; a row whose file is
+            # gone is named by _copy_rows instead
+            continue
+        if state == "unreadable":
+            reasons.append(
+                "session %s: the custody folder %s cannot be listed (%s)"
+                % (session, folder, why))
             continue
         try:
             entries = sorted(os.scandir(sweeper.extended_path(folder)),
