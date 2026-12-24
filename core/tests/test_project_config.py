@@ -82,6 +82,7 @@ def valid():
                          "stagnation_threshold": 3,
                          "max_dispatches": 3},
         "policy": {"merge": "owner"},
+        "settings": {"release_refs": ["release/*"]},
         "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
     }
 
@@ -330,6 +331,44 @@ class Policy(_Base):
             scan_engine.validate_policy(dict(broken["data_policy"]))
 
 
+class Settings(_Base):
+    """CFG-2/MRG-4: the release refs are the project's, named in its config."""
+
+    def test_the_release_refs_are_read_from_the_config(self):
+        normalised = self.accepted(valid())
+        self.assertEqual(normalised["settings"]["release_refs"], ["release/*"])
+
+    def test_a_project_with_no_release_branch_states_it(self):
+        config = valid()
+        config["settings"]["release_refs"] = []
+        self.assertEqual(self.accepted(config)["settings"]["release_refs"], [])
+
+    def test_a_missing_settings_section_is_refused(self):
+        config = valid()
+        del config["settings"]
+        self.assertIn("settings", str(self.refused(config)))
+
+    def test_missing_release_refs_is_refused(self):
+        config = valid()
+        del config["settings"]["release_refs"]
+        self.assertIn("release_refs", str(self.refused(config)))
+
+    def test_refs_that_are_not_a_list_are_refused(self):
+        config = valid()
+        config["settings"]["release_refs"] = "release/*"
+        self.assertIn("release_refs", str(self.refused(config)))
+
+    def test_a_ref_that_is_not_a_name_is_refused(self):
+        config = valid()
+        config["settings"]["release_refs"] = ["release 2/*"]
+        self.assertIn("release_refs", str(self.refused(config)))
+
+    def test_a_ref_named_twice_is_refused(self):
+        config = valid()
+        config["settings"]["release_refs"] = ["release/*", "release/*"]
+        self.assertIn("release_refs", str(self.refused(config)))
+
+
 class Publish(_Base):
     def test_auto_publish_is_false_when_absent(self):
         normalised = self.accepted(valid())
@@ -448,6 +487,80 @@ class Cli(unittest.TestCase):
         self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
         self.assertEqual(report["field"], "project_id")
 
+    def test_the_entry_point_as_it_ships(self):
+        # the shipped CLI, the shipped schema on disk, a relative path from the
+        # config's own folder, nothing injected: what a governor runs
+        path = self.tmp / "config.json"
+        path.write_text(json.dumps(valid()), encoding="utf-8")
+        here = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            done = subprocess.run([sys.executable, str(CLI), "--config",
+                                   "config.json"], capture_output=True, text=True,
+                                  timeout=120)
+        finally:
+            os.chdir(here)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        report = json.loads(done.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["settings"]["release_refs"], ["release/*"])
+        self.assertEqual(report["data_policy"]["publish"],
+                         {"surfaces": [], "targets": []})
+
+    def test_every_wrong_shape_exits_one_without_a_traceback(self):
+        # the library refuses all of WrongShape's cases; the shipped CLI is run
+        # on one of each kind, since each run is a process (the file's budget)
+        chosen = [case for case in WrongShape.CASES
+                  if case[0] in ("config is a list", "project_id is a number",
+                                 "tracker is a list", "data_policy is text",
+                                 "settings is a list", "trusted_commands holds "
+                                 "null")]
+        self.assertEqual(len(chosen), 6)
+        for name, path, value in chosen:
+            with self.subTest(case=name):
+                config = valid()
+                if not path:
+                    config = value
+                else:
+                    target = config
+                    for step in path[:-1]:
+                        target = target[step]
+                    target[path[-1]] = value
+                done = self.run_cli(config)
+                self.assertEqual(done.returncode, 1, name + done.stdout)
+                report = json.loads(done.stdout)
+                if not path:
+                    # a document that is not an object at all is refused by the
+                    # gate that reads it, with its own code and its counts
+                    self.assertEqual(report["code"], "inputs_incomplete", name)
+                    self.assertIn("input_shape", report["detail"], name)
+                else:
+                    self.assertIn(report["code"],
+                                  (ifc.SCHEMA_REFUSED, ifc.POLICY_REFUSED), name)
+                self.assertNotIn("Traceback", done.stdout + done.stderr, name)
+
+    def test_the_cli_twice_gives_the_same_answer(self):
+        config = valid()
+        first = self.run_cli(config)
+        second = self.run_cli(config)
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(first.stdout, second.stdout)
+
+    def test_a_config_missing_a_required_key_exits_one(self):
+        # the entry point on the two keys that carry the most: the commands and
+        # the release refs. Each is one process, so the file keeps to two.
+        for section, key in (("verification", "trusted_commands"),
+                             ("settings", "release_refs")):
+            with self.subTest(missing=key):
+                config = valid()
+                del config[section][key]
+                done = self.run_cli(config)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                report = json.loads(done.stdout)
+                self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
+                self.assertIn(key, report["field"])
+                self.assertNotIn("Traceback", done.stderr)
+
 
 class Shape(unittest.TestCase):
     def test_the_shipped_schema_file_names_the_same_version(self):
@@ -463,9 +576,133 @@ class Shape(unittest.TestCase):
         schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
         required = set(schema["required"])
         for name in ("schema", "project_id", "tracker", "code", "selection",
-                     "plan_home", "verification", "policy", "data_policy"):
+                     "plan_home", "verification", "settings", "policy",
+                     "data_policy"):
             self.assertIn(name, required)
         self.assertEqual(set(project_config.TOP_KEYS) - required, {"publish"})
+
+    def test_the_schema_is_not_believed_about_what_it_requires(self):
+        # every key the file calls required is one the validator refuses without:
+        # the file's claim is checked by behaviour, not read off the file
+        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+        for name in schema["required"]:
+            with self.subTest(required=name):
+                config = valid()
+                del config[name]
+                with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                    project_config.validate(config)
+                self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED)
+
+    def test_the_publish_surfaces_are_the_engine_s_own_list(self):
+        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+        surfaces = schema["properties"]["data_policy"]["properties"]["publish"][
+            "properties"]["surfaces"]["items"]["enum"]
+        self.assertEqual(tuple(surfaces), tuple(scan_engine.PUBLISH_SURFACES))
+
+    def test_the_plan_home_kinds_are_the_validator_s_own_list(self):
+        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(schema["properties"]["plan_home"]["properties"]["kind"]
+                         ["const"], project_config.PLAN_HOME_KINDS[0])
+
+    def test_the_settings_section_is_required_in_the_schema_too(self):
+        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(schema["properties"]["settings"]["required"],
+                         list(project_config.SETTINGS_KEYS))
+
+
+class WrongShape(_Base):
+    """Every wrong shape is one typed refusal — never a traceback, never a pass."""
+
+    CASES = (
+        ("config is a list", (), []),
+        ("config is text", (), "config"),
+        ("config is a number", (), 3),
+        ("config is null", (), None),
+        ("project_id is a number", ("project_id",), 3),
+        ("project_id is null", ("project_id",), None),
+        ("project_id is text for object", ("tracker",), None),
+        ("tracker is a list", ("tracker",), []),
+        ("tracker is text", ("tracker",), "jira"),
+        ("tracker.kind is a number", ("tracker", "kind"), 3),
+        ("tracker.kind is an object", ("tracker", "kind"), {}),
+        ("verification is a list", ("verification",), []),
+        ("trusted_commands is an object", ("verification", "trusted_commands"),
+         {"python": ["-m"]}),
+        ("trusted_commands holds null", ("verification", "trusted_commands"),
+         [None]),
+        ("dispatch timeout is text", ("verification", "dispatch_timeout_s"),
+         "900"),
+        ("lanes hold a number", ("verification", "lanes"), [1]),
+        ("policy is a list", ("policy",), []),
+        ("publish is a list", ("publish",), []),
+        ("publish flag is text", ("publish",),
+         {"auto_publish_generated": "true"}),
+        ("settings is a list", ("settings",), []),
+        ("release_refs holds a number", ("settings", "release_refs"), [1]),
+        ("data_policy is a list", ("data_policy",), []),
+        ("data_policy is text", ("data_policy",), "policy_refused"),
+        ("selection.keys holds null", ("selection", "keys"), [None]),
+        ("plan_home is a number", ("plan_home",), 3),
+    )
+
+    def test_every_wrong_shape_is_one_typed_refusal(self):
+        for name, path, value in self.CASES:
+            with self.subTest(case=name):
+                config = valid()
+                if not path:
+                    config = value
+                else:
+                    target = config
+                    for step in path[:-1]:
+                        target = target[step]
+                    target[path[-1]] = value
+                with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                    project_config.validate(config)
+                self.assertIn(ctx.exception.code,
+                              (ifc.SCHEMA_REFUSED, ifc.POLICY_REFUSED), name)
+                self.assertTrue(str(ctx.exception), name)
+
+    def test_an_object_of_the_wrong_type_says_so(self):
+        # the section guard is what names the fault; the key checks behind it
+        # would otherwise refuse the same input for a different reason
+        for name in ("tracker", "policy", "settings"):
+            with self.subTest(section=name):
+                config = valid()
+                config[name] = []
+                with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                    project_config.validate(config)
+                self.assertIn("must be an object", str(ctx.exception), name)
+        # the policy has its own validator, so its wording is that one's
+        config = valid()
+        config["data_policy"] = []
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            project_config.validate(config)
+        self.assertEqual(ctx.exception.code, ifc.POLICY_REFUSED)
+        self.assertIn("not an object", str(ctx.exception))
+
+
+class Restart(_Base):
+    """Read it twice, read it again: one answer, and nothing dropped."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pc-"))
+        self.addCleanup(_rmtree, self.tmp)
+        self.path = self.tmp / "c.json"
+        self.path.write_text(json.dumps(valid()), encoding="utf-8")
+
+    def test_loading_the_same_file_twice_gives_the_same_config(self):
+        first = project_config.load(self.path)
+        second = project_config.load(self.path)
+        self.assertEqual(first, second)
+
+    def test_a_rewritten_file_is_read_again_not_remembered(self):
+        first = project_config.load(self.path)
+        changed = valid()
+        changed["project_id"] = "proj-second"
+        self.path.write_text(json.dumps(changed), encoding="utf-8")
+        self.assertEqual(project_config.load(self.path)["project_id"],
+                         "proj-second")
+        self.assertEqual(first["project_id"], "proj-fixture")
 
 
 class Doc(unittest.TestCase):
