@@ -208,6 +208,41 @@ class Reparse(_Temp):
         self.assertIn("junction", report.entries[0].detail)
 
 
+class ExpectationRefusals(_Temp):
+    def test_a_missing_expectations_file_is_refused(self):
+        with self.assertRaises(replay_suite.ReplaySuiteRefused) as caught:
+            replay_suite.load_expectations(self.tmp / "absent.json")
+        self.assertEqual(caught.exception.code, "expectations_missing")
+
+    def test_an_expectations_file_that_is_not_utf8_is_unreadable(self):
+        path = self.tmp / "expectations.json"
+        path.write_bytes(bytes([0xff, 0xfe]) + b" not utf-8")
+        with self.assertRaises(replay_suite.ReplaySuiteRefused) as caught:
+            replay_suite.load_expectations(path)
+        self.assertEqual(caught.exception.code, "expectations_unreadable")
+
+    def test_an_expectations_file_that_is_not_an_object_is_unreadable(self):
+        path = self.tmp / "expectations.json"
+        path.write_text("[]", encoding="utf-8")
+        with self.assertRaises(replay_suite.ReplaySuiteRefused) as caught:
+            replay_suite.load_expectations(path)
+        self.assertEqual(caught.exception.code, "expectations_unreadable")
+
+    def test_an_expectation_of_the_wrong_shape_is_invalid(self):
+        path = self.tmp / "expectations.json"
+        path.write_text(json.dumps({"a": {}}), encoding="utf-8")
+        with self.assertRaises(replay_suite.ReplaySuiteRefused) as caught:
+            replay_suite.load_expectations(path)
+        self.assertEqual(caught.exception.code, "expectations_invalid")
+
+    def test_a_fixture_that_is_not_utf8_is_unreadable(self):
+        path = self.tmp / "fixture.jsonl"
+        path.write_bytes(bytes([0xff, 0xfe]) + b" not utf-8")
+        with self.assertRaises(replay_suite.ReplaySuiteRefused) as caught:
+            replay_suite._read_fixture(path)
+        self.assertEqual(caught.exception.code, "fixture_unreadable")
+
+
 class Loading(_Temp):
     def test_the_four_evidence_fixtures_load_in_their_own_format(self):
         corpus = write_fixture_corpus(self.tmp / "evidence-replay")

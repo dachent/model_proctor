@@ -82,7 +82,8 @@ Every refusal is from `CODES`. A busy store is `LOCK_HELD`, a store that cannot 
 read or written (or a row that disagrees with its ledger event) is
 `SCHEMA_REFUSED`, and `GRANT_CONSUMED` means the approval or the pair is spent.
 The exact frozen-file wish (the interface's documented lists do not carry them) is
-in `docs/steps/S2-P07.md`.
+in `docs/steps/S2-P07.md`. The definitional calls are P08's (`core/definitional.py`),
+reached through `definitional=`.
 
 Stdlib only, Python 3.10.
 """
@@ -104,8 +105,6 @@ INTERFACE = "AuthorityRegister"
 RULING_71_ID = re.compile(r"D-[0-9]+", re.ASCII)
 
 #: One UTC spelling (4.3a item 6): `YYYY-MM-DDTHH:MM:SS`, no offset, no `Z`.
-UTC_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$",
-                         re.ASCII)
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
 #: The entity types whose events are the standing rules a request's revision
@@ -141,6 +140,103 @@ def utc_now():
 
 def _refuse(call, code, detail=None):
     raise ifc.InterfaceRefused(INTERFACE, call, code, detail)
+
+
+def _restored(conn, call):
+    """The unaccepted restore this store holds, or None (4.3 S2 R11).
+
+    A marker that cannot be read refuses: "no restore" is a fact, not a default.
+    """
+    import resume
+    try:
+        marker = resume.restore_state(conn)
+    except Exception as exc:
+        _refuse(call, getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}")
+    return marker if marker.get("state") == "unaccepted" else None
+
+
+def _restore_seq(conn, call):
+    """(seq, drill, at) of the latest restore event, or (None, None, None)."""
+    import resume
+    try:
+        marker = resume.restore_state(conn)
+    except Exception as exc:
+        _refuse(call, getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                f"the restore marker cannot be read: {type(exc).__name__}: {exc}")
+    if marker.get("state") in (None, "none"):
+        return None, None, None
+    return (int(marker.get("restored_seq") or 0), marker.get("drill"),
+            marker.get("restored_at") or "")
+
+
+def _source_after(conn, source, restored_seq, restored_at):
+    """An owner **ruling** on this source, after the restore in both senses.
+
+    Both conditions, because either alone can be fooled: the ruling's event must
+    come after the restore's event (sequence, so no clock can lie about the
+    order) **and** its own `created_at` must be later than the restore's time
+    (the act's time, which the caller supplies — a wrong value is Detect, like
+    everything behind these rules). Only `entity_type='ruling'` counts, and only
+    one authored by the owner: a grant event, a `decide_grant` or a second record
+    names the same source too and none of them is a new approval.
+    """
+    rows = conn.execute(
+        "SELECT at, payload FROM events WHERE entity_type='ruling' AND "
+        "at IS NOT NULL AND seq > ? AND json_extract(payload, '$.source') = ?",
+        (int(restored_seq), source)).fetchall()
+    for row in rows:
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if body.get("author_kind") != "owner":
+            continue
+        if str(row["at"]) > str(restored_at):
+            return True
+    return False
+
+
+def _named(call, code, detail):
+    _refuse(call, code, detail)
+
+
+def hold_active_grants(store, conn, at, drill_id):
+    """Every grant active at this moment is held as OUTCOME_UNKNOWN (R11).
+
+    Runs inside the acceptance's own unit, so the act and the holds are one
+    transaction: no grant is usable behind a restore that has been set aside.
+    The row and its event carry the same transition, which is what `grants()`
+    and `_verified_grant` read.
+    """
+    when = at if isinstance(at, str) and at.strip() else utc_now()
+    rows = conn.execute(
+        "SELECT id FROM grants WHERE state='active' AND consumed_at IS NULL "
+        "ORDER BY id").fetchall()
+    held = []
+    for row in rows:
+        event_id = "grant:%s:restore:%s" % (row["id"], drill_id)
+        if conn.execute("SELECT 1 FROM events WHERE id=?",
+                        (event_id,)).fetchone() is not None:
+            held.append(str(row["id"]))
+            continue
+        revision = store.current_revision(conn, "grant", row["id"])
+        store.append(conn, ifc.Event(
+            event_id=event_id, kind="grant", entity_type="grant",
+            entity_id=row["id"], at=when, state_from="active",
+            state_to="OUTCOME_UNKNOWN",
+            payload={"action": "restore", "drill": drill_id,
+                     "reason": "the state behind this grant was restored, so "
+                               "whether it was spent cannot be told from this "
+                               "store"}), revision)
+        changed = conn.execute(
+            "UPDATE grants SET state='OUTCOME_UNKNOWN' WHERE id=? AND "
+            "state='active'", (row["id"],))
+        if changed.rowcount != 1:
+            _refuse("accept_restored", ifc.SCHEMA_REFUSED,
+                    f"grant {row['id']!r} moved under the hold")
+        held.append(str(row["id"]))
+    return held
 
 
 def _store_refusal(call, error):
@@ -299,20 +395,16 @@ def _text(call, name, value, required=False):
 
 
 def _utc(call, name, value):
-    """One UTC spelling only; anything else is refused here, before the store."""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return None
-    _text(call, name, value, required=True)
-    if UTC_PATTERN.match(value) is None:
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{name} is {value!r}; one spelling only "
-                f"(YYYY-MM-DDTHH:MM:SS, UTC, no offset)")
+    """One UTC spelling only; anything else is refused here, before the store.
+
+    The check is `ledger.utc_text`, the one spelling a restore and an acceptance
+    are stored in too, so no two callers can disagree about what a moment is.
+    """
     try:
-        datetime.strptime(value, UTC_FORMAT)
-    except ValueError:
-        _refuse(call, ifc.ARGUMENT_MISSING,
-                f"{name} is {value!r}, which is not a real day and time")
-    return value
+        return ledger.utc_text(INTERFACE, call, name, value) or None
+    except ifc.InterfaceRefused as exc:
+        raise ifc.InterfaceRefused(INTERFACE, call, exc.code, exc.detail) \
+            from None
 
 
 def _integer(call, name, value, minimum=0):
@@ -562,7 +654,10 @@ class AuthorityRegister:
             raise TypeError("the register needs a ledger to share its connection")
         self.ledger = authority
         self._clock = clock or utc_now
-        self._definitional = definitional or _DefinitionalStore(self)
+        if definitional is None:
+            import definitional as definitional_module   # P08, lazily: no cycle
+            definitional = definitional_module.Definitional(self)
+        self._definitional = definitional
 
     # -- the store and the clock -------------------------------------------
     def connection(self):
@@ -719,7 +814,15 @@ class AuthorityRegister:
             _refuse("record_ruling", ifc.ARGUMENT_MISSING,
                     f"{ruling.author_kind!r} is not an author kind "
                     f"{list(schema.AUTHOR_KINDS)}")
-        when = _utc("record_ruling", "created_at", ruling.created_at) or self.now()
+        when = _utc("record_ruling", "created_at", ruling.created_at)
+        if not when:
+            seq, drill, _at = _restore_seq(self.connection(), "record_ruling")
+            if seq is not None:
+                _refuse("record_ruling", ifc.ARGUMENT_MISSING,
+                        f"the store was restored ({drill}): a ruling recorded "
+                        f"now carries the created_at of its own act, or it could "
+                        f"pass for an approval that predates the restore")
+            when = self.now()
         # the stored hash is always the text's own: a hash the caller supplies is
         # a cache, never authority (AUT-2: the object that counts is the text)
         digest = ledger.text_hash(ruling.text)
@@ -1112,6 +1215,8 @@ class AuthorityRegister:
                 _refuse_scope_twin(conn, grant.scope, "record_grant")
                 _check_owner_channel(conn, source, "record_grant")
             self._check_one_act(conn, grant.scope, source, "record_grant")
+            self._check_source_after_restore(conn, source, "record_grant",
+                                             grant.source_kind)
             conn.execute(
                 "INSERT INTO grants(id, scope, state, source_id, source_kind, "
                 "manifest_id, relay_session, relay_seq, expires_at, created_at)"
@@ -1144,11 +1249,13 @@ class AuthorityRegister:
                                 manifest_id=grant.manifest_id, call=call)
 
     def _check_one_act(self, conn, scope, source, call):
-        """A live grant of the pair, then a spent one: one approval, one act.
+        """A live grant of the pair, then a spent or a held one: one act.
 
         The comparison is case-insensitive on purpose: `github:comment:1` and
         `GitHub:comment:1` are one comment, so a second spelling of a spent or
-        live approval is refused, not recorded as a new one.
+        live approval is refused, not recorded as a new one. A **held** row
+        (OUTCOME_UNKNOWN, after a restore) is refused by name too: the question
+        is which act that approval was, and a second record cannot answer it.
         """
         rows = conn.execute("SELECT id, source_id, state, consumed_at FROM grants"
                             " WHERE scope=? AND lower(source_id)=lower(?)",
@@ -1158,6 +1265,14 @@ class AuthorityRegister:
                 _refuse(call, ifc.GRANT_CONSUMED,
                         f"{source!r} is the approval {row['source_id']!r} in "
                         f"another case; one comment is one approval")
+            if row["state"] == "OUTCOME_UNKNOWN":
+                # a held row could already be spent; the code callers handle,
+                # and the text says which question only decide_grant answers
+                _refuse(call, ifc.GRANT_CONSUMED,
+                        f"{scope!r} from {source!r} is held ({row['id']}) since a "
+                        f"restore: decide_grant({row['id']!r}, "
+                        f"'active'|'revoked', actor, reason) settles it, a second "
+                        f"record does not")
             if row["state"] == "active" and row["consumed_at"] is None:
                 _refuse(call, ifc.GRANT_CONSUMED,
                         f"a live grant {row['id']!r} already authorises "
@@ -1167,6 +1282,37 @@ class AuthorityRegister:
                 _refuse(call, ifc.GRANT_CONSUMED,
                         f"the approval {source!r} for {scope!r} was spent "
                         f"({row['id']}); a new approval is a new owner comment")
+
+    def _check_source_after_restore(self, conn, source, call, source_kind=None):
+        """In a restored store an approval is usable only from a later act.
+
+        The store cannot tell an approval it already acted on from one the
+        restore removed, so the only source it can vouch for is an **owner
+        ruling** recorded after the restore whose own `created_at` is later than
+        it. Anything else (an old comment re-recorded, a second record, a
+        `decide_grant`) is refused by name, with the ways out. A pin is not an
+        approval at all — it approves scopes — so its refusal names the owner's
+        own comment for that scope instead of a ruling of the pin (r6, point 5).
+        """
+        seq, drill, at = _restore_seq(conn, call)
+        if seq is None:
+            return
+        if _source_after(conn, source, seq, at):
+            return
+        if source_kind == "g0_manifest":
+            _refuse(call, ifc.GRANT_CONSUMED,
+                    f"the store was restored ({drill}) and the pin "
+                    f"{source!r} cannot approve this scope again: it approves "
+                    f"scopes, never an act after a restore. The way out is an "
+                    f"owner comment for this scope, recorded as a ruling with "
+                    f"the comment's own created_at, then a grant from that "
+                    f"comment")
+        _refuse(call, ifc.GRANT_CONSUMED,
+                f"the store was restored ({drill}) and the source act "
+                f"{source!r} is not an owner ruling later than it: a grant from "
+                f"it could be one the restore already spent. Two ways out: "
+                f"decide_grant a held row of that source, or a new comment of the "
+                f"owner (record its ruling with its own created_at)")
 
     def grant(self, grant_id: str) -> ifc.Grant:
         """One grant by its id, checked against its ledger events."""
@@ -1197,6 +1343,10 @@ class AuthorityRegister:
         rows = _readable(conn, "SELECT * FROM grants ORDER BY created_at, id", (),
                          "grants")
         checked = [_verified_grant(conn, row, "grants") for row in rows]
+        if _restored(conn, "grants") is not None:
+            # the store cannot tell whether a live grant was spent after the
+            # backup, so it hands out none until the acceptance held them (R11)
+            return []
         return [one for one in checked
                 if one.scope == scope and one.state == "active"
                 and one.consumed_at is None
@@ -1208,6 +1358,14 @@ class AuthorityRegister:
                     "a grant is required for a named scope")
         when = _utc("require_grant", "at", at) or self.now()
         conn = self.connection()
+        held = _restored(conn, "require_grant")
+        if held is not None:
+            # no usable grant until the act; the frozen interface names
+            # grant_missing here, and the text keeps the two apart
+            _refuse("require_grant", ifc.GRANT_MISSING,
+                    f"the store holds a restore that has not been accepted "
+                    f"({held.get('drill')}): every grant it holds reads "
+                    f"OUTCOME_UNKNOWN until accept_restored records the act")
         everything = _readable(conn, "SELECT * FROM grants ORDER BY created_at, "
                                      "id", (), "require_grant")
         for candidate in everything:
@@ -1276,6 +1434,7 @@ class AuthorityRegister:
             if row["source_kind"] != "g0_manifest":
                 _check_owner_channel(conn, source, "activate_grant")
             self._check_one_act(conn, row["scope"], source, "activate_grant")
+            self._check_source_after_restore(conn, source, "activate_grant")
             revision = self.ledger.current_revision(conn, "grant", grant_id)
             self.ledger.append(conn, ifc.Event(
                 event_id="grant:%s:active:%d" % (grant_id, revision + 1),
@@ -1318,6 +1477,52 @@ class AuthorityRegister:
             return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
                                           (grant_id,)).fetchone())
 
+    def decide_grant(self, grant_id: str, state: str, actor: str,
+                     reason: str, at: str = "") -> ifc.Grant:
+        """The one act on a grant held after a restore: back to active, or revoked.
+
+        `hold_active_grants` holds every grant a restore made untrustworthy; this
+        is how a person settles one, with their own name and reason. It applies
+        only to a held grant: an active or a revoked grant is not a question this
+        act answers.
+        """
+        _text("decide_grant", "grant_id", grant_id, required=True)
+        _text("decide_grant", "actor", actor, required=True)
+        _text("decide_grant", "reason", reason, required=True)
+        if state not in ("active", "revoked"):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "decide_grant", ifc.REQUEST_INVALID,
+                f"{state!r} is not a state this act sets (active or revoked)")
+        when = _utc("decide_grant", "at", at) or self.now()
+        conn = self.connection()
+        with _Unit(conn, "decide_grant"):
+            row = conn.execute("SELECT * FROM grants WHERE id=?",
+                               (grant_id,)).fetchone()
+            if row is None:
+                raise ifc.InterfaceRefused(INTERFACE, "decide_grant",
+                                           ifc.GRANT_MISSING, grant_id)
+            row = _verified_grant(conn, row, "decide_grant")
+            if row.state != "OUTCOME_UNKNOWN":
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "decide_grant", ifc.ILLEGAL_TRANSITION,
+                    f"{grant_id} is {row.state}, not held after a restore")
+            revision = self.ledger.current_revision(conn, "grant", grant_id)
+            self.ledger.append(conn, ifc.Event(
+                event_id="grant:%s:decide:%d" % (grant_id, revision + 1),
+                kind="grant", entity_type="grant", entity_id=grant_id, at=when,
+                state_from="OUTCOME_UNKNOWN", state_to=state,
+                payload={"action": "decide", "actor": actor,
+                         "reason": reason, "at": when}), revision)
+            changed = conn.execute(
+                "UPDATE grants SET state=? WHERE id=? AND "
+                "state='OUTCOME_UNKNOWN'", (state, grant_id))
+            if changed.rowcount != 1:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "decide_grant", ifc.GRANT_MISSING,
+                    f"{grant_id} moved under the act")
+            return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
+                                          (grant_id,)).fetchone())
+
     def expire_grants(self, now: Optional[str] = None) -> List[str]:
         """End every unconsumed grant past its expiry; a consumed one is final.
 
@@ -1354,6 +1559,14 @@ class AuthorityRegister:
         _text("consume_grant", "event_id", event_id, required=True)
         conn = self.connection()
         with _Unit(conn, "consume_grant"):
+            held = _restored(conn, "consume_grant")
+            if held is not None:
+                # no grant can be spent before the act; grant_missing, as the
+                # frozen interface names it, with the text saying which
+                _refuse("consume_grant", ifc.GRANT_MISSING,
+                        f"the store holds a restore that has not been accepted "
+                        f"({held.get('drill')}): no grant it holds can be spent "
+                        f"until accept_restored records the act")
             row = conn.execute("SELECT * FROM grants WHERE id=?",
                                (grant_id,)).fetchone()
             if row is None:
@@ -1615,12 +1828,10 @@ class AuthorityRegister:
                         f"{hold_id} was released by another writer")
             return self._hold(conn, hold_id, call)
 
-    # -- definitional (AUT-7): the storage the frozen suite provokes --------
-    # P08 owns the rules (the registered script run, the refusal of an
-    # agent-supplied result, the candidate-name answer, the verbatim rule as the
-    # acceptance text) and `core/definitional.py`; these four calls keep only
-    # what the frozen interface's own cases and scenarios require, so that the
-    # register is `implemented` and P08 replaces them through `definitional=`.
+    # -- definitional (AUT-7): P08's module, reached through `definitional=` --
+    # `core/definitional.py` owns the registered-script run, the refusal of a
+    # caller-supplied result, the name check, the condition state and the
+    # verbatim rule reader; the register only hands the four frozen calls over.
     def record_definitional(self, ruling):
         return self._definitional.record_definitional(ruling)
 
@@ -1633,214 +1844,6 @@ class AuthorityRegister:
     def decide_definitional(self, ruling_id, candidate, source_id):
         return self._definitional.decide_definitional(ruling_id, candidate,
                                                       source_id)
-
-
-class _DefinitionalStore:
-    """Candidates, the measurement rows and the condition state — P08's seam."""
-
-    def __init__(self, register):
-        self.register = register
-
-    @property
-    def ledger(self):
-        return self.register.ledger
-
-    def now(self):
-        return self.register.now()
-
-    def connection(self):
-        return self.register.connection()
-
-    def _ruling(self, conn, ruling_id):
-        row = conn.execute("SELECT * FROM definitional_rulings WHERE id=?",
-                           (ruling_id,)).fetchone()
-        if row is None:
-            return None
-        candidates = tuple(one["candidate_key"] for one in conn.execute(
-            "SELECT candidate_key FROM ruling_candidates WHERE definitional_id=?"
-            " ORDER BY candidate_key", (ruling_id,)).fetchall())
-        return ifc.DefinitionalRuling(
-            row["id"], row["question"], row["owner_verbatim"], candidates,
-            row["condition_text"], row["condition_state"],
-            row["chosen_candidate"], row["measurement_script_path"],
-            row["measurement_script_sha256"], row["measurement_script_commit"],
-            row["condition_met_at"], row["condition_evidence"])
-
-    def record_definitional(self, ruling):
-        call = "record_definitional"
-        if not isinstance(ruling, ifc.DefinitionalRuling):
-            _refuse(call, ifc.ARGUMENT_MISSING, "a DefinitionalRuling is required")
-        _text(call, "ruling_id", ruling.ruling_id, required=True)
-        _text(call, "question", ruling.question, required=True)
-        _text(call, "owner_verbatim", ruling.owner_verbatim, required=True)
-        candidates = tuple(ruling.candidates or ())
-        registered = (ruling.measurement_script
-                      and ruling.measurement_script_sha256
-                      and ruling.measurement_script_commit)
-        if not candidates or not registered:
-            _refuse(call, ifc.MEASUREMENT_UNREGISTERED,
-                    "a definitional ruling has candidates and a registered "
-                    "measurement script (path, hash and commit)")
-        when = self.now()
-        conn = self.connection()
-        with _Unit(conn, call):
-            conn.execute(
-                "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
-                "condition_text, condition_state, measurement_script_path, "
-                "measurement_script_sha256, measurement_script_commit, "
-                "condition_met_at, condition_evidence, created_at) "
-                "VALUES(?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)",
-                (ruling.ruling_id, ruling.question, ruling.owner_verbatim,
-                 ruling.condition_text, ruling.measurement_script,
-                 ruling.measurement_script_sha256,
-                 ruling.measurement_script_commit, ruling.condition_met_at,
-                 ruling.condition_evidence, when))
-            for index, candidate in enumerate(candidates, 1):
-                conn.execute(
-                    "INSERT INTO ruling_candidates(id, definitional_id, "
-                    "candidate_key, label) VALUES(?, ?, ?, ?)",
-                    ("%s-C%d" % (ruling.ruling_id, index), ruling.ruling_id,
-                     candidate, candidate.upper()))
-            self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:create:1" % ruling.ruling_id,
-                kind="ruling", entity_type="definitional",
-                entity_id=ruling.ruling_id, at=when,
-                payload={"candidates": list(candidates),
-                         "script_sha256": ruling.measurement_script_sha256}), 0)
-            return self._ruling(conn, ruling.ruling_id)
-
-    def record_measurement(self, measurement):
-        call = "record_measurement"
-        if not isinstance(measurement, ifc.Measurement):
-            _refuse(call, ifc.ARGUMENT_MISSING, "a Measurement is required")
-        _text(call, "measurement_id", measurement.measurement_id, required=True)
-        _text(call, "definitional_id", measurement.definitional_id, required=True)
-        if measurement.refused_reason:
-            _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    f"the run was refused ({measurement.refused_reason}); it may "
-                    f"be run again, which is why nothing was stored")
-        if not measurement.ended_at:
-            _refuse(call, ifc.MEASUREMENT_REFUSED,
-                    "a run that never ended is not a result")
-        _utc(call, "started_at", measurement.started_at)
-        _utc(call, "ended_at", measurement.ended_at)
-        results = measurement.results or {}
-        if not isinstance(results, dict):
-            _refuse(call, ifc.ARGUMENT_MISSING, "results is a mapping")
-        if len(set(map(str, results.values()))) < 2 \
-                or measurement.discriminating is False:
-            _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                    "one result for every candidate does not discriminate")
-        conn = self.connection()
-        with _Unit(conn, call):
-            ruling = conn.execute("SELECT 1 FROM definitional_rulings WHERE id=?",
-                                  (measurement.definitional_id,)).fetchone()
-            if ruling is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"no definitional ruling {measurement.definitional_id!r}")
-            conn.execute(
-                "INSERT INTO measurements(id, definitional_id, attempt_no, "
-                "script_path, script_sha256, script_commit, run_by, started_at, "
-                "ended_at, results, discriminating) VALUES(?, ?, ?, ?, ?, ?, ?, "
-                "?, ?, ?, 1)",
-                (measurement.measurement_id, measurement.definitional_id,
-                 measurement.attempt_no, measurement.script_path,
-                 measurement.script_sha256, measurement.script_commit,
-                 measurement.run_by, measurement.started_at,
-                 measurement.ended_at, json.dumps(results, sort_keys=True)))
-            self.ledger.append(conn, ifc.Event(
-                event_id="measurement:%s:create:1" % measurement.measurement_id,
-                kind="measurement", entity_type="measurement",
-                entity_id=measurement.measurement_id, at=measurement.ended_at,
-                payload={"definitional_id": measurement.definitional_id,
-                         "attempt_no": measurement.attempt_no}), 0)
-        return ifc.Measurement(measurement.measurement_id,
-                               measurement.definitional_id,
-                               measurement.attempt_no, measurement.script_path,
-                               measurement.script_sha256,
-                               measurement.script_commit, measurement.run_by,
-                               measurement.started_at, measurement.ended_at,
-                               results, True, None)
-
-    def record_condition_met(self, ruling_id, at, evidence):
-        call = "record_condition_met"
-        _text(call, "ruling_id", ruling_id, required=True)
-        _text(call, "at", at, required=True)
-        _text(call, "evidence", evidence, required=True)
-        conn = self.connection()
-        with _Unit(conn, call):
-            ruling = conn.execute("SELECT * FROM definitional_rulings WHERE "
-                                  "id=?", (ruling_id,)).fetchone()
-            if ruling is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"no definitional ruling {ruling_id!r}")
-            if ruling["condition_state"] == "CLOSED":
-                _refuse(call, ifc.ADJUDICATION_OPEN,
-                        f"ruling {ruling_id} is closed and final")
-            conn.execute("UPDATE definitional_rulings SET condition_met_at=?, "
-                         "condition_evidence=? WHERE id=?", (at, evidence,
-                                                             ruling_id))
-            revision = self.ledger.current_revision(conn, "definitional",
-                                                    ruling_id)
-            self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:condition:%d" % (ruling_id,
-                                                           revision + 1),
-                kind="ruling", entity_type="definitional", entity_id=ruling_id,
-                at=self.now(), payload={"condition_met_at": at,
-                                        "evidence": evidence}), revision)
-            return self._ruling(conn, ruling_id)
-
-    def decide_definitional(self, ruling_id, candidate, source_id):
-        call = "decide_definitional"
-        _text(call, "candidate", candidate, required=True)
-        _text(call, "source_id", source_id, required=True)
-        _text(call, "ruling_id", ruling_id, required=True)
-        conn = self.connection()
-        with _Unit(conn, call):
-            ruling = conn.execute("SELECT * FROM definitional_rulings WHERE "
-                                  "id=?", (ruling_id,)).fetchone()
-            if ruling is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"no definitional ruling {ruling_id!r}")
-            if ruling["condition_state"] == "CLOSED":
-                # a closed ruling is final: refused, and nothing is written
-                _refuse(call, ifc.ADJUDICATION_OPEN,
-                        f"ruling {ruling_id} is closed; its candidate was "
-                        f"{ruling['chosen_candidate']!r}")
-            if not ruling["condition_met_at"]:
-                _refuse(call, ifc.ADJUDICATION_OPEN,
-                        f"ruling {ruling_id} waits on its condition; a "
-                        f"conditional adjudication stays OPEN")
-            known = conn.execute(
-                "SELECT 1 FROM ruling_candidates WHERE definitional_id=? AND "
-                "candidate_key=?", (ruling_id, candidate)).fetchone()
-            if known is None:
-                _refuse(call, ifc.ARGUMENT_MISSING,
-                        f"{candidate!r} is not one of the ruling's candidates")
-            measurement = conn.execute(
-                "SELECT * FROM measurements WHERE definitional_id=? AND "
-                "discriminating=1 ORDER BY attempt_no DESC LIMIT 1",
-                (ruling_id,)).fetchone()
-            if measurement is None:
-                _refuse(call, ifc.MEASUREMENT_NOT_DISCRIMINATING,
-                        "no discriminating measurement of this ruling is recorded")
-            when = self.now()
-            cursor = conn.execute(
-                "UPDATE definitional_rulings SET condition_state='CLOSED', "
-                "chosen_candidate=?, measurement_id=?, closed_at=? WHERE id=? "
-                "AND condition_state='OPEN'",
-                (candidate, measurement["id"], when, ruling_id))
-            if cursor.rowcount != 1:
-                _refuse(call, ifc.ILLEGAL_TRANSITION,
-                        f"ruling {ruling_id} was closed by another writer")
-            revision = self.ledger.current_revision(conn, "definitional",
-                                                    ruling_id)
-            self.ledger.append(conn, ifc.Event(
-                event_id="definitional:%s:closed:%d" % (ruling_id, revision + 1),
-                kind="ruling", entity_type="definitional", entity_id=ruling_id,
-                at=when, payload={"candidate": candidate, "source_id": source_id,
-                                  "measurement_id": measurement["id"]}), revision)
-            return self._ruling(conn, ruling_id)
 
 
 # ---------------------------------------------------------------------------

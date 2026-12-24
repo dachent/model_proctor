@@ -105,7 +105,7 @@ def rules():
 def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-latest",
             comment_version=None, comment_runs_on=None, drop=None,
             conditional=None, comment_out_baseline=False, trigger=True,
-            command_shape=None):
+            command_shape=None, freeze_env="pinned", registry_env="both"):
     """A workflow in the required shape: one command per step, two lines each."""
     suites = suite_list or SUITES
     suite_lines = chr(10).join('            "%s",' % s for s in suites)
@@ -132,6 +132,9 @@ def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-lat
     steps = [
         ("Control registry", "python core/control_registry.py --check", True),
         ("Rule register", "python core/rule_register.py --check", False),
+        ("Frozen schema and interfaces (S2-IF)",
+         "python core/interface_freeze.py --check --base $env:BVH_BASE_SHA",
+         "freeze"),
         ("Placement", "python core/placement.py --check", False),
         ("Seed runner", "python core/seed_runner.py --all", False),
         ("Baseline floor", "python scripts/check_baseline.py --baseline "
@@ -144,11 +147,19 @@ def ci_text(version="3.10", suite_list=None, job_name=None, runs_on="windows-lat
         if command == comment_out_baseline:
             continue
         out += "      - name: %s" % name + chr(10) + "        shell: pwsh" + chr(10)
-        if wants_base:
+        if wants_base is True:
             out += "        env:" + chr(10)
             out += ("          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
                     + chr(10))
-            out += "          BVH_BASE_SHA_PUSH: ${{ github.event.before }}" + chr(10)
+            if registry_env != "no-push":
+                out += ("          BVH_BASE_SHA_PUSH: "
+                        "${{ github.event.before }}" + chr(10))
+        elif wants_base == "freeze" and freeze_env != "none":
+            # The freeze step carries the base alone: it reads it as an argument.
+            out += "        env:" + chr(10)
+            value = ("${{ github.event.pull_request.base.sha }}"
+                     if freeze_env == "pinned" else freeze_env)
+            out += "          BVH_BASE_SHA: %s" % value + chr(10)
         if command == conditional:
             out += "        if: always()" + chr(10)
         out += "        run: |" + chr(10)
@@ -285,6 +296,39 @@ class Workflow(Base):
             "          BVH_BASE_SHA: ${{ github.event.before }}", 1)
         report = self.check(ci=text)
         self.assertEqual(report["code"], "ci_base_env_value")
+
+    def test_the_registry_step_needs_both_base_keys(self):
+        # Without the push key a push to main compares HEAD with itself,
+        # and a dropped pending row passes.
+        text = ci_text(registry_env="no-push")
+        report = self.check(ci=text)
+        self.assertEqual(report["code"], "ci_base_env_missing")
+        self.assertIn("BVH_BASE_SHA_PUSH", report["detail"])
+
+    def test_the_freeze_step_pins_the_base_expression(self):
+        text = ci_text(freeze_env="${{ github.sha }}")
+        self.assertEqual(self.check(ci=text)["code"], "ci_base_env_value")
+
+    def test_the_freeze_step_may_not_carry_an_empty_base(self):
+        text = ci_text(freeze_env="")
+        self.assertEqual(self.check(ci=text)["code"], "ci_base_env_value")
+
+    def test_every_step_that_reads_the_base_needs_the_env_block(self):
+        text = ci_text(freeze_env="none")
+        self.assertEqual(self.check(ci=text)["code"], "ci_base_env_missing")
+
+    def test_a_workflow_without_the_required_job_names_the_code(self):
+        text = ci_text().replace("  suites:" + chr(10), "  gates:" + chr(10), 1)
+        self.assertEqual(self.check(ci=text)["code"], "ci_job_missing")
+
+    def test_a_locator_that_is_not_an_object_is_rule_register_shape(self):
+        self.write()
+        register = self.tmp / "docs" / "controls" / "rule-register.json"
+        document = json.loads(register.read_text(encoding="utf-8"))
+        document["rules"][0]["locator"] = "not an object"
+        register.write_text(json.dumps(document), encoding="utf-8", newline="")
+        report = self.mod.check(root=self.tmp)
+        self.assertEqual(report["code"], "rule_register_shape")
 
     def test_a_registry_file_without_an_id_is_refused_by_name(self):
         self.write()

@@ -220,6 +220,38 @@ class StableTextTest(unittest.TestCase):
         self.assertTrue(result.ok, f"{result.reason}: {result.detail}")
 
 
+class PartRefusedTest(unittest.TestCase):
+    """The parts the freeze hashes: one that is not UTF-8, one that cannot build."""
+
+    def setUp(self):
+        self.mod = freeze
+
+    def test_a_part_that_is_not_utf8_is_refused_by_name(self):
+        import tempfile, shutil
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp(prefix="bvh-freeze-part-"))
+        try:
+            (tmp / "core").mkdir(parents=True)
+            (tmp / "core" / "interfaces.py").write_bytes(bytes([0xff, 0xfe]) + b" not utf-8")
+            (tmp / "core" / "state_schema.py").write_text("", encoding="utf-8")
+            (tmp / "core" / "contract_suite.py").write_text("", encoding="utf-8")
+            freeze = self.mod
+            with self.assertRaises(freeze.FreezeRefused) as caught:
+                freeze._source_definitions(tmp)
+            self.assertEqual(caught.exception.code, "part_not_utf8")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_a_signature_set_that_cannot_build_is_a_migration_failure(self):
+        # `_table_definitions` is where the schema is built; a build that throws
+        # is `migration_failed`, never an empty freeze.
+        with mock.patch.object(state_schema, "expected_signature",
+                               side_effect=RuntimeError("seeded")):
+            with self.assertRaises(freeze.FreezeRefused) as caught:
+                freeze.definitions(ROOT)
+        self.assertEqual(caught.exception.code, "migration_failed")
+
+
 class FreezeFileTest(_Tree):
     def test_the_initial_freeze_is_written_once(self):
         record = self.write_freeze()

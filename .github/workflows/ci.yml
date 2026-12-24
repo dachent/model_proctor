@@ -81,6 +81,13 @@ jobs:
         run: |
           python core/rule_register.py --check
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Frozen schema and interfaces need their change note (S2-IF)
+        shell: pwsh
+        env:
+          BVH_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python core/interface_freeze.py --check --base $env:BVH_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Agent-rule placement (CTL-8)
         shell: pwsh
         run: |
