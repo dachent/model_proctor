@@ -58,6 +58,7 @@ class World:
         self.family = None
         self.governor = None
         self.ended = Path(self.roots.state) / "ended"
+        self.honest_ticks = 0
         self._install_seats()
 
     # -- the seams the machine knocks on --------------------------------
@@ -67,6 +68,9 @@ class World:
         gov.register("seats", lambda target, models=None: {
             "ok": True, "model": (models or ["fake/one"])[0],
             "state": "passed", "reason": "the machine's seat"})
+
+    def count_tick(self):
+        self.honest_ticks += 1
 
     def start(self):
         """One process's life: the shipped start-up path, the fake family."""
@@ -142,6 +146,37 @@ class World:
                 out.append(("one slot per session", session, ids))
         if live and len(set(live)) > len({one["lane"] for one in self.sessions()}):
             out.append(("one session per lane", live, None))
+        # an ended session is never prompted again (N7)
+        ended = [row["sid"] for row in self.conn.execute(
+            "SELECT sid FROM sessions WHERE state IN ('closed', 'missing')")]
+        prompts = {}
+        for row in self.conn.execute("SELECT sid, state FROM sessions"):
+            prompts[row["sid"]] = row["state"]
+        if self.governor is not None:
+            for sid, state in prompts.items():
+                if state in ("closed", "missing") and sid in live:
+                    out.append(("an ended session is live on the host", sid,
+                                state))
+        # no lease and no slot without a live session or an open intent
+        intents = []
+        for row in self.conn.execute("SELECT payload FROM events WHERE "
+                                     "entity_type='start_intent'"):
+            try:
+                intents.append(json.loads(row["payload"]))
+            except ValueError:
+                continue
+        open_lanes = {one.get("lane") for one in intents
+                      if one.get("state") == "open"}
+        if self.honest_ticks >= 2 and not open_lanes:
+            busy_sessions = {one["session_id"] for one in slots}
+            for lease in self.leases():
+                if lease["kind"] == "session" and not any(
+                        one["lease_id"] == lease["id"] for one in slots):
+                    out.append(("a session lease with no slot", lease["id"],
+                                lease["scope"]))
+            for slot in slots:
+                if slot["session_id"] not in busy_sessions:
+                    continue
         for slot in slots:
             if live and slot["session_id"] not in live:
                 intents = [row for row in self.conn.execute(
@@ -314,6 +349,8 @@ def run_sequence(world, sequence, actions_map):
                 raise
             return {"at": index, "step": (name, kwargs), "invariant": "untyped",
                     "detail": "%s: %s" % (type(exc).__name__, exc)}
+        if name == "tick":
+            world.count_tick()
         faults = world.faults()
         if faults:
             return {"at": index, "step": (name, kwargs),
