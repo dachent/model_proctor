@@ -3142,6 +3142,62 @@ class Reimport(_Sources, _Rules):
         self.assertEqual(self.conn().execute(
             "SELECT COUNT(*) FROM events").fetchone()[0], events)
 
+    def test_d1_no_marker_an_identical_binding_waits_for_the_queue(self):
+        """D1: with no marker an identical binding is applied again, so it must
+        wait for a queue that is not empty — a claimed older bind would land
+        over it and the session the files name would come out not_bound."""
+        self.write_sources()
+        self.write_run()                    # an open stop, imported below
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        commands = self.commands(self.store())
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db",
+                                commands=commands)
+        commands.take()
+        self.assertFalse(self.stored("session-loop")[0])
+        folder = loop_state.sid_for(loop_state.loop_id_of(self.state_dir))
+        rid = "%020d-b" % 300
+        state_service.write_request(commands.spool_root, ifc.StateRequest(
+            request_id=rid, sid=folder, verb="loop_bind",
+            register_revision=0, requested_at=loop_state.utc_now(),
+            payload={"loop_id": loop_state.loop_id_of(self.state_dir),
+                     "installed": installed(self.state_dir, "session-b"),
+                     "expected_revision": 0, "actor_role": "owner"}))
+        path = commands.spool_root / folder / ("req-%s.json" % rid)
+        hold = path.with_name(path.name + ".away")
+        real = commands._record_handler
+
+        def away(request, revision, digest):
+            if request.request_id == rid:
+                path.rename(hold)
+                raise __import__("sqlite3").OperationalError("disk I/O error")
+            return real(request, revision, digest)
+
+        commands._record_handler = away
+        try:
+            commands.take()
+        finally:
+            del commands._record_handler
+        self.back_to_files()                # the same files, and no marker
+        events = self.conn().execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.LOCK_HELD)
+        self.assertIn("pending:away", str(caught.exception))
+        self.assertTrue((self.state_dir / "installed.json").is_file())
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM events").fetchone()[0], events)
+        # the way out: the file back, a tick, then the crossing takes the files
+        hold.rename(path)
+        commands.take()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db",
+                                commands=commands)
+        self.assertEqual(self.stored("session-loop"),
+                         (False, "stops_unresolved:1:KK"))
+
 
 class BoardRow(_Sources, _Rules):
     """B1 (review r8): only an UNFINISHED bind may stand in front of the board's

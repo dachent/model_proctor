@@ -2277,21 +2277,27 @@ class _Importer:
         self._marker = marker
         self._h = LoopHandlers()
 
+    def _repeats(self, plan):
+        """The loops this run only renames — the one place that decides (N1).
+
+        A marker at the start means store mode: a loop whose every source was
+        imported before is a pure rename repeat, and only renames. With no
+        marker the files are the truth: nothing is a repeat, and every loop
+        source is applied again, identical bytes or not, each with its own new
+        event (C1 rule 1) — so `_refuse_busy` must guard it too (D1).
+        """
+        if self._marker is None:
+            return set()
+        groups = {}
+        for source in plan:
+            if source.entity_type == "loop":
+                groups.setdefault(source.entity_id, []).append(source)
+        return {loop_id for loop_id, sources in groups.items()
+                if not any(self._fresh(source) for source in sources)}
+
     def write_all(self, plan):
-        self._refuse_busy(plan)     # A1: before any row of the crossing exists
-        # A marker at the start means store mode: a loop whose every source was
-        # imported before is a pure rename repeat, and only renames (N1). With
-        # no marker the files are the truth: every loop source is applied again,
-        # identical bytes or not, each with its own new event (C1 rule 1).
-        repeats = set()
-        if self._marker is not None:
-            groups = {}
-            for source in plan:
-                if source.entity_type == "loop":
-                    groups.setdefault(source.entity_id, []).append(source)
-            for loop_id, sources in groups.items():
-                if not any(self._fresh(source) for source in sources):
-                    repeats.add(loop_id)
+        repeats = self._repeats(plan)
+        self._refuse_busy(plan, repeats)    # A1/D1: before any row exists
         fresh = set()               # (loop, kind) pairs applied by this run
         for source in plan:
             if source.entity_type == "loop":
@@ -2337,17 +2343,18 @@ class _Importer:
             if loop_id in directories:
                 self._same_answer(loop_id, Path(directories[loop_id]))
 
-    def _refuse_busy(self, plan):
-        """A1: an import that brings something new for a loop refuses while
+    def _refuse_busy(self, plan, repeats):
+        """A1, D1: an import that applies anything for a loop refuses while
         that loop's queue is unfinished.
 
         A bind that was claimed before its file went away (or one still
-        waiting) would be applied by the next tick over the newer rows this
-        import writes, and the session the files name would come out
-        `not_bound`. So the crossing waits until the loop's own folder holds
-        nothing unfinished — a request file, a live reserve, or a row with no
-        final answer — exactly as `_at_work` refuses a busy root. A repeat that
-        only finishes the renames brings nothing and asks nothing (N1).
+        waiting) would be applied by the next tick over the rows this import
+        writes, and the session the files name would come out `not_bound`. So
+        the crossing waits until the loop's own folder holds nothing
+        unfinished — a request file, a live reserve, or a row with no final
+        answer — exactly as `_at_work` refuses a busy root, and for every loop
+        of the plan that is not a pure rename repeat, whatever its files. A
+        repeat brings nothing and asks nothing (N1).
         """
         entries, error = _spool_entries(self._store.spool,
                                         _rows_from(self._conn))
@@ -2359,8 +2366,8 @@ class _Importer:
         if not waiting:
             return
         for loop_id in sorted({source.entity_id for source in plan
-                               if source.kind in ("installed", "job0")
-                               and self._fresh(source)}):
+                               if source.entity_type == "loop"
+                               and source.entity_id not in repeats}):
             folder = sid_for(loop_id)
             mine = [one for one in waiting
                     if one["sid"] == folder
