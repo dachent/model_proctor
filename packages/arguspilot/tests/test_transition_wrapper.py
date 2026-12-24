@@ -433,6 +433,48 @@ class Adapter(unittest.TestCase):
             adapter.read_ticket("PROJ-7")
         self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN)
 
+    def test_the_state_is_the_tracker_s_own_text(self):
+        adapter = self.adapter({"key": "PROJ-7", "state": "In Progress"})
+        self.assertEqual(adapter.read_ticket("PROJ-7").state, "In Progress")
+
+    def test_an_inward_blocks_link_names_the_dependency(self):
+        adapter = self.adapter({"key": "PROJ-7", "state": "CODING", "links": [
+            {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-3"}},
+            {"type": {"name": "Relates"}, "inwardIssue": {"key": "PROJ-4"}}]})
+        self.assertEqual(adapter.read_ticket("PROJ-7").dependencies, ("PROJ-3",))
+
+    def test_an_outward_blocks_link_names_the_dependency(self):
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=jira_adapter.SceneTransport(
+                {"key": "PROJ-7", "state": "CODING", "links": [
+                    {"type": {"name": "Blocks"},
+                     "outwardIssue": {"key": "PROJ-5"}}]}),
+            blocks_link_config={"name": "Blocks", "direction": "outward"})
+        self.assertEqual(adapter.read_ticket("PROJ-7").dependencies, ("PROJ-5",))
+
+    def test_a_link_list_that_cannot_be_read_is_not_an_empty_set(self):
+        adapter = self.adapter({"key": "PROJ-7", "state": "CODING",
+                                "no_links": True})
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            adapter.read_ticket("PROJ-7")
+        self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN)
+        self.assertIn("PROJ-7", str(ctx.exception))
+
+    def test_a_blocks_link_with_no_issue_on_its_side_is_unreadable(self):
+        adapter = self.adapter({"key": "PROJ-7", "state": "CODING", "links": [
+            {"type": {"name": "Blocks"}, "outwardIssue": {"key": "PROJ-5"}}]})
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            adapter.read_ticket("PROJ-7")
+        self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN)
+
+    def test_a_blocks_link_config_without_a_direction_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            jira_adapter.JiraTrackerAdapter(
+                transport=jira_adapter.SceneTransport({"key": "PROJ-7",
+                                                      "state": "CODING"}),
+                blocks_link_config={"name": "Blocks"})
+        self.assertEqual(ctx.exception.code, ifc.PREDICATE_EXPRESSION)
+
 
 class Scene(unittest.TestCase):
     """The shipped check: a scene runs the wrapper and exits on its outcome."""

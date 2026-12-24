@@ -239,6 +239,9 @@ class SceneTransport:
                 "summary": self.scene.get("summary"),
                 "status": {"name": self.scene.get("state")},
                 "description": self.scene.get("description") or "",
+                **({} if self.scene.get("no_links")
+                   else {"issuelinks": [dict(row) for row
+                                        in self.scene.get("links") or ()]}),
             },
             "rev": self.scene.get("revision", 0),
         }
@@ -288,10 +291,35 @@ class SceneTransport:
         return [dict(row) for row in self.scene.get("settings") or ()]
 
 
+#: The link Jira uses for "blocks", and the side whose issue must be complete
+#: first: `inward` reads `inwardIssue` (that issue blocks this one), `outward`
+#: reads `outwardIssue`. A project with another link names it in its config.
+DEFAULT_BLOCKS_LINK = {"name": "Blocks", "direction": "inward"}
+
+
+def blocks_link(configured=None):
+    """The configured blocks link, or a refusal: a link read one way is not a rule."""
+    if configured is None:
+        return dict(DEFAULT_BLOCKS_LINK)
+    if not isinstance(configured, dict):
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                                   "blocks_link is an object with a name and a "
+                                   "direction")
+    name = configured.get("name")
+    direction = configured.get("direction")
+    if not isinstance(name, str) or not name.strip():
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                                   "blocks_link names no link")
+    if direction not in ("inward", "outward"):
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.PREDICATE_EXPRESSION,
+                                   "blocks_link's direction is inward or outward")
+    return {"name": name.strip(), "direction": direction}
+
+
 class JiraTrackerAdapter:
     """`TrackerAdapter` over one transport; the reads bind, the writes carry a key."""
 
-    def __init__(self, transport=None):
+    def __init__(self, transport=None, *, blocks_link_config=None):
         if transport is None:
             transport = AccliTransport()
         elif not _selftest_mode():
@@ -300,6 +328,7 @@ class JiraTrackerAdapter:
                 "accepted only while ARGUS_SELFTEST carries this module's own "
                 "token (C0)")
         self._transport = transport
+        self._blocks = blocks_link(blocks_link_config)
 
     # -- reads -----------------------------------------------------------------
     def read_ticket(self, key):
@@ -331,11 +360,49 @@ class JiraTrackerAdapter:
         if isinstance(revision, bool) or not isinstance(revision, int):
             revision = 0
         return ifc.TicketView(
-            key=key, state=state or "", revision=revision,
+            key=key, state=state, revision=revision,
             title=fields.get("summary"),
             body=description or None,
+            dependencies=tuple(self._dependencies(key, fields)),
             plan_digest=(jira_plan.sha256_text(description) if description
                          else None))
+
+    def _dependencies(self, key, fields):
+        """The keys that must be complete first, from the configured blocks link.
+
+        A link list that is missing or not a list makes the ticket unreadable: an
+        unread set of dependencies is not an empty set. A link of another type is
+        no dependency, and a link row that names no issue on the configured side
+        is a link that cannot be read.
+        """
+        links = fields.get("issuelinks")
+        if not isinstance(links, list):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "read_ticket", ifc.ADAPTER_UNKNOWN,
+                "the ticket's link list cannot be read on %s, so its dependencies "
+                "are unknown" % key)
+        side = "inwardIssue" if self._blocks["direction"] == "inward" \
+            else "outwardIssue"
+        found = []
+        for row in links:
+            if not isinstance(row, dict):
+                raise ifc.InterfaceRefused(INTERFACE, "read_ticket",
+                                           ifc.ADAPTER_UNKNOWN,
+                                           "a link row on %s is not an object" % key)
+            link_type = row.get("type")
+            name = link_type.get("name") if isinstance(link_type, dict) else None
+            if name != self._blocks["name"]:
+                continue
+            other = row.get(side)
+            if not isinstance(other, dict) or not isinstance(other.get("key"), str):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "read_ticket", ifc.ADAPTER_UNKNOWN,
+                    "a %s link on %s names no issue on its %s side, so its "
+                    "dependencies are unknown"
+                    % (self._blocks["name"], key, self._blocks["direction"]))
+            if other["key"] not in found:
+                found.append(other["key"])
+        return found
 
     def list_ready(self, query):
         if not isinstance(query, dict) or not query.get("keys"):
