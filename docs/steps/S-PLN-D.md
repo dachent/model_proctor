@@ -15,60 +15,51 @@ here: release refs from the config, `main` carrying both sets, drift holding
 against the last accepted read with a typed grant as the only exception, the
 done-status convention on the tracker, and "a rule with no effect is absent".
 
-## P6 — the assignment is one keyed field write
+## P6 — the assignment: one text, one field write, one use
 
-`arguspilot.assignment/v1` over the ticket, the plan locator, the plan digest, a
-nonce and an expiry, signed with the governor's key for the call. The three
-properties the acceptance row names:
+`arguspilot.assignment/v1` over the ticket, the plan locator and digest, a
+request id, a nonce, a run id, a lane and its times, signed. The text written to
+the field carries all of it **and the signature**, so `parse()` rebuilds and
+re-signs what it reads: a verifier needs the text, the key and what it expects,
+nothing else (ruling A1).
 
-1. **One write of one field, through the one remote-write path.** The lead's
-   ruling of 2026-12-24 makes `set_field` a remote write like any other
-   (LED-4), so `assignment.write(writer, adapter, one)` goes through
-   `core/remote_writes.py` with kind `field_write` under the assignment's own
-   intent key `bvh:<assignment id>` (plan 4.3a item 7): the gate's scan, the
-   intent row, the attempt mark and the lookup that settles a lost reply are the
-   writer's, and this module keeps no settling code beside it. What it adds is
-   the text, the key, and the refusal when the write is not `CONFIRMED` — an
-   assignment in doubt is not on the ticket, so nothing is dispatched and
-   nothing is repeated. A confirmed write whose object carries another content
-   hash is refused `schema_refused` (D3: `Delivery.state` alone is never the
-   answer).
-2. **A replay is refused by the interface.** The id is one per
-   (ticket, locator, digest, nonce), so a second mint under a spent nonce
-   carries another body under the same key: the interface answers
-   `DUPLICATE_EVENT`, which is also the frozen suite's own scenario
-   (`a replayed field write is refused`). The same assignment written twice is
-   the same object.
-3. **A lost reply is settled by the writer.** `RemoteWriter.send` looks the
-   intent's key up when the reply is lost: found and the same means it landed
-   and nothing is repeated; a second value under a spent key is refused
-   `REQUEST_ID_REUSED`; nothing that cannot be confirmed is sent again.
+  * **Minted over a binding that was read back** (A2): `mint()` takes the plan
+    binding `plan_publish.dispatchable()` answers — digest *and* locator, both
+    read from the plan home now — and refuses `policy_refused` when either is
+    missing.
+  * **Written over the version just read** (A5, the field-write ruling): read the
+    field, `RemoteWriter.send(kind="field_write", key=<the assignment's own
+    intent key>)`, then read it back; `confirmed` only when the text read is the
+    text sent, and another value there is `landed and overwritten`, refused
+    `version_conflict` with its name. An expired assignment is refused before
+    anything is sent (A3), and a write that is not confirmed refuses
+    `adapter_unknown` naming the intent — no settling of this module's own.
+  * **Verified from the field, now** (A2): `verify(adapter, expected, key=...)`
+    with `Expected(ticket, lane, run, plan locator, plan digest, now,
+    not_before)` — nothing optional. It reads the field, parses the text, checks
+    the signature, then the ticket, the lane, the run, the locator *and* the
+    digest, then the times: `issued <= now < expires`, finite, and a clock before
+    the ticket's newest ledger event is refused (A3). `not_before` is what the
+    caller read from the ledger; the module needs no store to verify.
+  * **Used once, ever** (A4): `use(ledger, conn, assignment, ...)` writes the
+    `assignment used` event whose id comes from the nonce alone, in the caller's
+    unit that starts the run; a second use is refused whatever project, run or
+    request it names.
 
-`verify()` refuses a forged body (`grant_missing`), an expired one
-(`grant_expired`), one that is not on the ticket (`grant_missing`) and one whose
-plan moved (`version_conflict`), and it verifies a minted one (the clean twin).
-The record is one `decision` event for the assignment id.
+The signing key is an argument for the call: the governor reads it with `kvget`
+(the name is S7a's to fix) and passes it; nothing here reads, stores or logs it.
 
-**The entry point as it ships.** `python core/assignment.py --probe <ticket>
---tracker <file.py:Class>` writes one value under one key, again under the same
-key, and a second value under that key: exit 0 only when one object exists, the
-repeat returned it, and the second write was refused `duplicate_event`. Its
-control's seed is an adapter that applies the replay (`policy_refused`), its twin
-is the shipped fake, and one test runs it from a relative path with the default
-clock.
+**The control** drives all four: `python core/assignment.py --probe <ticket>
+--tracker <file.py:Class> --lane <lane> --key <key>` mints, writes, verifies and
+uses twice against one adapter. Its seed is an adapter that keeps another value
+(`version_conflict`), its twin the shipped fake.
 
 **Not shipped, and named so:** the plan's "the worker process gets no tracker
-credential" leg of PLN-4 is sprint 1's `create_isolated_home` and
-`SecretInChildEnv` (`harnesses/kimi-code/delegate/delegate.py`), and this lane
-does not wire them. The lane brief's P6 sentence does not carry that leg, and
-the plan labels it Detect ("lanes share the agent profile", 3.1). The report says
-PARTIAL there.
+credential" leg is sprint 1's `delegate` (`create_isolated_home`,
+`SecretInChildEnv`); PLN-4 labels it Detect. The report says PARTIAL there.
 
-**The unmanaged verbs.** `runner.py`'s parser surface (its verb tuple and each
-verb's flags, by the `if name` they sit behind) is a recorded golden
-(`Unmanaged::test_the_runner_verbs_are_unchanged`), and neither `runner.py` nor
-`delegate.py` imports `assignment`: managed mode is an addition beside the
-unmanaged verbs, not a change to them.
+**The unmanaged verbs** are untouched: `runner.py`'s parser surface is a recorded
+golden and neither it nor the delegate imports this module.
 
 ## P8 — the settings preflight, one setting and one reason
 
@@ -88,6 +79,10 @@ It refuses `policy_refused` naming the first refusal, or answers the report.
 | `main` | `no_direct_push`, `owner_only_merge`, and the common set |
 | `main`, each configured `integration/*`, each `settings.release_refs` entry | `pr_only`, `required_checks`, `no_force_push`, `no_deletion`, `governor_approval` |
 | the tracker | `done_statuses`, one `owner_only:<status>` per name, `transition_automations_off`, `smart_commits_off` |
+
+The platform's `done_statuses` must be exactly the config's
+`tracker.statuses.done`, compared as a set; a difference is refused and named
+(the lead's ticket ruling of 2026-12-24).
 
 A setting stated `present` with nothing or with zero behind it (`required_checks:
 ""`, `required: 0`) is `absent`, not present. `done_statuses` is compared as a

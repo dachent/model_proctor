@@ -68,7 +68,14 @@ def fixture(**over):
             "policy": {},
             "data_policy": dict(DATA_POLICY)}
     base.update(over)
-    return project_config.validate(dict(base, settings=settings))
+    validated = project_config.validate(dict(base, settings=settings))
+    # `tracker.statuses` is S-PLN-B's key to add (the lead's ruling of
+    # 2026-12-24); until its validator knows it, the block is carried beside the
+    # validated config, exactly as this module tolerates it
+    validated["tracker"]["statuses"] = {"workable": ["CODING"],
+                                        "done": ["Done", "Won't Do"],
+                                        "held": ["Blocked"]}
+    return validated
 
 
 def complete(host=None, tracker=None):
@@ -392,6 +399,27 @@ class Tracker(_Store):
         report = self.run_preflight(host, tracker)
         self.assertTrue(report.ok, report.as_dict())
 
+    def test_the_platforms_done_statuses_must_be_the_configs(self):
+        host, tracker = complete()
+        report = self.run_preflight(host, tracker)
+        self.assertTrue(report.ok, report.as_dict())
+        tracker.settings["done_statuses"] = (
+            "present", "\n".join(("Done", "Won't Do", "Dropped")))
+        tracker.settings["owner_only:Dropped"] = ("present", "owner only")
+        refusal = self.refused(host, tracker)
+        self.assertIn("done_statuses", str(refusal))
+        self.assertEqual(refusal.report.refused[0].reason, "drifted")
+        self.assertIn("Dropped", str(refusal.report.refused[0].detail["why"]))
+
+    def test_a_config_without_the_statuses_is_refused(self):
+        host, tracker = complete()
+        one = fixture()
+        del one["tracker"]["statuses"]
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.run_preflight(host, tracker, config=one)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("tracker.statuses", str(caught.exception))
+
     def test_done_statuses_that_name_nothing_is_absent(self):
         host, tracker = complete()
         tracker.settings["done_statuses"] = ("present", "\n \n")
@@ -475,28 +503,22 @@ class Store(_Store):
         self.assertIn("baseline", str(caught.exception))
 
     def test_the_reads_happen_outside_the_transaction(self):
-        # B4: another writer may write while the platform is slow, so the reads
-        # hold no lock at all
-        other = Path(tempfile.mkdtemp(prefix="spfw-"))
-        self.addCleanup(shutil.rmtree, other, True)
-        path = other / "control.db"
-        conn = ledger_module.Ledger.create(path).connection()
-        self.addCleanup(conn.close)
+        # B4: the platform is read with no lock held, so the store can be written
+        # by someone else meanwhile
+        conn = self.ledger.connection()
+        seen = []
 
-        class SlowHost(FakeCodeHost):
+        class Watching(FakeCodeHost):
             def read_settings(self, ref):
-                conn.execute("CREATE TABLE IF NOT EXISTS probe_writes(x)")
-                conn.execute("INSERT INTO probe_writes VALUES (1)")
-                conn.commit()
+                seen.append(conn.in_transaction)
                 return FakeCodeHost.read_settings(self, ref)
 
         host, tracker = complete()
-        slow = SlowHost()
-        slow.settings = host.settings
-        report = self.run_preflight(slow, tracker)
+        watching = Watching()
+        watching.settings = host.settings
+        report = self.run_preflight(watching, tracker)
         self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual(conn.execute("SELECT COUNT(*) FROM probe_writes")
-                         .fetchone()[0], 3)
+        self.assertEqual(seen, [False] * 3)
 
     def test_a_baseline_that_moves_under_the_run_is_stale(self):
         host, tracker = complete()

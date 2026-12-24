@@ -67,6 +67,7 @@ CLI (a verdict over one recorded read, which is what a fixture can carry):
   python core/settings_preflight.py --input <read.json>
 """
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -111,6 +112,11 @@ COUNTED = ("required_checks", "required_approvals", "governor_approval")
 OPTIONAL_SETTINGS = ("head_up_to_date", "native_merge_queue",
                      "integration_ref_creation", "closure_record_validator")
 TRACKER_OPTIONAL = ("closure_record_validator",)
+
+# The config's own vocabulary for the tracker's status texts (the lead's ruling
+# of 2026-12-24): `tracker.statuses {workable, done, held}`. The platform's
+# `done_statuses` must name exactly the config's done statuses.
+STATUSES = ("workable", "done", "held")
 
 # The five reasons a mandatory setting can refuse, counted apart (R-S2-3).
 REASONS = ("absent", "not_wanted", "unreadable", "drifted", "unknown")
@@ -408,8 +414,59 @@ def _whole(call, name, value):
 
 # -- the verdict ---------------------------------------------------------------
 
+def _validated(config):
+    """P1's one validator, with `tracker.statuses` carried until P1 knows it.
+
+    S-PLN-B owns that key (the lead's ruling of 2026-12-24) and its validator
+    takes it once it lands; until then its refusal of the unknown key is
+    answered by validating the config without that one block, and every other
+    refusal comes back untouched. The moment the validator accepts the key the
+    first call is the one that runs.
+    """
+    try:
+        return project_config.validate(config)
+    except ifc.InterfaceRefused as exc:
+        text = str(exc)
+        if "statuses" not in text or "tracker" not in text:
+            raise
+        rest = copy.deepcopy(config)
+        tracker = rest.get("tracker")
+        if isinstance(tracker, dict):
+            tracker.pop("statuses", None)
+        return project_config.validate(rest)
+
+
+def declared_done(config, validated=None):
+    """The config's done statuses, as a set (the lead's ticket ruling).
+
+    `config` is what the caller handed in; S-PLN-B's key may be in the validated
+    copy or still only in the raw one, so both are read. Absent is a refusal: the
+    comparison this rule makes has nothing to compare with.
+    """
+    statuses = None
+    for source in (validated or {}, config or {}):
+        tracker = (source or {}).get("tracker")
+        if isinstance(tracker, dict) and isinstance(tracker.get("statuses"), dict):
+            statuses = tracker["statuses"]
+            break
+    if not isinstance(statuses, dict):
+        _refuse("declared_done", ifc.SCHEMA_REFUSED,
+                "tracker.statuses is required: {workable, done, held}, the "
+                "project's own words for the tracker's status texts")
+    unknown = sorted(set(statuses) - set(STATUSES))
+    if unknown:
+        _refuse("declared_done", ifc.SCHEMA_REFUSED,
+                "tracker.statuses: unknown key %s" % unknown)
+    done = statuses.get("done")
+    if not isinstance(done, list) or not done             or any(not isinstance(one, str) or not one.strip() for one in done):
+        _refuse("declared_done", ifc.SCHEMA_REFUSED,
+                "tracker.statuses.done is a list of the tracker's status texts "
+                "that mean done")
+    return frozenset(one.strip() for one in done)
+
+
 def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
-          project_id=None):
+          project_id=None, done=None):
     """The verdict over what was read: present-as-wanted, or refusal by name."""
     declared = _declared(not_wanted)
     kept = _baseline(baseline)
@@ -417,7 +474,6 @@ def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
     observed = {}
     counted = dict.fromkeys(REASONS, 0)
     tries, refs, read = {}, [], {}
-    settled = {}
     for one in one_reads:
         key = one.ref
         refs.append((one.kind, one.ref))
@@ -437,6 +493,18 @@ def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
             names = tracker_names({view.name: view for view in one.settings})
         else:
             names = stated_names(one.kind)
+        if done is not None and one.kind == "tracker":
+            view = observed.get((one.ref, DONE_STATUSES))
+            if view is not None and view.state == "present":
+                platform = frozenset(done_statuses(view.value))
+                if platform != done:
+                    refused.append(_refusal(
+                        DONE_STATUSES, "drifted", one, view,
+                        detail={"was": sorted(done),
+                                "why": "the platform's done statuses %s are not "
+                                       "the config's %s"
+                                       % (sorted(platform), sorted(done))}))
+                    continue
         for name in names:
             why = _why(one, name, declared, kept, observed)
             if why is None:
@@ -445,8 +513,6 @@ def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
                 covered = _covered(grants, why)
                 if covered is not None:
                     granted.append(covered)
-                    if covered.kind_of_grant == ACCEPT:
-                        settled[(why.ref, why.setting)] = [why.state, why.value]
                     continue
             refused.append(why)
     for one in refused:
@@ -460,7 +526,7 @@ def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
                      refused=tuple(refused), granted=tuple(granted),
                      optional=tuple(optional), counted=counted, read=read,
                      tries=tries, refs=tuple(refs))
-    accepted = _merge(kept, read, one_reads, settled, held) \
+    accepted = _merge(kept, read, one_reads, held) \
         if verdict.ok or granted else kept
     verdict = _with_baseline(verdict, accepted)
     return verdict
@@ -473,7 +539,7 @@ def _with_baseline(verdict, baseline):
                   verdict.recorded, verdict.baseline_of_run)
 
 
-def _merge(kept, read, one_reads, settled, held=()):
+def _merge(kept, read, one_reads, held=()):
     """The baseline after an accepted run: per ref and setting (ruling B1).
 
     A ref or a setting that was not read in this run keeps its entry; an entry
@@ -494,12 +560,10 @@ def _merge(kept, read, one_reads, settled, held=()):
             if (one.ref, name) in held:
                 # a grant covered this value for now: it is not the baseline
                 continue
-            pair = settled.get((one.ref, name)) or rows.get(name)
+            pair = rows.get(name)
             if not pair:
                 continue
             if pair[0] == "present" and not no_effect(name, pair[1]):
-                merged.setdefault(one.ref, {})[name] = list(pair)
-            elif (one.ref, name) in settled:
                 merged.setdefault(one.ref, {})[name] = list(pair)
     return merged
 
@@ -726,13 +790,14 @@ def refuse_or_run(store, host, tracker, config, *, integration=(),
     if not isinstance(config, dict):
         _refuse("refuse_or_run", ifc.ARGUMENT_MISSING,
                 "the project config is required")
-    validated = project_config.validate(config)
+    validated = _validated(config)
     project = validated["project_id"]
+    done = declared_done(config, validated)
     kept, event_id = baseline_of(store, project)
     refs = governed_refs(validated, integration=integration)
     one_reads = reads(host, tracker, refs, tries=tries, wait=wait, sleep=sleep)
     report = judge(one_reads, not_wanted=not_wanted, baseline=kept,
-                   grants=grants, project_id=project)
+                   grants=grants, project_id=project, done=done)
     report = _carried(report, kept)
     at = _utc(clock)
     written = record(store, report, at=at,
