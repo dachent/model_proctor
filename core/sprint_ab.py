@@ -322,7 +322,7 @@ def collect(spec_source) -> Dict[str, Any]:
             "git": {key: facts[key] for key in
                     ("base_sha", "base_tree_sha", "head_sha", "head_tree_sha",
                      "base_contained", "commits", "merges", "attribution", "derived",
-                     "pinned_diff")},
+                     "pinned_diff", "ids")},
             "admission": {"main_tree_sha": facts["main_tree_sha"]},
             "shared_state": {"ok": bool(shared.get("ok")),
                              "detail": shared.get("detail")},
@@ -490,15 +490,16 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         return _stop(result, NOT_MEASURED, "restore_failed",
                      "the shared state was not restored (%s)"
                      % ((facts.get("shared_state") or {}).get("detail") or "no check"))
-    # the manifest and the reports
-    counts = (facts.get("baseline") or {}).get(manifest.get("source")) or {}
+    # the manifest and the reports: a suite the head's baseline counts must be
+    # named by the manifest read, in the sprint that causes the difference; a
+    # manifest suite the head's baseline no longer has is a retired suite (G1)
+    counts = (facts.get("baseline") or {}).get("head") or {}
     problems = []
-    for suite in sorted(set(counts) | set(manifest.get("suites") or [])):
-        if suite not in (manifest.get("suites") or []):
+    named = manifest.get("head_suites") or manifest.get("suites") or []
+    for suite in sorted(counts):
+        if suite not in named:
             problems.append("suite `%s` of the baseline is not named by the manifest"
                             % suite)
-        elif suite not in counts:
-            problems.append("suite `%s` of the manifest is not in the baseline" % suite)
     for workflow in manifest.get("workflows") or []:
         if not manifest["test_steps"].get(workflow):
             problems.append("workflow `%s` has no test step named" % workflow)
@@ -677,9 +678,8 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                 return True
         return False
 
-    # G3 (ruling 1): a row must be true for its own step (false_rows); the net
-    # result A to B decides afterwards what else is needed. A rename also needs
-    # one `from` per `to`.
+    # G3 (ruling 1a): a row must be true for its own step; a rename also needs one
+    # `from` per `to`. No row is ever added up with another.
     missing_declared, renames_to = declared.false_rows(), {}
     for old, new in declared.renames():
         if old in renames_to or new in renames_to.values():
@@ -688,11 +688,69 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         renames_to[old] = new
     missing_declared = sorted(set(missing_declared))
 
-    late_hit = set()
-    undeclared: List[str] = []
     before, after = results_of(a), results_of(b)
-    a_files, b_files = a.get("files") or {}, b.get("files") or {}
-    edits: List[str] = []
+    undeclared: set = set()
+    late_hit = set()
+
+    def mark_late(name: str) -> bool:
+        if not is_late(name):
+            return False
+        result.items[name] = NOT_MEASURED_ITEM
+        late_hit.add(name)
+        return True
+
+    # G3 (ruling 1b and 1c): an item a step changed and no true row of that step
+    # covers is undeclared there; it counts only when it still differs at the head.
+    for _step, items in declared.uncovered().items():
+        for name in items:
+            if name in repeats:
+                continue
+            if mark_late(name):
+                continue
+            if declared.differs(name):
+                undeclared.add(name)
+    # the results are judged net: a test whose result moved, and the outputs
+    for name, state in sorted(moved.items()):
+        if name in repeats or name in undeclared:
+            continue
+        if mark_late(name):
+            continue
+        if state == GONE and "::" in name:
+            if not declared.gone_at_end(name):
+                undeclared.add(name)
+            continue
+        is_output = name in outputs
+        if is_output:
+            happened = happening(state, None, None, True)
+        elif "::" in name:
+            was, now = before.get(name), after.get(name)
+            if state == CHANGED:
+                if was == now:
+                    continue
+                happened = happening(state, was, now, False)
+            elif state == ADDED and now == "skipped":
+                happened = "added_skipped"
+            else:
+                continue
+        else:
+            continue                 # a file: the step's own coverage decided it
+        kinds, _rename = declared.kinds(name)
+        _item, effect = judge_item(happened, kinds)
+        if effect == "fail":
+            undeclared.add(name)
+
+    # a move's edit is named only when no undeclared id of that file names it
+    for path in sorted(undeclared):
+        if "::" in path:
+            continue
+        if not declared.is_moved_edit(path):
+            continue
+        source = declared.rename_source(path)
+        if any(one.startswith(path + "::") or (source and one.startswith(source + "::"))
+               for one in undeclared if one != path):
+            undeclared.discard(path)
+
+    # the items, for the record and the brief (a renamed item is `changed`)
     for name, state in sorted(moved.items()):
         if name in repeats:
             continue
@@ -704,16 +762,14 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         kinds, rename = declared.kinds(name)
         was, now = before.get(name), after.get(name)
         other = declared.counterpart(name) if rename else ""
+        edited = False
         if rename and state == ADDED and other:
             was = before.get(other)
         if rename and state not in (GONE, ADDED):
             rename = False                 # a moved file's ids of the same name
         if rename:
-            edited = False
-            if state == ADDED and other and "::" not in name:
-                edited = not declared.identical(other, name)
-                if edited:
-                    edits.append(name)
+            if state == ADDED and "::" not in name and other:
+                edited = declared.is_moved_edit(name)
             if state == GONE:
                 happened = "renamed"
             elif now in ("fail", "error"):
@@ -730,24 +786,15 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
             happened = happening(state, was, now, is_output)
             if now in ("fail", "error"):
                 happened = "red_in_b"
-        item, effect = judge_item(happened, kinds)
+        item, _effect = judge_item(happened, kinds)
         if item not in ITEM_RESULTS:
             item = CHANGED
         result.items[name] = item
-        if effect == "fail" and name not in result.waived:
-            undeclared.append(name)
-            result.suggest[name] = (ADDED if state == ADDED else
-                                    "dropped" if state == GONE else CHANGED)
-    # the edit of a moved file is named only when no undeclared id of it names it
-    moved_pair = {}
-    for old, new in declared.renames():
-        moved_pair[new] = old
-    for path in list(edits):
-        old = moved_pair.get(path, "")
-        if path in undeclared and any(
-                one.startswith(path + "::") or (old and one.startswith(old + "::"))
-                for one in undeclared if one != path):
-            undeclared.remove(path)
+    undeclared = {one for one in undeclared if one not in result.waived}
+    for name in sorted(undeclared):
+        state = moved.get(name)
+        result.suggest[name] = (ADDED if state == ADDED else
+                                "dropped" if state == GONE else CHANGED)
     for name in sorted(late_hit):
         result.notes.append("the late declaration of `%s` leaves it not measured; "
                             "waive it by this name, or declare it inside its own "
