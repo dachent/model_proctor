@@ -397,6 +397,19 @@ class Answer(Base):
 
 
 class Ask(Base):
+    def test_the_ask_is_delivered_through_the_live_adapter(self):
+        # P01's own adapter, the real gate and writer, one scene: the ask is a
+        # comment of its kind and its reply is read back (no double here)
+        result = done_ask.run_scene({
+            "case": "ask", "description": BODY,
+            "receipts": [{"id": "R-1", "acceptance_item": RULE},
+                         {"id": "R-2", "acceptance_item": GREEN}],
+            "verdict": dict(PASS), "residual": []})
+        ask = result["ask"]
+        self.assertEqual(ask["state"], done_ask.CONFIRMED, ask)
+        self.assertEqual(ask["tickets"][0]["state"], "CONFIRMED")
+        self.assertIsNotNone(ask["tickets"][0]["comment_id"])
+
     def test_one_ask_per_ticket_carries_its_record_hash(self):
         world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
                                     SECOND: {"state": "INTEGRATE"}},
@@ -423,7 +436,7 @@ class Ask(Base):
         again = world.done.ask([TICKET, SECOND])
         self.assertTrue(again.delivered, again.as_dict())
         asks = [one for one in world.tracker.comments[TICKET]
-                if "s6-ask:PROJ-7" in (one.body or "")]
+                if first.record.record_hash in (one.body or "")]
         self.assertEqual(len(asks), 1)
 
     def test_a_batch_with_one_unrecorded_ticket_writes_nothing(self):

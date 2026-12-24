@@ -53,6 +53,7 @@ for _path in (_CORE, _HERE):
         sys.path.insert(0, _path)
 
 import closure_record  # noqa: E402
+import jira_adapter  # noqa: E402
 import closure_store  # noqa: E402
 import closure_verdict  # noqa: E402
 import grant_register  # noqa: E402
@@ -240,9 +241,13 @@ def done_key(ticket, record_hash):
 
 
 def ask_body(ticket, record, verdict, items):
-    """One ask: the ticket, its record hash, its verdict and its items."""
-    lines = ["Done ask for %s" % ticket, "",
-             "record: %s" % (record.record_hash if record else "-"),
+    """One ask, posted as the adapter's `comment` note: kind, ticket, then text.
+
+    The first token is the object's kind (P01's `kind_of_body`), which is how
+    `lookup_by_key` can answer what the object is; the record hash is on its own
+    line so the ask names what it asks for.
+    """
+    lines = ["record: %s" % (record.record_hash if record else "-"),
              "verdict: %s" % (verdict.verdict if verdict else "-"),
              "acceptance items:"]
     for one in items or ():
@@ -251,7 +256,7 @@ def ask_body(ticket, record, verdict, items):
                   "This ask is for Done on %s only. Answer on this ticket, from "
                   "the owner account, and the harness closes on that comment."
                   % ticket])
-    return "\n".join(lines)
+    return jira_adapter.comment_note(ticket, "\n" + "\n".join(lines))
 
 
 class Ask:
@@ -504,9 +509,9 @@ class DoneGate:
                               "an ask is a keyed write: no writer")
         rows = []
         for one in plan:
-            # the body carries its own intent key, as every LED-4 write does: the
-            # settle looks the key up in the ticket's text
-            body = "%s\n%s" % (one["body"], one["intent_key"])
+            # the body is the adapter's `comment` note; the key is appended by
+            # the adapter and hashed by the writer from the same text
+            body = one["body"]
             out = self._writer.send(
                 self._adapter,
                 lambda gated, intent, key=one["ticket"], body=body:
@@ -549,8 +554,10 @@ class DoneGate:
         for one in ask.rows:
             key = "%swithdraw:%s:%s" % (KEY_PREFIX, one["ticket"],
                                         one["record_hash"][:12])
-            body = ("The Done ask for %s is withdrawn: %s\nrecord: %s\n%s"
-                    % (one["ticket"], reason, one["record_hash"], key))
+            body = jira_adapter.comment_note(
+                one["ticket"],
+                "\nthe Done ask for %s is withdrawn: %s\nrecord: %s"
+                % (one["ticket"], reason, one["record_hash"]))
             out = self._writer.send(
                 self._adapter,
                 lambda gated, intent, ticket=one["ticket"], body=body:
