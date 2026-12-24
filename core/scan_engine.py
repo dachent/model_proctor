@@ -347,7 +347,11 @@ def validate_policy(policy):
         if not isinstance(marker, str) or len(marker) < 2:
             raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_markers: {marker!r}")
     sets = policy.get("pattern_sets", ["default"])
-    if not isinstance(sets, list) or any(name not in PATTERN_SETS for name in sets):
+    if not isinstance(sets, list) or any(
+            not isinstance(name, str) or name not in PATTERN_SETS
+            for name in sets):
+        # a dict or a list here used to reach a set membership test and raise;
+        # a policy names pattern sets by name or is refused
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_pattern_sets")
     publish = _validate_publish(policy.get("publish"))
     normalized = dict(policy)

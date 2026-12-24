@@ -1,34 +1,37 @@
 #!/usr/bin/env python3
-"""TRK-1: readiness from the tracker's dependency graph.
+"""TRK-1: the board, judged by the project's own config.
 
-What this suite pins (plan line 186, TRK-1; 5.1 R043):
+The second review's rulings, scene by scene (2026-12-24):
 
-  * a cycle is refused and names its keys, and so is a ticket that depends on
-    itself: a cyclic graph is a refused input, never an order;
-  * a 403/404 read is BLOCKED with the page named, never an empty list that looks
-    like a quiet board (D4);
-  * every page is read, and paging that cannot be shown complete is BLOCKED with
-    its own reason -- an adapter that repeats a page is not a one-page board;
-  * the answer is one deterministic eligibility order: a dependency before its
-    dependent, ties by key, so two ticks dispatch the same ticket;
-  * no ready work is one `decision` event through `StateCommands.apply` for the
-    module's own verb, so the escalation GOV-1 acts on is a ledger row.
+  * R1 the ticket's own state: only a `workable` word starts work; a done, held
+    or unknown word — or no state at all — is blocked with its cause and the
+    state named; a blocker is complete only in a `done` word and landed.
+  * R2 one link meaning: dependencies are always "must be complete first", the
+    adapter normalises, readiness never reverses; `adapter_link` is the adapter's.
+  * R3 scan takes a validated config; a dict shaped by hand is refused; one test
+    goes from a config file through scan to the judged board.
+  * R4 the selection is part of the read, the digest and the event; a selected key
+    nobody offered is read and named `selected_key_missing` when it is missing;
+    EMPTY only for an epic or milestone selection that answered nothing twice.
+  * R5 keys are the provider's shape; R6 an answer with another key is unreadable;
+    R7 the handler re-derives the digest and requires a valid read; R8 a failed
+    ledger read refuses the record; R11 one normaliser, the duplicate check first,
+    an unstable read named; R12 a property test against a plain second count.
 
-The adapter here is a local fake (`FakeTracker`): S-PLN-A's shared fakes were
-not on the branch when this lane was cut, and the lane report says so.
-
-Every database and spool here is created under a temporary directory; the
-environment and the working directory are left as the module found them.
+Every database and spool is under a temporary directory; the environment and the
+working directory are left as the module found them.
 
 Run: python -m unittest discover -s core/tests -v
 """
 import datetime
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -37,6 +40,7 @@ sys.path.insert(0, str(ROOT / "core"))
 
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
+import project_config  # noqa: E402
 import readiness  # noqa: E402
 import state_commands  # noqa: E402
 
@@ -60,214 +64,367 @@ def tearDownModule():
                              % sorted(changed + left))
 
 
-def ticket(key, *dependencies):
-    return ifc.TicketView(key=key, state="READY", revision=1,
+def config(**overrides):
+    """One validated fixture config; the statuses are the project's own words."""
+    body = {
+        "schema": "bvh.project-config/v1",
+        "project_id": "proj-fixture",
+        "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
+                    "project": "DEMO",
+                    "statuses": {"workable": ["CODING", "READY"],
+                                 "done": ["DONE"],
+                                 "held": ["BLOCKED"]}},
+        "code": {"host": "fixture-host", "repo": "org/name"},
+        "selection": {"keys": ["A-1", "A-2"]},
+        "plan_home": {"kind": "comment"},
+        "verification": {"trusted_commands": [["make"]]},
+        "settings": {"release_refs": ["refs/heads/release/*"]},
+        "policy": {},
+        "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
+    }
+    for path, value in overrides.items():
+        target = body
+        parts = path.split(".")
+        for step in parts[:-1]:
+            target = target[step]
+        target[parts[-1]] = value
+    return project_config.validate(body)
+
+
+def ticket(key, state="CODING", dependencies=()):
+    return ifc.TicketView(key=key, state=state, revision=1,
                           dependencies=tuple(dependencies))
 
 
 class FakeTracker(object):
-    """Pages, a capped page, an unreadable page, a page that repeats itself."""
+    """The board, a fault, a board that moves, and read_ticket for the rest."""
 
-    def __init__(self, tickets=(), page_size=2, unknown_page=None,
-                 ignore_paging=False, answer=None, cap=None, script=None):
+    def __init__(self, tickets=(), *, page_size=2, cap=None, ignore_paging=False,
+                 script=None, fault_page=None, fault=None, moving=False,
+                 offboard=None, single=None, junk=None, slow=0.0):
         self.tickets = list(tickets)
         self.page_size = page_size
-        self.unknown_page = unknown_page
-        self.ignore_paging = ignore_paging
-        self.answer = answer
         self.cap = cap
+        self.ignore_paging = ignore_paging
         self.script = script
+        self.fault_page = fault_page
+        self.fault = fault
+        self.moving = moving
+        self.offboard = dict(offboard or {})
+        self.single = dict(single or {})
+        self.junk = junk
+        self.slow = slow
         self.calls = []
+        self.reads = 0
+        self.singles = []
 
     def list_ready(self, query):
         self.calls.append(dict(query))
+        if self.slow:
+            time.sleep(self.slow)
         number = int(query.get("page", 1))
-        if self.unknown_page is not None and number == self.unknown_page:
-            raise ifc.InterfaceRefused("FakeTracker", "list_ready",
-                                       ifc.ADAPTER_UNKNOWN,
-                                       "403 on page %d" % number)
-        if self.answer is not None:
-            return self.answer
+        if self.fault_page is not None and number == self.fault_page and \
+                self.fault is not None:
+            raise self.fault
+        if self.junk is not None:
+            return self.junk
+        board = list(self.tickets)
+        if self.moving:
+            if number == 1:
+                self.reads += 1
+            if self.reads % 2 == 0:
+                board = board + [ticket("A-9")]
         if self.script is not None:
             return list(self.script[number - 1]) if number <= len(self.script) \
                 else []
         if self.ignore_paging:
-            return list(self.tickets)
+            return board
         size = int(query.get("page_size", self.page_size))
         if self.cap is not None:
             size = min(size, self.cap)
         start = (number - 1) * size
-        return self.tickets[start:start + size]
+        return board[start:start + size]
+
+    def read_ticket(self, key):
+        self.singles.append(key)
+        if key in self.single:
+            return self.single[key]
+        if key in self.offboard:
+            value = self.offboard[key]
+            if isinstance(value, BaseException):
+                raise value
+            if isinstance(value, dict):
+                return ticket(key, **value)
+            return ticket(key, state=value)
+        return None
 
 
-class Pages(unittest.TestCase):
-    def test_every_page_is_read(self):
-        adapter = FakeTracker([ticket("DEMO-3"), ticket("DEMO-1"),
-                               ticket("DEMO-2")])
-        answer = readiness.ready(adapter, {}, page_size=2)
+def read(tickets, config_=None, **kwargs):
+    """One judged read built by hand, with board_reads 2 as a real read has."""
+    body = readiness.Read(kind="fixture",
+                          statuses=(config_ or config())["tracker"]["statuses"],
+                          selection={"keys": kwargs.pop("selection",
+                                                        ["A-1"])},
+                          tickets=tickets, board_reads=2, pages=1, **kwargs)
+    return body
+
+
+class Board(unittest.TestCase):
+    def judge(self, tickets, **kwargs):
+        return readiness.judge(read(tickets, **kwargs))
+
+    def test_a_ticket_behind_an_open_blocker_is_not_ready(self):
+        answer = self.judge([
+            {"key": "A-1", "state": "CODING", "dependencies": []},
+            {"key": "A-2", "state": "CODING", "dependencies": ["A-1"]}],
+            selection=["A-1", "A-2"])
+        self.assertEqual(answer.keys(), ["A-1"])
+        self.assertEqual([(one["key"], one["reason"], one["blocker"])
+                          for one in answer.blocked],
+                         [("A-2", "blocker_not_complete", "A-1")])
+
+    def test_only_a_workable_state_starts_work(self):
+        for state, cause in (("DONE", "state_not_workable"),
+                             ("BLOCKED", "state_not_workable"),
+                             ("Cancelled", "state_unknown"),
+                             (None, "state_unknown"),
+                             ("", "state_unknown")):
+            with self.subTest(state=state):
+                answer = self.judge([
+                    {"key": "A-1", "state": state, "dependencies": []}])
+                self.assertEqual(answer.status, "BLOCKED", state)
+                self.assertEqual(answer.blocked[0]["cause"], cause, state)
+
+    def test_a_blocker_done_and_landed_is_complete(self):
+        answer = self.judge([
+            {"key": "A-1", "state": "CODING", "dependencies": ["OLD-1"]}],
+            offboard={"OLD-1": {"read": True, "state": "DONE"}})
+        self.assertEqual(answer.keys(), ["A-1"])
+        not_landed = readiness.judge(
+            read([{"key": "A-1", "state": "CODING",
+                   "dependencies": ["OLD-1"]}],
+                 offboard={"OLD-1": {"read": True, "state": "DONE"}}),
+            ledger_states={"OLD-1": "CODING"})
+        self.assertEqual(not_landed.blocked[0]["reason"], "not_landed")
+
+    def test_an_unreadable_blocker_blocks_its_dependent(self):
+        answer = self.judge([
+            {"key": "A-1", "state": "CODING", "dependencies": ["OLD-1"]}],
+            offboard={})
+        self.assertEqual(answer.blocked[0]["reason"], "blocker_unknown")
+        self.assertEqual(answer.blocked[0]["blocker"], "OLD-1")
+
+    def test_a_cycle_blocks_members_and_hangers(self):
+        answer = self.judge([
+            {"key": "A-1", "state": "CODING", "dependencies": ["A-2"]},
+            {"key": "A-2", "state": "CODING", "dependencies": ["A-1"]},
+            {"key": "A-3", "state": "CODING", "dependencies": ["A-2"]},
+            {"key": "A-4", "state": "CODING", "dependencies": []}],
+            selection=["A-4"])
+        self.assertEqual(answer.keys(), ["A-4"])
+        reasons = {one["key"]: one["reason"] for one in answer.blocked}
+        self.assertEqual(reasons, {"A-1": "cycle", "A-2": "cycle",
+                                   "A-3": "cycle"})
+
+    def test_a_hanger_names_the_cycle_it_hangs_on(self):
+        answer = self.judge([
+            {"key": "A-1", "state": "CODING", "dependencies": ["A-2"]},
+            {"key": "A-2", "state": "CODING", "dependencies": ["A-1"]},
+            {"key": "A-3", "state": "CODING", "dependencies": ["A-1"]}],
+            selection=["A-3"])
+        hanger = [one for one in answer.blocked if one["key"] == "A-3"][0]
+        self.assertEqual(hanger["reason"], "cycle")
+        self.assertEqual(hanger["cycle"], "A-1 -> A-2 -> A-1")
+
+    def test_the_order_puts_a_blocker_before_its_dependent(self):
+        answer = self.judge([
+            {"key": "A-2", "state": "CODING", "dependencies": []},
+            {"key": "A-1", "state": "CODING", "dependencies": []},
+            {"key": "A-3", "state": "CODING", "dependencies": ["A-1"]}],
+            selection=["A-1", "A-2"])
+        self.assertEqual(answer.keys()[0], "A-1")
+
+
+class Selection(unittest.TestCase):
+    def test_a_selected_key_nobody_offered_is_named(self):
+        answer = readiness.judge(read(
+            [{"key": "A-1", "state": "CODING", "dependencies": []}],
+            selection=["A-1", "A-7"], selected={"A-7": {"read": False,
+                                                        "reason": "not_found"}}))
+        self.assertEqual([(one["key"], one["reason"]) for one in answer.blocked],
+                         [("A-7", "selected_key_missing")])
+        self.assertEqual(answer.keys(), ["A-1"])
+
+    def test_a_selected_key_read_singly_is_judged_by_its_state(self):
+        answer = readiness.judge(read(
+            [{"key": "A-1", "state": "CODING", "dependencies": []}],
+            selection=["A-1", "A-7"],
+            selected={"A-7": {"read": True, "state": "CODING"}}))
+        self.assertEqual(answer.keys(), ["A-1", "A-7"])
+
+    def test_an_epic_selection_that_answers_nothing_twice_is_empty(self):
+        answer = readiness.judge(read([], selection=None))
+        self.assertEqual(answer.status, "EMPTY")
+
+    def test_a_keys_selection_that_answers_nothing_is_blocked(self):
+        answer = readiness.judge(read(
+            [], selection=["A-1"], selected={"A-1": {"read": False,
+                                                    "reason": "not_found"}}))
+        self.assertEqual(answer.status, "BLOCKED")
+        self.assertEqual(answer.blocked[0]["reason"], "selected_key_missing")
+
+    def test_the_selection_is_in_the_digest_and_the_answer(self):
+        one = read([{"key": "A-1", "state": "CODING", "dependencies": []}],
+                   selection=["A-1"])
+        two = read([{"key": "A-1", "state": "CODING", "dependencies": []}],
+                   selection=["A-1", "A-2"])
+        self.assertNotEqual(one.digest, two.digest)
+        self.assertEqual(readiness.judge(one).as_dict()["selection"],
+                         {"keys": ["A-1"]})
+
+
+class Scan(unittest.TestCase):
+    def test_scan_takes_a_validated_config_only(self):
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            readiness.scan(FakeTracker([]), {"selection": {"keys": ["A-1"]}})
+        self.assertIn("project_config.validate returned", str(ctx.exception))
+
+    def test_a_config_file_through_scan_to_the_judged_board(self):
+        # R3: the whole way, from the file to the answer, no loose parameters
+        folder = Path(tempfile.mkdtemp(prefix="rd-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        body = {
+            "schema": "bvh.project-config/v1", "project_id": "proj-fixture",
+            "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
+                        "statuses": {"workable": ["CODING"], "done": ["DONE"],
+                                     "held": []}},
+            "code": {"host": "fixture-host"},
+            "selection": {"keys": ["A-1", "A-2"]},
+            "plan_home": {"kind": "comment"},
+            "verification": {"trusted_commands": [["make"]]},
+            "settings": {"release_refs": []},
+            "policy": {},
+            "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
+        }
+        path = folder / "c.json"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        validated = project_config.load(path)
+        adapter = FakeTracker([ticket("A-1"),
+                               ticket("A-2", dependencies=("A-1",))])
+        answer = readiness.judge(readiness.scan(adapter, validated))
         self.assertEqual(answer.status, "READY")
-        self.assertEqual([one.key for one in answer.ready],
-                         ["DEMO-1", "DEMO-2", "DEMO-3"])
-        self.assertEqual(answer.pages, 2)
-        self.assertEqual([call["page"] for call in adapter.calls], [1, 2, 3])
-        self.assertEqual([call["page_size"] for call in adapter.calls], [2, 2, 2])
+        self.assertEqual(answer.keys(), ["A-1"])
+        self.assertEqual(answer.blocked[0]["key"], "A-2")
 
-    def test_a_short_page_is_not_the_end(self):
-        # the server caps the page below what was asked: a short page is only a
-        # short page, and the rest is still to come
-        adapter = FakeTracker([ticket("DEMO-%d" % n) for n in range(1, 5)],
-                              cap=2)
-        answer = readiness.ready(adapter, {}, page_size=10)
-        self.assertEqual(answer.status, "READY")
-        self.assertEqual([one.key for one in answer.ready],
-                         ["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4"])
-        self.assertEqual(answer.pages, 2)
-        self.assertEqual([call["page"] for call in adapter.calls], [1, 2, 3])
+    def test_every_page_is_read_and_two_reads_agree(self):
+        adapter = FakeTracker([ticket("A-1"), ticket("A-2")], cap=1)
+        body = readiness.scan(adapter, config())
+        self.assertFalse(body.faults)
+        self.assertEqual(len(body.tickets), 2)
+        self.assertEqual(body.board_reads, 2)
 
-    def test_an_empty_page_reads_the_board_whole(self):
-        adapter = FakeTracker([ticket("DEMO-1")])
-        answer = readiness.ready(adapter, {}, page_size=2)
-        self.assertEqual(answer.status, "READY")
-        self.assertEqual(answer.pages, 1)
+    def test_a_repeated_page_costs_two_calls_and_is_a_fault(self):
+        adapter = FakeTracker([ticket("A-1"), ticket("A-2")], ignore_paging=True)
+        body = readiness.scan(adapter, config(), page_size=1)
+        self.assertEqual(body.faults[0]["reason"], "pagination_unverified")
         self.assertEqual(len(adapter.calls), 2)
 
-    def test_a_ticket_on_two_pages_counts_once(self):
-        adapter = FakeTracker(script=[[ticket("DEMO-1"), ticket("DEMO-2")],
-                                      [ticket("DEMO-2"), ticket("DEMO-3")],
-                                      []])
-        answer = readiness.ready(adapter, {}, page_size=2)
-        self.assertEqual(answer.status, "READY")
-        self.assertEqual([one.key for one in answer.ready],
-                         ["DEMO-1", "DEMO-2", "DEMO-3"])
+    def test_a_transient_fault_is_a_named_fault(self):
+        for fault in (TimeoutError("slow"), ConnectionResetError("reset"),
+                      ValueError("odd")):
+            with self.subTest(fault=type(fault).__name__):
+                body = readiness.scan(FakeTracker([ticket("A-1")], page_size=1,
+                                                  fault_page=1, fault=fault),
+                                      config())
+                self.assertEqual(body.faults[0]["reason"], "read_fault")
+                self.assertEqual(readiness.judge(body).status, "BLOCKED")
 
-    def test_a_repeated_page_is_not_a_short_board(self):
-        adapter = FakeTracker([ticket("DEMO-1"), ticket("DEMO-2"),
-                               ticket("DEMO-3")], ignore_paging=True)
-        answer = readiness.ready(adapter, {}, page_size=1)
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "pagination_unverified")
-        self.assertEqual(answer.ready, ())
-        self.assertEqual(answer.blocked[0]["detail"], "no_new_tickets")
-        self.assertEqual(answer.blocked[0]["page"], 2)
+    def test_a_board_that_will_not_settle_is_a_fault(self):
+        body = readiness.scan(FakeTracker([ticket("A-1")], moving=True),
+                              config())
+        self.assertEqual(body.faults[0]["reason"], "board_moving")
 
-    def test_a_page_with_nothing_new_is_unverified(self):
-        adapter = FakeTracker(script=[[ticket("DEMO-1"), ticket("DEMO-2")],
-                                      [ticket("DEMO-2"), ticket("DEMO-1")]])
-        answer = readiness.ready(adapter, {}, page_size=2)
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "pagination_unverified")
-        self.assertEqual(answer.blocked[0]["repeated"], ["DEMO-2", "DEMO-1"])
-
-    def test_an_answer_that_is_not_a_page_is_blocked(self):
-        answer = readiness.ready(FakeTracker(answer=None, tickets=[]), {},
-                                 page_size=2)
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "no_ready_work")
-        answer = readiness.ready(FakeTracker(answer=42), {}, page_size=2)
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "answer_not_a_page")
-        self.assertEqual(answer.blocked[0]["got"], "int")
-
-    def test_a_page_of_something_that_is_not_a_ticket_is_blocked(self):
-        answer = readiness.ready(FakeTracker(answer=["DEMO-1"]), {})
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "answer_not_a_page")
-        self.assertEqual(answer.blocked[0]["got"], "str")
-
-    def test_a_page_size_that_is_not_a_whole_number_is_refused(self):
-        for value in ("5", 1.5, True):
+    def test_a_page_size_outside_one_to_a_hundred_is_refused(self):
+        for value in (0, 101, -1):
             with self.subTest(value=value):
-                with self.assertRaises(ifc.InterfaceRefused) as ctx:
-                    readiness.ready(FakeTracker([]), {}, page_size=value)
-                self.assertEqual(ctx.exception.code, ifc.ARGUMENT_MISSING)
+                with self.assertRaises(ifc.InterfaceRefused):
+                    readiness.scan(FakeTracker([]), config(), page_size=value)
 
-    def test_more_pages_than_the_cap_is_unverified(self):
-        adapter = FakeTracker([ticket("DEMO-%d" % n) for n in range(10)],
-                              ignore_paging=False)
-        answer = readiness.ready(adapter, {}, page_size=1, max_pages=3)
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "pagination_unverified")
-        self.assertEqual(answer.blocked[0]["detail"], "page_cap")
-        self.assertEqual(answer.blocked[0]["max_pages"], 3)
+    def test_a_key_of_the_wrong_shape_stops_the_scan(self):
+        for kind, key, selected in (("fixture", "a-1", ["A-1"]),
+                                    ("bitbucket", "ABC-1", ["12"])):
+            with self.subTest(kind=kind):
+                body = readiness.scan(
+                    FakeTracker([ticket(key)]),
+                    config(**{"tracker.kind": kind,
+                              "selection.keys": selected}))
+                self.assertEqual(body.faults[0]["reason"], "unusable_key")
 
-    def test_the_query_is_carried_to_the_adapter(self):
-        adapter = FakeTracker([ticket("DEMO-1")])
-        readiness.ready(adapter, {"project_id": "proj-fixture", "epic": "EPIC-1"},
-                        page_size=2)
-        self.assertEqual(adapter.calls[0]["project_id"], "proj-fixture")
-        self.assertEqual(adapter.calls[0]["epic"], "EPIC-1")
+    def test_the_provider_key_shapes(self):
+        cases = (("fixture", "MY_P-1"), ("jira", "AB_1-1234567890"),
+                 ("bitbucket", "12"), ("github", "7"))
+        for kind, key in cases:
+            with self.subTest(kind=kind):
+                body = readiness.scan(FakeTracker([ticket(key)]),
+                                      config(**{"tracker.kind": kind,
+                                                "selection.keys": [key]}))
+                self.assertFalse(body.faults, body.faults)
+
+    def test_the_project_s_own_bound_on_off_board_blockers(self):
+        adapter = FakeTracker([ticket("A-1", dependencies=("X-1", "X-2"))],
+                              single={"X-1": ticket("X-1", state="DONE"),
+                                      "X-2": ticket("X-2", state="DONE")})
+        body = readiness.scan(adapter,
+                              config(**{"selection.keys": ["A-1"],
+                                        "tracker.blocker_wait": 1}))
+        self.assertEqual(body.offboard["X-1"]["read"], True)
+        self.assertEqual(body.offboard["X-2"]["reason"], "blocker_not_read")
+        answer = readiness.judge(body)
+        self.assertEqual(answer.blocked[0]["reason"], "blocker_not_read")
+
+    def test_an_answer_whose_key_is_not_the_key_asked_for_is_unreadable(self):
+        adapter = FakeTracker(
+            [ticket("A-1", dependencies=("OLD-1",))],
+            single={"OLD-1": ticket("C-9", state="DONE")})
+        answer = readiness.judge(readiness.scan(adapter, config()))
+        self.assertEqual(answer.blocked[0]["reason"], "blocker_unknown")
+
+    def test_a_ticket_twice_with_different_content_is_an_unstable_read(self):
+        adapter = FakeTracker(script=[[ticket("A-1")],
+                                      [ticket("A-1", dependencies=("A-2",))],
+                                      []])
+        body = readiness.scan(adapter, config(), page_size=1)
+        self.assertEqual(body.faults[0]["reason"], "read_unstable")
+
+    def test_the_duplicate_check_runs_on_unreadable_rows_too(self):
+        broken = ticket("A-1")
+        object.__setattr__(broken, "dependencies", None)
+        adapter = FakeTracker(script=[[broken], [broken], []])
+        body = readiness.scan(adapter, config(), page_size=1)
+        self.assertEqual(body.faults[0]["reason"], "pagination_unverified")
 
 
-class Graph(unittest.TestCase):
-    def test_a_cycle_is_refused(self):
-        adapter = FakeTracker([ticket("DEMO-1", "DEMO-2"),
-                               ticket("DEMO-2", "DEMO-1")])
-        with self.assertRaises(ifc.InterfaceRefused) as ctx:
-            readiness.ready(adapter, {})
-        self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED)
-        self.assertIn("cycle", str(ctx.exception))
-        self.assertIn("DEMO-1", str(ctx.exception))
-        self.assertIn("DEMO-2", str(ctx.exception))
+class Direction(unittest.TestCase):
+    def test_dependencies_are_never_reversed(self):
+        # R2: whatever the config's link name, the view is already normalised
+        for link in ("is blocked by", "blocks"):
+            with self.subTest(link=link):
+                body = readiness.scan(
+                    FakeTracker([ticket("A-1", dependencies=("A-2",)),
+                                 ticket("A-2")]),
+                    config(**{"tracker.blocks_link": link,
+                              "selection.keys": ["A-1", "A-2"]}))
+                answer = readiness.judge(body)
+                self.assertEqual(answer.keys(), ["A-2"])
+                self.assertEqual(answer.blocked[0]["blocker"], "A-2")
 
-    def test_a_ticket_that_depends_on_itself_is_refused(self):
-        with self.assertRaises(ifc.InterfaceRefused) as ctx:
-            readiness.ready(FakeTracker([ticket("DEMO-1", "DEMO-1")]), {})
-        self.assertIn("DEMO-1", str(ctx.exception))
-
-    def test_a_403_is_blocked_not_empty(self):
-        adapter = FakeTracker([ticket("DEMO-1"), ticket("DEMO-2")],
-                              unknown_page=2)
-        answer = readiness.ready(adapter, {}, page_size=1)
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "adapter_unknown")
-        self.assertEqual(answer.blocked[0]["page"], 2)
-        self.assertEqual(answer.blocked[0]["code"], ifc.ADAPTER_UNKNOWN)
-        self.assertEqual(answer.pages, 1)
-        # the page it did read is not reported as the whole board
-        self.assertEqual(answer.ready, ())
-
-    def test_a_first_page_a_403_is_still_blocked(self):
-        answer = readiness.ready(FakeTracker(unknown_page=1), {})
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "adapter_unknown")
-        self.assertEqual(answer.blocked[0]["page"], 1)
-
-    def test_no_ready_work_is_blocked_with_a_reason(self):
-        answer = readiness.ready(FakeTracker([]), {})
-        self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "no_ready_work")
-        self.assertEqual(answer.ready, ())
-        self.assertEqual(answer.blocked[0]["reason"], "no_ready_work")
-
-    def test_a_dependency_outside_the_ready_set_does_not_block(self):
-        # the adapter said this ticket is ready, so its finished dependency is
-        # not a reason to withhold it
-        answer = readiness.ready(FakeTracker([ticket("DEMO-1", "DEMO-0")]), {})
-        self.assertEqual(answer.status, "READY")
-        self.assertEqual([one.key for one in answer.ready], ["DEMO-1"])
-
-    def test_the_order_puts_a_dependency_first(self):
-        adapter = FakeTracker([ticket("DEMO-1"), ticket("DEMO-2", "DEMO-1"),
-                               ticket("DEMO-3", "DEMO-2")], page_size=10)
-        answer = readiness.ready(adapter, {}, page_size=10)
-        self.assertEqual([one.key for one in answer.ready],
-                         ["DEMO-1", "DEMO-2", "DEMO-3"])
-
-    def test_the_order_is_the_same_twice(self):
-        adapter = FakeTracker([ticket("DEMO-2", "DEMO-1"), ticket("DEMO-1"),
-                               ticket("DEMO-0")], page_size=10)
-        one = readiness.ready(adapter, {}, page_size=10)
-        two = readiness.ready(adapter, {}, page_size=10)
-        self.assertEqual([one.key for one in one.ready],
-                         [one.key for one in two.ready])
-        self.assertEqual(one.as_dict()["ready"], two.as_dict()["ready"])
-
-    def test_unblocked_tickets_come_before_tied_ones(self):
-        adapter = FakeTracker([ticket("DEMO-9", "DEMO-1"), ticket("DEMO-2"),
-                               ticket("DEMO-1")], page_size=10)
-        answer = readiness.ready(adapter, {}, page_size=10)
-        self.assertEqual([one.key for one in answer.ready],
-                         ["DEMO-1", "DEMO-2", "DEMO-9"])
+    def test_the_adapter_gets_one_link_with_its_direction(self):
+        inward = project_config.adapter_link(config())
+        outward = project_config.adapter_link(
+            config(**{"tracker.blocks_link": "blocks"}))
+        self.assertEqual(inward, {"name": "is blocked by",
+                                  "direction": "inward"})
+        self.assertEqual(outward, {"name": "blocks", "direction": "outward"})
 
 
 class _Store(unittest.TestCase):
@@ -280,169 +437,266 @@ class _Store(unittest.TestCase):
         self.spool.mkdir()
         self.state.mkdir()
         ledger_module.Ledger.create(self.db).close()
+        self.config = config()
+        self.read = readiness.scan(
+            FakeTracker([ticket("A-1"), ticket("A-2", dependencies=("A-1",))]),
+            self.config).as_dict()
 
-    def commands(self, adapter):
-        handlers = readiness.ReadinessHandlers(adapter)
-        commands = state_commands.StateCommands(self.db, self.spool, self.state,
-                                                handlers=handlers.mapping())
+    def commands(self):
+        commands = state_commands.StateCommands(
+            self.db, self.spool, self.state,
+            handlers=readiness.ReadinessHandlers().mapping())
         self.addCleanup(commands.close)
         return commands
 
-    def request(self, payload, rid="00000000000000000001-r001"):
-        return ifc.StateRequest(request_id=rid, sid="sid-pln", verb="readiness_scan",
-                                register_revision=0, payload=payload,
-                                requested_at="2026-12-24T00:00:00")
+    def request(self, payload=None, rid="00000000000000000001-r001"):
+        body = {"project_id": "proj-fixture", "read": self.read}
+        body.update(payload or {})
+        return ifc.StateRequest(request_id=rid, sid="sid-pln",
+                                verb="readiness_scan", register_revision=0,
+                                payload=body, requested_at="2026-12-24T00:00:00")
 
     def events(self, entity_id="proj-fixture"):
         return ledger_module.Ledger.open(self.db).events("readiness", entity_id)
 
 
 class Record(_Store):
-    def test_no_ready_work_is_one_blocked_decision_event(self):
-        commands = self.commands(FakeTracker([]))
-        answer = commands.apply(self.request({"project_id": "proj-fixture"}))
+    def test_the_read_becomes_one_event(self):
+        answer = self.commands().apply(self.request())
         self.assertTrue(answer.ok, answer)
-        self.assertEqual(answer.payload["status"], "BLOCKED")
-        self.assertEqual(answer.payload["reason"], "no_ready_work")
         rows = self.events()
         self.assertEqual(len(rows), 1, rows)
-        self.assertEqual(rows[0].kind, "decision")
-        self.assertEqual(rows[0].payload["status"], "BLOCKED")
-        self.assertEqual(rows[0].payload["reason"], "no_ready_work")
+        self.assertEqual(rows[0].payload["digest"], self.read["digest"])
+        self.assertEqual(rows[0].payload["selection"], {"keys": ["A-1", "A-2"]})
 
-    def test_a_read_board_is_recorded_with_its_order(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-2", "DEMO-1"),
-                                              ticket("DEMO-1")], page_size=10))
-        answer = commands.apply(self.request(
-            {"project_id": "proj-fixture", "query": {}, "page_size": 10}))
-        self.assertTrue(answer.ok, answer)
-        self.assertEqual(answer.payload["status"], "READY")
-        self.assertEqual(answer.payload["ready"], ["DEMO-1", "DEMO-2"])
-        rows = self.events()
-        self.assertEqual(len(rows), 1, rows)
-        self.assertEqual(rows[0].payload["ready"], ["DEMO-1", "DEMO-2"])
-
-    def test_the_blocked_page_is_named_in_the_record(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-1")],
-                                             unknown_page=1))
-        answer = commands.apply(self.request({"project_id": "proj-fixture"}))
-        self.assertTrue(answer.ok, answer)
-        rows = self.events()
-        self.assertEqual(rows[0].payload["reason"], "adapter_unknown")
-        self.assertEqual(rows[0].payload["blocked"][0]["code"],
-                         ifc.ADAPTER_UNKNOWN)
-        self.assertEqual(rows[0].payload["blocked"][0]["reason"],
-                         "adapter_unknown")
-        self.assertEqual(rows[0].payload["blocked"][0]["page"], 1)
-
-    def test_a_scan_without_a_project_is_refused(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
-        answer = commands.apply(self.request({}))
-        self.assertFalse(answer.ok, answer)
-        self.assertEqual(answer.code, ifc.REQUEST_INVALID)
-        self.assertEqual(self.events("anything"), [])
-
-    def test_the_cycle_is_the_refused_answer(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-1", "DEMO-2"),
-                                              ticket("DEMO-2", "DEMO-1")]))
-        answer = commands.apply(self.request({"project_id": "proj-fixture"}))
+    def test_a_changed_read_is_refused(self):
+        altered = dict(self.read)
+        altered["tickets"] = list(altered["tickets"]) + [
+            {"key": "A-9", "state": "CODING", "dependencies": []}]
+        answer = self.commands().apply(self.request({"read": altered}))
         self.assertFalse(answer.ok, answer)
         self.assertEqual(answer.code, ifc.SCHEMA_REFUSED)
-        self.assertIn("cycle", answer.payload.get("detail", ""))
+        self.assertEqual(self.events(), [])
+
+    def test_a_read_without_two_board_reads_is_refused(self):
+        altered = dict(self.read, board_reads=0)
+        altered.pop("digest", None)
+        answer = self.commands().apply(self.request({"read": altered}))
+        self.assertFalse(answer.ok, answer)
+        self.assertIn(answer.code, (ifc.REQUEST_INVALID, ifc.SCHEMA_REFUSED))
+
+    def test_a_failed_ledger_read_refuses_rather_than_unknown(self):
+        # R8: "the ledger does not know it" is a successful query with no row; a
+        # query that fails is a refusal of the record
+        import sqlite3
+        empty = sqlite3.connect(":memory:")
+        self.addCleanup(empty.close)
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            readiness.ReadinessHandlers._ledger_states(empty, ["A-1"])
+        self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED)
+        # nobody asked: no query, no answer
+        self.assertEqual(
+            readiness.ReadinessHandlers._ledger_states(empty, []), {})
+
+    def test_a_successful_query_with_no_row_is_unknown(self):
+        # the table is there and holds nothing for this blocker: that is unknown,
+        # and the dependent is judged by the tracker alone
+        self.assertEqual(
+            readiness.ReadinessHandlers._ledger_states(
+                ledger_module.Ledger.open(self.db).connection(), ["A-1"]), {})
+
+    def test_every_answer_the_scan_can_give_is_recordable(self):
+        """R11: whatever scan answers, the handler records it."""
+        cases = {
+            "ready": (FakeTracker([ticket("A-1"), ticket("A-2",
+                                                         dependencies=("A-1",))]),
+                      {"selection.keys": ["A-1", "A-2"]}),
+            "blocked": (FakeTracker([ticket("A-1", state="BLOCKED"),
+                                     ticket("A-2")]),
+                        {"selection.keys": ["A-1", "A-2"]}),
+            "fault": (FakeTracker([ticket("A-1")], page_size=1, fault_page=1,
+                                  fault=TimeoutError("slow")),
+                      {"selection.keys": ["A-1"]}),
+            "empty": (FakeTracker([]), {"selection": {"epic": "E-1"}}),
+            "cycle": (FakeTracker([ticket("A-1", dependencies=("A-2",)),
+                                   ticket("A-2", dependencies=("A-1",))]),
+                      {"selection.keys": ["A-1", "A-2"]}),
+        }
+        commands = self.commands()
+        for number, (name, (adapter, changes)) in enumerate(sorted(
+                cases.items())):
+            with self.subTest(case=name):
+                body = readiness.scan(adapter, config(**changes)).as_dict()
+                answer = commands.apply(self.request(
+                    {"read": body},
+                    rid="0000000000000000003%d-%s" % (number, name)))
+                self.assertTrue(answer.ok, (name, answer))
 
     def test_the_same_request_twice_is_one_event(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
-        request = self.request({"project_id": "proj-fixture"})
-        first = commands.apply(request)
-        again = commands.apply(request)
-        self.assertTrue(first.ok and again.ok, (first, again))
-        self.assertEqual(first.payload["ready"], again.payload["ready"])
+        commands = self.commands()
+        self.assertTrue(commands.apply(self.request()).ok)
+        self.assertTrue(commands.apply(self.request()).ok)
         self.assertEqual(len(self.events()), 1)
-
-    def test_a_restart_still_answers_and_adds_no_event(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
-        request = self.request({"project_id": "proj-fixture"})
-        self.assertTrue(commands.apply(request).ok)
-        commands.close()
-        # a new writer over the same store: the request is answered, not re-run
-        second = self.commands(FakeTracker([ticket("DEMO-2")]))
-        answer = second.apply(request)
-        self.assertTrue(answer.ok, answer)
-        self.assertEqual(answer.payload["ready"], ["DEMO-1"])
-        self.assertEqual(len(self.events()), 1)
-
-    def test_a_new_request_after_a_restart_is_the_next_revision(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
-        self.assertTrue(commands.apply(self.request(
-            {"project_id": "proj-fixture"}, rid="00000000000000000001-r001")).ok)
-        commands.close()
-        second = self.commands(FakeTracker([ticket("DEMO-2")]))
-        self.assertTrue(second.apply(self.request(
-            {"project_id": "proj-fixture"}, rid="00000000000000000002-r002")).ok)
-        rows = self.events()
-        self.assertEqual([row.revision_after for row in rows], [1, 2])
 
     def test_the_default_clock_writes_a_real_timestamp(self):
-        # no clock injected: the handler's event time is the machine's
-        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
-        self.assertTrue(commands.apply(self.request(
-            {"project_id": "proj-fixture"})).ok)
+        self.assertTrue(self.commands().apply(self.request()).ok)
         at = self.events()[0].at
         parsed = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%S")
         self.assertEqual(parsed.year, datetime.datetime.now().year)
 
-    def test_a_wrong_shaped_payload_is_a_refused_answer(self):
-        commands = self.commands(FakeTracker([ticket("DEMO-1")]))
-        for payload in ({"project_id": 3},
-                        {"project_id": "proj-fixture", "query": []},
-                        {"project_id": "proj-fixture", "page_size": "5"}):
-            with self.subTest(payload=payload):
-                answer = commands.apply(self.request(payload))
-                self.assertFalse(answer.ok, answer)
-                self.assertIn(answer.code, (ifc.REQUEST_INVALID,
-                                            ifc.ARGUMENT_MISSING))
+
+SCAN_TOOL = '''
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+import interfaces as ifc
+import ledger as ledger_module
+import project_config, readiness, state_commands
+
+class Slow:
+    def list_ready(self, query):
+        time.sleep(0.3)
+        page = int(query.get("page", 1)); size = int(query.get("page_size", 2))
+        board = [ifc.TicketView(key="A-1", state="CODING", revision=1)]
+        start = (page - 1) * size
+        return board[start:start + size]
+    def read_ticket(self, key):
+        return None
+
+body = json.loads(sys.argv[6])
+read = readiness.scan(Slow(), project_config.validate(body))
+commands = state_commands.StateCommands(sys.argv[2], sys.argv[3], sys.argv[4],
+                                        handlers=readiness.ReadinessHandlers().mapping())
+request = ifc.StateRequest(request_id=sys.argv[5], sid="sid-pln",
+                           verb="readiness_scan", register_revision=0,
+                           payload={"project_id": "proj-fixture",
+                                    "read": read.as_dict()},
+                           requested_at="2026-12-24T00:00:00")
+answer = commands.apply(request)
+commands.close()
+print(json.dumps({"ok": answer.ok, "code": answer.code,
+                  "status": (answer.payload or {}).get("status")}))
+'''
 
 
-class Shape(unittest.TestCase):
-    """A graph document that is not the shape is one typed refusal."""
+class Concurrency(_Store):
+    def test_two_processes_scan_and_record_at_once(self):
+        tool = self.root / "scan_tool.py"
+        tool.write_text(SCAN_TOOL, encoding="utf-8")
+        body = json.dumps({"schema": "bvh.project-config/v1",
+                           "project_id": "proj-fixture",
+                           "tracker": {"kind": "fixture",
+                                       "statuses": {"workable": ["CODING"],
+                                                    "done": ["DONE"], "held": []}},
+                           "code": {"host": "fixture-host"},
+                           "selection": {"keys": ["A-1"]},
+                           "plan_home": {"kind": "comment"},
+                           "verification": {"trusted_commands": [["make"]]},
+                           "settings": {"release_refs": []}, "policy": {},
+                           "data_policy": {"scan": "secret-engine/v1",
+                                           "fail_closed": True}})
+        script = [sys.executable, str(tool), str(ROOT / "core"), str(self.db),
+                  str(self.spool), str(self.state)]
+        first = subprocess.Popen(script + ["00000000000000000011-a001", body],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True)
+        second = subprocess.Popen(script + ["00000000000000000012-a002", body],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True)
+        out, err = first.communicate(timeout=180)
+        out2, err2 = second.communicate(timeout=180)
+        self.assertEqual(first.returncode, 0, err)
+        self.assertEqual(second.returncode, 0, err2)
+        for answer in (json.loads(out), json.loads(out2)):
+            self.assertTrue(answer["ok"], answer)
+        self.assertEqual(len(self.events()), 2)
 
-    CASES = (
-        ("not an object", ["DEMO-1"]),
-        ("tickets missing", {"schema": "bvh.readiness/v1"}),
-        ("tickets is an object", {"tickets": {"DEMO-1": []}}),
-        ("a ticket is a list", {"tickets": [["DEMO-1"]]}),
-        ("a ticket has no key", {"tickets": [{"dependencies": []}]}),
-        ("dependencies is text", {"tickets": [{"key": "DEMO-1",
-                                               "dependencies": "DEMO-2"}]}),
-        ("a dependency is a number", {"tickets": [{"key": "DEMO-1",
-                                                   "dependencies": [2]}]}),
-        ("revision is text", {"tickets": [{"key": "DEMO-1", "revision": "1"}]}),
-        ("an unknown ticket key", {"tickets": [{"key": "DEMO-1", "colour": 2}]}),
-        ("an unknown document key", {"tickets": [], "extra": 1}),
-        ("another schema", {"schema": "bvh.readiness/v2", "tickets": []}),
-    )
 
-    def test_every_wrong_graph_shape_is_one_typed_refusal(self):
-        for name, document in self.CASES:
-            with self.subTest(case=name):
-                with self.assertRaises(ifc.InterfaceRefused) as ctx:
-                    readiness._tickets_from(document)
-                self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED, name)
-        self.assertEqual(len(self.CASES), 11)
+class Property(unittest.TestCase):
+    """R12: 1,000 random boards against a plain second calculation."""
 
-    def test_a_row_that_is_not_an_object_says_so(self):
-        # the row guard is what names the fault; the key check behind it would
-        # otherwise refuse the same row as an unknown key
-        with self.assertRaises(ifc.InterfaceRefused) as ctx:
-            readiness._tickets_from({"tickets": [["DEMO-1"]]})
-        self.assertIn("every ticket is an object", str(ctx.exception))
+    def test_a_thousand_boards_agree_with_a_plain_count(self):
+        rng = random.Random(20261224)
+        statuses = {"workable": ["CODING"], "done": ["DONE"], "held": ["BLOCKED"]}
+        started = time.time()
+        for number in range(1000):
+            size = rng.randint(0, 8)
+            keys = ["P-%d" % (index + 1) for index in range(size)]
+            states = {key: rng.choice(["CODING", "DONE", "BLOCKED", "odd", None])
+                      for key in keys}
+            links = {key: sorted(set(rng.sample(keys, rng.randint(0, min(2, size)))))
+                     for key in keys}
+            offboard = {}
+            for position, key in enumerate(keys):
+                for dep in links[key]:
+                    if rng.random() < 0.1:
+                        # a blocker that is on no page: a key of its own
+                        away = "X-%d" % (position + 1)
+                        links[key] = [away if one == dep else one
+                                      for one in links[key]]
+                        offboard[away] = rng.choice(["DONE", "CODING"])
+            rows = [{"key": key, "state": states[key],
+                     "dependencies": links[key]} for key in keys]
+            body = readiness.Read(kind="fixture", statuses=statuses,
+                                  selection={"epic": "E-1"} if not keys else
+                                  {"keys": keys}, tickets=rows,
+                                  offboard={key: {"read": True, "state": value}
+                                            for key, value in offboard.items()},
+                                  board_reads=2, pages=1)
+            answer = readiness.judge(body)
+            plain = self.plain(keys, states, links, offboard, statuses)
+            # every ticket accounted for exactly once
+            seen = [one["key"] for one in answer.ready] + \
+                [one["key"] for one in answer.blocked]
+            self.assertEqual(sorted(seen), sorted(keys), number)
+            # nothing open is measurably ready by the plain count
+            self.assertEqual(sorted(answer.keys()), sorted(plain), number)
+            if answer.ready:
+                self.assertEqual(answer.status, "READY", number)
+            # whatever scan can answer, the document round-trips: the handler's
+            # gate accepts it (R11)
+            again = readiness.read_from(body.as_dict())
+            self.assertEqual(again.digest, body.digest, number)
+        self.assertLess(time.time() - started, 30.0)
 
-    def test_the_declared_schema_is_checked_not_believed(self):
-        # no claim: read; a claim that is not this reader's: refused
-        self.assertEqual(readiness._tickets_from({"tickets": []}), [])
-        with self.assertRaises(ifc.InterfaceRefused) as ctx:
-            readiness._tickets_from({"schema": "bvh.readiness/v2", "tickets": []})
-        self.assertIn("bvh.readiness/v2", str(ctx.exception))
+    def plain(self, keys, states, links, offboard, statuses):
+        """A second calculation: reachability, then a transitive block."""
+        workable, done = set(statuses["workable"]), set(statuses["done"])
+        known = dict(states)
+        known.update(dict(offboard))
+        known.update(states)
+
+        def reachable(start):
+            seen, stack = set(), list(links.get(start, ()))
+            while stack:
+                key = stack.pop()
+                if key in seen:
+                    continue
+                seen.add(key)
+                stack.extend(links.get(key, ()))
+            return seen
+
+        cyclic = {key for key in keys if key in reachable(key)}
+        blocked_by_cycle = set(cyclic)
+        changed = True
+        while changed:
+            changed = False
+            for key in keys:
+                if key in blocked_by_cycle:
+                    continue
+                if any(dep in blocked_by_cycle or dep in cyclic
+                       for dep in links.get(key, ())):
+                    blocked_by_cycle.add(key)
+                    changed = True
+        ready = []
+        for key in keys:
+            if key in blocked_by_cycle:
+                continue
+            if known.get(key) not in workable:
+                continue
+            if any(known.get(dep) not in done for dep in links.get(key, ())):
+                continue
+            ready.append(key)
+        return ready
 
 
 class Cli(unittest.TestCase):
@@ -450,68 +704,52 @@ class Cli(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="rd-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def run_cli(self, document, name="graph.json", cwd=None):
+    def run_cli(self, document, name="graph.json"):
         path = self.tmp / name
         path.write_text(json.dumps(document), encoding="utf-8")
         return subprocess.run([sys.executable, str(CLI), "--graph", name],
                               capture_output=True, text=True, timeout=120,
-                              cwd=str(cwd or self.tmp))
+                              cwd=str(self.tmp))
 
-    def test_a_graph_answers_its_order(self):
-        done = self.run_cli({"schema": "bvh.readiness/v1", "tickets": [
-            {"key": "DEMO-2", "dependencies": ["DEMO-1"]},
-            {"key": "DEMO-1", "dependencies": []}]})
+    def document(self, tickets):
+        body = readiness.Read(kind="fixture",
+                              statuses={"workable": ["CODING"], "done": ["DONE"],
+                                        "held": []},
+                              selection={"epic": "E-1"}, tickets=tickets,
+                              board_reads=2, pages=1)
+        return body.as_dict()
+
+    def test_a_ready_board_exits_zero(self):
+        done = self.run_cli(self.document([{"key": "A-1", "state": "CODING",
+                                            "dependencies": []}]))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(json.loads(done.stdout)["ready"], ["DEMO-1", "DEMO-2"])
 
-    def test_a_cycle_exits_one_with_its_code(self):
-        done = self.run_cli({"tickets": [
-            {"key": "DEMO-1", "dependencies": ["DEMO-2"]},
-            {"key": "DEMO-2", "dependencies": ["DEMO-1"]}]})
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        report = json.loads(done.stdout)
-        self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
-        self.assertIn("cycle", report["detail"])
+    def test_an_honest_empty_board_exits_zero(self):
+        done = self.run_cli(self.document([]))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_blocked_board_exits_three(self):
+        done = self.run_cli(self.document([{"key": "A-1", "state": "BLOCKED",
+                                            "dependencies": []}]))
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+
+    def test_a_refused_input_exits_two(self):
+        for document in (["DEMO-1"], {"tickets": [], "kind": "nope"}):
+            with self.subTest(document=str(document)[:30]):
+                done = self.run_cli(document) if isinstance(document, dict) \
+                    else subprocess.run([sys.executable, str(CLI), "--graph",
+                                         "graph.json"], capture_output=True,
+                                        text=True, timeout=120,
+                                        cwd=str(self.tmp))
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertNotIn("Traceback", done.stdout + done.stderr)
 
     def test_the_entry_point_as_it_ships(self):
-        # the shipped CLI, a relative path from the folder the graph sits in,
-        # nothing injected: what a governor runs
-        here = os.getcwd()
-        try:
-            done = self.run_cli({"schema": "bvh.readiness/v1", "tickets": [
-                {"key": "DEMO-1", "dependencies": []}]}, name="graph.json",
-                cwd=self.tmp)
-        finally:
-            os.chdir(here)
+        done = self.run_cli(self.document([{"key": "A-1", "state": "CODING",
+                                            "dependencies": []}]))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         report = json.loads(done.stdout)
-        self.assertTrue(report["ok"])
-        self.assertEqual(report["ready"], ["DEMO-1"])
-
-    def test_every_wrong_graph_shape_exits_one_without_a_traceback(self):
-        # the reader refuses all eleven shapes; the shipped CLI is run on one of
-        # each kind, since each run is a process (the file's budget)
-        chosen = [case for case in Shape.CASES
-                  if case[0] in ("not an object", "tickets is an object",
-                                 "dependencies is text",
-                                 "another schema")]
-        self.assertEqual(len(chosen), 4)
-        for name, document in chosen:
-            with self.subTest(case=name):
-                done = self.run_cli(document)
-                self.assertEqual(done.returncode, 1, name + done.stdout)
-                report = json.loads(done.stdout)
-                self.assertIn(report["code"],
-                              (ifc.SCHEMA_REFUSED, "inputs_incomplete"), name)
-                self.assertNotIn("Traceback", done.stdout + done.stderr, name)
-
-    def test_a_missing_graph_file_refuses(self):
-        done = subprocess.run([sys.executable, str(CLI), "--graph", "absent.json"],
-                              capture_output=True, text=True, timeout=120,
-                              cwd=str(self.tmp))
-        self.assertEqual(done.returncode, 1)
-        self.assertEqual(json.loads(done.stdout)["code"], "inputs_incomplete")
-        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(report["status"], "READY")
 
 
 if __name__ == "__main__":

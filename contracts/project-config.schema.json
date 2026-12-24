@@ -1,8 +1,8 @@
 {
   "$id": "bvh.project-config/v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "bvh.project-config/v1 — the CFG-1 project config",
-  "description": "One project, onboarded from this file alone. core/project_config.py is the validator (stdlib only); this file is the shape it enforces. A new project is a config and never a code change: no provider, host or project name appears here.",
+  "title": "bvh.project-config/v1 \u2014 the CFG-1 project config",
+  "description": "One project, onboarded from this file alone. core/project_config.py is the validator (stdlib only); this file is the shape it enforces, and the tests check the file's claims against the validator's behaviour. A new project is a config and never a code change.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -23,53 +23,139 @@
     },
     "project_id": {
       "type": "string",
-      "minLength": 1,
-      "description": "The one id the ledger, the leases and the config agree on."
+      "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
+      "description": "The one id the ledger, the leases and the config agree on: lower case, no space."
     },
     "tracker": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind"],
+      "required": [
+        "kind",
+        "statuses"
+      ],
       "properties": {
         "kind": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Exactly one provider. A list, a second provider block or a list of trackers is refused: CFG-1's 'exactly one tracker.kind'."
+          "enum": [
+            "jira",
+            "bitbucket",
+            "github",
+            "fixture"
+          ],
+          "description": "Exactly one provider, from the closed list the adapters have; its issue keys have that provider's shape (core/project_config.py's KEY_PATTERNS)."
         },
-        "url": {"type": "string", "minLength": 1},
-        "project": {"type": "string", "minLength": 1},
-        "blocks_link": {
+        "url": {
           "type": "string",
-          "minLength": 1,
+          "pattern": "^https?://[^/@\\s:]+(?::[0-9]+)?(?:/[^\\s@]*)?$",
+          "description": "http(s), a host, and no credentials: user info, a token in the query and a credential-shaped argument are refused and never echoed."
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "blocks_link": {
+          "enum": [
+            "is blocked by",
+            "blocks"
+          ],
           "default": "is blocked by",
-          "description": "A24: the link that means 'must be complete first'. The provider's inward link is the default; every adapter normalises into TicketView.dependencies."
+          "description": "A24: the link that means 'must be complete first'. `is blocked by` is inward (the linked key must finish first); `blocks` is outward (the linked key waits for this one). Links in both directions between one pair are a cycle of two."
+        },
+        "blocker_wait": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "description": "How many off-board blockers one scan reads before the rest are named `blocker_not_read`."
+        },
+        "statuses": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "workable",
+            "done",
+            "held"
+          ],
+          "properties": {
+            "workable": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The tracker's own status text that lets work begin or go on. Compared exactly."
+            },
+            "done": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Statuses that mean finished; a blocker is complete only here and when landed."
+            },
+            "held": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Statuses that cannot start work. May be empty; no text may appear in two lists."
+            }
+          },
+          "description": "R1: the project's own words. Any other status, or none, is `state_unknown`."
         }
       }
     },
     "code": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["host"],
+      "required": [
+        "host"
+      ],
       "properties": {
-        "host": {"type": "string", "minLength": 1},
-        "repo": {"type": "string", "minLength": 1},
-        "default_branch": {"type": "string", "minLength": 1}
+        "host": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"
+        },
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"
+        },
+        "default_branch": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "selection": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "keys": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "epic": {"type": ["string", "null"]},
-        "milestone": {"type": ["string", "null"]}
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "epic": {
+          "type": "string",
+          "minLength": 1
+        },
+        "milestone": {
+          "type": "string",
+          "minLength": 1
+        }
       },
-      "description": "At least one of keys, epic or milestone names work; a selection that names nothing is refused."
+      "description": "Exactly one of keys, epic or milestone. `keys` are ticket keys of the tracker kind's own shape, exact, no duplicates; every selected key is on the board or read singly, and one that cannot be found is blocked `selected_key_missing`."
     },
     "plan_home": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind"],
+      "required": [
+        "kind"
+      ],
       "properties": {
         "kind": {
           "const": "comment",
@@ -77,15 +163,20 @@
         },
         "allowed_authors": {
           "type": "array",
-          "items": {"type": "string", "minLength": 1},
-          "description": "The authors whose comment is the owner's plan."
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:[._@-][a-z0-9]+)*$"
+          },
+          "description": "The authors whose comment is the owner's plan. Absent or empty means nobody may edit the plan."
         }
       }
     },
     "verification": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["trusted_commands"],
+      "required": [
+        "trusted_commands"
+      ],
       "properties": {
         "trusted_commands": {
           "type": "array",
@@ -93,14 +184,19 @@
           "items": {
             "type": "array",
             "minItems": 1,
-            "items": {"type": "string", "minLength": 1}
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "One or more texts; the first is not empty; an item may hold a space (a path with one) and a single program is a complete argv. A control character is refused."
           },
-          "description": "argv, never a command string."
+          "description": "argv, never a joined command line and never a shell."
         },
         "verify_timeout_s": {
           "type": "number",
           "minimum": 600,
-          "description": "timeout_stack.DEFAULT_VERIFY_TIMEOUT_S: a config may raise the verifier budget, never lower it."
+          "maximum": 86400,
+          "description": "timeout_stack.DEFAULT_VERIFY_TIMEOUT_S is the floor: a config may raise the verifier budget, never lower it, and the number is finite."
         },
         "stagnation_threshold": {
           "type": "integer",
@@ -117,17 +213,21 @@
         "dispatch_timeout_s": {
           "type": "number",
           "exclusiveMinimum": 0,
+          "maximum": 86400,
           "description": "With grace_s, sized through timeout_stack; a stack that does not nest is refused."
         },
         "grace_s": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "timeout_stack.KILL_GRACE_MAX_S is the shipped ceiling and a value past it leaves the runner breaker too close: validate_stack refuses it."
+          "maximum": 60,
+          "description": "timeout_stack.KILL_GRACE_MAX_S is the ceiling and validate_stack refuses a value past it."
         },
         "lanes": {
           "type": "array",
           "minItems": 1,
-          "items": {"type": "string"},
+          "items": {
+            "type": "string"
+          },
           "description": "A subset of decisions.LANES."
         }
       }
@@ -139,10 +239,13 @@
         "auto_publish_generated": {
           "type": "boolean",
           "default": false,
-          "description": "A11: false when absent. When true, credential_profile is required."
+          "description": "A11: false when absent. When true, credential_profile is required and data_policy.publish must open the 'plan' surface."
         },
         "credential_profile": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "The profile that holds the issue-edit scope."
         }
       }
@@ -150,30 +253,80 @@
     "settings": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["release_refs"],
+      "required": [
+        "release_refs"
+      ],
       "properties": {
         "release_refs": {
           "type": "array",
-          "items": {"type": "string", "minLength": 1},
-          "description": "CFG-2/MRG-4: the release refs (names or patterns) the settings preflight reads. Required and may be empty: a project that releases from no extra branch states that here. A ref no read answers is UNKNOWN and refuses dispatch."
+          "items": {
+            "type": "string",
+            "pattern": "^refs/heads/[A-Za-z0-9._/+-]+\\*?$",
+            "description": "A full refs/heads name by git's own rules, with at most one trailing star (release/v1+hotfix is legal)."
+          },
+          "description": "CFG-2/MRG-4: the release refs the settings preflight reads, as full refs/heads names with at most one trailing star. Required and may be empty: a project that releases from no extra branch states that here."
         }
-      },
-      "description": "The settings the project relies on, named by the project (lead ruling 2026-12-24, point 1)."
+      }
     },
     "policy": {
       "type": "object",
-      "description": "The project's own policy object; the harness holds no rule of its own about its content (STO-7)."
+      "additionalProperties": false,
+      "properties": {
+        "verify_timeout_s": {
+          "type": "number",
+          "minimum": 600,
+          "maximum": 86400
+        },
+        "stagnation_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "max_dispatches": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        }
+      },
+      "description": "The same floors, restated. A value that weakens one is refused; a key nobody reads is refused; the same setting with two values is refused."
     },
     "data_policy": {
       "type": "object",
-      "required": ["scan", "fail_closed"],
+      "required": [
+        "scan",
+        "fail_closed"
+      ],
       "additionalProperties": false,
       "properties": {
-        "scan": {"type": "string", "minLength": 1},
-        "fail_closed": {"type": "boolean"},
-        "allow": {"type": "array", "items": {"type": "string", "minLength": 2}},
-        "allow_markers": {"type": "array", "items": {"type": "string", "minLength": 2}},
-        "pattern_sets": {"type": "array", "items": {"type": "string"}},
+        "scan": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fail_closed": {
+          "type": "boolean"
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 2
+          }
+        },
+        "allow_markers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 2
+          }
+        },
+        "pattern_sets": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "default"
+            ]
+          }
+        },
         "publish": {
           "type": "object",
           "additionalProperties": false,
@@ -181,13 +334,22 @@
             "surfaces": {
               "type": "array",
               "items": {
-                "enum": ["plan", "comment", "status", "anchor", "export"]
+                "enum": [
+                  "plan",
+                  "comment",
+                  "status",
+                  "anchor",
+                  "export"
+                ]
               },
               "description": "What may be published and where (plan line 178, R18), from the outbound writes STO-6 names. Absent opens nothing."
             },
             "targets": {
               "type": "array",
-              "items": {"type": "string", "minLength": 1},
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
               "description": "Destination names, for example the ticket's own comment thread."
             }
           }

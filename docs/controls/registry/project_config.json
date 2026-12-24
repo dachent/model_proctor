@@ -16,19 +16,19 @@
       ],
       "seed": {
         "files": {
-          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"tracker\": {\n    \"kind\": \"fixture-tracker\"\n  },\n  \"code\": {\n    \"host\": \"fixture-host\"\n  },\n  \"selection\": {\n    \"keys\": [\n      \"DEMO-1\"\n    ]\n  },\n  \"plan_home\": {\n    \"kind\": \"comment\"\n  },\n  \"verification\": {\n    \"trusted_commands\": [\n      [\n        \"python\",\n        \"-m\",\n        \"unittest\"\n      ]\n    ]\n  },\n  \"policy\": {},\n  \"data_policy\": {\n    \"scan\": \"secret-engine/v1\",\n    \"fail_closed\": true\n  },\n  \"settings\": {\n    \"release_refs\": [\n      \"release/*\"\n    ]\n  }\n}\n"
+          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"tracker\": {\n    \"kind\": \"fixture\",\n    \"statuses\": {\n      \"workable\": [\n        \"CODING\"\n      ],\n      \"done\": [\n        \"DONE\"\n      ],\n      \"held\": []\n    }\n  },\n  \"code\": {\n    \"host\": \"fixture-host\"\n  },\n  \"selection\": {\n    \"keys\": [\n      \"DEMO-1\"\n    ]\n  },\n  \"plan_home\": {\n    \"kind\": \"comment\"\n  },\n  \"verification\": {\n    \"trusted_commands\": [\n      [\n        \"make\"\n      ]\n    ]\n  },\n  \"settings\": {\n    \"release_refs\": []\n  },\n  \"policy\": {},\n  \"data_policy\": {\n    \"scan\": \"secret-engine/v1\",\n    \"fail_closed\": true\n  }\n}\n"
         },
-        "expect_exit": 1,
+        "expect_exit": 2,
         "expect_code": "schema_refused"
       },
       "twin": {
         "files": {
-          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"project_id\": \"proj-fixture\",\n  \"tracker\": {\n    \"kind\": \"fixture-tracker\"\n  },\n  \"code\": {\n    \"host\": \"fixture-host\"\n  },\n  \"selection\": {\n    \"keys\": [\n      \"DEMO-1\"\n    ]\n  },\n  \"plan_home\": {\n    \"kind\": \"comment\"\n  },\n  \"verification\": {\n    \"trusted_commands\": [\n      [\n        \"python\",\n        \"-m\",\n        \"unittest\"\n      ]\n    ]\n  },\n  \"policy\": {},\n  \"data_policy\": {\n    \"scan\": \"secret-engine/v1\",\n    \"fail_closed\": true\n  },\n  \"settings\": {\n    \"release_refs\": [\n      \"release/*\"\n    ]\n  }\n}\n"
+          "config.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"tracker\": {\n    \"kind\": \"fixture\",\n    \"statuses\": {\n      \"workable\": [\n        \"CODING\"\n      ],\n      \"done\": [\n        \"DONE\"\n      ],\n      \"held\": []\n    },\n    \"url\": \"https://tracker.invalid\"\n  },\n  \"code\": {\n    \"host\": \"fixture-host\"\n  },\n  \"selection\": {\n    \"keys\": [\n      \"DEMO-1\"\n    ]\n  },\n  \"plan_home\": {\n    \"kind\": \"comment\"\n  },\n  \"verification\": {\n    \"trusted_commands\": [\n      [\n        \"make\"\n      ]\n    ]\n  },\n  \"settings\": {\n    \"release_refs\": [\n      \"refs/heads/release/*\"\n    ]\n  },\n  \"policy\": {},\n  \"data_policy\": {\n    \"scan\": \"secret-engine/v1\",\n    \"fail_closed\": true,\n    \"publish\": {\n      \"surfaces\": [\n        \"plan\"\n      ]\n    }\n  },\n  \"project_id\": \"proj-fixture\"\n}\n"
         },
         "expect_exit": 0
       },
-      "acceptance_test": "core/tests/test_project_config.py::Cli::test_a_refused_config_names_its_code",
-      "note": "CFG-1, one project from one config: the seed is a config without a project_id and the shipped CLI refuses it with schema_refused; the twin is the same config with the id, which the same entry point accepts. The invented target in both shows a provider needs no code change."
+      "acceptance_test": "core/tests/test_project_config.py::Cli::test_a_refused_config_exits_two_with_a_path",
+      "note": "CFG-1, one project from one config: the seed is a config without a project_id and the shipped CLI refuses it with schema_refused and exit 2 (a refused input); the twin is the same config with the id, which the same entry point accepts. The invented target in both shows a provider needs no code change."
     }
   ]
 }

@@ -16,19 +16,19 @@
       ],
       "seed": {
         "files": {
-          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"tickets\": [\n    {\"key\": \"DEMO-1\", \"dependencies\": [\"DEMO-2\"]},\n    {\"key\": \"DEMO-2\", \"dependencies\": [\"DEMO-1\"]}\n  ]\n}\n"
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"BLOCKED\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
         },
-        "expect_exit": 1,
-        "expect_code": "schema_refused"
+        "expect_exit": 3,
+        "expect_code": "no_ready_work"
       },
       "twin": {
         "files": {
-          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"tickets\": [\n    {\"key\": \"DEMO-2\", \"dependencies\": [\"DEMO-1\"]},\n    {\"key\": \"DEMO-1\", \"dependencies\": []}\n  ]\n}\n"
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"CODING\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
         },
         "expect_exit": 0
       },
-      "acceptance_test": "core/tests/test_readiness.py::Cli::test_a_cycle_exits_one_with_its_code",
-      "note": "TRK-1: a dependency cycle is refused with schema_refused and the cycle named; the twin is the same two tickets with the edge the right way round, which the same entry point orders DEMO-1 then DEMO-2."
+      "acceptance_test": "core/tests/test_readiness.py::Cli::test_a_blocked_board_exits_three",
+      "note": "TRK-1: a board where nothing may start is BLOCKED and exits 3, with the reason named; the twin is the same board with the holding state removed, where DEMO-1 is ready and the CLI exits 0. Both are the shipped entry point over a read document."
     }
   ]
 }
