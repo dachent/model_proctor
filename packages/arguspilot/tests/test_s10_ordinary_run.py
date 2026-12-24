@@ -60,7 +60,7 @@ class OrdinaryRun(unittest.TestCase):
                 [sys.executable, str(PKG / "replay_outputs.py"), "produce",
                  "--corpus", str(CORPUS), "--out", str(out)],
                 kind="suite", owner="lane-s10", db=database, tree=tree,
-                observed=readings())
+                ttl_seconds=600, observed=readings())
             self.assertTrue(report["ok"], report)
             self.assertTrue(report["released"], report)
 
