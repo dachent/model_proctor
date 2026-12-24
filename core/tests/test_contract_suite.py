@@ -689,15 +689,19 @@ class BenchTracker:
         return self.tickets[key]
 
     def list_ready(self, query):
+        """One page of the selection, as `list_ready`'s convention has it."""
         if not query.get("keys"):
             raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no selection in the query")
+        page = query.get("page") or 1
+        size = query.get("page_size") or 50
         done = {key for key, view in self.tickets.items() if view.state == "DONE"}
-        return [self.tickets[key] for key in query["keys"]
-                if key in self.tickets
-                and all(blocker in done
-                        for blocker in self.tickets[key].dependencies)]
+        ready = [self.tickets[key] for key in query["keys"]
+                 if key in self.tickets
+                 and all(blocker in done
+                         for blocker in self.tickets[key].dependencies)]
+        return ready[(page - 1) * size:page * size]
 
     def read_settings(self):
         return [ifc.SettingView(name, state, value)
@@ -1121,9 +1125,78 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                    "every page is read, and nothing blocked is offered",
                    "did not read every page")
 
+    def test_a_short_page_is_not_the_end_of_the_read(self):
+        """A server that caps the size below what was asked loses nothing."""
+
+        class Capped(BenchTracker):
+            def list_ready(self, query):
+                return super().list_ready(dict(query, page_size=2))
+
+        scenario = self.scenario("TrackerAdapter",
+                                 "every page is read, and nothing blocked is offered")
+        scenario.run(Capped())          # one page of two, then the third
+
+    def test_an_adapter_that_ignores_page_fails(self):
+        class SamePage(BenchTracker):
+            def list_ready(self, query):
+                return super().list_ready(dict(query, page=1))
+
+        self.fails(SamePage(), "TrackerAdapter",
+                   "every page is read, and nothing blocked is offered",
+                   "repeats page")
+
+    def test_a_page_that_adds_nothing_new_fails(self):
+        class Stale(BenchTracker):
+            def list_ready(self, query):
+                if (query.get("page") or 1) == 2:
+                    return [self.tickets["PROJ-1"]]
+                return super().list_ready(dict(query, page=1, page_size=50))
+
+        self.fails(Stale(), "TrackerAdapter",
+                   "every page is read, and nothing blocked is offered",
+                   "adds nothing new")
+
+    def test_a_read_that_never_ends_fails(self):
+        class Endless(BenchTracker):
+            def list_ready(self, query):
+                return [ifc.TicketView("PROJ-%d" % (query.get("page") or 1),
+                                       "CODING", 1)]
+
+        self.fails(Endless(), "TrackerAdapter",
+                   "every page is read, and nothing blocked is offered",
+                   "still answering at page")
+
+    def test_an_order_that_offers_a_blocked_ticket_fails(self):
+        class OffersOne(BenchTracker):
+            """Offers a blocked ticket while its blocker stays unoffered."""
+
+            def list_ready(self, query):
+                offered = super().list_ready(query)
+                if (query.get("page") or 1) == 1 and "PROJ-4" in query["keys"]:
+                    offered = offered + [self.tickets["PROJ-4"]]
+                return offered
+
+        class OffersBoth(BenchTracker):
+            """Offers a ticket beside the blocker it depends on."""
+
+            def list_ready(self, query):
+                if (query.get("page") or 1) > 1:
+                    return []
+                offered = super().list_ready(dict(query, page=1, page_size=50))
+                return offered + [self.tickets["PROJ-4"], self.tickets["PROJ-5"]]
+
+        self.fails(OffersOne(), "TrackerAdapter",
+                   "every page is read, and nothing blocked is offered",
+                   "is offered as ready while")
+        self.fails(OffersBoth(), "TrackerAdapter",
+                   "every page is read, and nothing blocked is offered",
+                   "is not an order at all")
+
     def test_an_adapter_that_offers_a_cycle_member_fails(self):
         class Offers(BenchTracker):
             def list_ready(self, query):
+                if (query.get("page") or 1) > 1:
+                    return []
                 return [self.tickets[key] for key in query["keys"]
                         if key in self.tickets]
 
@@ -1139,30 +1212,6 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
 
         self.fails(NoCycle(), "TrackerAdapter", "a cycle is never offered as ready",
                    "cycle_keys")
-
-    def test_an_order_that_offers_a_blocked_ticket_fails(self):
-        class OffersOne(BenchTracker):
-            """Offers a blocked ticket while its blocker stays unoffered."""
-
-            def list_ready(self, query):
-                offered = super().list_ready(query)
-                if "PROJ-4" in query["keys"]:
-                    offered = offered + [self.tickets["PROJ-4"]]
-                return offered
-
-        class OffersBoth(BenchTracker):
-            """Offers a ticket beside the blocker it depends on."""
-
-            def list_ready(self, query):
-                return [self.tickets[key] for key in query["keys"]
-                        if key in self.tickets]
-
-        self.fails(OffersOne(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
-                   "is offered as ready while")
-        self.fails(OffersBoth(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
-                   "is not an order at all")
 
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):

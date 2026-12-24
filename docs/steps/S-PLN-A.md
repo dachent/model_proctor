@@ -27,6 +27,18 @@ declarations those four rules need (`ready_keys`, `cycle_keys`,
 `tracker_settings`, `host_settings`, `field_name`); a scenario that needs one and
 does not find it **fails**, never skips.
 
+**Paging (lead ruling, 2026-12-24).** A selection is read with the query the
+frozen signature already takes: `page` (from 1) and `page_size`, one page per
+call, and the reader goes on until a page comes back **empty**. A short page is
+not the end, because a server may cap the size below what was asked; a repeated
+page, a page whose keys were all read already, a key twice on one page, or
+`MAX_PAGES` (20) reached is `pagination_unverified` and never an order, so no
+"ready" is ever built from a part. `TrackerAdapter.list_ready`'s docstring in
+`core/interfaces.py` states the convention (prose only: no signature moved, so
+its freeze hash did not), the fake caps its page size at two so a reader that
+stops at a short page loses the rest, and the tests hold one server that caps the
+size and one adapter that ignores `page`.
+
 `core/outbound_gate.py`: `set_field` is a gated write (every argument scanned,
 the lane's incidents checked, the `data_policy` applied); `read_settings` is a read
 and is passed through, on both proxies and on both interfaces.
@@ -58,11 +70,11 @@ definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
 | row (plan 5 / 5.1) | test | red without it |
 |---|---|---|
 | 5.1 R092, D3, D13 (TRK-2) — the fake passes the suite | `test_fake_adapters.py::Suite::test_the_fake_passes_every_case` | the fake answers permissively or lacks a method: `check_interface` fails on a success call or a scenario |
-| TRK-1 complete pagination, cycle refused (the suite's half) | `test_fake_adapters.py::Pagination::test_every_page_is_read`, `::Cycle::…` | the fake reads one page (`pages_read` is 1, the count assertion fails); a cycle member is offered |
+| TRK-1 complete pagination, cycle refused (the suite's half) | `test_fake_adapters.py::Pagination::test_every_page_is_read_until_an_empty_one`, `::test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end`, `test_contract_suite.py::ReadinessSettingsAndReplayTest::test_an_adapter_that_ignores_page_fails`, `::test_a_page_that_adds_nothing_new_fails`, `::test_a_read_that_never_ends_fails` | a reader that treats a short page as the end loses `PROJ-8`; a page repeated, a page with nothing new or a read that never ends is not caught; a cycle member is offered |
 | CFG-2's read surface (R22) | `test_fake_adapters.py::Settings::test_a_setting_whose_outcome_is_not_shown_reads_unknown`, `::test_a_ref_the_host_does_not_know_is_refused_not_unfettered` | the reference answers every ref, or reports `unknown` as `present` |
 | PLN-4's replay (the suite's half) | `test_fake_adapters.py::FieldWrite::test_a_replayed_assignment_is_refused_and_the_first_is_found` | the same intent key writes twice |
 | STO-6/STO-7 on the new write | `test_outbound_gate.py` sweeps (`TRACKER_WRITES` now includes `set_field`) | the proxy calls the inner adapter without `check_write`: the `set_field` subtests of the write sweep, the raw-text sweep and the argument sweep fail |
-| the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (nine negative controls) | any of the four rules is removed from a scenario |
+| the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (fourteen negative controls) | any of the four rules is removed from a scenario |
 | the leak | `test_state_schema.py::VersionTest::test_a_file_that_is_not_a_database_leaves_no_connection_open` | the old `_open_readonly` leaves the handle open (the closed-check sees `file is not a database`) |
 | CTL-1 on the entry point | `docs/controls/registry/conformance.json`, run by `core/seed_runner.py --all` | a seed that passes, or a twin that fails |
 

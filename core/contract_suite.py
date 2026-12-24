@@ -56,6 +56,12 @@ SEED_DEFAULTS = {"base_ref": "integration/s1", "ticket_key": "PROJ-1",
 # (the ticket field `set_field` writes; "assignment" when absent). A scenario that
 # needs one of them and does not find it fails, never skips: a conformance run
 # that proves nothing is the failure this suite exists to prevent.
+#
+# A selection is read page by page: the query carries `page` (from 1) and
+# `page_size`, and the reader goes on until a page comes back **empty**. A short
+# page is not the end (a server may cap the size below what was asked); a
+# repeated page, a page with nothing new, or `MAX_PAGES` reached is
+# pagination_unverified and never an order (TRK-1).
 
 
 class SkipCall(Exception):
@@ -943,23 +949,61 @@ def _check_settings_read(what, stated, declared=None):
                                 f"the fixture has it {state!r}")
 
 
-def _scenario_readiness_pages(impl):
-    """TRK-1: every page is read, and nothing blocked is offered as ready.
+MAX_PAGES = 20
 
-    The selection is the whole board the fixture declares — the ready keys *and*
-    the cycle, where there is one — so a page dropped on the way and a blocked
-    ticket offered as ready are both visible in one answer.
+
+def _read_board(impl, selection, page_size=3):
+    """Read a selection page by page until an **empty** page; return its tickets.
+
+    The query carries `page` (from 1) and `page_size`, the convention the frozen
+    `list_ready` signature takes. The reader takes what each page gives and goes
+    on until a page comes back empty: a **short** page is not the end, because a
+    server may cap the size below what was asked, and ending there would drop the
+    rest in silence.
+
+    A repeated page, a page whose keys are all ones already read, a key twice on
+    one page, or `MAX_PAGES` reached is `pagination_unverified`: a part of the
+    board is never an order, and the read stops rather than answering with what
+    it had.
     """
+    seen = []
+    keys_seen = set()
+    previous = None
+    for page in range(1, MAX_PAGES + 1):
+        answer = impl.list_ready({"keys": list(selection), "page": page,
+                                  "page_size": page_size})
+        if not isinstance(answer, list):
+            raise ContractError(f"list_ready page {page} returned {answer!r}, "
+                                "not a list")
+        keys = [ticket.key for ticket in answer]
+        if not keys:
+            return seen
+        if len(keys) != len(set(keys)):
+            raise ContractError(f"page {page} carries {keys}, a key twice: "
+                                "pagination_unverified")
+        if previous is not None and keys == previous:
+            raise ContractError(f"page {page} repeats page {page - 1} ({keys}): "
+                                "pagination_unverified, and a repeated page is "
+                                "not a board")
+        if set(keys) <= keys_seen:
+            raise ContractError(f"page {page} adds nothing new ({keys} were read "
+                                "already): pagination_unverified")
+        previous = keys
+        keys_seen.update(keys)
+        seen.extend(answer)
+    raise ContractError(f"list_ready was still answering at page {MAX_PAGES}: "
+                        "pagination_unverified, and a bounded read that cannot "
+                        "end is not a board")
+
+
+def _scenario_readiness_pages(impl):
+    """TRK-1: every page is read until an empty one, and nothing blocked is ready."""
     seeds = seed_values(impl)
     ready = list(seeds.get("ready_keys") or ())
     cycle = list(seeds.get("cycle_keys") or ())
     selection = (ready + cycle) or [seeds["ticket_key"]]
-    order = impl.list_ready({"keys": selection})
-    if not isinstance(order, list):
-        raise ContractError(f"list_ready returned {order!r}, not a list")
+    order = _read_board(impl, selection)
     offered = [ticket.key for ticket in order]
-    if len(offered) != len(set(offered)):
-        raise ContractError(f"list_ready returned {offered}, a key twice")
     if ready:
         missing = [key for key in ready if key not in set(offered)]
         if missing:
@@ -1004,8 +1048,7 @@ def _scenario_readiness_cycle(impl):
             raise ContractError(
                 f"the fixture calls {cycle} a cycle, but {key} depends on "
                 f"{list(view.dependencies)}, not on {blocker}")
-    order = impl.list_ready({"keys": cycle})
-    offered = [ticket.key for ticket in order]
+    offered = [ticket.key for ticket in _read_board(impl, cycle)]
     if offered:
         raise ContractError(f"list_ready offered {offered} out of the cycle "
                             f"{cycle}: no member of a cycle is ready, and an "

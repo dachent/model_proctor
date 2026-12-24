@@ -819,7 +819,15 @@ class TrackerAdapter(Protocol):
         """ARGUMENT_MISSING on an empty key; ADAPTER_UNKNOWN is a refusal."""
 
     def list_ready(self, query: Dict[str, Any]) -> List[TicketView]:
-        """Readiness from the dependency graph; a 403/404 is blocked, not ready."""
+        """Readiness from the dependency graph; a 403/404 is blocked, not ready.
+
+        The query carries the selection (`keys`), and pages with `page` (from 1)
+        and `page_size`. One call answers **one** page, and an empty list ends
+        the read: a short page is not the end, because a server may cap the size
+        below what was asked. A member of a dependency cycle is never ready. The
+        reader goes on until the empty page; a part of the board is never an
+        order (TRK-1).
+        """
 
     def comment(self, key: str, body: str, intent_key: str) -> Delivery:
         """INTENT_KEY_REQUIRED on an empty key (LED-4)."""
