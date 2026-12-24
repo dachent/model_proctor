@@ -36,8 +36,17 @@ through B's own code, never by editing a file it reads:
   `held_many`            a restore holds more than 150 facts, a bind behind
                          them, and the run that lands as `accept_restored` does
 
-At the end the failures are over: two ticks, then two clean runs a second apart
-on every bound dir, then EQUALITY of answer and reason for every session.
+At the end the failures are over: the queue is ticked until a tick takes
+nothing (at most ten), equality of answer and reason is demanded there, then
+two clean runs a second apart on every bound dir, and equality again. Two
+differences stay, each named by state and reason family and never by seed:
+
+  a run whose own stamp lies in the future — the store clamps it to the moment
+  its request was written and the files take the stamp as written, so the store
+  reads it older by exactly the lie; and
+  a stranded bind row whose loop the board has never named — the row keeps no
+  payload, so the store cannot tell whose bind it is, while the files applied
+  it at once.
 
 The suite runs a fixed list (one sequence per failure, three without); the
 wider sweep is the script's own mode, one sequence per process at a time:
@@ -661,6 +670,35 @@ def _same(bound_session, asked):
     return str(bound_session).casefold() == str(asked).casefold()
 
 
+def _stranded_bind(side):
+    """True when B holds a bind row whose file is away and whose folder no loop
+    the board names owns.
+
+    That row keeps no payload, so the store cannot tell whose bind it is; the
+    gate blocks the loop's own sessions and a session it has nowhere, and a
+    session with a loop of its own goes free (T2). The files, which applied the
+    bind at once, can still see that session's dir. The difference is the row's
+    missing payload and nothing else: it is asked here by state, never by seed.
+    """
+    try:
+        rows, _why = loop_state._store_rows(side.db)
+        if not rows:
+            return False
+        stranded = {row[4] for row in rows.values()
+                    if row[0] == "received" and row[3] == "loop_bind"}
+        if not stranded:
+            return False
+        snapshot = state_service.read_snapshot(side._store().state_root)
+        loop_part = ((snapshot.payload or {}).get("parts") or {}).get(
+            "loop") or {}
+        known = {loop_state.sid_for(str(entry.get("loop_id") or key))
+                 for key, entry in (loop_part.get("loops") or {}).items()
+                 if isinstance(entry, dict)}
+        return bool(stranded - known)
+    except Exception:
+        return False
+
+
 def _seed(base):
     files_root, store_root = base / "files", base / "store"
     files = {name: files_root / name for name in DIRS}
@@ -677,8 +715,10 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
     steps = STEPS if steps is None else steps
     out = {"seed": seed, "failure": failure, "compared": 0,
            "files_questions": 0, "not_files": [], "differences": 0,
-           "allowed": 0, "unknown": 0, "clamped": 0, "found": [],
-           "allowed_found": [], "clamped_found": [], "log": []}
+           "allowed": 0, "unknown": 0, "clamped": 0, "stranded": 0,
+           "found": [],
+           "allowed_found": [], "clamped_found": [], "stranded_found": [],
+           "log": []}
     #: dirs whose last written run claims a finish later than its write
     future = set()
     try:
@@ -746,6 +786,14 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                     # reads it older than the files do — by the lie, no more.
                     out["clamped"] += 1
                     out["clamped_found"].append(item)
+                    continue
+                if not left[0] and right[0] and _stranded_bind(b):
+                    # the second named exception: a stranded bind row whose
+                    # loop the board has never named. The row keeps no payload,
+                    # so the store cannot tie it to this session; the files,
+                    # which applied the bind at once, can.
+                    out["stranded"] += 1
+                    out["stranded_found"].append(item)
                     continue
                 if final:
                     # the end demands equality of answer AND reason, after the
@@ -911,7 +959,8 @@ def _run(cmd, env, inp=None):
 
 class TwinTest(unittest.TestCase):
     def test_the_fixed_list_answers_the_same_at_the_end(self):
-        compared = files = allowed = unknown = differences = clamped = 0
+        compared = files = allowed = unknown = differences = 0
+        clamped = stranded = 0
         found = []
         started = time.monotonic()
         for seed, failure in FIXED:
@@ -921,15 +970,16 @@ class TwinTest(unittest.TestCase):
             allowed += out["allowed"]
             unknown += out["unknown"]
             clamped += out["clamped"]
+            stranded += out["stranded"]
             differences += out["differences"]
             found.extend(out["found"])
             self.assertEqual(out["not_files"], [],
                              "a gate question left files mode")
             self.assertEqual(differences, 0, out["found"][:3])
         print("twin fixed: %d sequences, %d comparisons (%d in files mode), "
-              "%d differences (%d allowed, %d unknown, %d clamped), %.1f s"
+              "%d differences (%d allowed, %d unknown, %d clamped, %d stranded), %.1f s"
               % (len(FIXED), compared, files, differences, allowed, unknown,
-                 clamped, time.monotonic() - started))
+                 clamped, stranded, time.monotonic() - started))
         self.assertEqual(found, [], found[:3])
         self.assertEqual(files, compared)
 
