@@ -1512,6 +1512,49 @@ class ImportRules(ImportTest):
         self.assertEqual(self.conn().execute(
             "SELECT COUNT(*) FROM loop_findings").fetchone()[0], before)
 
+    def gate(self, session=None, state_dir=None):
+        return loop_state.gate(store=self.state / "control.db",
+                               session=session, state_dir=state_dir)
+
+    def test_a_repeat_after_the_marker_only_finishes_the_renames(self):
+        """N1: a kill between the marker and the renames leaves the files; the
+        repeat renames them, and asks the store's gate nothing about a row its
+        own history has moved since (here: the stop was cleared through the
+        store, while the files still hold it)."""
+        self.write_sources()
+        (self.state_dir / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms(), "verdict": "ESCALATED", "stops": 1,
+            "stop_keys": ["KK"], "findings": 1, "wires": [], "wire_bytes": 0}),
+            encoding="utf-8")
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db", rename=False)
+        commands = self.commands(self.store())
+        self.assertFalse(self.gate(session="session-loop")[0])
+        # the owner's clear through the store: the board moves, the files do not
+        commands.apply(ifc.StateRequest(
+            request_id="%020d-r1" % 500, sid=loop_state.sid_for(
+                loop_state.loop_id_of(self.state_dir)), verb="loop_clear",
+            register_revision=0, requested_at=loop_state.utc_now(),
+            payload={"loop_id": loop_state.loop_id_of(self.state_dir),
+                     "key": "KK", "reason": "reviewed",
+                     "actor_role": "owner"}))
+        commands.publish()
+        self.assertTrue(self.gate(session="session-loop")[0])
+        rows = self.conn().execute(
+            "SELECT COUNT(*) FROM events").fetchone()[0]
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        names = sorted(one.name for one in self.state_dir.rglob("*")
+                       if one.is_file())
+        for expected in ("installed.json.imported", "delivered.jsonl.imported",
+                         "owner-inbox.jsonl.imported",
+                         "last_run.json.imported"):
+            self.assertIn(expected, names)
+        self.assertEqual(self.conn().execute(
+            "SELECT COUNT(*) FROM events").fetchone()[0], rows)
+        self.assertTrue(self.gate(session="session-loop")[0])
+
     def test_an_import_into_another_store_is_refused(self):
         """Review R6: a moved root has one store; the marker names it."""
         self.write_sources()
@@ -2553,6 +2596,33 @@ class RuleQ(_Rules):
         self.assertGreaterEqual(first, limit)
         self.assertLessEqual(first, limit + 2_000)
 
+    def test_n4_the_scan_lists_a_folders_reserves_before_its_requests(self):
+        """N4: a reserve is the writer's first act, so the scan must see it
+        before the request file it guards — never the other way round."""
+        commands = self.commands()
+        folder = commands.spool_root / self.sid()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / (".reserve-%d" % 10)).write_text("", encoding="utf-8")
+        (folder / ("req-%020d-r1.json" % 11)).write_text(
+            json.dumps({"verb": "loop_job0"}), encoding="utf-8")
+        seen = []
+        real = Path.glob
+        root = str(folder)
+
+        def listing(self, pattern, **options):
+            if str(self) == root:
+                seen.append(pattern)
+            return real(self, pattern, **options)
+
+        Path.glob = listing
+        try:
+            commands.take()
+        finally:
+            Path.glob = real
+        self.assertIn("req-*.json", seen)
+        self.assertIn(".reserve-*", seen)
+        self.assertLess(seen.index(".reserve-*"), seen.index("req-*.json"), seen)
+
 
 class RuleG(_Rules):
     """RULE G: numbers inside one folder; the binding is the newest bind of
@@ -2724,8 +2794,9 @@ class RuleG(_Rules):
         self.assertEqual(self.gate(session="nobody"), (True, "not_bound"))
 
     def test_a_stranded_bind_blocks_its_loop_not_a_session_of_its_own(self):
-        """T2: a bind whose file is away blocks the loop's sessions and a
-        session the store has nowhere, never a session with a loop of its own."""
+        """T2 with N5: the row carries the bind's session and loop, so a bind
+        whose file is away blocks exactly its own session and its loop's —
+        never a session the store has nowhere (that rule is gone)."""
         commands = self.commands()
         self.two(commands)                    # dir a: old, clean; dir b: old, STOP
         self.put(commands, "loop_bind", self.bind_payload("new"), 200)
@@ -2752,6 +2823,14 @@ class RuleG(_Rules):
         finally:
             del commands._record_handler
         self.assertEqual(self.row_state(commands, late), "received")
+        # the claim wrote the bind's session and loop beside its hash, so the
+        # gate can tie the row to them (N5)
+        stored = json.loads(commands._conn.execute(
+            "SELECT answer FROM spool_requests WHERE request_id=?",
+            (late,)).fetchone()["answer"])
+        self.assertEqual(stored.get("session"), "newer")
+        self.assertEqual(os.path.normcase(stored.get("loop_id") or ""),
+                         os.path.normcase(loop_state.loop_id_of(self.state_dir)))
         # the queue names the loop: its sessions are blocked...
         allowed, reason = self.gate(session="new")
         self.assertFalse(allowed, reason)
@@ -2759,10 +2838,12 @@ class RuleG(_Rules):
         allowed, reason = self.gate(state_dir=self.state_dir)
         self.assertFalse(allowed, reason)
         self.assertIn("pending:away", str(reason))
-        # ... and so is a session the store has nowhere; not one of its own
-        stranger_allowed, stranger = self.gate(session="stranger")
-        self.assertFalse(stranger_allowed, stranger)
-        self.assertIn("pending:away", str(stranger))
+        # ... and so is the session the row's own bind names
+        own_allowed, own_reason = self.gate(session="newer")
+        self.assertFalse(own_allowed, own_reason)
+        self.assertIn("pending:away", str(own_reason))
+        # a session the store has nowhere is nobody's: the rule is gone (N5)
+        self.assertEqual(self.gate(session="stranger"), (True, "not_bound"))
         old_allowed, old_reason = self.gate(session="old")
         self.assertFalse(old_allowed, old_reason)      # its own dir b stops it
         self.assertNotIn("pending:away", str(old_reason))
@@ -2774,6 +2855,12 @@ class RuleG(_Rules):
         self.assertFalse(self.answered(commands, fresh),
                          "a fresh bind moved a stranded row on")
         allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:away", str(reason))
+        # ... and a third session's bind behind the row is told about the row,
+        # not about itself: a tick never moves an away row
+        self.put(commands, "loop_bind", self.bind_payload("third"), 600)
+        allowed, reason = self.gate(session="third")
         self.assertFalse(allowed, reason)
         self.assertIn("pending:away", str(reason))
         # the only way out when the file is gone for good: that one row goes,
@@ -2788,7 +2875,120 @@ class RuleG(_Rules):
         self.assertTrue(self.answered(commands, fresh))
         self.assertEqual(self.rows(
             commands, "SELECT session_id FROM loop_state WHERE loop_id=?",
-            (loop_state.loop_id_of(self.state_dir),))[0]["session_id"], "new")
+            (loop_state.loop_id_of(self.state_dir),))[0]["session_id"],
+            "third")                      # both binds behind the row landed, in order
+
+
+class BoardRow(_Sources, _Rules):
+    """B1 (review r8): only an UNFINISHED bind may stand in front of the board's
+    row; a settled one is history. The reviewer's S1 scene is the test."""
+
+    def test_a_settled_bind_never_stands_in_front_of_the_board_row(self):
+        """Import once, rebind in the store, then an old loopctl copy writes
+        installed.json (session-c) and a newer run with a stop beside the
+        store. `import --all` takes both (exit 0), and then the store must
+        answer as the files do: c blocked by the stop, b not bound."""
+        self.write_sources(session="session-a")
+        first = json.loads((self.state_dir / "job0" / "last_run.json")
+                           .read_text(encoding="utf-8"))
+        first["finished_at"] = now_ms() - 120_000
+        (self.state_dir / "job0" / "last_run.json").write_text(
+            json.dumps(first), encoding="utf-8")
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        commands = self.commands(self.store())
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db", commands=commands)
+        self.put(commands, "loop_bind", self.bind_payload("session-b"), 300)
+        commands.take()
+        self.assertEqual(self.gate(session="session-b"),
+                         (True, "ok:stops_cleared=1"))
+        # the old tool's write: a new binding beside the store, and a run with
+        # a stop that the store has never seen
+        (self.state_dir / "installed.json").write_text(
+            json.dumps(installed(self.state_dir, session="session-c")),
+            encoding="utf-8")
+        late = dict(first, finished_at=first["finished_at"] + 60_000,
+                    verdict="ESCALATED", stops=1, stop_keys=["KK"])
+        (self.state_dir / "job0" / "last_run.json").write_text(
+            json.dumps(late), encoding="utf-8")
+        again = loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db",
+                                        commands=commands)
+        self.assertTrue(again["imported"], again)
+        commands.take()
+        self.assertEqual(self.gate(session="session-c"),
+                         (False, "stops_unresolved:1:KK"))
+        self.assertEqual(self.gate(state_dir=self.state_dir),
+                         (False, "stops_unresolved:1:KK"))
+        self.assertEqual(self.gate(session="session-b"), (True, "not_bound"))
+
+    def test_the_import_asks_the_gate_for_the_session_the_files_name(self):
+        """B1, second half: the import decides with the question the hook asks.
+        Here the store's own row is open while the files' session is blocked by
+        a dir the store does not know, and the import must refuse — the row
+        alone would have answered "ok" on both sides."""
+        self.write_sources(session="session-c")          # dir a: clean, imported
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        # the old tool's fresh binding file beside the store: a new event
+        (self.state_dir / "installed.json").write_text(
+            json.dumps(dict(installed(self.state_dir, session="session-c"),
+                            bound_at=NOW_AT + 7)), encoding="utf-8")
+        (self.state_dir / "job0").mkdir(exist_ok=True)
+        (self.state_dir / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms(), "verdict": "NOMINAL", "stops": 0,
+            "stop_keys": [], "findings": 0, "wire_bytes": 0}),
+            encoding="utf-8")
+        other = self.loop_root / "state-b"
+        other.mkdir()
+        (other / "installed.json").write_text(
+            json.dumps(installed(other, session="session-c")),
+            encoding="utf-8")
+        (other / "job0").mkdir()
+        (other / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms(), "verdict": "ESCALATED", "stops": 1,
+            "stop_keys": ["B1"], "findings": 1, "wire_bytes": 0}),
+            encoding="utf-8")
+        handle = ledger_module.Ledger.open(self.state / "control.db")
+        self.addCleanup(handle.close)
+        importer = loop_state._Importer(handle, self.store())
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            with handle.unit(handle.connection()):
+                importer._same_answer(self.state_dir)
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("files mode answered 'stops_unresolved:1:B1'",
+                      str(caught.exception))
+        self.assertIn("answers 'ok", str(caught.exception))
+
+
+class BindRefused(_Rules):
+    """B2 b (review r8): while the newest bind of a queue is a refused one its
+    session is blocked with the code, until a newer bind applies."""
+
+    def test_a_refused_bind_blocks_its_session_until_a_newer_bind_applies(self):
+        commands = self.commands()
+        self.seeded(commands)               # dir a: old, clean
+        bad = {"loop_id": loop_state.loop_id_of(self.state_dir),
+               "installed": dict(installed(self.state_dir, "new"),
+                                 job0_max_age_ms=2 ** 70),
+               "expected_revision": 0, "actor_role": "owner"}
+        rid = self.put(commands, "loop_bind", bad, 300)
+        commands.take()
+        self.assertEqual(self.row_state(commands, rid), "refused")
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertEqual(reason, "bind_refused:request_invalid")
+        self.assertEqual(self.gate(session="old"), (True, "ok"))
+        self.assertEqual(self.gate(state_dir=self.state_dir), (True, "ok"))
+        text = loop_state.way_out(reason)
+        self.assertIn("bind the loop again", text)
+        self.assertNotIn("expected_revision", text)
+        # a newer bind applies: the refusal stops answering for the session
+        self.put(commands, "loop_bind", self.bind_payload("new"), 400)
+        commands.take()
+        self.assertEqual(self.gate(session="new"), (True, "ok"))
 
 
 class RuleI(_Rules):

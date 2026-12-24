@@ -893,8 +893,10 @@ class Round2(_Case):
         self.assertIn("job0_never_ran", reason)   # bound, no run: never refused
         self.assertNotIn("bind_refused", reason)
 
-    def test_a_refused_bind_is_finished_and_the_row_decides(self):
-        """Rule G: a refusal with an answer is finished; the row answers."""
+    def test_a_refused_bind_is_finished_and_blocks_until_a_newer_bind(self):
+        """Rule G with B2b: a refusal with an answer is finished — the queue
+        moves on — and the session it named is blocked with its code until a
+        newer bind applies; then the row answers."""
         self.imported()
         self.tick()
         stalled = loop_state.LoopClient(self.store())
@@ -906,8 +908,9 @@ class Round2(_Case):
         self.tick()
         allowed, reason = loopctl.advancement_for_session(self.root,
                                                           "sess-new")
-        self.assertTrue(allowed, reason)       # the row's clean run decides
-        self.assertNotIn("bind_refused", reason)
+        self.assertFalse(allowed, reason)
+        self.assertEqual(reason, "bind_refused:request_invalid")
+        self.assertIn("bind the loop again", loop_state.way_out(reason))
         fixed = loop_state.LoopClient(self.store())
         fixed.submit("loop_bind", {
             "loop_id": loopctl.loop_id_of(self.state_dir),

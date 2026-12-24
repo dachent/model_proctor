@@ -116,6 +116,29 @@ def _digest_of(body_text):
     return hashlib.sha256(body_text.encode("utf-8")).hexdigest()
 
 
+def _answer_identity(request):
+    """The session and the loop of a `loop_bind`, for its row's answer (N5).
+
+    A spool row keeps no payload, so a bind whose file is lost after the claim
+    would name nobody, and the gate could only guess. The claim writes the two
+    names beside the hash, in the row's own answer JSON: no schema moves
+    (`core/state_schema.py` is frozen), and a row written before this keeps its
+    older answer, which the gate still reads.
+    """
+    if request.verb != "loop_bind":
+        return {}
+    payload = request.payload if isinstance(request.payload, dict) else {}
+    installed = payload.get("installed")
+    installed = installed if isinstance(installed, dict) else {}
+    session = installed.get("session_id") or payload.get("session_id")
+    loop_id = payload.get("loop_id") or installed.get("state_dir")
+    out = {}
+    for name, value in (("session", session), ("loop_id", loop_id)):
+        if _storable(value) is not None:
+            out[name] = value
+    return out
+
+
 class _Queue(dict):
     def add(self, k): self.setdefault(k)
     def discard(self, k): self.pop(k, None)
@@ -480,14 +503,11 @@ class StateCommands:
                               "why": "the folder name collides in case with "
                                      "the known session %r" % twins[0]})
             try:
-                files = sorted(folder.glob("req-*.json"))
                 answered = {one.name for one in folder.glob("ans-*.json")}
             except OSError as exc:
                 self._unreadable.add(folder.name)
                 named.append({"path": str(folder), "why": "listing: %s" % exc})
                 continue
-            self._present[folder.name] = {path.name[len("req-"):-len(".json")]
-                                          for path in files}
             for path in sorted(folder.glob(".reserve-*")):
                 part = path.name[len(".reserve-"):]
                 if not part.isdigit():
@@ -508,6 +528,14 @@ class StateCommands:
                                          "than %d s): removed" % RESERVE_SECONDS})
                     continue
                 self._reserves.setdefault(folder.name, {})[int(part)] = path.name
+            try:
+                files = sorted(folder.glob("req-*.json"))
+            except OSError as exc:
+                self._unreadable.add(folder.name)
+                named.append({"path": str(folder), "why": "listing: %s" % exc})
+                continue
+            self._present[folder.name] = {path.name[len("req-"):-len(".json")]
+                                          for path in files}
             self._answers.update((folder.name, name[len("ans-"):-len(".json")])
                                  for name in answered)
             for path in files:
@@ -779,7 +807,8 @@ class StateCommands:
             (request.request_id, request.sid, request.verb,
              request.register_revision, request.ticket_key,
              request.resume_hash, _utc(self._clock()),
-             json.dumps({"request_sha256": digest})))
+             json.dumps(dict({"request_sha256": digest},
+                             **_answer_identity(request)))))
 
     def _unaccounted(self, conn, marker):
         """What a restore still holds back, between the reconciles (R11).
@@ -966,7 +995,8 @@ class StateCommands:
                     (request_id, sid, request.verb, revision,
                      request.ticket_key, request.resume_hash,
                      _utc(self._clock()),
-                     json.dumps({"request_sha256": digest})))
+                     json.dumps(dict({"request_sha256": digest},
+                                     **_answer_identity(request)))))
             ok, code, payload = True, None, {}
             try:
                 with self._ledger.unit(conn):     # the handler's savepoint
@@ -1003,7 +1033,8 @@ class StateCommands:
                 "request_id=? AND state='received'",
                 ("answered" if ok else "refused",
                  json.dumps(dict(state_service.answer_body(answer),
-                                 request_sha256=digest), sort_keys=True),
+                                 request_sha256=digest,
+                                 **_answer_identity(request)), sort_keys=True),
                  sid, request_id))
             if changed.rowcount != 1:
                 raise CommandsRefused("apply", ifc.SCHEMA_REFUSED,

@@ -302,10 +302,14 @@ A request it cannot answer stays in the spool; a caller is told `applied`,
 what the host hook, `loopctl advancement` and the runner all ask. In store mode
 it blocks — exit 2 at the hook — when the snapshot is missing, unreadable or
 older than two ticks; when its `parts.loop` is absent or unreadable; when a
-`loop_bind` or `loop_job0` for this session is still unanswered; and when any
-loop bound to the session fails its own check (Job 0 never ran, is older than its
-`job0_max_age_ms` judged at read time, or a stop is unresolved). A session the
-store does not name is inert. `status` prints which mode it read.
+`loop_bind` or `loop_job0` for this session is still unanswered; when the
+newest bind of a loop's queue was refused (the session stays blocked with
+`bind_refused:<code>` until a newer bind applies); and when any loop bound to
+the session fails its own check (Job 0 never ran, is older than its
+`job0_max_age_ms` judged at read time, or a stop is unresolved). A settled bind
+is history: the board's row answers for the loop, and only an unfinished bind
+stands in front of it. A session the store does not name is inert. `status`
+prints which mode it read.
 
 **After the import, every spawn on this machine is blocked while nobody ticks.**
 A missing, unreadable or stale board is a block for *any* session, including one
@@ -316,15 +320,18 @@ loop requests; a spawn in between is refused with "no governor is ticking: run
 `loopctl.py tick`". A refusal names its own way out: a stuck queue names the
 unreadable spool file and says to move it away.
 
-**A bind whose file is gone for good.** A bind is claimed before it is read, so
-a file that disappears between the claim and the read leaves a `received` row
-with no payload. The gate blocks that loop's sessions (the row's own session and
-any bind of the same queue) and a session the store finds bound to no loop at
-all, with the entry named (`pending:away:<sid>/req-<id>.json`); a session with
-a loop of its own goes free, and a settled bind is history, never a binding.
-The ordinary way out is to put the file back and tick. Nothing else in the code
-moves such a row: a fresh bind for the same loop is spooled behind it and the
-queue still ends there (`RuleG::test_a_stranded_bind_blocks_its_loop_not_a_session_of_its_own`
+**A bind whose file is gone for good.** A bind is claimed before it is read, and
+the claim writes the bind's `session` and `loop_id` into the request row's
+answer beside its hash, so a file that disappears between the claim and the
+read leaves a row that still knows whose bind it is. The gate blocks exactly
+that session and the loop's own session with the entry named
+(`pending:away:<sid>/req-<id>.json`); no other session is held by it. A row
+written before this (no names in its answer) keeps the older, wider rule and
+still blocks a session the store finds bound to no loop at all. The ordinary
+way out — and what the gate's `way_out` says — is to put the file back and run
+`tick`, then retry. Nothing else in the code moves such a row: a fresh bind for
+the same loop is spooled behind it and the queue still ends there
+(`RuleG::test_a_stranded_bind_blocks_its_loop_not_a_session_of_its_own`
 walks it). When the file is gone for good, the loop stays blocked until the one
 row is removed, and that is a write to control.db beside the ledger — the
 owner's act, not a command, and no event records it:

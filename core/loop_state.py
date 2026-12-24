@@ -1345,8 +1345,27 @@ def _decide_entry(entry, at_ms):
     return _decide(row, set(cleared), at_ms)
 
 
+def _rows_from(conn):
+    """({(sid, request_id): row}, None) — the store's own words about a request.
+
+    The tuple carries what the gate needs and nothing else: the state, the
+    answer's ok and code, the verb, the writer's folder, and — for a bind whose
+    file may be lost — the session and loop its claim wrote beside the hash
+    (N5). The key is the folder AND the id: one id may live in two folders, and
+    a row read from the wrong folder would answer for another queue.
+    """
+    out = {}
+    for row in conn.execute("SELECT request_id, sid, state, answer, verb "
+                            "FROM spool_requests"):
+        body = _loads(row["answer"]) or {}
+        out[(row["sid"], str(row["request_id"]))] = (
+            row["state"], bool(body.get("ok")), body.get("code"), row["verb"],
+            row["sid"], body.get("session"), body.get("loop_id"))
+    return out
+
+
 def _store_rows(db):
-    """({request_id: (state, ok, code, verb, sid)}, None) from the store.
+    """({(sid, request_id): row}, None) from the store.
 
     This is "what the board knows", and it is the one record the gate reads:
     a settled request whose answer file is there is settled without opening
@@ -1359,14 +1378,7 @@ def _store_rows(db):
     except Exception as exc:
         return None, "store_unreadable: %s" % type(exc).__name__
     try:
-        out = {}
-        for row in conn.execute("SELECT request_id, sid, state, answer, verb "
-                                "FROM spool_requests"):
-            body = _loads(row["answer"]) or {}
-            out[str(row["request_id"])] = (row["state"], bool(body.get("ok")),
-                                           body.get("code"), row["verb"],
-                                           row["sid"])
-        return out, None
+        return _rows_from(conn), None
     except Exception as exc:
         return None, "store_unreadable: %s" % type(exc).__name__
     finally:
@@ -1470,22 +1482,29 @@ def _spool_entries(spool_root, rows):
                            and name.endswith(".json")):
             rid = name[4:-5]
             seen.add((folder.name, rid))
-            row = rows.get(rid) if rows is not None else None
+            row = rows.get((folder.name, rid)) if rows is not None else None
             entry = {"sid": folder.name, "number": _rid_order(rid),
                      "name": name, "path": str(folder / name), "verb": None,
                      "session": None, "loop_id": None, "ok": None,
-                     "kind": "file"}
+                     "code": None, "kind": "file"}
             if row is not None and row[0] != "received" and rid in answers:
                 entry["kind"] = "settled"
                 entry["ok"] = row[1]
+                entry["code"] = row[2]
                 entry["verb"] = row[3]
                 if row[3] == "loop_bind":
-                    body = _read_request(folder / name)
-                    if body is None:
-                        entry["kind"] = "unreadable"
+                    if row[5] and row[6]:
+                        # the claim kept the bind's names (N5): no file is read
+                        entry["session"], entry["loop_id"] = row[5], row[6]
                     else:
-                        entry["session"] = _bind_session(body)
-                        entry["loop_id"] = _loop_of(body)
+                        # a row written before the claim kept them: the file is
+                        # the only place its session and loop are named
+                        body = _read_request(folder / name)
+                        if body is None:
+                            entry["kind"] = "unreadable"
+                        else:
+                            entry["session"] = _bind_session(body)
+                            entry["loop_id"] = _loop_of(body)
             else:
                 body = _read_request(folder / name)
                 if body is None:
@@ -1495,6 +1514,9 @@ def _spool_entries(spool_root, rows):
                     entry["loop_id"] = _loop_of(body) or None
                     if entry["verb"] == "loop_bind":
                         entry["session"] = _bind_session(body)
+                        if row is not None:
+                            entry["session"] = row[5] or entry["session"]
+                            entry["loop_id"] = row[6] or entry["loop_id"]
             out.append(entry)
         for name in sorted(one for one in names
                            if one.startswith(".reserve-")
@@ -1511,12 +1533,13 @@ def _spool_entries(spool_root, rows):
                         "session": None, "loop_id": None, "ok": None,
                         "kind": "reserve"})
     if rows is not None:
-        for rid, row in rows.items():
+        for (sid, rid), row in rows.items():
             if row[0] == "received" and (row[4], rid) not in seen:
                 out.append({"sid": row[4], "number": _rid_order(rid),
                             "name": "req-%s.json" % rid, "path": None,
-                            "verb": row[3], "session": None, "loop_id": None,
-                            "ok": None, "kind": "row"})
+                            "verb": row[3], "session": row[5],
+                            "loop_id": row[6], "ok": None, "code": None,
+                            "kind": "row"})
     out.sort(key=lambda one: (one["sid"], one["number"], one["name"]))
     return out, None
 
@@ -1524,16 +1547,20 @@ def _spool_entries(spool_root, rows):
 def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
     """(bound, ok, reason) — RULE G: per loop, its binding and its queue.
 
-    A loop's binding is the newest bind in its queue that is applied, else the
-    row's session. If that binding is the asking session, every unfinished entry
-    of that loop's queue is pending (the text names it); otherwise the row's
-    facts decide. The gate opens only when every loop bound to the session is
-    open, and numbers are compared inside one folder only.
+    A loop's binding is the newest UNFINISHED bind in its queue, else the board
+    row's session (B1: a settled bind is history and never stands in front of
+    the row). If that binding is the asking session, every unfinished entry of
+    that loop's queue is pending (the text names it, or the away row that ends
+    it); otherwise the row's facts decide. A newest bind that was refused blocks
+    its own session with the code until a newer bind applies. The gate opens
+    only when every loop bound to the session is open, and numbers are compared
+    inside one folder only.
     """
     entries, error = _spool_entries(spool_root, rows)
     if error:
         return False, False, error
     wanted_norm = os.path.normcase(str(wanted)) if wanted else None
+    asker = str(session).casefold() if session else None
     stranded = None
     for one in entries:
         if one["kind"] == "unreadable":
@@ -1541,12 +1568,26 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
             # its path is the way out (round 2's B7, kept)
             return True, False, "spool_unreadable: %s" % one["path"]
         if one["kind"] == "row" and one["verb"] == "loop_bind":
-            # a bind whose file is away is a `received` row, and the row keeps
-            # no payload. The folder names the loop (sid_for), so it blocks
-            # that loop's sessions — the board's and every bind in the same
-            # queue — and a session the store has nowhere else; never a session
-            # that has a loop of its own, or one queue would hold the whole
-            # harness still for ever (round r8, T2)
+            if one.get("session") and one.get("loop_id"):
+                # N5: the claim kept the bind's own names, so the row blocks
+                # exactly its own session and its loop's — nobody else
+                named = {str(one["session"]).casefold()}
+                for key, entry in (loops or {}).items():
+                    if not isinstance(entry, dict):
+                        continue
+                    loop_id = str(entry.get("loop_id") or key)
+                    if _same_loop(loop_id, one["loop_id"]):
+                        named.add(str(entry.get("session_id")
+                                      or "").casefold())
+                if wanted_norm is not None:
+                    if _same_loop(one["loop_id"], wanted):
+                        return True, False, _unfinished(one)
+                    continue
+                if asker and asker in named:
+                    return True, False, _unfinished(one)
+                continue
+            # a row written before the claim kept them: the folder names the
+            # loop, and the row could be any session's bind
             named, this_dir = set(), False
             for key, entry in (loops or {}).items():
                 if not isinstance(entry, dict):
@@ -1590,17 +1631,24 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
             folders.add(sid_for(str(side)))
         mine = [one for one in entries if one["sid"] in folders]
         binds = [one for one in mine if one["verb"] == "loop_bind"]
-        binding = None
+        newest = None
         for one in sorted(binds, key=lambda one: (one["number"], one["sid"]),
                           reverse=True):
-            if one["kind"] == "settled" and one["ok"]:
-                binding = one
-                break
-            if one["kind"] != "settled":
-                binding = one
-                break
+            newest = one
+            break
+        if (newest is not None and newest["kind"] == "settled"
+                and newest["ok"] is False):
+            # B2b: the newest bind of this queue was refused, so its session is
+            # not bound until a newer bind applies; the code names the refusal
+            if asker and newest.get("session") and \
+                    str(newest["session"]).casefold() == asker:
+                return True, False, "bind_refused:%s" % (newest.get("code")
+                                                        or "refused")
+        binding = newest if newest is not None \
+            and newest["kind"] != "settled" else None
+        row_session = str(entry.get("session_id") or "")
         who = (binding["session"] if binding is not None
-               and binding.get("session") else entry.get("session_id"))
+               and binding.get("session") else row_session)
         asks = False
         if session:
             asks = str(who or "").casefold() == str(session).casefold()
@@ -1609,7 +1657,14 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
         if not asks:
             continue
         bound = True
-        if binding is not None and binding["kind"] != "settled":
+        if binding is not None:
+            # the entry that ends this queue may be a row whose file is away:
+            # a tick never moves it, so it — not a bind behind it — is named
+            away = [one for one in mine if one["kind"] == "row"
+                    and one["number"] <= binding["number"]]
+            if away:
+                return True, False, _unfinished(min(
+                    away, key=lambda one: (one["number"], one["name"])))
             return True, False, _unfinished(binding)
         for one in mine:
             if one["kind"] != "settled":
@@ -1621,8 +1676,9 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
         # words of the last dir it walked: one loop's verdict is its own text
         reason = why
     if session and stranded is not None and not bound:
-        # the walk found no loop of this session: the stranded bind could be
-        # the one that would bind it, and its content is gone — block (H1)
+        # the walk found no loop of this session: a row written before the
+        # claim kept its names could be the one that would bind it, and its
+        # content is gone — block (H1, kept for just those rows)
         return True, False, _unfinished(stranded)
     # Rule G, second half: a queue of the asking session is never finished
     # while one of its entries is not. This also covers a bind for a loop the
@@ -1696,6 +1752,11 @@ def way_out(reason, *, marker=None, store=None):
         path = text.split(":", 1)[1].strip()
         return ("the queue holds a file that cannot be read: %s — move it away "
                 "(rename it out of the spool), then retry" % path)
+    if text.startswith("pending:away:"):
+        return ("the request file is gone after the claim: put it back and run "
+                "%s, then retry; if it is gone for good, see section 9b of "
+                "docs/unified-loop.md (the one row is removed from the store by "
+                "the owner)" % _tick_command(marker, store))
     if text.startswith("pending:"):
         return ("a request is still unanswered: run %s so the governor applies "
                 "it, then retry" % _tick_command(marker, store))
@@ -1704,9 +1765,11 @@ def way_out(reason, *, marker=None, store=None):
                 "retrying; if it repeats, run %s so no tick lands mid-read"
                 % _tick_command(marker, store))
     if text.startswith("bind_refused:"):
-        return ("the bind was refused stale: resubmit it with the revision the "
-                "answer names (`expected_revision`), then retry; the session "
-                "stays blocked until a bind applies")
+        return ("the newest bind of this loop's queue was refused (%s): bind "
+                "the loop again with a spec the store accepts (`python "
+                "loopctl.py bind --spec <file>`)," % text.split(":", 1)[1]
+                + " then tick; the session stays blocked until a newer bind "
+                "applies")
     if text.startswith("loop_unknown:"):
         return ("the store does not know that state dir: name a bound dir, or "
                 "cross it with `python loopctl.py import --state-dir <dir>`")
@@ -1962,7 +2025,7 @@ def import_files(loop_root, state_dirs=(), journals=(), *, db=None,
     _at_work(dirs, plan)
     handle = (ledger_module.Ledger.open(db) if db.exists()
               else ledger_module.Ledger.create(db))
-    importer = _Importer(handle)
+    importer = _Importer(handle, Store(MODE_CONTROL, root, db))
     import_id = (marker["import_id"] if marker is not None
                  else uuid.uuid4().hex)
     try:
@@ -2200,15 +2263,18 @@ def _at_work(state_dirs, plan):
 class _Importer:
     """Every row of the crossing, on the one unit's connection."""
 
-    def __init__(self, ledger):
+    def __init__(self, ledger, store):
         self._ledger = ledger
         self._conn = ledger.connection()
+        self._store = store
         self._h = LoopHandlers()
 
     def write_all(self, plan):
+        fresh = set()               # the sources whose event this run wrote
         for source in plan:
             if not self._event(source):
                 continue                # this file was imported by an earlier run
+            fresh.add((source.entity_id, source.kind))
             if source.kind == "installed":
                 unnamed = self._h.import_installed(
                     self._conn, source.entity_id, source.document,
@@ -2233,10 +2299,11 @@ class _Importer:
                 source.unnamed = sorted(set(source.unnamed) | set(unnamed))
         directories = {source.entity_id: source.state_dir for source in plan
                        if source.kind != "journal"}
-        # only a run that reads the binding can compare with files mode; a
-        # repeat that just finishes the renames has no binding to read
-        binding = {source.entity_id for source in plan
-                   if source.kind == "installed"}
+        # only a run that read a binding NEW to the store can compare with files
+        # mode; a repeat that just finishes the renames has no such binding, and
+        # asks the store's gate nothing (N1)
+        binding = {entity_id for entity_id, kind in fresh
+                   if kind == "installed"}
         for loop_id in sorted({source.entity_id for source in plan
                                if source.entity_type == "loop"}):
             current = self._ledger.current_revision(self._conn, "loop", loop_id)
@@ -2245,27 +2312,33 @@ class _Importer:
                 (current, utc_now(), loop_id))
             self._h._gate(self._conn, loop_id)
             if loop_id in directories and loop_id in binding:
-                self._same_answer(loop_id, Path(directories[loop_id]))
+                self._same_answer(Path(directories[loop_id]))
 
-    def _same_answer(self, loop_id, state_dir):
-        """I1: files_decision itself before, the store's answer after."""
-        row = self._h._row(self._conn, loop_id)
-        if row is None:
-            return
-        module = _loopctl_module()
-        if module is None:
-            _refuse("import", ifc.SCHEMA_REFUSED,
-                    "core/loop_state.py cannot find loopctl.py, so files mode "
-                    "cannot be asked; an unasked crossing is refused")
+    def _same_answer(self, state_dir):
+        """I1: files mode's own answer before, the store's gate after.
+
+        The question is the hook's — the SESSION the files name, asked of the
+        gate the hook would ask — not the row's own facts alone (B1): a store
+        answer that differs from the files' (an unanswered request in the
+        queue, a refused bind, another loop bound to the session) refuses the
+        import instead of passing one the files would have blocked.
+        """
+        status, document = _installed(state_dir)
+        session = document.get("session_id") if status == "ok" else None
         try:
-            was = module.files_decision(state_dir)
+            was = _gate_files(self._store.loop_root, session)
         except Exception as exc:            # an exception there is blocked
             was = (False, "files_decision raised %s: %s"
                    % (type(exc).__name__, exc))
-        cleared = set(self._h._cleared_keys(self._conn, loop_id))
-        at_ms = now_ms()
-        now = _decide(row, cleared, at_ms)
-        if was[0] != now[0] or _reason_head(was[1]) != _reason_head(now[1]):
+        loops = self._h.snapshot_part(self._conn).get("loops") or {}
+        rows = _rows_from(self._conn)
+        bound, ok, reason = _gate_loops(self._store.spool, loops, session,
+                                        None, rows, now_ms())
+        now = (ok, reason) if bound else (True, "not_bound")
+        if not was[0] and now[0]:
+            # I1: blocked before, open after. The store may be stricter (its
+            # queue, or a loop the files do not name), but it may never take
+            # over an answer the files do not give.
             _refuse("import", ifc.REQUEST_INVALID,
                     f"{state_dir}: files mode answered {was[1]!r} and the "
                     f"imported store answers {now[1]!r}; the import takes over "
