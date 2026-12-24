@@ -11,24 +11,52 @@
       "entry_point": [
         "python",
         "{repo}/core/plan_watch.py",
-        "--resume",
+        "--watch",
         "{tree}/watch.json"
       ],
       "seed": {
         "files": {
-          "watch.json": "{\n  \"published\": {\"locator\": \"tracker:DEMO-1/comment/1\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"current\": {\"locator\": \"tracker:DEMO-1/comment/1\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n}\n"
+          "watch.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\"},\n  \"current\": {\"locator\": \"tracker:PROJ-1/comment/9\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"version\": \"v1\"}\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "plan_watch_refused"
+      },
+      "twin": {
+        "files": {
+          "watch.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"current\": {\"locator\": \"tracker:PROJ-1/comment/9\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"version\": \"v1\"}\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_plan_watch.py::Pause::test_a_new_digest_pauses_and_a_label_edit_does_not",
+      "note": "PLN-5/R5: watch() refuses a run that records no start digest (a run a dispatch did not bind to a plan), and the twin is the same run with the digest it started on and a home that still holds it, which the same entry point answers unchanged."
+    },
+    {
+      "id": "ctl-pln-5-plan-resume",
+      "requirement": "PLN-5",
+      "owner_step": "S-PLN",
+      "module": "core/plan_watch.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/plan_watch.py",
+        "--resume",
+        "{tree}/resume.json"
+      ],
+      "seed": {
+        "files": {
+          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"owner_source_id\": \"\"\n}\n"
         },
         "expect_exit": 1,
         "expect_code": "plan_pause_owner_only"
       },
       "twin": {
         "files": {
-          "watch.json": "{\n  \"published\": {\"locator\": \"tracker:DEMO-1/comment/1\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"current\": {\"locator\": \"tracker:DEMO-1/comment/1\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"owner_source_id\": \"owner-comment-7\"\n}\n"
+          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"owner_source_id\": \"github:comment:7\",\n  \"rulings\": [{\"id\": \"RU-1\", \"source_id\": \"github:comment:7\"}]\n}\n"
         },
         "expect_exit": 0
       },
       "acceptance_test": "core/tests/test_plan_watch.py::Resume::test_a_pause_ends_only_by_the_owners_act",
-      "note": "PLN-5: a resume names the owner channel's source id, and a resume without one is refused with plan_pause_owner_only; the twin is the same document with the owner's source, which the same entry point answers resumable. That a pause is also entered on a material change is the acceptance suite's observed pause, not this entry point's."
+      "note": "PLN-5/R5: resume() ends a plan pause only for a source the authority register knows as the owner's word; the seed has none and is refused, the twin has the owner's ruling and ends the pause with the run's digest set to the accepted one."
     }
   ]
 }

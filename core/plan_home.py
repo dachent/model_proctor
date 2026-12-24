@@ -1,50 +1,53 @@
 #!/usr/bin/env python3
-"""plan_home — PLN-1 and PLN-2: the ticket is the only home a plan has.
+"""plan_home — PLN-1 and PLN-2: the ticket is the only home a plan has, and
+which plan a ticket has is the ledger's newest "current" event.
 
 **PLN-1, the home.** One home per project and it is the ticket (the validated
 config's `plan_home.kind`, `core/project_config.py`: a comment on the ticket).
-The ledger holds a locator and a digest — `plans` (`core/state_schema.py`) has
-no column a body could live in, so this module cannot become a second plan
-store even by accident.
+The ledger holds a locator and a digest — `plans` has no column a body could
+live in — so this module cannot become a second plan store.
 
-**PLN-2, existing or missing.** An existing **owner-authored** plan is used
-as-is, with no plan council: the digest recorded is the digest the tracker
-states for the body it holds, and this module never re-derives it. A body read
-back with CRLF is the case that tells the two apart — recomputing here, with
-or without a normalisation, would record a digest the tracker never stated.
+**Which plan is current is an event, not a row id (R1).** Every fact this
+lane learns about a ticket's plan is written as one `plan_current` decision:
+the ticket, the digest, the locator, the tracker's version and the author's
+source, in the same unit as the plan row. The newest event decides; a row's
+`rowid` and `created_at` decide nothing, and a `SUPERSEDED` row is not needed
+for the decision. The same digest may become current again (A, B, A) or move
+its locator: that is a new event and no new row. The event id carries the
+digest, locator and version, so a repeat of one fact is one event and a new
+fact is a new one.
 
-The predicate behind "actionable" (A02) is closed, and an unusable plan is
-refused rather than drafted or dispatched, in the two states that call for
-different handling:
+**PLN-2, existing or missing.** An existing owner-authored plan is used as-is,
+with no plan council: the digest recorded is the digest the tracker states for
+the body it holds, and this module never re-derives it. A body read back with
+CRLF is the case that tells the two apart.
 
-  * **content** — a body present without the port's approved marker
-    (`is_approved_plan`, `packages/arguspilot/jira_plan.py`, the text layer
-    only, never its transport), or with an open `BLOCKED_CLARIFICATION` line:
-    `plan_not_actionable`, for the owner;
-  * **technical** — the tracker cannot be read, or the plan it returns has no
-    locator or no digest: `plan_unknown`, never "no plan" and never a draft.
+A planless home is an **answer** (the lead's ruling of 2026-12-24):
+`PlanView("", "", <the version a first publish takes as expected_version>,
+None)`. Every refusal — `ADAPTER_REFUSED`, `ADAPTER_UNKNOWN`, anything else —
+means "not known": no draft and no dispatch, because a refusal can also mean
+"not allowed to read", and drafting over a plan that exists but cannot be read
+is the fault PLN-2 forbids.
 
-A home with no plan is an answer, not a refusal: `read_plan` returns
-`PlanView(locator="", digest="", version=<what a first publish takes as
-`expected_version`>, body=None)` (the lead's ruling of 2026-12-24). That one
-answer becomes a planner-lane request; every refusal — `ADAPTER_REFUSED`,
-`ADAPTER_UNKNOWN`, a half-filled view — means "not known", so nothing is
-drafted and nothing is dispatched. A refusal can also mean "not allowed to
-read", and drafting over a plan that exists but could not be read is the fault
-PLN-2 forbids.
+The request a missing plan becomes names the field the council's round record
+binds (`plans.digest`) and the version the draft was made on, so `drafted()`
+can refuse a home that moved since (R2): the caller passes that version, the
+draft event stores it, and a home whose version is no longer it — or one that
+now holds an owner's plan — is CONFLICT with nothing written.
 
-The request names the field the council's round record binds — `plans.digest`
-— and the draft the planner returns is recorded DRAFT by `drafted()` with its
-own digest, so the round's artifact hash and the plan row's digest are the one
-value.
+A plan that is content-unusable is `plan_not_actionable`; a plan or a view
+this module cannot trust is `plan_unknown`. One validator, `view()`, reads
+every `PlanView` this lane sees, from any adapter and any document.
 
 Stdlib only, Python 3.10.
 
-CLI (one home's plan, as read; no adapter, no ledger):
+CLI (one home's plan as a document; the registry's seed drives the same
+`view()` and `actionable()` the product uses):
 
   python core/plan_home.py --plan <path>
 """
 import argparse
+import copy
 import datetime
 import hashlib
 import json
@@ -71,24 +74,25 @@ SCHEMA = "bvh.plan_home/v1"
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = ("ctl-pln-1-plan-home",)
 
+PLANLESS = "planless"
 EXISTING = "existing"
 DRAFT = "draft"
+CONFLICT = "conflict"
 
 PLAN_HOME_REFUSED = "plan_home_refused"
 PLAN_NOT_ACTIONABLE = "plan_not_actionable"
 PLAN_UNKNOWN = "plan_unknown"
 
-#: The ledger field a missing plan's round record binds (PLN-2: "a round
-#: record bound to the digest").
+#: The ledger entity that decides which plan a ticket has (R1).
+CURRENT = "plan_current"
+#: The ledger entity a planner-lane request is recorded on.
+DRAFT_REQUEST = "plan_draft"
 ROUND_BINDS = "plans.digest"
-#: The entity a plan-home decision is recorded on; a run and a plan have their
-#: own rows, and this is the record of what the home said.
-ENTITY = "plan_home"
-DRAFT_VERB = "plan_draft"
 DRAFT_LOCATOR = "ticket:%s"
+#: A plan row whose digest_source says the owner wrote it (ledger.OWNER_PLAN_SOURCES).
+OWNER_SOURCES = getattr(ledger_module, "OWNER_PLAN_SOURCES",
+                        ("owner_comment", "owner_plan"))
 
-# Line-anchored, like the port's markers: an open clarification is a line of
-# its own, and a line saying it is closed (or resolved, or answered) is not.
 CLARIFICATION = re.compile(
     r"(?im)^[ \t>#*\-]*\[?blocked[\s_-]*clarification\b[^\n]*$")
 
@@ -105,13 +109,7 @@ class PlanRefused(RuntimeError):
 
 
 def digest_of(text):
-    """The digest of a text we hold: the repo's one canonical text hash.
-
-    CRLF and CR are LF, so a checkout and a tracker rendering of the same text
-    agree. It is used for a text whose digest the harness must mint (a draft,
-    the read-back comparison in `plan_publish`); a digest the tracker states
-    for a plan it already holds is never replaced by this value.
-    """
+    """The digest of a text we hold: the repo's one canonical text hash."""
     return ledger_module.text_hash(text)
 
 
@@ -125,31 +123,67 @@ def same_text(one, other):
 def check_home(home):
     """The project's plan home, or a refusal: the ticket is the only one."""
     if not isinstance(home, dict):
-        raise PlanRefused("plan_home_refused", "plan_home is an object with a kind (CFG-1)", call="check_home")
+        raise PlanRefused("plan_home_refused", "plan_home is an object with a "
+                          "kind (CFG-1)", call="check_home")
     kind = home.get("kind")
     if kind not in project_config.PLAN_HOME_KINDS:
-        raise PlanRefused("plan_home_refused", "%r is not a plan home; the ticket is the only one: %s"
-            % (kind, list(project_config.PLAN_HOME_KINDS)), call="check_home")
+        raise PlanRefused("plan_home_refused",
+                          "%r is not a plan home; the ticket is the only one: %s"
+                          % (kind, list(project_config.PLAN_HOME_KINDS)),
+                          call="check_home")
     authors = home.get("allowed_authors")
     if authors is None:
         authors = ()
     if isinstance(authors, str) or not isinstance(authors, (list, tuple)):
-        raise PlanRefused("plan_home_refused", "allowed_authors is a list of author ids", call="check_home")
+        raise PlanRefused("plan_home_refused",
+                          "allowed_authors is a list of author ids",
+                          call="check_home")
     allowed = []
     for author in authors:
         if not isinstance(author, str) or not author.strip():
-            raise PlanRefused("plan_home_refused", "allowed_authors holds author ids, not %r"
+            raise PlanRefused("plan_home_refused",
+                              "allowed_authors holds author ids, not %r"
                               % (author,), call="check_home")
         allowed.append(author)
     return {"kind": kind, "allowed_authors": tuple(allowed)}
 
 
-def open_clarification(body):
-    """The first line still open as a clarification, or None.
+def view(value, call="view"):
+    """The one reader of a `PlanView`, or None for a home that holds no plan.
 
-    `BLOCKED_CLARIFICATION: ...` refuses the plan; the same line with `closed`,
-    `resolved` or `answered` after it is the record that it was settled.
+    Every module of this lane reads an adapter's answer through this: a text
+    where a view belongs, a number where a locator or digest belongs, half a
+    plan, or no view at all is `plan_unknown`; both fields empty is the
+    planless answer (the lead's ruling).
     """
+    if value is None:
+        raise PlanRefused("plan_unknown", "the adapter answered no PlanView",
+                          call=call)
+    if not isinstance(value, ifc.PlanView):
+        raise PlanRefused("plan_unknown", "the adapter answered a %s, not a "
+                          "PlanView" % type(value).__name__, call=call)
+    for name in ("locator", "digest", "version"):
+        field = getattr(value, name)
+        if not isinstance(field, str):
+            raise PlanRefused("plan_unknown", "the plan's %s is a %s, not text"
+                              % (name, type(field).__name__), call=call)
+    if value.body is not None and not isinstance(value.body, str):
+        raise PlanRefused("plan_unknown", "the plan's body is a %s, not text"
+                          % type(value.body).__name__, call=call)
+    locator = value.locator.strip()
+    digest = value.digest.strip()
+    if not locator and not digest:
+        return None
+    if not locator or not digest:
+        raise PlanRefused("plan_unknown",
+                          "the plan home answered half a plan (locator %r, "
+                          "digest %r); an answer is both, or neither"
+                          % (value.locator, value.digest), call=call)
+    return value
+
+
+def open_clarification(body):
+    """The first line still open as a clarification, or None."""
     for match in CLARIFICATION.finditer(body):
         line = match.group(0).lower()
         if not any(word in line for word in ("closed", "resolved", "answered")):
@@ -158,49 +192,149 @@ def open_clarification(body):
 
 
 def actionable(plan, home=None, author=None):
-    """The closed predicate (A02): or a typed refusal, never a silent pass."""
-    if not isinstance(plan, ifc.PlanView):
-        raise PlanRefused("plan_unknown", "no PlanView was read", call="actionable")
-    if not (plan.locator or "").strip():
-        raise PlanRefused("plan_unknown", "the tracker returned a plan with no locator", call="actionable")
-    if not (plan.digest or "").strip():
-        raise PlanRefused("plan_unknown", "the tracker returned a plan with no digest", call="actionable")
-    body = plan.body
-    if body is not None:
-        if not isinstance(body, str):
-            raise PlanRefused("plan_unknown", "the plan body is not text", call="actionable")
-        if not jira_plan.is_approved_plan(body):
-            raise PlanRefused("plan_not_actionable", "the plan body carries no approved marker (PLN-2)", call="actionable")
-        marker = open_clarification(body)
+    """The closed predicate (A02): or a typed refusal, never a silent pass.
+
+    An author the home cannot name is not the owner: with `allowed_authors`
+    set, an unattributed plan is refused, not adopted (PLN-2's "owner-authored
+    is used as-is" says what an unattributed one is not).
+    """
+    if plan.body is not None:
+        if not jira_plan.is_approved_plan(plan.body):
+            raise PlanRefused("plan_not_actionable", "the plan body carries no "
+                              "approved marker (PLN-2)", call="actionable")
+        marker = open_clarification(plan.body)
         if marker is not None:
-            raise PlanRefused("plan_not_actionable", "the plan carries an open clarification: %s" % marker, call="actionable")
+            raise PlanRefused("plan_not_actionable",
+                              "the plan carries an open clarification: %s"
+                              % marker, call="actionable")
     allowed = (home or {}).get("allowed_authors") or ()
-    if allowed and author is not None and author not in allowed:
-        raise PlanRefused("plan_not_actionable", "the plan's author %r is not one the home allows (%s): an "
-            "owner-authored plan is used as-is, another is drafted (PLN-2)"
-            % (author, list(allowed)), call="actionable")
+    if allowed:
+        if author is None:
+            raise PlanRefused("plan_not_actionable",
+                              "the plan's author is not known, so it is not an "
+                              "owner-authored plan (%s are allowed)"
+                              % list(allowed), call="actionable")
+        if author not in allowed:
+            raise PlanRefused("plan_not_actionable",
+                              "the plan's author %r is not one the home allows "
+                              "(%s)" % (author, list(allowed)),
+                              call="actionable")
     return True
+
+
+def owner_authored(plan, home, author):
+    """Whether this plan is one the owner wrote, as the home can tell."""
+    allowed = (home or {}).get("allowed_authors") or ()
+    if allowed:
+        return author in allowed
+    return author is not None
+
+
+def author_of(adapter, ticket, plan):
+    """The plan's author when the home can be attributed, else None."""
+    try:
+        comments = adapter.read_comments(ticket)
+    except ifc.InterfaceRefused as exc:
+        raise PlanRefused("plan_unknown", "the plan's comments cannot be read "
+                          "(%s: %s)" % (exc.code, exc.detail or "no detail"),
+                          call="author_of") from None
+    tail = plan.locator.rsplit("/", 1)[-1] if plan.locator else ""
+    for comment in comments:
+        if tail and getattr(comment, "comment_id", None) == tail:
+            return getattr(comment, "author_id", None)
+    if plan.body:
+        for comment in comments:
+            body = getattr(comment, "body", None)
+            if isinstance(body, str) and same_text(body, plan.body):
+                return getattr(comment, "author_id", None)
+    return None
+
+
+# -- the current plan (R1) -------------------------------------------------
+
+def _event_id(kind, ticket, value):
+    seed = "%s:%s:%s" % (kind, ticket, value or "")
+    return "plan-home-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
+
+
+def current(conn, ticket):
+    """The newest `plan_current` fact for the ticket, or None (R1: by seq)."""
+    row = conn.execute(
+        "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
+        "ORDER BY seq DESC LIMIT 1", (CURRENT, ticket)).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row[0] or "{}")
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def record_current(store, conn, ticket, *, digest, locator, version,
+                   author_source, cause, at=""):
+    """Write one current-plan event, inside the caller's unit.
+
+    A repeat of the fact the newest event already holds writes nothing and
+    returns it (`created=False`): one fact is one event. Any other fact is a
+    new event, even when the digest is one the ledger has seen before.
+    """
+    at = at or datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S")
+    fact = {"ticket_key": ticket, "digest": digest, "locator": locator,
+            "version": version, "author_source": author_source, "cause": cause}
+    known = current(conn, ticket)
+    if known is not None and all(known.get(key) == value
+                                 for key, value in fact.items()):
+        return known, False
+    revision = store.current_revision(conn, CURRENT, ticket)
+    event = ifc.Event(
+        event_id=_event_id("current", ticket,
+                           "%s|%s|%s|%d" % (digest, locator, version, revision)),
+        kind="decision", entity_type=CURRENT, entity_id=ticket, at=at,
+        actor="governor", actor_role="governor", ticket_key=ticket,
+        evidence_hash=digest, payload=fact)
+    store.append(conn, event,
+                 store.current_revision(conn, CURRENT, ticket))
+    return fact, True
+
+
+def draft_request(ticket, home, base_version):
+    return {"schema": SCHEMA, "verb": "plan_draft", "ticket_key": ticket,
+            "home": {"kind": home["kind"],
+                     "allowed_authors": list(home["allowed_authors"])},
+            "base_version": base_version, "digest": None,
+            "round_binds": ROUND_BINDS,
+            "council": "the ticket's tier, plan path only (COU-4)",
+            "rules": {"owner_plan_used_as_is": True,
+                      "no_plan_council_for_an_owner_plan": True,
+                      "no_code_without_a_verified_plan": True}}
 
 
 class Resolution(object):
     """What the home answered: a plan used as-is, or a request to draft one."""
 
-    __slots__ = ("status", "ticket", "plan", "digest", "locator", "author",
-                 "request", "event_id", "recorded", "plan_id")
+    __slots__ = ("status", "ticket", "plan", "digest", "locator", "version",
+                 "author", "author_source", "request", "event_id", "recorded",
+                 "plan_id", "base_version")
 
     def __init__(self, status, ticket=None, plan=None, digest=None,
-                 locator=None, author=None, request=None, event_id=None,
-                 recorded=False, plan_id=None):
+                 locator=None, version=None, author=None, author_source=None,
+                 request=None, event_id=None, recorded=False, plan_id=None,
+                 base_version=None):
         self.status = status
         self.ticket = ticket
         self.plan = plan
         self.digest = digest
         self.locator = locator
+        self.version = version
         self.author = author
+        self.author_source = author_source
         self.request = request
         self.event_id = event_id
         self.recorded = recorded
         self.plan_id = plan_id
+        self.base_version = base_version
 
     @property
     def existing(self):
@@ -210,209 +344,189 @@ class Resolution(object):
         return {"schema": SCHEMA, "status": self.status,
                 "ticket_key": self.ticket.key if self.ticket else None,
                 "locator": self.locator, "digest": self.digest,
-                "author": self.author, "plan_id": self.plan_id,
+                "version": self.version, "author": self.author,
+                "author_source": self.author_source, "plan_id": self.plan_id,
                 "recorded": self.recorded, "event_id": self.event_id,
-                "request": self.request}
-
-    def __repr__(self):
-        return (f"Resolution(status={self.status!r}, ticket={getattr(self.ticket, 'key', None)!r}, "
-                f"digest={self.digest!r})")
+                "base_version": self.base_version, "request": self.request}
 
 
-def draft_request(ticket, home):
-    """The planner-lane request a missing plan becomes (PLN-2)."""
-    return {"schema": SCHEMA, "verb": DRAFT_VERB, "ticket_key": ticket.key,
-            "home": {"kind": home["kind"],
-                     "allowed_authors": list(home["allowed_authors"])},
-            "digest": None, "round_binds": ROUND_BINDS,
-            "council": "the ticket's tier, plan path only (COU-4)",
-            "rules": {"owner_plan_used_as_is": True,
-                      "no_plan_council_for_an_owner_plan": True,
-                      "no_code_without_a_verified_plan": True}}
-
-
-def _read_ticket(adapter, ticket_key):
+def _ticket_row(adapter, ticket):
     try:
-        return adapter.read_ticket(ticket_key)
+        return adapter.read_ticket(ticket)
     except ifc.InterfaceRefused as exc:
-        if exc.code == ifc.ADAPTER_UNKNOWN:
-            raise PlanRefused("plan_unknown", "the ticket cannot be read: %s"
-                              % (exc.detail or "no detail"), call="read_ticket") from None
-        raise
+        raise PlanRefused("plan_unknown", "the ticket cannot be read (%s: %s)"
+                          % (exc.code, exc.detail or "no detail"),
+                          call="read_ticket") from None
 
 
-def _read_plan(adapter, ticket_key):
-    """The plan the home holds: a `PlanView`, or None for a home with none.
-
-    The lead's ruling of 2026-12-24: a home that was read and holds no plan is
-    an **answer**, `PlanView(locator="", digest="", version=<the version a
-    first publish takes as expected_version>, body=None)`. Every refusal —
-    `ADAPTER_REFUSED`, `ADAPTER_UNKNOWN` and anything else — means "not
-    known": no draft and no dispatch, because a refusal can also mean "not
-    allowed to read", and drafting over a plan that exists but could not be
-    read is the fault PLN-2 forbids. Half an answer (a digest without a
-    locator, or the reverse) is a fault of the same kind.
-    """
+def _read(adapter, ticket):
+    """(the adapter's answer as read, the plan or None for a planless home)."""
     try:
-        plan = adapter.read_plan(ticket_key)
+        raw = adapter.read_plan(ticket)
     except ifc.InterfaceRefused as exc:
-        raise PlanRefused("plan_unknown", "the plan home could not be read (%s: %s); a plan that exists but "
-            "cannot be read is never drafted over"
-            % (exc.code, exc.detail or "no detail"), call="read_plan") from None
-    if plan is None:
-        raise PlanRefused("plan_unknown", "the adapter answered no PlanView at all", call="read_plan")
-    locator = (plan.locator or "").strip()
-    digest = (plan.digest or "").strip()
-    if not locator and not digest:
-        return None
-    if not locator or not digest:
-        raise PlanRefused("plan_unknown", "the plan home answered half a plan (locator %r, digest %r); an "
-            "answer is both, or neither" % (plan.locator, plan.digest), call="read_plan")
-    return plan
+        raise PlanRefused("plan_unknown", "the plan home could not be read "
+                          "(%s: %s); a plan that exists but cannot be read is "
+                          "never drafted over"
+                          % (exc.code, exc.detail or "no detail"),
+                          call="read_plan") from None
+    return raw, view(raw, call="read_plan")
 
 
-def _author(adapter, ticket_key, plan):
-    """The plan's author when the home can be attributed, else None.
-
-    The locator names the comment the plan lives in (`.../comment/<id>`); when
-    it does not, the comment whose body is the plan's is the plan. A home with
-    an allowed-author list needs one of the two to bind the author.
-    """
-    try:
-        comments = adapter.read_comments(ticket_key)
-    except ifc.InterfaceRefused as exc:
-        raise PlanRefused("plan_unknown", "the plan's comments cannot be read (%s: %s)"
-                          % (exc.code, exc.detail or "no detail"), call="read_comments") from None
-    tail = plan.locator.rsplit("/", 1)[-1] if plan.locator else ""
-    for comment in comments:
-        if tail and comment.comment_id == tail:
-            return comment.author_id
-    if plan.body:
-        for comment in comments:
-            if comment.body is not None and same_text(comment.body, plan.body):
-                return comment.author_id
-    return None
-
-
-def _event_id(kind, ticket_key, value):
-    seed = "%s:%s:%s" % (kind, ticket_key, value or "")
-    return "plan-home-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
-
-
-def _plan_id(ticket_key, digest):
+def _plan_id(ticket, digest):
     return "plan-" + hashlib.sha256(
-        ("%s:%s" % (ticket_key, digest)).encode("utf-8")).hexdigest()[:24]
+        ("%s:%s" % (ticket, digest)).encode("utf-8")).hexdigest()[:24]
 
 
-def _record(store, conn, event):
-    store.append(conn, event,
-                 store.current_revision(conn, event.entity_type,
-                                        event.entity_id))
+def _plan_row(conn, ticket, digest):
+    return conn.execute("SELECT * FROM plans WHERE ticket_key=? AND digest=?",
+                        (ticket, digest)).fetchone()
 
 
-def _utc(at):
-    if at:
-        return str(at)
-    return datetime.datetime.now(datetime.timezone.utc).strftime(
-        "%Y-%m-%dT%H:%M:%S")
-
-
-def recorded_plan(store, conn, ticket_key):
-    """The ticket's newest VERIFIED plan row, or None (the ledger's own read)."""
-    row = conn.execute(
-        "SELECT * FROM plans WHERE ticket_key=? AND state='VERIFIED' "
-        "ORDER BY rowid DESC LIMIT 1", (ticket_key,)).fetchone()
-    return dict(row) if row is not None else None
-
-
-def existing_or_draft(adapter, store, conn, ticket_key, home, *, at=""):
+def existing_or_draft(adapter, store, conn, ticket, home, *, at=""):
     """The plan to work from: an owner plan as-is, or a request to draft one."""
-    if not isinstance(ticket_key, str) or not ticket_key.strip():
+    if not isinstance(ticket, str) or not ticket.strip():
         raise ifc.InterfaceRefused(INTERFACE, "existing_or_draft",
                                    ifc.ARGUMENT_MISSING, "a ticket key")
     home = check_home(home)
-    at = _utc(at)
-    ticket = _read_ticket(adapter, ticket_key)
-    plan = _read_plan(adapter, ticket_key)
+    at = at or datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S")
+    row = _ticket_row(adapter, ticket)
+    raw, plan = _read(adapter, ticket)
 
     if plan is None:
-        request = draft_request(ticket, home)
+        base = raw.version
+        request = draft_request(ticket, home, base)
+        event_id = _event_id("draft", ticket, base)
+        existing = conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
+            "AND id=?", (DRAFT_REQUEST, ticket, event_id)).fetchone()
+        if existing is not None:
+            return Resolution(DRAFT, ticket=row,
+                              request=json.loads(existing[0] or "{}"),
+                              event_id=event_id, base_version=base)
         event = ifc.Event(
-            event_id=_event_id("draft", ticket_key, home["kind"]),
-            kind="decision", entity_type=ENTITY, entity_id=ticket_key, at=at,
-            actor="governor", actor_role="governor", ticket_key=ticket_key,
+            event_id=_event_id("draft", ticket, base), kind="decision",
+            entity_type=DRAFT_REQUEST, entity_id=ticket, at=at,
+            actor="governor", actor_role="governor", ticket_key=ticket,
             payload=request)
-        _record(store, conn, event)
-        return Resolution(DRAFT, ticket=ticket, request=request,
-                          event_id=event.event_id)
+        store.append(conn, event,
+                     store.current_revision(conn, DRAFT_REQUEST, ticket))
+        return Resolution(DRAFT, ticket=row, request=request,
+                          event_id=event.event_id, base_version=base)
 
-    author = _author(adapter, ticket_key, plan) if home["allowed_authors"] \
-        else None
+    author = _author_or_none(adapter, ticket, plan, home)
     actionable(plan, home, author)
+    owner = owner_authored(plan, home, author)
+    source = (author or plan.locator) if owner else None
 
-    current = recorded_plan(store, conn, ticket_key)
-    superseded = None
-    if current is not None:
-        if current["digest"] == plan.digest and \
-                current["locator"] == plan.locator:
-            return Resolution(EXISTING, ticket=ticket, plan=plan,
-                              digest=plan.digest, locator=plan.locator,
-                              author=author, plan_id=current["id"],
-                              recorded=False)
-        superseded = current["id"]
-
-    plan_id = _plan_id(ticket_key, plan.digest)
-    store.record_plan(conn, plan_id, ticket_key, plan.locator, plan.digest,
-                      state="VERIFIED", digest_source="owner_plan",
-                      owner_source_id=plan.locator, at=at)
-    if superseded is not None:
-        store.advance_plan(conn, superseded, "SUPERSEDED",
-                           store.current_revision(conn, "plan", superseded),
-                           at=at)
-    event = ifc.Event(
-        event_id=_event_id("consumed", ticket_key, plan.digest),
-        kind="decision", entity_type=ENTITY, entity_id=ticket_key, at=at,
-        actor="governor", actor_role="governor", ticket_key=ticket_key,
-        evidence_hash=plan.digest,
-        payload={"status": EXISTING, "plan_id": plan_id, "locator": plan.locator,
-                 "digest": plan.digest, "author": author,
-                 "superseded": superseded, "round_binds": ROUND_BINDS})
-    _record(store, conn, event)
-    return Resolution(EXISTING, ticket=ticket, plan=plan, digest=plan.digest,
-                      locator=plan.locator, author=author,
-                      event_id=event.event_id, recorded=True, plan_id=plan_id)
+    made = _plan_row(conn, ticket, plan.digest)
+    with store.unit(conn):
+        if made is None:
+            store.record_plan(
+                conn, _plan_id(ticket, plan.digest), ticket, plan.locator,
+                plan.digest,
+                state="VERIFIED",
+                digest_source="owner_plan" if owner else "read_back",
+                owner_source_id=source, at=at)
+        fact, created = record_current(
+            store, conn, ticket, digest=plan.digest, locator=plan.locator,
+            version=plan.version, author_source=author or "unknown",
+            cause="owner_plan_consumed" if owner else "plan_read", at=at)
+    return Resolution(EXISTING, ticket=row, plan=plan, digest=plan.digest,
+                      locator=plan.locator, version=plan.version, author=author,
+                      author_source=author or "unknown",
+                      event_id=_event_id("current", ticket,
+                                         "%s|%s|%s" % (plan.digest,
+                                                       plan.locator,
+                                                       plan.version)),
+                      recorded=created, plan_id=_plan_id(ticket, plan.digest),
+                      base_version=plan.version)
 
 
-def drafted(store, conn, ticket_key, body, home, *, plan_id=None, at=""):
-    """Record the planner lane's draft, with the digest its round binds."""
-    if not isinstance(ticket_key, str) or not ticket_key.strip():
+def _author_or_none(adapter, ticket, plan, home):
+    """The author, when the home can be attributed; a refusal otherwise.
+
+    Without `allowed_authors` the platform's own restriction is the home's
+    rule (a comment nobody may write is not a plan), so an unattributed plan is
+    accepted there and refused where the home says who may author one.
+    """
+    allowed = home.get("allowed_authors") or ()
+    if not allowed and not plan.locator:
+        return None
+    try:
+        return author_of(adapter, ticket, plan)
+    except PlanRefused:
+        if allowed:
+            raise
+        return None
+
+
+def drafted(store, conn, ticket, body, home, base_version, *, at=""):
+    """Record the planner lane's draft, over the version the draft was based on."""
+    if not isinstance(ticket, str) or not ticket.strip():
         raise ifc.InterfaceRefused(INTERFACE, "drafted", ifc.ARGUMENT_MISSING,
                                    "a ticket key")
     home = check_home(home)
     if not isinstance(body, str) or not body.strip():
         raise ifc.InterfaceRefused(INTERFACE, "drafted", ifc.ARGUMENT_MISSING,
                                    "a draft plan body")
-    at = _utc(at)
+    if not isinstance(base_version, str):
+        raise ifc.InterfaceRefused(INTERFACE, "drafted", ifc.ARGUMENT_MISSING,
+                                   "the version the draft was based on")
+    at = at or datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S")
     digest = digest_of(body)
-    plan_id = plan_id or _plan_id(ticket_key, digest)
-    locator = DRAFT_LOCATOR % ticket_key
-    store.record_plan(conn, plan_id, ticket_key, locator, digest,
-                      state="DRAFT", digest_source="drafted", at=at)
-    event = ifc.Event(
-        event_id=_event_id("drafted", ticket_key, digest), kind="decision",
-        entity_type=ENTITY, entity_id=ticket_key, at=at, actor="planner",
-        actor_role="planner", ticket_key=ticket_key, evidence_hash=digest,
-        payload={"status": DRAFT, "plan_id": plan_id, "digest": digest,
-                 "locator": locator, "round_binds": ROUND_BINDS,
-                 "council": "the ticket's tier, plan path only (COU-4)"})
-    _record(store, conn, event)
-    return {"plan_id": plan_id, "digest": digest, "locator": locator,
-            "round_binds": ROUND_BINDS, "state": DRAFT,
-            "event_id": event.event_id}
+    known = current(conn, ticket)
+    if known is not None:
+        if known.get("version") != base_version:
+            return {"status": CONFLICT, "digest": digest,
+                    "base_version": base_version, "written": False,
+                    "detail": "the home moved since the draft was based on it: "
+                              "the ledger's current plan is at %r, this draft "
+                              "was made on %r"
+                              % (known.get("version"), base_version)}
+        if known.get("author_source") in ("owner",) or \
+                known.get("cause") == "owner_plan_consumed":
+            return {"status": CONFLICT, "digest": digest,
+                    "base_version": base_version, "written": False,
+                    "detail": "the ticket holds an owner's plan; the harness "
+                              "does not draft over one (PLN-2)"}
+    plan_id = _plan_id(ticket, digest)
+    locator = DRAFT_LOCATOR % ticket
+    event_id = _event_id("drafted", ticket, "%s|%s" % (digest, base_version))
+    existing = conn.execute(
+        "SELECT payload FROM events WHERE entity_type=? AND entity_id=? AND "
+        "id=?", (DRAFT_REQUEST, ticket, event_id)).fetchone()
+    if existing is not None:
+        return {"status": DRAFT, "plan_id": plan_id, "digest": digest,
+                "locator": locator, "base_version": base_version,
+                "round_binds": ROUND_BINDS, "event_id": event_id,
+                "written": False}
+    with store.unit(conn):
+        if _plan_row(conn, ticket, digest) is None:
+            store.record_plan(conn, plan_id, ticket, locator, digest,
+                              state="DRAFT", digest_source="drafted", at=at)
+        event = ifc.Event(
+            event_id=event_id,
+            kind="decision", entity_type=DRAFT_REQUEST, entity_id=ticket,
+            at=at, actor="planner", actor_role="planner", ticket_key=ticket,
+            evidence_hash=digest,
+            payload={"status": DRAFT, "plan_id": plan_id, "digest": digest,
+                     "locator": locator, "base_version": base_version,
+                     "round_binds": ROUND_BINDS,
+                     "council": "the ticket's tier, plan path only (COU-4)"})
+        store.append(conn, event,
+                     store.current_revision(conn, DRAFT_REQUEST, ticket))
+    return {"status": DRAFT, "plan_id": plan_id, "digest": digest,
+            "locator": locator, "base_version": base_version,
+            "round_binds": ROUND_BINDS, "event_id": event.event_id,
+            "written": True}
 
+
+# -- the CLI ---------------------------------------------------------------
 
 def classify(document):
-    """The CLI's one answer: the predicate over a plan as a document holds it."""
+    """The CLI's answer over a plan document: `view()` and `actionable()`."""
     if not isinstance(document, dict):
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
                                    "the document is an object")
@@ -433,7 +547,7 @@ def classify(document):
     row = document.get("plan")
     if row is None:
         return Resolution(DRAFT, ticket=ticket,
-                          request=draft_request(ticket, home))
+                          request=draft_request(key, home, ""))
     if not isinstance(row, dict):
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
                                    "plan is an object or absent")
@@ -442,24 +556,21 @@ def classify(document):
     if unknown:
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
                                    "unknown plan key: %s" % unknown)
-    for name in ("locator", "digest", "version", "author"):
-        value = row.get(name)
-        if value is not None and not isinstance(value, str):
-            raise ifc.InterfaceRefused(
-                INTERFACE, "classify", ifc.SCHEMA_REFUSED,
-                "plan.%s is text or absent, not a %s"
-                % (name, type(value).__name__))
-    if row.get("body") is not None and not isinstance(row.get("body"), str):
+    author = row.get("author")
+    if author is not None and not isinstance(author, str):
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
-                                   "plan.body is text or absent, not a %s"
-                                   % type(row["body"]).__name__)
-    plan = ifc.PlanView(locator=row.get("locator") or "",
-                        digest=row.get("digest") or "",
-                        version=row.get("version") or "",
-                        body=row.get("body"))
-    actionable(plan, home, row.get("author"))
+                                   "plan.author is text or absent")
+    plan = view(ifc.PlanView(locator=row.get("locator", ""),
+                             digest=row.get("digest", ""),
+                             version=row.get("version", ""),
+                             body=row.get("body")), call="classify")
+    if plan is None:
+        return Resolution(DRAFT, ticket=ticket,
+                          request=draft_request(key, home, ""))
+    actionable(plan, home, author)
     return Resolution(EXISTING, ticket=ticket, plan=plan, digest=plan.digest,
-                      locator=plan.locator, author=row.get("author"))
+                      locator=plan.locator, version=plan.version,
+                      author=author, base_version=plan.version)
 
 
 def main(argv=None):
