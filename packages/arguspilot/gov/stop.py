@@ -233,7 +233,9 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
             queue = host.prompts(sid)
             before[sid] = {"read": "ok", "activity": record.activity,
                            "last_turn_outcome": record.last_turn_outcome,
-                           "queued": list(queue.queued)}
+                           "queued": list(queue.queued),
+                           "processes": [one.as_dict() for one in
+                                         _recorded(observed, sid) if alive(one)]}
         except Exception as exc:
             before[sid] = {"read": "failed",
                            "why": f"{type(exc).__name__}: {exc}"}

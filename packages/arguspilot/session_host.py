@@ -838,6 +838,71 @@ class SessionHost:
         data = self._call("create", inst, body=body)
         return self._record(data)
 
+    # -- one read for a lane's own view (S7a-B) ---------------------------
+    def lane_view(self, lane, *, instance=None):
+        """One read that answers for a whole lane name.
+
+        `lane` is the full name (`sprint/lane`) and the title is made from it by
+        `title_for`, so nothing compares a part. The answer is one of three:
+
+        * `found` — `{"state": "found", "session_id", "activity", "model",
+          "has_queue", "slot"}`: the session the host holds for that title. The
+          model is the one the session carries (`agent_config.model`) or, when
+          the description does not give it on a session (S3's receipt: it does
+          not), `None` and the row is the authority. `slot` is the slot the
+          session's key holds, when a gate can tell.
+        * `absent` — `{"state": "absent"}`: **only after a complete listing**,
+          both page-ways; a listing that cannot complete raises, so absence is
+          never a guess.
+        * `unknown` — `{"state": "unknown", "code", "detail"}`: the host could
+          not be read (no answer, a body that is not the envelope, a listing
+          that did not finish). A caller must treat it as neither found nor
+          absent.
+        """
+        lane = _text(lane, "lane_view", "a full lane name")
+        inst = self._instance(instance)
+        title = title_for(lane)
+        try:
+            matches = [one for one in self._lookup_title(title)]
+        except SessionHostRefused as exc:
+            return {"state": "unknown", "code": exc.code,
+                    "detail": str(exc.detail)}
+        if not matches:
+            return {"state": "absent", "lane": lane, "title": title}
+        if len(matches) > 1:
+            return {"state": "unknown", "code": ifc.REQUEST_ID_REUSED,
+                    "detail": f"{len(matches)} sessions carry the title "
+                              f"{title!r}"}
+        one = matches[0]
+        model = None
+        try:
+            body = self.session(one.session_id, instance=inst)
+        except SessionHostRefused as exc:
+            return {"state": "unknown", "code": exc.code,
+                    "detail": str(exc.detail)}
+        queue = None
+        try:
+            queue = self.prompts(one.session_id, instance=inst)
+        except SessionHostRefused:
+            queue = None
+        return {"state": "found", "lane": lane, "title": title,
+                "session_id": one.session_id, "activity": body.activity,
+                "model": model, "has_queue": None if queue is None
+                else bool(queue.queued),
+                "slot": self._slot_for(lane, one.session_id)}
+
+    def _lookup_title(self, title):
+        """Every session whose title is exactly `title`, both page-ways."""
+        seen, found = set(), []
+        for has_prompt in (None, False, True):
+            for one in self.list_sessions(has_prompt=has_prompt):
+                if one.session_id in seen:
+                    continue
+                seen.add(one.session_id)
+                if one.title == title:
+                    found.append(one)
+        return found
+
     # -- the slot and the row ---------------------------------------------
     def _take(self, lane, slot_key, agent, ttl_seconds, lease_id):
         if self.slots is None:
@@ -847,6 +912,20 @@ class SessionHost:
             return self.slots.take(lane, slot_key, agent, ttl_seconds, lease_id)
         except ifc.InterfaceRefused as exc:
             raise _refuse("bind", exc.code, exc.detail) from None
+
+    def _slot_for(self, lane, slot_key):
+        """The slot this session already holds, so an adopt reuses it."""
+        leases = getattr(self.slots, "leases", None)
+        if leases is None or not slot_key:
+            return None
+        try:
+            held = leases.held_slots(lane)
+        except Exception:
+            return None
+        for one in held:
+            if one.session_id == slot_key:
+                return one.slot_id
+        return None
 
     def _release(self, slot_id, slot_key):
         if self.slots is None or not slot_id:
@@ -944,7 +1023,8 @@ class SessionHost:
         if self._unknown_since("lease:" + lease_id) is not None:
             return self.reconcile(lease_id, lane=lane, slot_key=slot_key,
                                   instance=inst, parent_sid=parent_sid,
-                                  agent_id=agent_id)
+                                  agent_id=agent_id,
+                                  previous_sid=previous_sid)
         known = self._by_lease(inst, lease_id)
         if len(known) > 1:
             raise _refuse("bind", ifc.REQUEST_ID_REUSED,
@@ -981,7 +1061,8 @@ class SessionHost:
             return self.reconcile(
                 lease_id, lane=lane, slot_key=slot_key,
                 slot_id=slot.slot_id, instance=inst,
-                parent_sid=parent_sid, agent_id=agent_id)
+                parent_sid=parent_sid, agent_id=agent_id,
+                previous_sid=previous_sid)
         try:
             name = self.session(created.session_id, instance=inst).title
             if name != title:
@@ -1007,6 +1088,8 @@ class SessionHost:
                instance=None, parent_sid=None, agent_id=None, waited=False,
                previous_sid=None):
         name = self.session(one.session_id, instance=instance).title
+        if slot_id is None and self.slots is not None:
+            slot_id = self._slot_for(lane, slot_key)
         if slot_id is None and self.slots is not None:
             try:                        # an adopted start is inside the cap too
                 slot_id = self.slots.take(lane, slot_key or one.session_id,

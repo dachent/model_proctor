@@ -148,6 +148,7 @@ class FakeHost:
         self.drip = None
         self.error = None
         self.error_on = None
+        self.lose_on = None
         self.drop_queue_on_cancel = False
         self._seq = 0
         self._lock = threading.Lock()
@@ -208,7 +209,7 @@ class FakeHost:
         self.sessions[session_id] = {
             "id": session_id, "title": title, "activity": activity,
             "metadata": dict(metadata or {}), "turns": [], "queued": [],
-            "active": None, "archived": False}
+            "active": None, "turn": None, "archived": False}
         return session_id
 
     def delete(self, session_id):
@@ -216,9 +217,10 @@ class FakeHost:
 
     def finish(self, session_id, outcome="completed"):
         one = self.sessions.get(session_id)
-        if not one or not one["active"]:
+        if not one or not one.get("turn"):
             return None
-        turn = one["active"]
+        turn = one["turn"]
+        one["turn"] = None
         one["active"] = None
         turn["status"] = "ended"
         turn["outcome"] = outcome
@@ -233,15 +235,18 @@ class FakeHost:
                 return True
             if any(item["prompt_id"] == prompt_id for item in one["queued"]):
                 return True
-            for turn in one["turns"]:
-                if turn["prompt_id"] == prompt_id or prompt_id in \
-                        turn.get("prompt_ids", ()):
-                    return True
+            for turn in one["turns"] + ([one["turn"]] if one.get("turn") else []):
+                for item in turn.get("items") or ():
+                    if prompt_id in (item.get("prompt_ids") or ()):
+                        return True
         return False
 
     def turns_for(self, prompt_id):
-        return [turn for one in self.sessions.values() for turn in one["turns"]
-                if turn["prompt_id"] == prompt_id]
+        return [turn for one in self.sessions.values()
+                for turn in one["turns"] + ([one["turn"]] if one.get("turn")
+                                            else [])
+                if any(prompt_id in (item.get("prompt_ids") or ())
+                       for item in turn.get("items") or ())]
 
     def written(self):
         """Every text this host would have written: for the bearer's scan."""
@@ -315,6 +320,14 @@ class FakeHost:
             self.drip = None
             self._drip(handler, seconds, chunk)
             return
+        lose = self.lose_on
+        if lose and lose[0] in (None, name):
+            when = lose[1]
+            self.lose_on = None
+            if when == "before":
+                raise _Drop()
+            status, code, msg, data = self._handle(name, match, body, query)
+            raise _Drop()
         if self.lose_before_act:
             self.lose_before_act = False
             raise _Drop()
@@ -423,7 +436,7 @@ class FakeHost:
             if "metadata" in body:
                 one["metadata"] = dict(body["metadata"] or {})
             return 200, OK, "success", {"session": self._view(one),
-                                        "agent": {"id": "main"}}
+                                        "agent": self._agent()}
         if name == "prompts":
             return 200, OK, "success", {
                 "active": self._prompt_view(one["active"]) if one["active"] else None,
@@ -447,7 +460,7 @@ class FakeHost:
                     return 200, OK, "success", {"aborted": True}
             return 200, OK, "success", {"aborted": False}
         if name == "cancel":
-            had = one["active"] is not None
+            had = one.get("turn") is not None
             if had:
                 self.finish(sid, "interrupted")
             if self.drop_queue_on_cancel:
@@ -456,6 +469,11 @@ class FakeHost:
                 self._advance(one)
             return 200, OK, "success", {"cancelled": had}
         return 200, 40001, "unsupported action", None
+
+    def _agent(self):
+        """The agent block the description requires beside a session."""
+        return {"status": "idle", "compacting": False, "plan_mode": False,
+                "swarm_mode": False, "tower_mode": False}
 
     def _view(self, one):
         view = {"id": one["id"], "title": one["title"],
@@ -483,41 +501,46 @@ class FakeHost:
             self._advance(one)
             return {"prompt_id": prompt_id, "status": "running",
                     "accepted_as": "turn", "user_message_id": "msg-" + prompt_id,
-                    "content": body.get("content")}
+                    "content": body.get("content"),
+                    "created_at": self.started_at}
         if delivery == "steer":
             one["queued"].pop()
             self._seq += 1
-            turn = self._turn(one, prompt_id, "steer")
+            turn = self._turn(one, prompt_id, "steer", running=False)
             one["turns"].append(turn)
             return {"prompt_id": prompt_id, "status": "queued",
                     "accepted_as": "steer", "user_message_id": "msg-" + prompt_id,
-                    "content": body.get("content")}
+                    "content": body.get("content"),
+                    "created_at": self.started_at}
         return {"prompt_id": prompt_id, "status": "queued",
                 "accepted_as": "queue", "user_message_id": "msg-" + prompt_id,
-                "content": body.get("content")}
+                "content": body.get("content"),
+                "created_at": self.started_at}
 
-    def _turn(self, one, prompt_id, text):
+    def _turn(self, one, prompt_id, text, running=True):
         """One turn as the description holds it (ordinal, kind, steps, items)."""
         ordinal = len(one["turns"]) + 1
         return {"turn_id": "turn_%03d" % self._seq, "ordinal": ordinal,
-                "kind": "agent", "status": "running",
+                "kind": "agent", "status": "running" if running else "ended",
                 "started_at": self.started_at,
                 "steps": [{"index": 1, "outcome": "completed",
-                           "finish_reason": "stop"}],
+                           "finish_reason": "stop",
+                           "started_at": self.started_at}],
                 "items": [{"type": "user_message", "status": "running",
                            "prompt_ids": [prompt_id], "text": text,
-                           "origin": "user", "placement": "opener",
+                           "origin": {"kind": "user"}, "placement": "opener",
                            "attachments": [], "skills": [],
                            "item_id": "item-%03d" % self._seq,
                            "created_at": self.started_at}]}
 
     def _advance(self, one):
-        if one["active"] is not None or not one["queued"]:
+        if one.get("turn") is not None or not one["queued"]:
             return
         item = one["queued"].pop(0)
         self._seq += 1
         item["status"] = "running"
-        one["active"] = self._turn(one, item["prompt_id"], "prompt")
+        one["active"] = item
+        one["turn"] = self._turn(one, item["prompt_id"], "prompt")
         one["activity"] = "turn"
 
     def _land(self):
