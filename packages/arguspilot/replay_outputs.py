@@ -135,18 +135,14 @@ def sidecars_of(corpus: Path) -> dict:
 
 
 def _document(family: str, digest: str, detail: dict) -> dict:
+    """One family's file. The verdict is the runner's, whole: no second judge."""
     cases = detail["cases"]
-    counts = {PASS: 0, FAIL: 0, NOT_MEASURED: 0}
-    for case in cases:
-        counts[case["status"]] = counts.get(case["status"], 0) + 1
     if detail.get("detector") is None:
         verdict = NOT_MEASURED
-    elif counts[FAIL]:
-        verdict = "FAIL"
-    elif counts[NOT_MEASURED]:
-        verdict = NOT_MEASURED
+        counts = {PASS: 0, FAIL: 0, NOT_MEASURED: len(cases)}
     else:
-        verdict = "PASS"
+        verdict = detail["verdict"]
+        counts = dict(detail.get("counts") or {})
     document = {
         "schema": SCHEMA,
         "family": family,
@@ -157,6 +153,7 @@ def _document(family: str, digest: str, detail: dict) -> dict:
         "detector": detail.get("detector"),
         "reason": detail.get("reason", ""),
         "counts": counts,
+        "quiet_cases": detail.get("quiet_cases", 0),
         "cases": cases,
         "sidecars": list(detail.get("sidecars") or ()),
     }
@@ -191,12 +188,16 @@ def _case_row(entry) -> dict:
 
 
 def _judge(family: str, corpus: Path, decide, label: str, expectations) -> dict:
+    """One family through the runner; its verdict is taken whole, never re-judged."""
     report = replay_suite.run_suite(corpus, decide, detector_label=label,
                                     families=[family], expectations=expectations)
     if not report.entries:
         raise OutputsRefused("family_empty",
                              f"{family}: the corpus holds no case of it")
-    return {"detector": label, "cases": [_case_row(entry) for entry in report.entries]}
+    return {"detector": label, "verdict": report.verdict,
+            "counts": dict(report.counts), "quiet_cases": report.quiet,
+            "selection": report.selection, "summary": report.summary(),
+            "cases": [_case_row(entry) for entry in report.entries]}
 
 
 def produce(corpus, out, detectors=None, expectations=None,
@@ -299,6 +300,19 @@ def _write_documents(out: Path, documents) -> None:
                              f"{folder}: {type(exc).__name__}") from None
 
 
+def exit_code(documents) -> int:
+    """0 when every file is a pass or says nothing was measured, 1 otherwise.
+
+    A file that says FAIL or INCOMPLETE names work a family's rule did not do, and
+    the step's command line has to show it: a green job beside a red family is
+    how a sprint's A/B comes to look measured when it is not.
+    """
+    for document in documents:
+        if document["verdict"] in ("FAIL", "INCOMPLETE"):
+            return 1
+    return 0
+
+
 def summary(documents) -> dict:
     return {document["family"]: {"verdict": document["verdict"],
                                  "cases": document["counts"],
@@ -345,7 +359,7 @@ def main(argv=None) -> int:
                           "detail": exc.detail}, indent=2))
         return 2
     print(json.dumps(summary(documents), indent=2, sort_keys=True))
-    return 0
+    return exit_code(documents)
 
 
 if __name__ == "__main__":

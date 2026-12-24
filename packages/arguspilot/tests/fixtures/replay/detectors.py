@@ -12,7 +12,10 @@ def fires(window):
     """Names the family's verdict at the first row of the fixture."""
     events = window.get("events") or []
     for event in events:
-        family = event.get("case")
+        case = event.get("case") or ""
+        if case.endswith("-calm"):        # a clean twin is meant to stay quiet
+            return {"verdict": None, "evidence": {}}
+        family = case.split("-", 1)[0]
         if family in VERDICT_OF:
             return {"verdict": VERDICT_OF[family], "evidence": {}}
         return {"verdict": None, "evidence": {}}

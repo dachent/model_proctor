@@ -43,9 +43,9 @@ class Outputs(unittest.TestCase):
                 self.assertRegex(document["corpus_sha256"], "^[0-9a-f]{64}$")
                 self.assertEqual(document["owner_step"], STEPS[document["family"]])
                 self.assertEqual(document["verdict"], "not_measured")
-                # R4 and R12 carry their clean twin as well as the recording
-                want = 2 if document["family"] in ("R4", "R12") else 1
-                self.assertEqual(len(document["cases"]), want)
+                # every family carries its clean twin beside the recording
+                self.assertEqual(len(document["cases"]), 2, document["family"])
+                self.assertEqual(document["quiet_cases"], 0, document["family"])
                 for case in document["cases"]:
                     self.assertEqual(case["status"], "not_measured")
                     self.assertEqual(case["owner_step"], STEPS[document["family"]])
@@ -61,10 +61,10 @@ class Outputs(unittest.TestCase):
         sidecars = REPO_ROOT / "packages" / "arguspilot" / "replay_corpus" / "sidecars"
         with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
             documents = replay_outputs.produce(CORPUS, scratch)
-        wanted = {"R3": {"R3-membership.json"},
+        wanted = {"R1": set(),
+                  "R3": {"R3-membership.json", "R3-membership-twin.json"},
                   "R4": {"R4-ready.json", "R4-ready-calm.json"},
-                  "R12": {"R12-admissions.json", "R12-admissions-bare.json"},
-                  "R1": set()}
+                  "R12": {"R12-admissions.json", "R12-admissions-bare.json"}}
         for document in documents:
             family = document["family"]
             named = {one["name"] for one in document["sidecars"]}
@@ -125,6 +125,23 @@ class Families(unittest.TestCase):
                 self.assertEqual(case["status"], "not_measured")
                 self.assertIn(STEPS[family], case["detail"])
 
+    # Red: a family whose one case fires is called PASS although the runner's own
+    # rule says INCOMPLETE (no clean twin in the selection), and exit 0 hides it.
+    def test_a_family_with_one_alarm_case_and_no_twin_is_incomplete_not_a_pass(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations(twins=False),
+                                   twins=False)
+            documents = replay_outputs.produce(
+                corpus, Path(scratch) / "out",
+                detectors={"R1": "detectors:fires", "R3": "detectors:fires"},
+                detector_dirs=[str(FIXTURES)])
+        by_family = {document["family"]: document for document in documents}
+        for family in ("R1", "R3"):
+            self.assertEqual(by_family[family]["verdict"], "INCOMPLETE", family)
+            self.assertEqual(by_family[family]["quiet_cases"], 0, family)
+        self.assertEqual(replay_outputs.exit_code(documents), 1)
+
     def test_a_family_without_an_expectation_is_not_measured_naming_its_step(self):
         with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
             corpus = _corpus.write(Path(scratch) / "corpus",
@@ -134,13 +151,15 @@ class Families(unittest.TestCase):
                 detectors={"R3": "detectors:fires"}, detector_dirs=[str(FIXTURES)])
         by_family = {document["family"]: document for document in documents}
         document = by_family["R3"]
-        self.assertEqual(document["verdict"], "not_measured")
+        # the runner's own word: a case nobody has an expectation for is not a
+        # pass, and a family whose cases are all not_measured is INCOMPLETE
+        self.assertEqual(document["verdict"], "INCOMPLETE")
         self.assertEqual(document["detector"], "detectors:fires")
         self.assertEqual(document["owner_step"], "S6")
-        self.assertEqual(document["cases"][0]["status"], "not_measured")
-        self.assertIn("no expected verdict",
-                      document["cases"][0]["detail"])
-        self.assertEqual(document["cases"][0]["owner_step"], "S6")
+        case = {one["case_id"]: one for one in document["cases"]}["R3-unit"]
+        self.assertEqual(case["status"], "not_measured")
+        self.assertIn("no expected verdict", case["detail"])
+        self.assertEqual(case["owner_step"], "S6")
 
 
 class Judged(unittest.TestCase):
@@ -157,11 +176,15 @@ class Judged(unittest.TestCase):
         good = {document["family"]: document for document in fired}["R1"]
         bad = {document["family"]: document for document in silent}["R1"]
         self.assertEqual(good["verdict"], "PASS")
-        self.assertEqual(good["cases"][0]["status"], "pass")
-        self.assertEqual(good["counts"]["pass"], 1)
+        self.assertEqual(sorted((case["case_id"], case["status"])
+                                for case in good["cases"]),
+                         [("R1-calm", "pass"), ("R1-unit", "pass")])
+        self.assertEqual(good["counts"]["pass"], 2)
+        self.assertEqual(good["quiet_cases"], 1)
         self.assertEqual(bad["verdict"], "FAIL")
-        self.assertEqual(bad["cases"][0]["status"], "fail")
-        self.assertIn("no verdict fired", bad["cases"][0]["detail"])
+        case = {one["case_id"]: one for one in bad["cases"]}["R1-unit"]
+        self.assertEqual(case["status"], "fail")
+        self.assertIn("no verdict fired", case["detail"])
 
 
 class Abort(unittest.TestCase):
