@@ -1,0 +1,274 @@
+"""The producer of the four replay outputs answers through its own code."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from _support import PKG, REPO_ROOT, import_package, run_module
+
+import_package()
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "replay"
+if str(FIXTURES) not in sys.path:
+    sys.path.insert(0, str(FIXTURES))
+import _corpus  # noqa: E402
+import replay_outputs  # noqa: E402
+
+CORPUS = REPO_ROOT / "packages" / "arguspilot" / "replay_corpus" / "fixtures"
+STEPS = {"R1": "S2", "R3": "S6", "R4": "S7a", "R12": "S7a"}
+PHRASES = ("Three jobs are going at once", "There is no menu this time",
+           "Hour mark: a quick look")
+
+
+def shipped_reason(family):
+    return "no detector for this family: its rule is built by %s" % STEPS[family]
+
+
+class Outputs(unittest.TestCase):
+    def test_the_four_files_are_the_manifest_paths(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            documents = replay_outputs.produce(CORPUS, scratch)
+            manifest = json.loads(
+                (REPO_ROOT / "docs" / "ab" / "manifest.json").read_text(
+                    encoding="utf-8"))
+            written = sorted(path.relative_to(scratch).as_posix()
+                             for path in Path(scratch).rglob("*.json"))
+            self.assertEqual(written, sorted(manifest["outputs"]))
+            self.assertEqual(len(documents), 4)
+            for document in documents:
+                self.assertEqual(document["schema"], "bvh.replay.output/1")
+                self.assertRegex(document["corpus_sha256"], "^[0-9a-f]{64}$")
+                self.assertEqual(document["owner_step"], STEPS[document["family"]])
+                self.assertEqual(document["verdict"], "not_measured")
+                # R4 and R12 carry their clean twin as well as the recording
+                want = 2 if document["family"] in ("R4", "R12") else 1
+                self.assertEqual(len(document["cases"]), want)
+                for case in document["cases"]:
+                    self.assertEqual(case["status"], "not_measured")
+                    self.assertEqual(case["owner_step"], STEPS[document["family"]])
+                    self.assertGreater(case["rows"], 5)
+                    self.assertRegex(case["sha256"], "^[0-9a-f]{64}$")
+                on_disk = json.loads(
+                    (Path(scratch) / document["path"]).read_text(encoding="utf-8"))
+                self.assertEqual(on_disk, document)
+
+    # Red: a verdict that leaned on a sidecar names no file, and a sidecar that is
+    # an assumption is read as a record of the day.
+    def test_each_output_names_the_sidecars_it_leaned_on(self):
+        sidecars = REPO_ROOT / "packages" / "arguspilot" / "replay_corpus" / "sidecars"
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            documents = replay_outputs.produce(CORPUS, scratch)
+        wanted = {"R3": {"R3-membership.json"},
+                  "R4": {"R4-ready.json", "R4-ready-calm.json"},
+                  "R12": {"R12-admissions.json", "R12-admissions-bare.json"},
+                  "R1": set()}
+        for document in documents:
+            family = document["family"]
+            named = {one["name"] for one in document["sidecars"]}
+            self.assertEqual(named, wanted[family], family)
+            for one in document["sidecars"]:
+                path = sidecars / one["name"]
+                self.assertEqual(
+                    one["sha256"],
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "%s does not name the file it was read from" % one["name"])
+                self.assertIs(one["assumption"], True, one["name"])
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.assertTrue(data.get("note"), one["name"])
+                self.assertEqual(data["fixture"], one["fixture"], one["name"])
+
+    def test_no_row_text_reaches_an_output_file(self):
+        fixture = CORPUS / "R1-note-made.jsonl"
+        source = fixture.read_text(encoding="utf-8")
+        for phrase in PHRASES:
+            self.assertIn(phrase, source)
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            replay_outputs.produce(CORPUS, scratch)
+            written = "\n".join(path.read_text(encoding="utf-8")
+                                for path in Path(scratch).rglob("*.json"))
+        for phrase in PHRASES:
+            self.assertNotIn(phrase, written)
+        self.assertNotIn("text", written.split('"detail"')[0])
+
+    def test_the_corpus_digest_moves_when_a_fixture_moves(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            first = replay_outputs.produce(corpus, Path(scratch) / "a")
+            path = corpus / "R1-unit.jsonl"
+            path.write_text(path.read_text(encoding="utf-8") + "{}\n",
+                            encoding="utf-8")
+            second = replay_outputs.produce(corpus, Path(scratch) / "b")
+        self.assertNotEqual(first[0]["corpus_sha256"], second[0]["corpus_sha256"])
+        self.assertEqual(first[0]["corpus_sha256"], first[1]["corpus_sha256"])
+
+
+class Families(unittest.TestCase):
+    def test_a_family_without_a_detector_is_not_measured_naming_its_step(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            documents = replay_outputs.produce(corpus, Path(scratch) / "out")
+        self.assertEqual({document["family"] for document in documents},
+                         {"R1", "R3", "R4", "R12"})
+        for document in documents:
+            family = document["family"]
+            self.assertEqual(document["verdict"], "not_measured", family)
+            self.assertIsNone(document["detector"])
+            self.assertEqual(document["owner_step"], STEPS[family])
+            self.assertEqual(document["reason"], shipped_reason(family))
+            self.assertIn(STEPS[family], document["reason"])
+            for case in document["cases"]:
+                self.assertEqual(case["status"], "not_measured")
+                self.assertIn(STEPS[family], case["detail"])
+
+    def test_a_family_without_an_expectation_is_not_measured_naming_its_step(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations(without=("R3",)))
+            documents = replay_outputs.produce(
+                corpus, Path(scratch) / "out",
+                detectors={"R3": "detectors:fires"}, detector_dirs=[str(FIXTURES)])
+        by_family = {document["family"]: document for document in documents}
+        document = by_family["R3"]
+        self.assertEqual(document["verdict"], "not_measured")
+        self.assertEqual(document["detector"], "detectors:fires")
+        self.assertEqual(document["owner_step"], "S6")
+        self.assertEqual(document["cases"][0]["status"], "not_measured")
+        self.assertIn("no expected verdict",
+                      document["cases"][0]["detail"])
+        self.assertEqual(document["cases"][0]["owner_step"], "S6")
+
+
+class Judged(unittest.TestCase):
+    def test_a_detector_that_fires_passes_and_one_that_never_fires_fails(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            fired = replay_outputs.produce(
+                corpus, Path(scratch) / "fired",
+                detectors={"R1": "detectors:fires"}, detector_dirs=[str(FIXTURES)])
+            silent = replay_outputs.produce(
+                corpus, Path(scratch) / "silent",
+                detectors={"R1": "detectors:never"}, detector_dirs=[str(FIXTURES)])
+        good = {document["family"]: document for document in fired}["R1"]
+        bad = {document["family"]: document for document in silent}["R1"]
+        self.assertEqual(good["verdict"], "PASS")
+        self.assertEqual(good["cases"][0]["status"], "pass")
+        self.assertEqual(good["counts"]["pass"], 1)
+        self.assertEqual(bad["verdict"], "FAIL")
+        self.assertEqual(bad["cases"][0]["status"], "fail")
+        self.assertIn("no verdict fired", bad["cases"][0]["detail"])
+
+
+class Abort(unittest.TestCase):
+    def test_an_aborted_run_leaves_no_partial_file(self):
+        """R1 is judged first and passes; R3's detector does not exist, and the
+        run refuses without a single file -- a folder holding half the four
+        would let a compare read the rest as missing."""
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            out = Path(scratch) / "out"
+            with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                replay_outputs.produce(
+                    corpus, out,
+                    detectors={"R1": "detectors:fires",
+                               "R3": "no_such_module_at_all:fires"},
+                    detector_dirs=[str(FIXTURES)])
+            self.assertEqual(caught.exception.code, "detector_missing")
+            self.assertEqual(list(out.rglob("*")), [])
+
+    def test_a_refused_run_does_not_truncate_what_is_there(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            replay_outputs.produce(corpus, Path(scratch) / "out")
+            blocker = Path(scratch) / "blocked"
+            blocker.mkdir()
+            (blocker / "replay").write_text("not a folder of mine", encoding="utf-8")
+            with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                replay_outputs.produce(corpus, blocker)
+            self.assertEqual(caught.exception.code, "outputs_unwritable")
+            self.assertEqual((blocker / "replay").read_text(encoding="utf-8"),
+                             "not a folder of mine")
+
+
+class Refusals(unittest.TestCase):
+    def test_every_refusal_names_its_rule(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            root = Path(scratch)
+            cases = [
+                ("corpus_missing", root / "no-such-corpus", {}),
+                ("family_unknown", CORPUS, {"families": ["R9"]}),
+                ("family_missing", _corpus.write(root / "short",
+                                                 expectations=_corpus.expectations(),
+                                                 skip=("R12",)), {}),
+            ]
+            for code, corpus, extra in cases:
+                with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                    replay_outputs.produce(corpus, root / ("out-" + code), **extra)
+                self.assertEqual(caught.exception.code, code)
+            empty = root / "empty"
+            empty.mkdir()
+            with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                replay_outputs.produce(empty, root / "out-empty")
+            self.assertEqual(caught.exception.code, "corpus_empty")
+
+    def test_an_unreadable_expectations_sidecar_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            root = Path(scratch)
+            corpus = _corpus.write(root / "corpus", expectations="{not json")
+            with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                replay_outputs.produce(corpus, root / "out",
+                                       detectors={"R1": "detectors:fires"},
+                                       detector_dirs=[str(FIXTURES)])
+            self.assertEqual(caught.exception.code, "expectations_unreadable")
+            self.assertFalse((root / "out").exists())
+
+
+class Command(unittest.TestCase):
+    # Red: the producer answers only with an injected corpus, an absolute path
+    # or a stand-in environment, never as the workflow would call it.
+    def test_the_command_runs_as_it_ships(self):
+        with tempfile.TemporaryDirectory(prefix="replay-ships-") as scratch:
+            done = subprocess.run(
+                [sys.executable, "-X", "utf8",
+                 str(REPO_ROOT / "packages" / "arguspilot" / "replay_outputs.py"),
+                 "produce", "--out", "out"],
+                cwd=scratch, capture_output=True, text=True, timeout=600,
+                env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            written = sorted(path.relative_to(Path(scratch) / "out").as_posix()
+                             for path in (Path(scratch) / "out").rglob("*.json"))
+            manifest = json.loads(
+                (REPO_ROOT / "docs" / "ab" / "manifest.json").read_text(
+                    encoding="utf-8"))
+            self.assertEqual(written, sorted(manifest["outputs"]))
+            self.assertEqual([path.name for path in
+                              (Path(scratch) / "out" / "replay").iterdir()
+                              if path.name.startswith(".")], [],
+                             "a temporary file was left in the outputs folder")
+
+    def test_the_cli_writes_the_folder_and_refuses_with_a_code(self):
+        with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
+            out = Path(scratch) / "out"
+            good = run_module("replay_outputs.py", "produce",
+                              "--corpus", str(CORPUS), "--out", str(out))
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertEqual(
+                sorted(json.loads(good.stdout)),
+                ["R1", "R12", "R3", "R4"])
+            self.assertTrue((out / "replay" / "r3.json").is_file())
+            bad = run_module("replay_outputs.py", "produce",
+                             "--corpus", str(Path(scratch) / "nowhere"),
+                             "--out", str(Path(scratch) / "other"))
+            self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+            self.assertEqual(json.loads(bad.stdout)["code"], "corpus_missing")
+
+
+if __name__ == "__main__":
+    unittest.main()
