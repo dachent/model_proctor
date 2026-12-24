@@ -1534,6 +1534,7 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
     if error:
         return False, False, error
     wanted_norm = os.path.normcase(str(wanted)) if wanted else None
+    stranded = None
     for one in entries:
         if one["kind"] == "unreadable":
             # a file nobody can read could be any loop's bind: it blocks, and
@@ -1568,9 +1569,12 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
                 continue
             if not session:
                 continue
-            asking = str(session).casefold()
-            if asking in named or not _bound_elsewhere(asking, loops, entries):
+            if str(session).casefold() in named:
                 return True, False, _unfinished(one)
+            # not this loop's, and not a session the queue names: it may still
+            # be a session the store has nowhere, which only the walk below can
+            # tell — a settled bind is history, never a binding (H1)
+            stranded = stranded if stranded is not None else one
     bound = False
     reason = "ok"
     for key, entry in sorted((loops or {}).items()):
@@ -1616,6 +1620,10 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
         # the words of the last loop that answers, as `_gate_files` returns the
         # words of the last dir it walked: one loop's verdict is its own text
         reason = why
+    if session and stranded is not None and not bound:
+        # the walk found no loop of this session: the stranded bind could be
+        # the one that would bind it, and its content is gone — block (H1)
+        return True, False, _unfinished(stranded)
     # Rule G, second half: a queue of the asking session is never finished
     # while one of its entries is not. This also covers a bind for a loop the
     # board does not name yet (the store has not applied it), which no per-loop
@@ -1636,21 +1644,6 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
     return bound, True, reason
 
 
-def _bound_elsewhere(asking, loops, entries):
-    """True when the store knows a loop or a queued bind for this session.
-
-    A session with its own loop is not held still by another loop's stranded
-    bind; a session the store has nowhere could be the one that bind lands.
-    """
-    for entry in (loops or {}).values():
-        if isinstance(entry, dict) and str(
-                entry.get("session_id") or "").casefold() == asking:
-            return True
-    for other in entries:
-        if other.get("session") and \
-                str(other["session"]).casefold() == asking:
-            return True
-    return False
 
 
 def _unfinished(entry):

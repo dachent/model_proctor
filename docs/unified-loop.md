@@ -319,17 +319,22 @@ unreadable spool file and says to move it away.
 **A bind whose file is gone for good.** A bind is claimed before it is read, so
 a file that disappears between the claim and the read leaves a `received` row
 with no payload. The gate blocks that loop's sessions (the row's own session and
-any bind of the same queue) and a session the store has nowhere else, with the
-entry named (`pending:away:<sid>/req-<id>.json`); it does not hold loops that
-have their own binding. Put the file back and tick, or — when it is gone for
-good — delete that one row, which is the only way the content can be lost:
+any bind of the same queue) and a session the store finds bound to no loop at
+all, with the entry named (`pending:away:<sid>/req-<id>.json`); a session with
+a loop of its own goes free, and a settled bind is history, never a binding.
+The ordinary way out is to put the file back and tick. Nothing else in the code
+moves such a row: a fresh bind for the same loop is spooled behind it and the
+queue still ends there (`RuleG::test_a_stranded_bind_blocks_its_loop_not_a_session_of_its_own`
+walks it). When the file is gone for good, the loop stays blocked until the one
+row is removed, and that is a write to control.db beside the ledger — the
+owner's act, not a command, and no event records it:
 
     python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\
 'DELETE FROM spool_requests WHERE state=\'received\' AND sid=? AND request_id=?', \
 (sys.argv[2], sys.argv[3])); c.commit()" <state>/control.db <sid> <request id>
 
-The queue then moves on and the loop is unbound until a new bind lands; nothing
-else in the store is touched.
+The queue then moves on and the next bind lands; nothing else in the store is
+touched, and the deletion itself is not on the ledger.
 
 ## 10. Follow-ups
 

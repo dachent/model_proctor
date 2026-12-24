@@ -89,7 +89,7 @@ WIRE = HERE.parents[1] / "wirewatch" / "tests" / "fixtures" / "wire"
 LOOPCTL = HERE.parent / "loopctl.py"
 HOOK = HERE.parents[1] / "hooks" / "proctor_advancement_gate.ps1"
 
-STEPS = int(os.environ.get("TWIN_STEPS", "8"))
+STEPS = int(os.environ.get("TWIN_STEPS", "10"))
 SEQUENCES = int(os.environ.get("TWIN_SEQUENCES", "200"))
 FAILURES = ("unreadable_file", "locked_claim", "locked_apply", "file_away",
             "late_writer", "clock_back", "restart_mid_tick", "held_many")
@@ -453,6 +453,7 @@ class FileAway(Failure):
         super().__init__(a, b, clock, variant)
         self.path = None
         self.hold = None
+        self.session = None
         self.stage = 0
 
     def post(self, step=None):
@@ -464,6 +465,9 @@ class FileAway(Failure):
             def wrapper(request, revision, digest):
                 if state["armed"] and request.verb in loop_state.HANDLER_VERBS:
                     state["armed"] = False
+                    if request.verb == "loop_bind":
+                        document = (request.payload or {}).get("installed") or {}
+                        self.session = document.get("session_id")
                     path = (self.b.spool_root / request.sid /
                             ("req-%s.json" % request.request_id))
                     if path.is_file():
@@ -665,8 +669,9 @@ def _clamped_to_the_write(kind, name, left, right, future, bound, side):
         touched = False
     if not touched:
         return False
-    return (str(right[1]).startswith("job0_stale")
-            or str(left[1]).startswith("job0_stale"))
+    # the store may only be STRICTER here: it blocks where the files do not,
+    # and it says so with stale's own words — an open store is never excused
+    return not right[0] and str(right[1]).startswith("job0_stale")
 
 
 def _board_dirs(side, session):
@@ -693,22 +698,23 @@ def _same(bound_session, asked):
     return str(bound_session).casefold() == str(asked).casefold()
 
 
-def _stranded_bind(side):
-    """True when B holds a bind row whose file is away.
+def _stranded_bind(out, kind, name, left, right):
+    """The second named exception: the session whose own bind is the stranded one.
 
-    That row keeps no payload, so the store cannot tell whose bind it is; the
-    gate blocks that loop's own sessions and a session it has nowhere, and a
-    session with a loop of its own goes free (T2). The files, which applied the
-    bind at once, can still see that session's dir. The difference is the row's
-    missing payload and nothing else: it is asked here by state, never by seed.
+    A bind claimed and then away keeps no payload, so the store cannot tell
+    whose it is; when the asker already has another loop, the gate answers with
+    that loop's words while the files hold the stranded binding too. It is
+    excused only for that exact session — the twin drew its bind and recorded
+    it — only when the files are blocked and the store is open with ok's words.
+    Never for `not_bound`: an unbound session is a pass, and a pass is where a
+    looser store would hide.
     """
-    try:
-        rows, _why = loop_state._store_rows(side.db)
-        return bool(rows) and any(
-            row[0] == "received" and row[3] == "loop_bind"
-            for row in rows.values())
-    except Exception:
+    if kind != "session" or left[0]:
         return False
+    wanted = out.get("stranded_session")
+    if not wanted or not _same(wanted, name):
+        return False
+    return bool(right[0]) and str(right[1]).startswith("ok")
 
 
 def _seed(base):
@@ -771,8 +777,7 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
 
         def compare(final=False, phase="step"):
             questions = [("session", s) for s in SESSIONS]
-            if final:
-                questions.append(("session", "nobody"))
+            questions.append(("session", "nobody"))
             questions += [("dir", name) for name in DIRS]
             # one mode reading per compare, not per question (it is a listing)
             left_mode = a.mode()
@@ -800,7 +805,7 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                     out["clamped"] += 1
                     out["clamped_found"].append(item)
                     continue
-                if not left[0] and right[0] and _stranded_bind(b):
+                if _stranded_bind(out, kind, name, left, right):
                     # the second named exception: a stranded bind row whose
                     # loop the board has never named. The row keeps no payload,
                     # so the store cannot tie it to this session; the files,
@@ -908,6 +913,11 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                         future.discard(step["dir"])
                 if active is not None:
                     active.post(step)
+                if (isinstance(active, FileAway) and active.session
+                        and not out.get("stranded_session")):
+                    # the twin drew this bind: it knows the session the store
+                    # cannot read from the row (H2b)
+                    out["stranded_session"] = active.session
                 out["log"].append(str(step))
                 compare()
                 if active is not None and active.done:

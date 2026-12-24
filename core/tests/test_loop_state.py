@@ -2658,6 +2658,38 @@ class RuleG(_Rules):
         self.assertFalse(allowed, reason)
         self.assertEqual(reason, "pending:loop_bind:req-%s.json" % bind)
 
+    def test_a_settled_bind_is_not_another_loops_binding(self):
+        """H1: a settled bind is history. A session whose only loop is the one
+        whose bind is stranded must block, even if another loop was bound to it
+        once and is settled."""
+        commands = self.commands()
+        for order, session in ((100, "s1"), (200, "s3"), (300, "s2")):
+            self.put(commands, "loop_bind",
+                     self.bind_payload(session, self.state_dir2), order,
+                     sid=self.sid(self.state_dir2))
+            commands.take()
+        late = self.put(commands, "loop_bind", self.bind_payload("s1"), 400)
+        folder = commands.spool_root / self.sid()
+        path = folder / ("req-%s.json" % late)
+        hold = folder / (path.name + ".away")
+        real = commands._record_handler
+
+        def away(request, revision, digest):
+            if request.request_id == late:
+                path.rename(hold)
+                raise __import__("sqlite3").OperationalError("disk I/O error")
+            return real(request, revision, digest)
+
+        commands._record_handler = away
+        try:
+            commands.take()
+        finally:
+            del commands._record_handler
+        self.assertEqual(self.row_state(commands, late), "received")
+        allowed, reason = self.gate(session="s1")
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:away", str(reason))
+
     def test_two_loops_of_which_one_is_stuck_do_not_let_the_session_out(self):
         commands = self.commands()
         self.put(commands, "loop_bind", self.bind_payload("both"), 100)
@@ -2720,14 +2752,29 @@ class RuleG(_Rules):
         old_allowed, old_reason = self.gate(session="old")
         self.assertFalse(old_allowed, old_reason)      # its own dir b stops it
         self.assertNotIn("pending:away", str(old_reason))
-        # the documented way out: the one row goes, and the queue moves on
+        # nothing in the code moves a stranded row: a fresh bind for that loop
+        # queues behind it and the queue still ends there
+        fresh = self.put(commands, "loop_bind", self.bind_payload("new"), 500)
+        commands.take()
+        commands.take()
+        self.assertFalse(self.answered(commands, fresh),
+                         "a fresh bind moved a stranded row on")
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:away", str(reason))
+        # the only way out when the file is gone for good: that one row goes,
+        # and the queue moves on (a direct write to control.db, named in
+        # docs/unified-loop.md as the act that goes around the ledger)
         commands._conn.execute(
             "DELETE FROM spool_requests WHERE state='received' AND sid=? AND "
             "request_id=?", (folder.name, late))
         commands._conn.commit()
         hold.unlink(missing_ok=True)
         commands.take()
-        self.assertEqual(self.gate(session="new"), (True, "ok"))
+        self.assertTrue(self.answered(commands, fresh))
+        self.assertEqual(self.rows(
+            commands, "SELECT session_id FROM loop_state WHERE loop_id=?",
+            (loop_state.loop_id_of(self.state_dir),))[0]["session_id"], "new")
 
 
 class RuleI(_Rules):
