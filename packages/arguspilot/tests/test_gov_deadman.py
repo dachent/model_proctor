@@ -132,9 +132,15 @@ class Heartbeat(Base):
         record, status = deadman.read_heartbeat(empty)
         self.assertEqual(status, "absent")
         verdict = deadman.decide(record, status, 9e9)
-        self.assertIsNone(verdict["page"], "an absent heartbeat became a page")
+        self.assertEqual(verdict["page"], deadman.PAGE_UNKNOWN,
+                         "an absent heartbeat stayed silent")
         self.assertIsNone(verdict["stale"])
         self.write("not json at all")
         record, status = deadman.read_heartbeat(self.path)
         self.assertEqual(status, "corrupt")
-        self.assertIsNone(deadman.decide(record, status, 9e9)["page"])
+        self.assertEqual(deadman.decide(record, status, 9e9)["page"],
+                         deadman.PAGE_UNKNOWN)
+        for record in ({"epoch": float("nan")}, {"epoch": 1e18},
+                       {"epoch": "soon"}):
+            self.assertEqual(deadman.decide(record, "ok", 9e9)["page"],
+                             deadman.PAGE_UNKNOWN, record)

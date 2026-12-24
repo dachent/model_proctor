@@ -63,7 +63,9 @@ class Artifact(unittest.TestCase):
 class Turn(unittest.TestCase):
     def test_a_wrapper_that_exits_while_its_child_runs_is_not_complete(self):
         turn = a_turn().ended(1010.0)
-        self.assertTrue(liveness.complete(turn))
+        self.assertIsNone(liveness.complete(turn),
+                          "no child list read as 'no children'")
+        self.assertTrue(liveness.complete(turn, alive_children=[]))
         self.assertFalse(liveness.complete(turn, alive_children=[object()]),
                          "the wrapper's exit read as complete")
         self.assertFalse(liveness.complete(a_turn(), alive_children=[]),

@@ -39,7 +39,9 @@ import interfaces as ifc  # noqa: E402
 INTERFACE = "gov.deadman"
 #: V1 k and the S7b row: 15 minutes plus one schedule interval.
 STALE_AFTER_S = 900.0
-PAGE_KIND = "governor_stale"
+PAGE_STALE = "governor_stale"
+PAGE_UNKNOWN = "governor_unknown"
+PAGE_KINDS = (PAGE_STALE, PAGE_UNKNOWN)
 DELIVERY = ("written", "read_back", "mismatch", "unknown")
 
 
@@ -89,39 +91,57 @@ def read_heartbeat(path):
 
 
 def stale(record, now, stale_after_s=STALE_AFTER_S):
-    """True/False when the record can be judged; None when it carries no time.
-
-    `None` is not staleness and not freshness: it is reported as UNKNOWN, so a
-    heartbeat that cannot be timestamped never turns into a page by itself.
-    """
+    """True when it is old, False when it is fresh, and **None when it cannot be
+    judged** — an epoch that is not a finite number, or one in the future (a
+    clock step or a value in the wrong unit). None is never "fresh"."""
     if record is None:
         return None
     epoch = record.get("epoch")
     if isinstance(epoch, bool) or not isinstance(epoch, (int, float)):
         return None
-    return (float(now) - float(epoch)) > float(stale_after_s)
+    if epoch != epoch or epoch in (float("inf"), float("-inf")):
+        return None
+    now = float(now)
+    stroke = now - float(epoch)
+    if stroke < 0:
+        return None
+    return stroke > float(stale_after_s)
 
 
 def decide(record, status, now, stale_after_s=STALE_AFTER_S):
-    """`{"page": ...}` when the governor is stale, `{"page": None}` otherwise."""
+    """What the dead-man may say: `governor_stale`, `governor_unknown`, or no page.
+
+    A heartbeat that is absent, empty, corrupt, unreadable, future-dated or not a
+    number is **UNKNOWN**, and UNKNOWN pages: a dead-man that stays silent
+    because it cannot read the heartbeat is the failure it exists to prevent.
+    """
+    if status != "ok":
+        return {"page": PAGE_UNKNOWN, "status": status, "stale": None,
+                "why": f"the heartbeat is {status}"}
     verdict = stale(record, now, stale_after_s)
     if verdict is None:
-        return {"page": None, "status": status, "stale": None,
-                "why": "the heartbeat carries no readable time"}
+        return {"page": PAGE_UNKNOWN, "status": status, "stale": None,
+                "why": "the heartbeat's time cannot be judged"}
     if not verdict:
         return {"page": None, "status": status, "stale": False}
     silent = float(now) - float(record["epoch"])
-    return {"page": PAGE_KIND, "status": status, "stale": True,
+    return {"page": PAGE_STALE, "status": status, "stale": True,
             "silent_s": round(silent, 3), "window_s": stale_after_s,
             "pid": record.get("pid"), "stage": record.get("stage")}
 
 
 def body_for(decision, issue, at):
-    """The comment's text: what is stale, and what to look at."""
+    """The comment's text: what the dead-man saw, and what to look at."""
+    if decision.get("page") == PAGE_STALE:
+        head = (f"The governor has not written a heartbeat for "
+                f"{decision.get('silent_s')} s (window "
+                f"{decision.get('window_s')} s, seen at {at}).")
+    else:
+        head = (f"The governor's heartbeat cannot be read: "
+                f"{decision.get('why')} (seen at {at}). This is UNKNOWN, not "
+                f"healthy.")
     return (
-        f"The governor has not written a heartbeat for "
-        f"{decision.get('silent_s')} s (window {decision.get('window_s')} s, "
-        f"seen at {at}).\n\n"
+        head + "\n\n"
         f"- last stage: {decision.get('stage')!r}\n"
         f"- last pid: {decision.get('pid')!r}\n"
         f"- heartbeat status: {decision.get('status')!r}\n"
@@ -139,16 +159,17 @@ def page(decision, *, issue, at, deliver, read_back=None):
     (`{"id": ..., "body_sha256": ...}`). No id is `unknown`, a different hash is
     `mismatch`, and only the same id with the same body is `read_back`.
     """
-    if decision.get("page") != PAGE_KIND:
+    if decision.get("page") not in PAGE_KINDS:
         raise DeadmanRefused("page", ifc.REQUEST_INVALID,
-                             "no stale governor to page about")
+                             "no governor to page about")
     body = body_for(decision, issue, at)
     body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    payload = {"kind": PAGE_KIND, "issue": issue, "body": body,
+    kind = decision.get("page")
+    payload = {"kind": kind, "issue": issue, "body": body,
                "body_sha256": body_hash, "at": at}
     sent = deliver(payload) or {}
     comment_id = sent.get("comment_id")
-    record = {"kind": PAGE_KIND, "issue": issue, "at": at,
+    record = {"kind": kind, "issue": issue, "at": at,
               "silent_s": decision.get("silent_s"),
               "body_sha256": body_hash, "comment_id": comment_id,
               "delivery": "unknown", "assured": False,

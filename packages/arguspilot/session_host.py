@@ -362,7 +362,14 @@ class SessionHost:
 
     # -- the guards -------------------------------------------------------
     def _instance(self, injected=None):
-        inst = injected if injected is not None else self.instances.read()
+        if injected is None:
+            try:
+                inst = self.instances.read()
+            except SessionHostRefused as exc:
+                self._page("host_unreachable", {"detail": exc.code})
+                raise
+        else:
+            inst = injected
         if not self.instances.alive(inst):
             self._page("host_unreachable", {"detail": "the host is not running"})
             raise _refuse("call", ifc.ADAPTER_UNKNOWN, "the host is not running")
@@ -376,6 +383,18 @@ class SessionHost:
             "SELECT host_instance_id FROM sessions WHERE sid=?", (sid,)
         ).fetchone()
         return None if row is None else row["host_instance_id"]
+
+    def _guard_row(self, inst, sid):
+        """A session's row names one instance: a call on another is refused.
+
+        The guard reads the row, not this process's memory, so a governor that
+        restarted guards the same way the one that bound did.
+        """
+        bound = self._row_instance(sid)
+        if bound and bound != inst.server_id:
+            raise _refuse("call", ifc.CHECK_REFUSED,
+                          f"the session's row names instance {bound!r} and the "
+                          f"host publishes {inst.server_id!r}; nothing was sent")
 
     def _headers(self, inst, bearer=None):
         token = inst.token
@@ -428,6 +447,8 @@ class SessionHost:
         headers = self._headers(inst, bearer)
         answer = self.transport(inst, row["method"], target, body, headers)
         if answer.status == 0:
+            self._page("host_unreachable", {"call": name,
+                                            "detail": "no answer"})
             raise _refuse(name, ifc.ADAPTER_UNKNOWN,
                           "the host gave no answer", status=0)
         if answer.status in (401, 403):
@@ -570,6 +591,12 @@ class SessionHost:
         prompt_id = _text(prompt_id, "prompt", "a prompt id")
         _text(text, "prompt", "a text")
         inst = self._instance(instance)
+        try:
+            self._guard_row(inst, sid)
+        except SessionHostRefused as exc:
+            return _outcome("prompt", "not_done", code=exc.code,
+                            detail=str(exc.detail), session_id=sid,
+                            prompt_id=prompt_id)
         body = {"content": [{"type": "text", "text": text}]}
         if delivery is not None:
             if delivery not in ("queue", "steer"):
@@ -616,9 +643,10 @@ class SessionHost:
                             detail="the prompt could not be looked up; nothing "
                                    "was sent again",
                             session_id=sid, prompt_id=prompt_id, holds_slot=True)
-        if seen:
+        if seen is False:
             return _outcome("prompt", "done",
-                            detail="the lost reply was settled by the look-up",
+                            detail="the lost reply was settled by the look-up: "
+                                   "the prompt is on the host",
                             session_id=sid, prompt_id=prompt_id, holds_slot=True)
         elapsed = time.monotonic() - started
         restarted = self._restarted(inst, sid)
@@ -669,6 +697,7 @@ class SessionHost:
         sid = _text(sid, "abort", "a session")
         prompt_id = _text(prompt_id, "abort", "a prompt id")
         inst = self._instance(instance)
+        self._guard_row(inst, sid)
         try:
             data = self._call("abort", inst, sid=sid, prompt_id=prompt_id,
                               bearer=bearer)
@@ -687,6 +716,7 @@ class SessionHost:
     def cancel(self, sid, *, instance=None, agent=None, bearer=None):
         sid = _text(sid, "cancel", "a session")
         inst = self._instance(instance)
+        self._guard_row(inst, sid)
         body = {"include_background": True}
         if agent is not None:
             body["agent_id"] = _text(agent, "cancel", "an agent")
@@ -824,8 +854,14 @@ class SessionHost:
             return self._adopt(known[0], lease_id=lease_id, lane=lane,
                                slot_key=slot_key, slot_id=None, instance=inst,
                                parent_sid=parent_sid, agent_id=agent_id)
-        slot = self._take(lane, slot_key, agent_id,
-                          ttl_seconds or self.ttl_seconds, lease_id)
+        slot = None
+        try:
+            slot = self._take(lane, slot_key, agent_id,
+                              ttl_seconds or self.ttl_seconds, lease_id)
+        except SessionHostRefused as exc:
+            return Binding(lane=lane, lease_id=lease_id, state="not_done",
+                           code=exc.code, detail=str(exc.detail),
+                           slot_key=slot_key)
         self._intent(lease_id, "creating", lane=lane, title=title,
                      slot_key=slot_key)
         try:
@@ -835,17 +871,17 @@ class SessionHost:
                                             "session_key": slot_key},
                                   workspace_id=workspace_id)
         except SessionHostRefused as exc:
-            self._intent(lease_id, "not_created", detail=exc.code)
-            self._release(slot.slot_id, slot_key)
             state = "unknown" if exc.code == ifc.ADAPTER_UNKNOWN else "not_done"
-            if state == "unknown":
-                return self.reconcile(
-                    lease_id, lane=lane, slot_key=slot_key,
-                    slot_id=slot.slot_id, instance=inst,
-                    parent_sid=parent_sid, agent_id=agent_id)
-            return Binding(lane=lane, lease_id=lease_id, state=state,
-                           code=exc.code, detail=str(exc.detail),
-                           slot_key=slot_key)
+            self._intent(lease_id, "not_created", detail=exc.code)
+            if state == "not_done":
+                self._release(slot.slot_id, slot_key)
+                return Binding(lane=lane, lease_id=lease_id, state=state,
+                               code=exc.code, detail=str(exc.detail),
+                               slot_key=slot_key)
+            return self.reconcile(
+                lease_id, lane=lane, slot_key=slot_key,
+                slot_id=slot.slot_id, instance=inst,
+                parent_sid=parent_sid, agent_id=agent_id)
         try:
             name = self.session(created.session_id, instance=inst).title
             if name != title:
