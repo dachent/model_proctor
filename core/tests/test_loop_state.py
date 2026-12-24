@@ -2420,7 +2420,18 @@ class RuleQ(_Rules):
         if reason == "reserve":
             reserve = folder / (".reserve-%d" % 199)
             reserve.write_text("", encoding="utf-8")
-            return lambda: reserve.unlink(missing_ok=True)
+            # its file time is what makes it live (Q3, 60 s), and the machine's
+            # clock may stall under load: freeze the clock two seconds after the
+            # file, so the tick must see a live reserve whatever the wall does
+            frozen = time.time() - 3
+            os.utime(reserve, (frozen, frozen))
+            real = time.time
+            time.time = lambda: frozen + 2
+
+            def undo():
+                time.time = real
+                reserve.unlink(missing_ok=True)
+            return undo
         if reason == "restore":
             import resume as resume_module
             real = resume_module.restore_state
