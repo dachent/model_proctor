@@ -65,6 +65,10 @@ class EntryGone(TrainRefused):
     """A head or run the host says is gone: that PR is left out, the rest land."""
 
 
+class NoCommonHistory(TrainRefused):
+    """A branch that shares no history with the base: that PR is left out."""
+
+
 class BaseMoved(RuntimeError):
     """The host refused the merge: the integration head is not the composed base."""
 
@@ -879,12 +883,19 @@ class ScratchRepo:
         return found[0]
 
     def merge_base(self, left, right):
-        """The merge base of two commits, kept by pair: it cannot change."""
+        """The merge base of two commits, kept by pair: it cannot change.
+
+        `git merge-base` exits 1 when the two share no history; that is a fact
+        about the branch (left out by name), not a read failure.
+        """
         key = (str(left), str(right))
         if key in self._base_cache:
             return self._base_cache[key]
         out = self._git(["merge-base", left, right], cwd=self.path)
         if out.returncode != 0:
+            if out.returncode == 1:
+                raise NoCommonHistory(f"no common history between "
+                                      f"{str(left)[:12]} and {str(right)[:12]}")
             raise TrainRefused(f"no merge base for {left[:12]} and {right[:12]}")
         value = out.stdout.strip()
         self._base_cache[key] = value
@@ -1985,6 +1996,18 @@ class MergeTrain:
             self.repo.ensure(head)
             standing = self._stands(entry.number, head, base_sha)
             if standing is None:
+                no_history = None
+                try:
+                    self.repo.merge_base(base_sha, head)
+                except NoCommonHistory as exc:
+                    no_history = exc
+                except (AttributeError, TrainRefused):
+                    pass  # the ancestry cannot be read at all: refuse below
+                if no_history is not None:
+                    # the branch is no history of this base: that PR is left
+                    # out by name, and the train goes on
+                    row["decision"] = f"not composed: {no_history}"
+                    continue
                 raise TrainRefused(f"PR {entry.number}: whether {head[:12]} is on "
                                    f"the base cannot be decided")
             if standing == "lost":

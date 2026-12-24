@@ -3398,6 +3398,31 @@ class AwkwardInputTest(TrainCase):
         self.assertEqual(fx.show(landable, "Dir/c.txt"), "3\n")
         self.assertEqual(fx.show(landable, "dir/b.txt"), "2\n")
 
+    def test_a_pr_without_common_history_is_left_out_and_the_rest_lands(self):
+        # N3: a PR whose branch shares no history with the base (an orphan
+        # branch) cannot be composed; it is left out by name and the train goes
+        # on to the PR that can land
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.git_ok("checkout", "-q", "--orphan", "orphan")
+        fx.git_ok("rm", "-r", "-q", "--cached", ".")
+        fx.write("only.txt", "no history" + chr(10))
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "-qm", "orphan")
+        fx.git_ok("push", "-qf", "origin", "orphan")
+        fx.git_ok("checkout", "-qf", BASE_REF)
+        fx.branch("pr/2", {"inputs/2.txt": "2" + chr(10)})
+        entries = self.queue(fx, [{"number": 1, "ref": "orphan"},
+                                  {"number": 2, "ref": "pr/2"}])
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNone(report["refused"], report)
+        rows = {row["number"]: row["decision"]
+                for batch in report["batches"] + report["idle"]
+                for row in batch["prs"]}
+        self.assertIn("no common history", rows[1])
+        self.assertEqual(report["landed"], [[2]])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "only.txt"))
+
     def test_a_new_file_beside_a_folder_of_its_case_is_left_out(self):
         fx = self.fixture(base_files={"Foo/x.txt": "x\n"})
         host, runner, repo = self.setup(fx)
