@@ -11,10 +11,15 @@ Readiness is three facts and one record:
     an order nobody can complete.
   * **A page that was not read is not an empty board.** A 403/404 raises
     `ADAPTER_UNKNOWN` from the adapter, and it comes back as BLOCKED with the
-    page named; so does paging that cannot be shown complete (an adapter that
-    hands back the page it was asked for twice) and an answer that is not a page
-    at all. The one thing readiness never returns is an empty list that reads as
-    "nothing to do" (D4): an empty board is BLOCKED with `no_ready_work`.
+    page named; so does paging that cannot be shown complete — a page repeated,
+    a page with nothing new on it, or more pages than the bound (all
+    `pagination_unverified`) — and an answer that is not a page at all. The one
+    thing readiness never returns is an empty list that reads as "nothing to do"
+    (D4): an empty board is BLOCKED with `no_ready_work`.
+  * **Paging by the lead's ruling of 2026-12-24.** `page` from 1 and `page_size`
+    travel in the query the frozen signature already takes, and the read goes on
+    until an **empty** page: a server may cap a page below what was asked, so a
+    short page is not the end. A ticket on two pages counts once.
   * **One order.** Dependencies first, ties by key, so two ticks choose the same
     ticket from the same board.
 
@@ -58,8 +63,9 @@ BLOCKED = "BLOCKED"
 NO_READY_WORK = "no_ready_work"
 ADAPTER_UNKNOWN = "adapter_unknown"
 PAGINATION_UNVERIFIED = "pagination_unverified"
+PAGINATION_NO_NEW = "no_new_tickets"
+PAGINATION_PAGE_CAP = "page_cap"
 ANSWER_NOT_A_PAGE = "answer_not_a_page"
-TOO_MANY_PAGES = "too_many_pages"
 CYCLE = "cycle"
 
 PAGE_SIZE = 50
@@ -189,7 +195,15 @@ def classify(tickets, pages=0, query=None):
 
 
 def ready(adapter, query=None, *, page_size=None, max_pages=None):
-    """Read every page and answer with one order, or BLOCKED and its reason."""
+    """Read every page and answer with one order, or BLOCKED and its reason.
+
+    Paging (lead ruling 2026-12-24): `page` from 1 and `page_size` in the query
+    the frozen signature already takes; the read goes on until an **empty**
+    page, because a server may cap the page below what was asked and a short
+    page would then lose the rest in silence. A page that carries nothing new, a
+    page repeated, or more pages than the bound is `pagination_unverified` and
+    BLOCKED — a part of the board is never reported as the board.
+    """
     page_size = _whole(page_size, PAGE_SIZE)
     max_pages = _whole(max_pages, MAX_PAGES)
     if page_size < 1 or max_pages < 1:
@@ -198,8 +212,8 @@ def ready(adapter, query=None, *, page_size=None, max_pages=None):
                                    "of at least 1")
     query = dict(query or {})
     tickets = []
-    seen = []
-    page = 0
+    seen = set()
+    page = 1
     while True:
         request = dict(query)
         request["page"] = page
@@ -211,33 +225,35 @@ def ready(adapter, query=None, *, page_size=None, max_pages=None):
             # with the page named, never an empty board
             reason = ADAPTER_UNKNOWN if exc.code == ifc.ADAPTER_UNKNOWN \
                 else exc.code
-            return _blocked(reason, pages=page,
+            return _blocked(reason, pages=page - 1,
                             page=page, code=exc.code, detail=str(exc),
                             query=dict(query))
         if not isinstance(answer, (list, tuple)):
-            return _blocked(ANSWER_NOT_A_PAGE, pages=page, page=page,
+            return _blocked(ANSWER_NOT_A_PAGE, pages=page - 1, page=page,
                             got=type(answer).__name__, query=dict(query))
         for one in answer:
             if not hasattr(one, "key") or not hasattr(one, "dependencies"):
                 # a page of something that is not a ticket is an adapter fault
                 # to name, not a traceback out of the governor's tick
-                return _blocked(ANSWER_NOT_A_PAGE, pages=page, page=page,
+                return _blocked(ANSWER_NOT_A_PAGE, pages=page - 1, page=page,
                                 got=type(one).__name__, query=dict(query))
-        keys = [getattr(one, "key", None) for one in answer]
-        if keys and keys in seen:
-            # the adapter handed the same page back: paging cannot be shown
-            # complete, so the board is not the board
-            return _blocked(PAGINATION_UNVERIFIED, pages=page + 1, page=page,
-                            repeated=keys, query=dict(query))
-        if keys:
-            seen.append(keys)
-        tickets.extend(answer)
-        page += 1
-        if len(answer) < page_size:
-            return classify(tickets, pages=page, query=query)
+        if not answer:
+            return classify(tickets, pages=page - 1, query=query)
+        fresh = [one for one in answer if one.key not in seen]
+        if not fresh:
+            # the same tickets again with nothing new: paging cannot be shown
+            # complete, so this is not the whole board
+            return _blocked(PAGINATION_UNVERIFIED, pages=page, page=page,
+                            detail=PAGINATION_NO_NEW,
+                            repeated=[one.key for one in answer],
+                            query=dict(query))
+        seen.update(one.key for one in fresh)
+        tickets.extend(fresh)
         if page >= max_pages:
-            return _blocked(TOO_MANY_PAGES, pages=page, page=page,
-                            max_pages=max_pages, query=dict(query))
+            return _blocked(PAGINATION_UNVERIFIED, pages=page, page=page,
+                            detail=PAGINATION_PAGE_CAP, max_pages=max_pages,
+                            query=dict(query))
+        page += 1
 
 
 class ReadinessHandlers(object):

@@ -65,30 +65,37 @@ def ticket(key, *dependencies):
 
 
 class FakeTracker(object):
-    """Pages, an unreadable page, a repeated page: what TRK-1 must survive."""
+    """Pages, a capped page, an unreadable page, a page that repeats itself."""
 
     def __init__(self, tickets=(), page_size=2, unknown_page=None,
-                 ignore_paging=False, answer=None):
+                 ignore_paging=False, answer=None, cap=None, script=None):
         self.tickets = list(tickets)
         self.page_size = page_size
         self.unknown_page = unknown_page
         self.ignore_paging = ignore_paging
         self.answer = answer
+        self.cap = cap
+        self.script = script
         self.calls = []
 
     def list_ready(self, query):
         self.calls.append(dict(query))
-        number = int(query.get("page", 0))
+        number = int(query.get("page", 1))
         if self.unknown_page is not None and number == self.unknown_page:
             raise ifc.InterfaceRefused("FakeTracker", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
                                        "403 on page %d" % number)
         if self.answer is not None:
             return self.answer
+        if self.script is not None:
+            return list(self.script[number - 1]) if number <= len(self.script) \
+                else []
         if self.ignore_paging:
             return list(self.tickets)
         size = int(query.get("page_size", self.page_size))
-        start = number * size
+        if self.cap is not None:
+            size = min(size, self.cap)
+        start = (number - 1) * size
         return self.tickets[start:start + size]
 
 
@@ -101,15 +108,36 @@ class Pages(unittest.TestCase):
         self.assertEqual([one.key for one in answer.ready],
                          ["DEMO-1", "DEMO-2", "DEMO-3"])
         self.assertEqual(answer.pages, 2)
-        self.assertEqual([call["page"] for call in adapter.calls], [0, 1])
-        self.assertEqual([call["page_size"] for call in adapter.calls], [2, 2])
+        self.assertEqual([call["page"] for call in adapter.calls], [1, 2, 3])
+        self.assertEqual([call["page_size"] for call in adapter.calls], [2, 2, 2])
 
-    def test_a_full_last_page_is_followed_by_one_empty_read(self):
-        adapter = FakeTracker([ticket("DEMO-1"), ticket("DEMO-2")])
+    def test_a_short_page_is_not_the_end(self):
+        # the server caps the page below what was asked: a short page is only a
+        # short page, and the rest is still to come
+        adapter = FakeTracker([ticket("DEMO-%d" % n) for n in range(1, 5)],
+                              cap=2)
+        answer = readiness.ready(adapter, {}, page_size=10)
+        self.assertEqual(answer.status, "READY")
+        self.assertEqual([one.key for one in answer.ready],
+                         ["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4"])
+        self.assertEqual(answer.pages, 2)
+        self.assertEqual([call["page"] for call in adapter.calls], [1, 2, 3])
+
+    def test_an_empty_page_reads_the_board_whole(self):
+        adapter = FakeTracker([ticket("DEMO-1")])
         answer = readiness.ready(adapter, {}, page_size=2)
         self.assertEqual(answer.status, "READY")
-        self.assertEqual(answer.pages, 2)
-        self.assertEqual(len(answer.ready), 2)
+        self.assertEqual(answer.pages, 1)
+        self.assertEqual(len(adapter.calls), 2)
+
+    def test_a_ticket_on_two_pages_counts_once(self):
+        adapter = FakeTracker(script=[[ticket("DEMO-1"), ticket("DEMO-2")],
+                                      [ticket("DEMO-2"), ticket("DEMO-3")],
+                                      []])
+        answer = readiness.ready(adapter, {}, page_size=2)
+        self.assertEqual(answer.status, "READY")
+        self.assertEqual([one.key for one in answer.ready],
+                         ["DEMO-1", "DEMO-2", "DEMO-3"])
 
     def test_a_repeated_page_is_not_a_short_board(self):
         adapter = FakeTracker([ticket("DEMO-1"), ticket("DEMO-2"),
@@ -118,7 +146,16 @@ class Pages(unittest.TestCase):
         self.assertEqual(answer.status, "BLOCKED")
         self.assertEqual(answer.reason, "pagination_unverified")
         self.assertEqual(answer.ready, ())
-        self.assertEqual(answer.blocked[0]["pages"], 2)
+        self.assertEqual(answer.blocked[0]["detail"], "no_new_tickets")
+        self.assertEqual(answer.blocked[0]["page"], 2)
+
+    def test_a_page_with_nothing_new_is_unverified(self):
+        adapter = FakeTracker(script=[[ticket("DEMO-1"), ticket("DEMO-2")],
+                                      [ticket("DEMO-2"), ticket("DEMO-1")]])
+        answer = readiness.ready(adapter, {}, page_size=2)
+        self.assertEqual(answer.status, "BLOCKED")
+        self.assertEqual(answer.reason, "pagination_unverified")
+        self.assertEqual(answer.blocked[0]["repeated"], ["DEMO-2", "DEMO-1"])
 
     def test_an_answer_that_is_not_a_page_is_blocked(self):
         answer = readiness.ready(FakeTracker(answer=None, tickets=[]), {},
@@ -143,12 +180,14 @@ class Pages(unittest.TestCase):
                     readiness.ready(FakeTracker([]), {}, page_size=value)
                 self.assertEqual(ctx.exception.code, ifc.ARGUMENT_MISSING)
 
-    def test_more_pages_than_the_cap_is_blocked(self):
+    def test_more_pages_than_the_cap_is_unverified(self):
         adapter = FakeTracker([ticket("DEMO-%d" % n) for n in range(10)],
                               ignore_paging=False)
         answer = readiness.ready(adapter, {}, page_size=1, max_pages=3)
         self.assertEqual(answer.status, "BLOCKED")
-        self.assertEqual(answer.reason, "too_many_pages")
+        self.assertEqual(answer.reason, "pagination_unverified")
+        self.assertEqual(answer.blocked[0]["detail"], "page_cap")
+        self.assertEqual(answer.blocked[0]["max_pages"], 3)
 
     def test_the_query_is_carried_to_the_adapter(self):
         adapter = FakeTracker([ticket("DEMO-1")])
@@ -176,21 +215,21 @@ class Graph(unittest.TestCase):
 
     def test_a_403_is_blocked_not_empty(self):
         adapter = FakeTracker([ticket("DEMO-1"), ticket("DEMO-2")],
-                              unknown_page=1)
+                              unknown_page=2)
         answer = readiness.ready(adapter, {}, page_size=1)
         self.assertEqual(answer.status, "BLOCKED")
         self.assertEqual(answer.reason, "adapter_unknown")
-        self.assertEqual(answer.blocked[0]["page"], 1)
+        self.assertEqual(answer.blocked[0]["page"], 2)
         self.assertEqual(answer.blocked[0]["code"], ifc.ADAPTER_UNKNOWN)
         self.assertEqual(answer.pages, 1)
         # the page it did read is not reported as the whole board
         self.assertEqual(answer.ready, ())
 
     def test_a_first_page_a_403_is_still_blocked(self):
-        answer = readiness.ready(FakeTracker(unknown_page=0), {})
+        answer = readiness.ready(FakeTracker(unknown_page=1), {})
         self.assertEqual(answer.status, "BLOCKED")
         self.assertEqual(answer.reason, "adapter_unknown")
-        self.assertEqual(answer.blocked[0]["page"], 0)
+        self.assertEqual(answer.blocked[0]["page"], 1)
 
     def test_no_ready_work_is_blocked_with_a_reason(self):
         answer = readiness.ready(FakeTracker([]), {})
@@ -284,7 +323,7 @@ class Record(_Store):
 
     def test_the_blocked_page_is_named_in_the_record(self):
         commands = self.commands(FakeTracker([ticket("DEMO-1")],
-                                             unknown_page=0))
+                                             unknown_page=1))
         answer = commands.apply(self.request({"project_id": "proj-fixture"}))
         self.assertTrue(answer.ok, answer)
         rows = self.events()
@@ -293,7 +332,7 @@ class Record(_Store):
                          ifc.ADAPTER_UNKNOWN)
         self.assertEqual(rows[0].payload["blocked"][0]["reason"],
                          "adapter_unknown")
-        self.assertEqual(rows[0].payload["blocked"][0]["page"], 0)
+        self.assertEqual(rows[0].payload["blocked"][0]["page"], 1)
 
     def test_a_scan_without_a_project_is_refused(self):
         commands = self.commands(FakeTracker([ticket("DEMO-1")]))
