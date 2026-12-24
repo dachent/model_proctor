@@ -72,65 +72,54 @@ unmanaged verbs, not a change to them.
 
 ## P8 — the settings preflight, one setting and one reason
 
-`preflight()` reads and judges; `refuse_or_run()` is the dispatch guard that
-raises `policy_refused` naming the first refusal; `reads()` is the MRG-4 loop
-(3 tries, first good read wins).
+One public call, and it reads its own baseline (the lead's B3):
 
-**What is mandatory** (CFG-2, plan line 185; the lead's ruling 2 for `main`):
+```python
+report = settings_preflight.refuse_or_run(store, host, tracker, config,
+                                          integration=("integration/s2",))
+```
+
+It refuses `policy_refused` naming the first refusal, or answers the report.
+
+**What is mandatory** (CFG-2; the lead's rulings 2, 4, 5, B9):
 
 | Where | Settings |
 |---|---|
 | `main` | `no_direct_push`, `owner_only_merge`, and the common set |
-| `main`, every configured `integration/*`, every `settings.release_refs` entry | `pr_only`, `required_checks`, `no_force_push`, `no_deletion`, `governor_approval` |
-| the tracker | `done_statuses`, one `owner_only:<status>` for **each** name it states, `transition_automations_off`, `smart_commits_off` |
+| `main`, each configured `integration/*`, each `settings.release_refs` entry | `pr_only`, `required_checks`, `no_force_push`, `no_deletion`, `governor_approval` |
+| the tracker | `done_statuses`, one `owner_only:<status>` per name, `transition_automations_off`, `smart_commits_off` |
 
-The names are the ones S-PLN-A's shipped fakes already state (and the done-status
-convention is the one its frozen text adds), so the fixture and the preflight
-cannot drift apart.
+A setting stated `present` with nothing or with zero behind it (`required_checks:
+""`, `required: 0`) is `absent`, not present. `done_statuses` is compared as a
+set, so its order is not a change.
 
 **The five reasons, counted apart** (R-S2-3): `absent`, `not_wanted`,
-`unreadable`, `drifted`, `unknown`. Every refusal is
-`{setting, reason, ref, kind, state, value, detail}` and `counted` holds the five
-counts. A read that fails every try is `unreadable` with its `state` `unknown`,
-for each of that ref's mandatory settings — a configured ref that no read answers
-is refused, never a branch with no restrictions. A tracker whose `done_statuses`
-is absent, `unknown` or names nothing (a rule with no effect — ruling 5) is
-refused for that setting, and then no `owner_only:<status>` can be checked.
+`unreadable`, `drifted`, `unknown`, each a field of each refusal and a count in
+`counted`. A configured ref whose read fails is refused with its state `unknown`.
 
-**Drift holds** (ruling 3). The baseline is the read of the last run in which
-every mandatory setting was present as wanted; `as_dict()["baseline"]` carries it
-into the next run and the `settings_preflight` event stores it. A run that
-refused — or one a grant covered — never becomes the baseline, so a loosened
-protection keeps refusing however many ticks pass. The two ways out are the
-configuration's own: the setting returns to the baseline value, or a live typed
-owner grant (`core/grant_register.py`, `require_grant("settings:<ref>:<setting>")`)
-covers it. The grant exception applies to drift alone; absent, unknown, not
-wanted and unreadable are not grantable. The first read has no baseline: it is
-accepted only when every mandatory setting is present. The grant legs run against
-the real register on a real `control.db`.
+**The baseline** is kept per project, per ref and per setting (B1): a ref left
+out of a run keeps its entry, and an entry moves only by an accepted read of that
+very ref and setting. A refused run moves nothing. The ways out of a drift are
+the setting's return to the baseline, a live typed owner grant naming that exact
+value (`settings:<ref>:<setting>@<value>`, which covers the run and moves
+nothing, so the refusal returns when the grant ends), or a second typed owner
+act, an *accept* (`settings.accept:<ref>:<setting>@<value>`), which makes the new
+value the baseline — for a loosening or a tightening alike. A first read exists
+only when the store has no entry; an entry that cannot be read is refused.
 
-**Optional settings** are reported, never enforced: `head_up_to_date`,
-`native_merge_queue`, `integration_ref_creation` and the tracker's
-`closure_record_validator`. A project that states one as not wanted gets an entry
-carrying its preference beside the state the platform actually shows — still
-enforced reads `present` (R22) — and the project runs. An optional setting no read
-states is reported `unknown`, never `absent`.
+**Reads and the record** (B4): the settings are read with no lock held, then one
+short unit re-compares the baseline event and appends the verdict, so a second
+writer is never blocked by a slow platform and a baseline that moved under the
+run is `stale_revision`.
 
-**Where the refs come from** (ruling 1). `main` is the config's
-`code.default_branch`; release refs are `settings.release_refs` (a list, empty
-when the project releases from none — required). S-PLN-B owns that key and
-validates it; `_validated()` is one plain call to P1's validator, so a config P1
-refuses is never read for settings. The integration refs stay a
-caller argument: one per sprint, and no config key names them.
+**Optional settings** are reported, never enforced: the project states one as not
+wanted and the report carries that preference beside the state the platform
+shows (still enforced reads `present`; R22). An optional setting no read states
+is `unknown`.
 
 **One thing this package cannot show** (ruling 5): that the governor's verdict is
-really *needed* against the approval rule as a repo has it is an outcome with its
-own evidence. The report says PARTIAL for that leg and names **S5**.
-
-**The record.** `SettingsHandlers` answers one verb, `settings_preflight`, through
-`StateCommands.apply`: one `decision` event on entity `settings_preflight`/<project>,
-payload `report.as_dict()` with the baseline, and the previous baseline is the
-last event's.
+really *needed* against the approval rule as a repo has it is S5's evidence. The
+report says PARTIAL for that leg.
 
 ## Acceptance rows of the draft, and their tests
 

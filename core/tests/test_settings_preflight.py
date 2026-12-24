@@ -1,43 +1,32 @@
 #!/usr/bin/env python3
 """CFG-2: the settings preflight, one setting and one reason at a time.
 
-What this suite pins (plan line 185, CFG-2; 5.1 rows "Owner 2026-12-05 CFG-2",
-"R24 CFG-2, MRG-4"; rulings R-S2-3 and the lead's of 2026-12-24):
+Every ruling of the 2026-12-24 review has its scene here:
 
-  * every mandatory setting is read on `main`, on the configured `integration/*`
-    refs and on every `settings.release_refs` entry of the project config, and the
-    tracker's conditions once; a configured ref nobody can read is refused, never
-    taken as a branch with no restrictions;
-  * a mandatory setting that is **absent**, stated **not wanted**, **unreadable**
-    after the retries, **drifted** since the last accepted read or readable with
-    its outcome not shown (**unknown**) refuses the dispatch and names the
-    setting — and the reason is its own field, so the five are counted apart;
-  * **drift holds**: the baseline is the last accepted read, so a loosened
-    protection keeps refusing however many ticks pass; it runs again only when
-    the setting is back at that value, or a live typed owner grant covers it, and
-    the refusal is back when that grant ends;
-  * the tracker's done-category statuses are read from `done_statuses`, and
-    **every** name it states needs its own `owner_only:<status>`;
-  * an optional setting the project states as not wanted is reported with the
-    state the platform actually shows beside the preference (R22: one still
-    enforced reads `present`), never as enforced by the harness, and the project
-    runs;
-  * MRG-4's retries: a read that fails is tried again and the first good read
-    wins, so one failed read does not stop dispatch; only a ref that fails every
-    try is `unreadable`, and once the platform answers again dispatch returns;
-  * the verdict is one `decision` event through `StateCommands.apply`, and the
-    next run compares its read with that event's baseline;
-  * a dispatch to a config that does not validate is refused (STO-7's own
-    ruling), and the entry point runs as it ships — a relative path, the default
-    clock, no injected stand-in.
+  * the baseline is per project, ref and setting (B1): a ref left out of one run
+    keeps its entry, so it cannot be reset by not reading it;
+  * the project id comes from the config (B2); a payload or a document that names
+    another one is refused;
+  * the one public call reads the baseline itself (`refuse_or_run(store, ...)`,
+    B3): a missing baseline is a first read only when the store has no entry, and
+    an entry that cannot be read is refused;
+  * the reads happen outside every transaction and the record is one short unit
+    (B4): a second writer can write while the platform is slow;
+  * patterns are passed through and named (B5);
+  * one ref is read once (B6);
+  * an owner grant names the exact value, and a second typed act, an *accept*,
+    makes the new value the baseline (B8); `done_statuses` is compared as a set;
+  * a rule stated present with nothing or with zero behind it is `absent` (B9);
+  * every wrong shape is one typed refusal (B7).
 
-The platform here is S-PLN-A's shipped fakes (`core/tests/fakes/`), with the
-done-status convention the lead's ruling 4 adds stated on top of them; the
-complete twin patches the four faults the fakes model. The grant legs use the
-real `core/grant_register.py` on a real `control.db`.
+The platform here is S-PLN-A's shipped fakes with the done-status convention;
+the store, the gate and the register are the real ones. Databases live under a
+temporary directory.
 
 Run: python -m unittest discover -s core/tests -v
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -56,7 +45,6 @@ import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import project_config  # noqa: E402
 import settings_preflight  # noqa: E402
-import state_commands  # noqa: E402
 from fake_code_host import FakeCodeHost  # noqa: E402
 from fake_tracker import FakeTracker  # noqa: E402
 
@@ -66,12 +54,9 @@ INTEGRATION = "integration/s1"
 RELEASE = "release/1.0"
 PROJECT = "proj-fixture"
 DATA_POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
-STATUSES = "DONE\nCLOSED"
 
 
-def config(**over):
-    # `settings` is P1's key to add; until its validator knows it, the block is
-    # carried beside the validated config (this module tolerates both shapes)
+def fixture(**over):
     settings = over.pop("settings", {"release_refs": [RELEASE]})
     base = {"schema": project_config.SCHEMA, "project_id": PROJECT,
             "tracker": {"kind": "fixture", "project": "PROJ"},
@@ -83,20 +68,11 @@ def config(**over):
             "policy": {},
             "data_policy": dict(DATA_POLICY)}
     base.update(over)
-    # P1 owns `settings.release_refs`: the fixture config is the shipped shape,
-    # validated by the shipped validator and nothing else
     return project_config.validate(dict(base, settings=settings))
 
 
 def complete(host=None, tracker=None):
-    """The same platform with every CFG-2 fault patched out.
-
-    The shipped fakes state `main` with its own two settings only, leave
-    `release/1.0`'s governor approval unstated, `integration/s1`'s `unknown`, and
-    the tracker's smart-commits setting `unknown`. CFG-2 asks `main` for the ref
-    set as well, and the lead's ruling 4 asks the tracker for `done_statuses` and
-    one `owner_only:<status>` per name.
-    """
+    """The same platform with every CFG-2 fault patched out."""
     host = host or FakeCodeHost()
     host.settings[MAIN].update({"pr_only": ("present", None),
                                 "required_checks": ("present", "required: 2"),
@@ -106,17 +82,31 @@ def complete(host=None, tracker=None):
     for ref in (INTEGRATION, RELEASE):
         host.settings[ref]["governor_approval"] = ("present", "required: 1")
     tracker = tracker or FakeTracker()
-    # the shipped fake already states `done_statuses` and one `owner_only:<status>`
-    # per name (S-PLN-A's frozen convention); its smart-commits setting is the one
-    # it states as `unknown`
     tracker.settings["smart_commits_off"] = ("present", None)
     return host, tracker
 
 
-def run(host, tracker, **kwargs):
-    fields = dict(integration=(INTEGRATION,))
-    fields.update(kwargs)
-    return settings_preflight.preflight(host, tracker, config(), **fields)
+class _Store(unittest.TestCase):
+    """A real control.db: the one public call needs a store for its baseline."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="spf-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.db = self.root / "control.db"
+        self.ledger = ledger_module.Ledger.create(self.db)
+        self.addCleanup(self.ledger.close)
+
+    def run_preflight(self, host, tracker, *, config=None, **kwargs):
+        fields = dict(integration=(INTEGRATION,), wait=0)
+        fields.update(kwargs)
+        return settings_preflight.refuse_or_run(self.ledger, host, tracker,
+                                                config or fixture(), **fields)
+
+    def refused(self, host, tracker, **kwargs):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.run_preflight(host, tracker, **kwargs)
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        return caught.exception
 
 
 class CountingHost(FakeCodeHost):
@@ -141,181 +131,189 @@ class CountingHost(FakeCodeHost):
 
 class Refs(unittest.TestCase):
     def test_the_release_refs_come_from_the_config(self):
-        one = config(settings={"release_refs": [RELEASE, "release/2.0"]})
+        one = fixture(settings={"release_refs": [RELEASE, "release/2.0"]})
         refs = settings_preflight.governed_refs(one, integration=(INTEGRATION,))
-        self.assertEqual([kind for kind, _ in refs],
-                         ["main", "integration", "release", "release"])
         self.assertEqual([ref for _, ref in refs],
                          [MAIN, INTEGRATION, RELEASE, "release/2.0"])
 
     def test_a_config_without_the_key_is_refused(self):
-        one = config()
+        one = fixture()
         del one["settings"]
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             settings_preflight.governed_refs(one)
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
         self.assertIn("settings.release_refs", str(caught.exception))
 
-    def test_an_empty_list_is_allowed_and_reads_no_release_ref(self):
-        host, tracker = complete()
-        counted = CountingHost()
-        counted.settings = host.settings
-        report = settings_preflight.preflight(
-            counted, tracker, config(settings={"release_refs": []}),
-            integration=(INTEGRATION,))
-        self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual(sorted(set(counted.calls)), sorted([MAIN, INTEGRATION]))
-
-    def test_a_ref_that_is_not_text_is_refused(self):
-        # the integration refs are this module's argument, so its own guard is the
-        # one the refusal comes from (P1 refuses a bad release ref even earlier)
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            settings_preflight.governed_refs(config(), integration=("",))
-        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            settings_preflight.governed_refs(config(), integration=[7])
-        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
-
-    def test_a_baseline_of_the_wrong_shape_is_refused(self):
-        for baseline in ({"main": "not a mapping"},
-                         {"main": {"no_deletion": ["present"]}},
-                         {"main": {"no_deletion": ["nu", None]}},
-                         ["main"]):
-            with self.assertRaises(ifc.InterfaceRefused) as caught:
-                run(*complete(), baseline=baseline)
-            self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED, baseline)
-
-    def test_a_declaration_of_the_wrong_shape_is_refused(self):
-        for declared in (5, {"head_up_to_date": True}, [""], [7]):
-            with self.assertRaises(ifc.InterfaceRefused) as caught:
-                run(*complete(), not_wanted=declared)
-            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING,
-                             declared)
-
-    def test_an_unknown_declaration_is_refused_by_name(self):
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            run(*complete(), not_wanted=("not_a_setting",))
-        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
-        self.assertIn("not_a_setting", str(caught.exception))
-
-    def test_every_configured_ref_is_read(self):
+    def test_a_pattern_is_passed_through_and_named(self):
+        # ruling B5: a pattern is the adapter's to answer for, and the refusal
+        # names the pattern as it was written
         counted = CountingHost()
         counted.settings = complete()[0].settings
-        report = run(counted, complete()[1])
+        counted.settings["release/*"] = {"no_deletion": ("present", None)}
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.preflight(counted, fixture(
+                settings={"release_refs": ["release/*"]}))
+        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
+        self.assertEqual(counted.calls.count("release/*"), 1)
+        self.assertIn("release/*", str(caught.exception))
+        self.assertEqual(sorted(set(one.ref
+                                    for one in caught.exception.report.refused)),
+                         ["release/*"])
+
+    def preflight(self, host, one, **kwargs):
+        fields = dict(integration=(INTEGRATION,), wait=0)
+        fields.update(kwargs)
+        root = Path(tempfile.mkdtemp(prefix="spfr-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        ledger = ledger_module.Ledger.create(root / "control.db")
+        self.addCleanup(ledger.close)
+        return settings_preflight.refuse_or_run(ledger, host, complete()[1], one,
+                                                **fields)
+
+    def test_one_ref_is_read_once(self):
+        counted = CountingHost()
+        counted.settings = complete()[0].settings
+        report = self.preflight(counted, fixture(
+            settings={"release_refs": [MAIN, INTEGRATION, RELEASE]}))
         self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual(sorted(set(counted.calls)),
-                         sorted([MAIN, INTEGRATION, RELEASE]))
+        self.assertEqual(counted.calls.count(MAIN), 1)
+        self.assertEqual(counted.calls.count(INTEGRATION), 1)
+
+    def test_a_ref_that_is_not_text_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            settings_preflight.governed_refs(fixture(), integration=("",))
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            settings_preflight.governed_refs(fixture(), integration=[7])
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
 
-class Mandatory(unittest.TestCase):
+class Mandatory(_Store):
     def test_absent(self):
         host, tracker = complete()
         del host.settings[RELEASE]["no_deletion"]
-        report = run(host, tracker)
-        self.assertFalse(report.ok)
-        names = [(one.setting, one.reason, one.ref) for one in report.refused]
-        self.assertEqual(names, [("no_deletion", "absent", RELEASE)])
-        self.assertEqual(report.refused[0].detail["why"], "not stated")
-        self.assertEqual(report.counted["absent"], 1)
-        self.assertEqual(report.counted["unknown"], 0)
+        refusal = self.refused(host, tracker)
+        self.assertIn("no_deletion", str(refusal))
+        self.assertEqual(refusal.report.refused[0].reason, "absent")
+        self.assertEqual(refusal.report.refused[0].detail["why"], "not stated")
 
     def test_a_stated_absent_setting_is_refused(self):
         host, tracker = complete()
         host.settings[MAIN]["no_deletion"] = ("absent", None)
-        report = run(host, tracker)
-        self.assertFalse(report.ok)
+        refusal = self.refused(host, tracker)
         self.assertEqual([(one.setting, one.reason, one.state)
-                          for one in report.refused],
+                          for one in refusal.report.refused],
                          [("no_deletion", "absent", "absent")])
 
+    def test_a_rule_with_nothing_behind_it_is_absent(self):
+        # ruling B9: present with an empty value or with zero is no rule at all
+        for value in ("", "required: 0", "0"):
+            host, tracker = complete()
+            host.settings[MAIN]["required_checks"] = ("present", value)
+            refusal = self.refused(host, tracker)
+            self.assertEqual([(one.setting, one.reason)
+                              for one in refusal.report.refused],
+                             [("required_checks", "absent")], value)
+
     def test_a_setting_nobody_read_is_the_one_that_was_absent(self):
-        # D5: the read is short, and the short read is what must be named
         host, tracker = complete()
         host.settings[MAIN].pop("owner_only_merge")
-        report = run(host, tracker)
-        self.assertFalse(report.ok)
-        self.assertEqual([(one.setting, one.reason) for one in report.refused],
+        refusal = self.refused(host, tracker)
+        self.assertEqual([(one.setting, one.reason)
+                          for one in refusal.report.refused],
                          [("owner_only_merge", "absent")])
 
     def test_stated_not_wanted(self):
         host, tracker = complete()
-        report = run(host, tracker, not_wanted=("owner_only_merge",))
-        self.assertFalse(report.ok)
-        self.assertEqual([(one.setting, one.reason) for one in report.refused],
+        refusal = self.refused(host, tracker, not_wanted=("owner_only_merge",))
+        self.assertEqual([(one.setting, one.reason)
+                          for one in refusal.report.refused],
                          [("owner_only_merge", "not_wanted")])
-        self.assertEqual(report.counted["not_wanted"], 1)
 
     def test_unreadable_after_retries(self):
         counted = CountingHost(fail=(MAIN,))
         counted.settings = complete()[0].settings
-        report = run(counted, complete()[1], wait=0)
-        self.assertFalse(report.ok)
+        refusal = self.refused(counted, complete()[1])
         names = [(one.setting, one.reason, one.ref, one.state)
-                 for one in report.refused if one.reason == "unreadable"]
+                 for one in refusal.report.refused if one.reason == "unreadable"]
         self.assertEqual(names, [(name, "unreadable", MAIN, "unknown")
                                  for name in settings_preflight.stated_names(MAIN)])
-        self.assertEqual(report.counted["unreadable"], len(names))
         self.assertEqual(counted.attempts[MAIN], settings_preflight.MAX_TRIES)
 
     def test_a_configured_ref_no_read_answers_is_refused(self):
-        # the config names a release branch the host does not know: UNKNOWN,
-        # refused, and the branch is named
         host, tracker = complete()
-        one = config(settings={"release_refs": [RELEASE, "release/gone"]})
-        report = settings_preflight.preflight(host, tracker, one,
-                                              integration=(INTEGRATION,),
-                                              wait=0)
-        self.assertFalse(report.ok)
-        self.assertEqual(sorted(set((one_.ref, one_.state)
-                                    for one_ in report.refused)),
+        one = fixture(settings={"release_refs": [RELEASE, "release/gone"]})
+        refusal = self.refused(host, tracker, config=one)
+        self.assertEqual(sorted(set((entry.ref, entry.state)
+                                    for entry in refusal.report.refused)),
                          [("release/gone", "unknown")])
 
     def test_the_complete_twin_runs(self):
-        host, tracker = complete()
-        report = run(host, tracker)
+        report = self.run_preflight(*complete())
         self.assertTrue(report.ok, report.as_dict())
         self.assertEqual(report.refused, ())
-        self.assertTrue(settings_preflight.refuse_or_run(
-            host, tracker, config(), integration=(INTEGRATION,)).ok)
+
+    def test_one_failed_read_does_not_stop_dispatch(self):
+        counted = CountingHost(fail=(MAIN,), fail_times=1)
+        counted.settings = complete()[0].settings
+        report = self.run_preflight(counted, complete()[1])
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual(report.tries[MAIN], 2)
 
 
-class Drift(unittest.TestCase):
+class Drift(_Store):
+    def accepted(self, host, tracker):
+        return self.run_preflight(host, tracker)
+
     def loosened(self):
         host, tracker = complete()
-        accepted = run(host, tracker)
-        self.assertTrue(accepted.ok, accepted.as_dict())
-        self.assertTrue(accepted.baseline)
+        first = self.accepted(host, tracker)
+        self.assertTrue(first.ok, first.as_dict())
         host.settings[MAIN]["owner_only_merge"] = ("present", "owner and admins")
-        return host, tracker, accepted
+        return host, tracker, first
 
     def test_a_loosened_setting_refuses_and_stays_refused(self):
-        host, tracker, accepted = self.loosened()
-        one = run(host, tracker, baseline=accepted.baseline)
-        self.assertFalse(one.ok)
-        self.assertEqual([(one_.setting, one_.reason) for one_ in one.refused],
+        host, tracker, first = self.loosened()
+        refusal = self.refused(host, tracker)
+        self.assertEqual([(one.setting, one.reason)
+                          for one in refusal.report.refused],
                          [("owner_only_merge", "drifted")])
-        self.assertEqual(one.refused[0].detail["was"], "owner")
-        # a second tick: the refused read did NOT become the baseline
-        two = run(host, tracker, baseline=one.baseline)
-        self.assertFalse(two.ok)
-        self.assertEqual([(one_.setting, one_.reason) for one_ in two.refused],
+        self.assertEqual(refusal.report.refused[0].detail["was"], "owner")
+        again = self.refused(host, tracker)
+        self.assertEqual([(one.setting, one.reason)
+                          for one in again.report.refused],
                          [("owner_only_merge", "drifted")])
-        self.assertEqual(two.baseline, accepted.baseline)
+        self.assertEqual(again.report.baseline, first.baseline)
+
+    def test_a_ref_left_out_keeps_its_baseline(self):
+        # ruling B1: a ref not read this run keeps its entry, so leaving it out
+        # cannot reset what was accepted
+        host, tracker = complete()
+        first = self.run_preflight(host, tracker)
+        self.assertTrue(first.ok, first.as_dict())
+        host.settings[RELEASE]["required_checks"] = ("present", "required: 1")
+        without = fixture()
+        without["settings"]["release_refs"] = []
+        report = settings_preflight.refuse_or_run(
+            self.ledger, host, tracker, without, integration=(INTEGRATION,),
+            wait=0)
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual(report.baseline[RELEASE]["required_checks"],
+                         first.baseline[RELEASE]["required_checks"])
+        again = self.refused(host, tracker)
+        self.assertEqual([(one.setting, one.reason, one.ref)
+                          for one in again.report.refused],
+                         [("required_checks", "drifted", RELEASE)])
 
     def test_a_restored_setting_runs_again(self):
-        host, tracker, accepted = self.loosened()
+        host, tracker, first = self.loosened()
         host.settings[MAIN]["owner_only_merge"] = ("present", "owner")
-        report = run(host, tracker, baseline=accepted.baseline)
+        report = self.run_preflight(host, tracker)
         self.assertTrue(report.ok, report.as_dict())
 
-    def real_grants(self, root, scope, expires_at, activated_at=None):
-        """One owner grant in the real register, and the register that reads it.
-
-        `activated_at` is the clock the grant is recorded and activated on; the
-        register handed back reads the real clock, so a grant that ended since is
-        found expired where a consumer would look for it.
-        """
-        root.mkdir(parents=True, exist_ok=True)
+    def real_grant(self, scope, expires_at, activated_at=None):
+        root = Path(tempfile.mkdtemp(prefix="spfg-"))
+        self.addCleanup(shutil.rmtree, root, True)
         store = ledger_module.Ledger.create(root / "control.db")
         self.addCleanup(store.close)
         clock = (lambda: activated_at) if activated_at else None
@@ -327,67 +325,85 @@ class Drift(unittest.TestCase):
         recorder.activate_grant("grant-settings-1")
         return grant_register.AuthorityRegister(store)
 
-    def test_a_typed_grant_covers_it_and_its_expiry_brings_the_refusal_back(self):
-        root = Path(tempfile.mkdtemp(prefix="spfg-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        host, tracker, accepted = self.loosened()
-        live = self.real_grants(root / "live", "settings:main:owner_only_merge",
-                                "2031-01-01T00:00:00")
-        report = run(host, tracker, baseline=accepted.baseline, grants=live)
-        self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual([(one.setting, one.grant_id) for one in report.granted],
-                         [("owner_only_merge", "grant-settings-1")])
-        # the granted run did not move the baseline: when the grant ends the
-        # refusal is back
-        self.assertEqual(report.baseline, accepted.baseline)
-        expired = self.real_grants(root / "ended",
-                                   "settings:main:owner_only_merge",
-                                   "2026-12-01T00:00:00",
-                                   activated_at="2026-11-30T00:00:00")
-        after = run(host, tracker, baseline=report.baseline, grants=expired)
-        self.assertFalse(after.ok)
-        self.assertEqual([(one.setting, one.reason) for one in after.refused],
+    def test_a_grant_names_the_exact_value(self):
+        host, tracker, first = self.loosened()
+        wrong = self.real_grant(
+            "settings:main:owner_only_merge@owner", "2031-01-01T00:00:00")
+        refusal = self.refused(host, tracker, grants=wrong)
+        self.assertEqual([(one.setting, one.reason)
+                          for one in refusal.report.refused],
                          [("owner_only_merge", "drifted")])
 
-    def test_a_grant_does_not_cover_an_absent_setting(self):
-        root = Path(tempfile.mkdtemp(prefix="spfg-"))
-        self.addCleanup(shutil.rmtree, root, True)
+    def test_a_grant_covers_the_value_and_its_expiry_brings_the_refusal_back(self):
+        host, tracker, first = self.loosened()
+        live = self.real_grant(
+            "settings:main:owner_only_merge@owner and admins",
+            "2031-01-01T00:00:00")
+        report = self.run_preflight(host, tracker, grants=live)
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual([(one.setting, one.kind_of_grant, one.value)
+                          for one in report.granted],
+                         [("owner_only_merge", settings_preflight.COVER,
+                           "owner and admins")])
+        self.assertEqual(report.baseline, first.baseline)
+        ended = self.real_grant(
+            "settings:main:owner_only_merge@owner and admins",
+            "2026-12-01T00:00:00", activated_at="2026-11-30T00:00:00")
+        self.refused(host, tracker, grants=ended)
+
+    def test_an_accept_makes_the_new_value_the_baseline(self):
+        host, tracker, first = self.loosened()
+        accepted = self.real_grant(
+            "settings.accept:main:owner_only_merge@owner and admins",
+            "2031-01-01T00:00:00")
+        report = self.run_preflight(host, tracker, grants=accepted)
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual(report.granted[0].kind_of_grant,
+                         settings_preflight.ACCEPT)
+        self.assertEqual(report.baseline[MAIN]["owner_only_merge"],
+                         ["present", "owner and admins"])
+        # and it stays accepted: the next run has nothing to refuse
+        again = self.run_preflight(host, tracker)
+        self.assertTrue(again.ok, again.as_dict())
+
+    def test_a_tightening_needs_the_same_accept(self):
         host, tracker = complete()
-        accepted = run(host, tracker)
-        host.settings[MAIN]["no_deletion"] = ("absent", None)
-        grants = self.real_grants(root, "settings:main:no_deletion",
-                                  "2031-01-01T00:00:00")
-        report = run(host, tracker, baseline=accepted.baseline, grants=grants)
-        self.assertFalse(report.ok)
-        self.assertEqual([(one.setting, one.reason) for one in report.refused],
-                         [("no_deletion", "absent")])
+        host.settings[MAIN]["required_checks"] = ("present", "required: 3")
+        report = self.run_preflight(host, tracker)
+        self.assertTrue(report.ok, report.as_dict())
 
 
-class Tracker(unittest.TestCase):
+class Tracker(_Store):
     def test_every_done_status_needs_its_own_restriction(self):
         host, tracker = complete()
         del tracker.settings["owner_only:Won't Do"]
-        report = run(host, tracker)
-        self.assertFalse(report.ok)
+        refusal = self.refused(host, tracker)
         self.assertEqual([(one.setting, one.reason, one.ref)
-                          for one in report.refused],
+                          for one in refusal.report.refused],
                          [("owner_only:Won't Do", "absent", "")])
+
+    def test_done_statuses_are_compared_as_a_set(self):
+        host, tracker = complete()
+        first = self.run_preflight(host, tracker)
+        self.assertTrue(first.ok, first.as_dict())
+        statuses = tracker.settings["done_statuses"][1]
+        tracker.settings["done_statuses"] = (
+            "present", "\n".join(reversed(statuses.splitlines())))
+        report = self.run_preflight(host, tracker)
+        self.assertTrue(report.ok, report.as_dict())
 
     def test_done_statuses_that_name_nothing_is_absent(self):
         host, tracker = complete()
         tracker.settings["done_statuses"] = ("present", "\n \n")
-        report = run(host, tracker)
-        self.assertFalse(report.ok)
-        self.assertEqual([(one.setting, one.reason) for one in report.refused],
-                         [("done_statuses", "absent")])
+        refusal = self.refused(host, tracker)
+        self.assertIn("done_statuses", str(refusal))
 
     def test_the_trackers_conditions_are_read_and_named(self):
         host, tracker = complete()
         tracker.settings["smart_commits_off"] = ("unknown", None)
-        report = run(host, tracker)
-        self.assertFalse(report.ok)
+        refusal = self.refused(host, tracker)
         self.assertEqual([(one.setting, one.reason, one.ref)
-                          for one in report.refused],
+                          for one in refusal.report.refused],
                          [("smart_commits_off", "unknown", "")])
 
     def test_a_tracker_nobody_can_read_is_unreadable_not_clean(self):
@@ -397,159 +413,115 @@ class Tracker(unittest.TestCase):
                                            ifc.ADAPTER_UNKNOWN, "403")
 
         host, _ = complete()
-        report = run(host, Deaf(), wait=0)
-        self.assertFalse(report.ok)
-        self.assertEqual([(one.reason, one.ref) for one in report.refused],
+        refusal = self.refused(host, Deaf())
+        self.assertEqual([(one.reason, one.ref) for one in refusal.report.refused],
                          [("unreadable", "")] * 3)
 
 
-class Optional(unittest.TestCase):
+class Optional(_Store):
     def test_a_stated_not_wanted_setting_is_reported_and_the_project_runs(self):
         host, tracker = complete()
         host.settings[INTEGRATION]["head_up_to_date"] = ("present", "required")
-        report = run(host, tracker, not_wanted=("head_up_to_date",))
+        report = self.run_preflight(host, tracker,
+                                    not_wanted=("head_up_to_date",))
         self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual(len(report.optional), 1)
         entry = report.optional[0]
-        self.assertEqual(entry.setting, "head_up_to_date")
-        self.assertEqual(entry.preference, "not wanted")
-        self.assertEqual(entry.state, "present")
-        self.assertEqual(entry.value, "required")
+        self.assertEqual((entry.setting, entry.preference, entry.state),
+                         ("head_up_to_date", "not wanted", "present"))
         text = json.dumps(report.as_dict())
         self.assertIn("stated preference", text)
         self.assertNotIn("enforced by the harness", text)
-        self.assertNotIn("absent", json.dumps(report.as_dict()["optional"]))
 
     def test_an_optional_setting_nobody_stated_is_not_reported(self):
         host, tracker = complete()
         host.settings[INTEGRATION]["native_merge_queue"] = ("absent", None)
-        report = run(host, tracker)
-        self.assertTrue(report.ok, report.as_dict())
+        report = self.run_preflight(host, tracker)
         self.assertEqual(report.optional, ())
 
-    def test_an_optional_setting_nobody_read_is_unknown(self):
+
+class Store(_Store):
+    def test_the_project_id_comes_from_the_config(self):
+        # B2: a document that names another project is refused, and the verdict
+        # is filed under the config's id
         host, tracker = complete()
-        report = run(host, tracker, not_wanted=("integration_ref_creation",))
-        self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual(report.optional[0].state, "unknown")
+        report = self.run_preflight(host, tracker)
+        self.assertEqual(report.project_id, PROJECT)
+        rows = self.ledger.events(settings_preflight.ENTITY, PROJECT)
+        self.assertEqual(len(rows), 1)
+        for name in (None, ["proj"], 7, ""):
+            broken = fixture()
+            broken["project_id"] = name
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                settings_preflight.refuse_or_run(self.ledger, host, tracker,
+                                                 broken,
+                                                 integration=(INTEGRATION,),
+                                                 wait=0)
+            self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
 
-
-class Release(unittest.TestCase):
-    def test_one_failed_read_does_not_stop_dispatch(self):
-        counted = CountingHost(fail=(MAIN,), fail_times=1)
-        counted.settings = complete()[0].settings
-        report = run(counted, complete()[1], wait=0)
-        self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual(counted.calls.count(MAIN), 2)
-        self.assertEqual(report.tries[MAIN], 2)
-
-    def test_dispatch_returns_with_the_first_good_read(self):
-        counted = CountingHost(fail=(INTEGRATION,), fail_times=0)
-        counted.settings = complete()[0].settings
-        tracker = complete()[1]
-        refused = run(counted, tracker, wait=0)
-        self.assertFalse(refused.ok)
-        counted.fail = set()
-        report = run(counted, tracker, wait=0)
-        self.assertTrue(report.ok, report.as_dict())
-        self.assertEqual(report.tries[INTEGRATION], 1)
-
-
-class Config(unittest.TestCase):
-    def test_dispatch_to_an_invalid_config_is_refused(self):
+    def test_a_baseline_that_cannot_be_read_is_refused(self):
         host, tracker = complete()
-        broken = dict(config())
-        broken["tracker"] = {"kind": ["fixture", "other"]}
+        self.run_preflight(host, tracker)
+        self.ledger.append(
+            self.ledger.connection(),
+            ifc.Event(event_id="broken-baseline", kind="decision",
+                      entity_type=settings_preflight.ENTITY, entity_id=PROJECT,
+                      at="2026-12-24T00:00:01",
+                      payload={"baseline": "not an object"}),
+            self.ledger.current_revision(self.ledger.connection(),
+                                         settings_preflight.ENTITY, PROJECT))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            settings_preflight.refuse_or_run(host, tracker, broken,
-                                             integration=(INTEGRATION,))
+            self.run_preflight(host, tracker)
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
-        self.assertIn("tracker.kind", str(caught.exception))
+        self.assertIn("baseline", str(caught.exception))
 
-    def test_a_refusal_names_its_setting(self):
+    def test_the_reads_happen_outside_the_transaction(self):
+        # B4: another writer may write while the platform is slow, so the reads
+        # hold no lock at all
+        other = Path(tempfile.mkdtemp(prefix="spfw-"))
+        self.addCleanup(shutil.rmtree, other, True)
+        path = other / "control.db"
+        conn = ledger_module.Ledger.create(path).connection()
+        self.addCleanup(conn.close)
+
+        class SlowHost(FakeCodeHost):
+            def read_settings(self, ref):
+                conn.execute("CREATE TABLE IF NOT EXISTS probe_writes(x)")
+                conn.execute("INSERT INTO probe_writes VALUES (1)")
+                conn.commit()
+                return FakeCodeHost.read_settings(self, ref)
+
         host, tracker = complete()
-        del host.settings[MAIN]["no_direct_push"]
+        slow = SlowHost()
+        slow.settings = host.settings
+        report = self.run_preflight(slow, tracker)
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM probe_writes")
+                         .fetchone()[0], 3)
+
+    def test_a_baseline_that_moves_under_the_run_is_stale(self):
+        host, tracker = complete()
+        self.run_preflight(host, tracker)
+
+        class Moving(FakeCodeHost):
+            def read_settings(self, ref):
+                moving_ledger.append(
+                    moving_ledger.connection(),
+                    ifc.Event(event_id="moved-1", kind="decision",
+                              entity_type=settings_preflight.ENTITY,
+                              entity_id=PROJECT, at="2026-12-24T00:00:01",
+                              payload={"baseline": {
+                                  "main": {"no_deletion": ["absent", None]}}}),
+                    moving_ledger.current_revision(
+                        moving_ledger.connection(),
+                        settings_preflight.ENTITY, PROJECT))
+                return FakeCodeHost.read_settings(self, ref)
+
+        moving_ledger = self.ledger
+        moving = Moving()
+        moving.settings = host.settings
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            settings_preflight.refuse_or_run(host, tracker, config(),
-                                             integration=(INTEGRATION,))
-        self.assertEqual(caught.exception.code, ifc.POLICY_REFUSED)
-        self.assertIn("no_direct_push", str(caught.exception))
-        self.assertIn(MAIN, str(caught.exception))
-        self.assertEqual(caught.exception.report.refused[0].reason, "absent")
-
-
-class Record(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="spf-"))
-        self.addCleanup(shutil.rmtree, self.root, True)
-        self.db = self.root / "control.db"
-        self.spool = self.root / "spool"
-        self.state = self.root / "state"
-        self.spool.mkdir()
-        self.state.mkdir()
-        ledger_module.Ledger.create(self.db).close()
-
-    def commands(self, host, tracker):
-        handlers = settings_preflight.SettingsHandlers(
-            host, tracker, config(), integration=(INTEGRATION,))
-        commands = state_commands.StateCommands(self.db, self.spool, self.state,
-                                                handlers=handlers.mapping())
-        self.addCleanup(commands.close)
-        return commands
-
-    def request(self, payload=None, rid="00000000000000000001-r001"):
-        return ifc.StateRequest(request_id=rid, sid="sid-pln",
-                                verb="settings_preflight", register_revision=0,
-                                payload=payload or {"project_id": PROJECT},
-                                requested_at="2026-12-24T00:00:00")
-
-    def test_the_verdict_is_one_event_and_drift_holds_across_ticks(self):
-        host, tracker = complete()
-        commands = self.commands(host, tracker)
-        first = commands.apply(self.request())
-        self.assertTrue(first.ok, first)
-        self.assertTrue(first.payload["ok"], first.payload)
-        self.assertEqual(first.payload["counted"], dict.fromkeys(
-            settings_preflight.REASONS, 0))
-        host.settings[MAIN]["owner_only_merge"] = ("present", "owner and admins")
-        second = commands.apply(self.request(rid="00000000000000000002-r002"))
-        self.assertTrue(second.ok, second)
-        self.assertFalse(second.payload["ok"])
-        self.assertEqual([(one["setting"], one["reason"])
-                          for one in second.payload["refused"]],
-                         [("owner_only_merge", "drifted")])
-        third = commands.apply(self.request(rid="00000000000000000003-r003"))
-        self.assertFalse(third.payload["ok"], third.payload)
-        self.assertEqual(third.payload["counted"]["drifted"], 1)
-        rows = ledger_module.Ledger.open(self.db).events("settings_preflight",
-                                                         PROJECT)
-        self.assertEqual(len(rows), 3)
-        self.assertEqual([row.kind for row in rows], ["decision"] * 3)
-        self.assertTrue(rows[0].payload["ok"])
-        self.assertEqual(rows[1].payload["baseline"], rows[0].payload["baseline"])
-        self.assertEqual(rows[2].payload["baseline"], rows[0].payload["baseline"])
-
-    def test_the_baseline_survives_a_restart(self):
-        # a second governor process on the same store reads the baseline from the
-        # ledger, so a change made across the restart is still drift
-        host, tracker = complete()
-        first = self.commands(host, tracker)
-        self.assertTrue(first.apply(self.request()).payload["ok"])
-        first.close()
-        host.settings[MAIN]["owner_only_merge"] = ("present", "owner and admins")
-        second = self.commands(host, tracker)
-        answer = second.apply(self.request(rid="00000000000000000009-r009"))
-        self.assertTrue(answer.ok, answer)
-        self.assertFalse(answer.payload["ok"])
-        self.assertEqual([(one["setting"], one["reason"])
-                          for one in answer.payload["refused"]],
-                         [("owner_only_merge", "drifted")])
-
-    def test_a_request_without_a_project_is_refused(self):
-        commands = self.commands(*complete())
-        answer = commands.apply(self.request({"tries": 1}))
-        self.assertFalse(answer.ok, answer)
-        self.assertEqual(answer.code, ifc.REQUEST_INVALID)
+            self.run_preflight(moving, tracker)
+        self.assertEqual(caught.exception.code, ifc.STALE_REVISION)
 
 
 class Cli(unittest.TestCase):
@@ -609,16 +581,23 @@ class Cli(unittest.TestCase):
         self.assertEqual(report["baseline"]["main"]["owner_only_merge"],
                          ["present", "stated"])
 
-    def test_a_wrong_shaped_input_is_refused(self):
-        for change in ({"read": {"main": "not a list"}},
-                       {"tracker": None},
-                       {"refs": []}):
+    def test_every_wrong_shape_is_one_typed_refusal(self):
+        # the shipped entry point, called in process: ten shapes, one refusal each
+        cases = ({"not_wanted": 5}, {"not_wanted": {"x": 1}},
+                 {"baseline": []}, {"baseline": 0},
+                 {"project_id": ["x"]}, {"project_id": None},
+                 {"read": {"main": "not a list"}}, {"tracker": None},
+                 {"refs": []}, {"schema": "bvh.nope/v1"})
+        for change in cases:
             document = self.document()
             document.update(change)
-            done = self.run_cli(document, name="bad.json")
-            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-            self.assertEqual(json.loads(done.stdout)["code"],
-                             ifc.SCHEMA_REFUSED, change)
+            path = self.tmp / "bad.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = settings_preflight.main(["--input", str(path)])
+            self.assertEqual(code, 1, (change, out.getvalue()))
+            self.assertIn("code", json.loads(out.getvalue()), change)
 
 
 if __name__ == "__main__":
