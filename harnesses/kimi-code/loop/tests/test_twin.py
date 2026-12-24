@@ -590,7 +590,7 @@ class HeldMany(Failure):
                         {"loop_id": loop_id,
                          "findings": [], "at": 1,
                          "repeat_ms": 0, "actor_role": "owner"},
-                        sid="w%03d" % index)
+                        sid="a%03d" % index)
                 assert result["state"] == "pending", result
             # the bind, behind them, on both sides at once
             for side in (self.a, self.b):
@@ -612,7 +612,7 @@ class HeldMany(Failure):
                 "state='received'").fetchone()[0]
             if not unsettled:
                 for index in range(151):
-                    shutil.rmtree(self.b.spool_root / ("w%03d" % index),
+                    shutil.rmtree(self.b.spool_root / ("a%03d" % index),
                                   ignore_errors=True)
         finally:
             resume.restore_state = real
@@ -636,6 +636,31 @@ def _family(reason):
     return None
 
 
+def _clamped_to_the_write(kind, name, left, right, future, bound):
+    """The one named exception: a run whose stamp lies in the future.
+
+    The store clamps a `finished_at` later than the request's own write time and
+    the files take the stamp as written, so the store reads that run older —
+    stale where the files are fresh — by exactly the lie. It is asked here by
+    reason family and state, never by seed, and only while such a run is the
+    last one written for the dir.
+    """
+    if not str(right[1]).startswith("job0_stale"):
+        return False
+    if str(left[1]).startswith("job0_stale"):
+        return False
+    if kind == "dir":
+        return name in future
+    if kind == "session":
+        return any(one in future for one, session in bound.items()
+                   if _same(session, name))
+    return False
+
+
+def _same(bound_session, asked):
+    return str(bound_session).casefold() == str(asked).casefold()
+
+
 def _seed(base):
     files_root, store_root = base / "files", base / "store"
     files = {name: files_root / name for name in DIRS}
@@ -652,8 +677,10 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
     steps = STEPS if steps is None else steps
     out = {"seed": seed, "failure": failure, "compared": 0,
            "files_questions": 0, "not_files": [], "differences": 0,
-           "allowed": 0, "unknown": 0, "found": [], "allowed_found": [],
-           "log": []}
+           "allowed": 0, "unknown": 0, "clamped": 0, "found": [],
+           "allowed_found": [], "clamped_found": [], "log": []}
+    #: dirs whose last written run claims a finish later than its write
+    future = set()
     try:
         files_root, files_dirs, store_root, store_dirs, clock = _seed(base)
         db = base / "state" / "control.db"
@@ -672,17 +699,25 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
         os.environ["BVH_PATH_SPOOL"] = str(base / "spool")
         os.environ.pop("MODEL_PROCTOR_LOOP_ROOT", None)
         os.environ.pop("MODEL_PROCTOR_CONTROL_DB", None)
-        old = (loopctl.now_ms, loop_state.now_ms, time.time_ns, os.fsync)
+        old = (loopctl.now_ms, loop_state.now_ms, time.time_ns, os.fsync,
+               loop_state.utc_now)
         loopctl.now_ms = clock
         loop_state.now_ms = clock
         # the *decisions* read the drawn clock; the store's own stamps, the
         # snapshot's age and a reserve's liveness stay on the machine's clock,
         # which is what makes a clock set back an age effect and not a board
-        # that reads as the future
+        # that reads as the future. A writer's own `requested_at` is the drawn
+        # clock too: that time belongs to the record, and a clamp may use it
+        def _utc(at=None):
+            if at is not None:
+                return str(at)
+            return time.strftime("%Y-%m-%dT%H:%M:%S",
+                                 time.gmtime(clock.ms / 1000.0))
+        loop_state.utc_now = _utc
         time.time_ns = lambda: clock.ms * 1_000_000
         os.fsync = lambda _fd: None
 
-        def compare(final=False):
+        def compare(final=False, phase="step"):
             questions = [("session", s) for s in SESSIONS]
             questions.append(("session", "nobody"))
             questions += [("dir", name) for name in DIRS]
@@ -700,11 +735,21 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                     out["files_questions"] += 1
                 else:
                     out["not_files"].append((seed, kind, name))
-                item = (seed, kind, name, left, right, len(out["log"]))
+                item = (seed, kind, name, left, right, len(out["log"]), phase)
                 if left[0] == right[0] and left[1] == right[1]:
                     continue
+                if (_clamped_to_the_write(kind, name, left, right, future,
+                                          bound)):
+                    # the one named exception: a run whose own stamp lies in
+                    # the future. The store clamps it to the moment it was
+                    # written and the files take it as written, so the store
+                    # reads it older than the files do — by the lie, no more.
+                    out["clamped"] += 1
+                    out["clamped_found"].append(item)
+                    continue
                 if final:
-                    # the end demands equality of answer AND reason; the one
+                    # the end demands equality of answer AND reason, after the
+                    # queue is empty and again after the clean runs; the one
                     # exception is a dir the files never bound, which the store
                     # may only answer as unknown
                     if (left[0] == right[0] and kind == "dir"
@@ -727,6 +772,24 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                     # the bind is still in the store's queue: the session
                     # question carries the same fact as pending:loop_bind
                     out["unknown"] += 1
+                    continue
+                if (_clamped_to_the_write(kind, name, left, right, future,
+                                          bound)):
+                    # the one named exception: a run whose own stamp lies in
+                    # the future. The store clamps it to the moment it was
+                    # written and the files take it as written, so the store
+                    # reads it older than the files do — by the lie, no more.
+                    out["clamped"] += 1
+                    out["clamped_found"].append(item)
+                    continue
+                if (_clamped_to_the_write(kind, name, left, right, future,
+                                          bound)):
+                    # the one named exception: a run whose own stamp lies in
+                    # the future. The store clamps it to the moment it was
+                    # written and the files take it as written, so the store
+                    # reads it older than the files do — by the lie, no more.
+                    out["clamped"] += 1
+                    out["clamped_found"].append(item)
                     continue
                 out["differences"] += 1
                 out["found"].append(item)
@@ -786,15 +849,25 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                 if active is not None:
                     active.pre(step)
                 _apply(step, a, b, clock)
+                if step["kind"] == "job0":
+                    if step["offset"] > 0:
+                        future.add(step["dir"])
+                    else:
+                        future.discard(step["dir"])
                 if active is not None:
                     active.post(step)
                 out["log"].append(str(step))
                 compare()
                 if active is not None and active.done:
                     active = None
-            # the failures are over: two ticks, then two clean runs
-            b.tick()
-            b.tick()
+            # the failures are over: tick until a tick takes nothing (at most
+            # ten), then demand equality with the queue empty — the clean runs
+            # below must not be what hides a leftover difference
+            for _attempt in range(10):
+                answers, named = b.commands().take()
+                if not answers and not named:
+                    break
+            compare(final=True, phase="quiet")
             for _round in range(2):
                 clock.ms += 1_000
                 for name in DIRS:
@@ -805,13 +878,15 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                            "findings": 0, "wires": [], "wire_bytes": 0}
                     for side in (a, b):
                         side.record_run(name, run)
+                    future.discard(name)
                 b.tick()
-            compare(final=True)
+            compare(final=True, phase="clean")
             return out
         finally:
             a.close()
             b.close()
-            loopctl.now_ms, loop_state.now_ms, time.time_ns, os.fsync = old
+            loopctl.now_ms, loop_state.now_ms, time.time_ns, os.fsync, \
+                loop_state.utc_now = old
             for key, value in saved.items():
                 if value is None:
                     os.environ.pop(key, None)
@@ -836,7 +911,7 @@ def _run(cmd, env, inp=None):
 
 class TwinTest(unittest.TestCase):
     def test_the_fixed_list_answers_the_same_at_the_end(self):
-        compared = files = allowed = unknown = differences = 0
+        compared = files = allowed = unknown = differences = clamped = 0
         found = []
         started = time.monotonic()
         for seed, failure in FIXED:
@@ -845,15 +920,16 @@ class TwinTest(unittest.TestCase):
             files += out["files_questions"]
             allowed += out["allowed"]
             unknown += out["unknown"]
+            clamped += out["clamped"]
             differences += out["differences"]
             found.extend(out["found"])
             self.assertEqual(out["not_files"], [],
                              "a gate question left files mode")
             self.assertEqual(differences, 0, out["found"][:3])
         print("twin fixed: %d sequences, %d comparisons (%d in files mode), "
-              "%d differences (%d allowed, %d unknown), %.1f s"
+              "%d differences (%d allowed, %d unknown, %d clamped), %.1f s"
               % (len(FIXED), compared, files, differences, allowed, unknown,
-                 time.monotonic() - started))
+                 clamped, time.monotonic() - started))
         self.assertEqual(found, [], found[:3])
         self.assertEqual(files, compared)
 

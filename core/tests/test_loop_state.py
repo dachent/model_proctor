@@ -2201,5 +2201,608 @@ class TickCost(_Base):
         print("tick seconds: first %.1f, next %.1f" % (times[0], times[1]))
 
 
+# ---------------------------------------------------------------------------
+# RULE Q, G, I: one class each (S2-P12 r8, review B1-B5 and the twin)
+# ---------------------------------------------------------------------------
+
+class _Rules(_Base):
+    """The spool pieces the three rule classes share."""
+
+    def setUp(self):
+        super().setUp()
+        self.state_dir2 = self.loop_root / "state-2"
+        self.state_dir2.mkdir()
+
+    def sid(self, state_dir=None):
+        return loop_state.sid_for(
+            loop_state.loop_id_of(state_dir or self.state_dir))
+
+    def put(self, commands, verb, payload, order, sid=None, written=None):
+        """One request file in a folder, its number the written order."""
+        rid = "%020d-q%04d" % (order, order % 10_000)
+        stamp = (loop_state.utc_now(time.strftime("%Y-%m-%dT%H:%M:%S",
+                                                  time.gmtime(written)))
+                 if written is not None else loop_state.utc_now())
+        state_service.write_request(commands.spool_root, ifc.StateRequest(
+            request_id=rid, sid=sid or self.sid(), verb=verb,
+            register_revision=0, payload=payload, requested_at=stamp))
+        return rid
+
+    def bind_payload(self, session, state_dir=None, max_age=600_000):
+        one = state_dir or self.state_dir
+        return {"loop_id": loop_state.loop_id_of(one),
+                "installed": installed(one, session, max_age),
+                "expected_revision": 0, "actor_role": "owner"}
+
+    def run_payload(self, verdict="ESCALATED", keys=("K1",), state_dir=None,
+                    finished_at=None):
+        one = state_dir or self.state_dir
+        return {"loop_id": loop_state.loop_id_of(one), "actor_role": "owner",
+                "run": {"finished_at": (now_ms() if finished_at is None
+                                        else finished_at),
+                        "verdict": verdict, "reason": None,
+                        "stops": len(keys), "stop_keys": list(keys)}}
+
+    def answered(self, commands, rid, sid=None):
+        return state_service.answer_path(commands.spool_root,
+                                         sid or self.sid(), rid).is_file()
+
+    def row_state(self, commands, rid):
+        row = commands._conn.execute(
+            "SELECT state FROM spool_requests WHERE request_id=?",
+            (rid,)).fetchone()
+        return None if row is None else row["state"]
+
+    def gate(self, session=None, state_dir=None):
+        return loop_state.gate(store=self.state / "control.db",
+                               session=session, state_dir=state_dir)
+
+    def seeded(self, commands, session="old", verdict="NOMINAL", keys=()):
+        self.put(commands, "loop_bind", self.bind_payload(session), 100)
+        self.put(commands, "loop_job0", self.run_payload(verdict, keys), 101)
+        commands.take()
+        self.assertEqual(self.gate(session=session), (True, "ok"))
+
+
+class RuleQ(_Rules):
+    """RULE Q: a loop's folder is a queue, worked from the front, by number.
+
+    B1 a-d (review 186f6fa): a bind the tick skips for any reason was overtaken
+    by a newer run and answered "superseded", so the store said not_bound while
+    the files held the binding. Q2: every reason ends the folder's queue for
+    that tick and nothing behind it is touched. Q3: a reserve is live for 60 s
+    by its file time, and an older or future one is a crashed writer.
+    """
+
+    def test_b1a_a_bind_skipped_by_an_unreadable_file_is_not_overtaken(self):
+        commands = self.commands()
+        self.seeded(commands)
+        late = self.put(commands, "loop_bind", self.bind_payload("new"), 200)
+        self.put(commands, "loop_job0", self.run_payload("ESCALATED", ["STOP"]),
+                 201)
+        target = str(commands.spool_root / self.sid() / ("req-%s.json" % late))
+        real = Path.read_bytes
+        fired = {"done": False}
+
+        def broken(path):
+            if not fired["done"] and str(path) == target:
+                fired["done"] = True
+                raise PermissionError("held open by another process")
+            return real(path)
+
+        Path.read_bytes = broken
+        try:
+            commands.take()
+        finally:
+            Path.read_bytes = real
+        self.assertTrue(fired["done"], "the bind's file was not read")
+        commands.take()
+        commands.take()
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("stops_unresolved", reason)
+        session = self.rows(commands, "SELECT session_id FROM loop_state"
+                            )[0]["session_id"]
+        self.assertEqual(session, "new")
+
+    def test_b1b_a_bind_whose_claim_was_locked_is_not_overtaken(self):
+        commands = self.commands()
+        self.seeded(commands)
+        late = self.put(commands, "loop_bind", self.bind_payload("new"), 200)
+        self.put(commands, "loop_job0", self.run_payload("ESCALATED", ["STOP"]),
+                 201)
+        real = state_commands.StateCommands._claim
+        state = {"once": True}
+
+        def flaky(one, request, digest):
+            if state["once"] and request.request_id == late:
+                state["once"] = False
+                raise __import__("sqlite3").OperationalError(
+                    "database is locked")
+            return real(one, request, digest)
+
+        state_commands.StateCommands._claim = flaky
+        try:
+            commands.take()
+        finally:
+            state_commands.StateCommands._claim = real
+        self.assertFalse(state["once"], "the bind was not claimed")
+        commands.take()
+        commands.take()
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("stops_unresolved", reason)
+
+    def test_b1c_a_bind_written_behind_a_newer_run_still_binds(self):
+        """A writer that came back after its reserve expired: its number is
+        older, its bind is still the newest bind of that folder."""
+        commands = self.commands()
+        self.seeded(commands)
+        self.put(commands, "loop_job0", self.run_payload("ESCALATED", ["STOP"]),
+                 300)
+        commands.take()
+        self.put(commands, "loop_bind", self.bind_payload("new"), 200)
+        commands.take()
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("stops_unresolved", reason)
+        self.assertEqual(self.rows(commands, "SELECT session_id FROM loop_state"
+                                   )[0]["session_id"], "new")
+
+    def test_b1d_more_than_150_held_facts_do_not_overtake_a_bind(self):
+        import resume as resume_module
+        commands = self.commands()
+        self.seeded(commands)
+        real = resume_module.restore_state
+        resume_module.restore_state = lambda conn: {
+            "state": "unaccepted", "drill": "drill-r8",
+            "restored_at": "", "restored_seq": 0}
+        try:
+            for index in range(151):
+                self.put(commands, "loop_notify",
+                         {"loop_id": loop_state.loop_id_of(self.state_dir),
+                          "findings": [], "at": 1, "repeat_ms": 0,
+                          "actor_role": "owner"},
+                         1000 + index, sid="a%03d" % index)
+            self.put(commands, "loop_bind", self.bind_payload("new"), 2000)
+            commands.take()                 # every folder's front: all held
+            resume_module.restore_state = lambda conn: {"state": "none"}
+            self.put(commands, "loop_job0",
+                     self.run_payload("ESCALATED", ["STOP"]), 2001)
+            commands.take()                 # old: 150 held, then this run
+            commands.take()                 # old: the bind, superseded
+        finally:
+            resume_module.restore_state = real
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("stops_unresolved", reason)
+        self.assertEqual(self.rows(commands, "SELECT session_id FROM loop_state"
+                                   )[0]["session_id"], "new")
+        for index in range(151):
+            shutil.rmtree(commands.spool_root / ("a%03d" % index),
+                          ignore_errors=True)
+
+    def test_q2_each_reason_ends_the_folder_for_that_tick(self):
+        reasons = ("unreadable", "file_away", "locked_claim", "locked_apply",
+                   "exception", "restore", "reserve")
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                self.setUp()
+                commands = self.commands()
+                self.put(commands, "loop_bind", self.bind_payload("old"), 100)
+                commands.take()
+                folder = commands.spool_root / self.sid()
+                front = self.put(commands, "loop_job0",
+                                 self.run_payload("NOMINAL", ()), 200)
+                back = self.put(commands, "loop_bind",
+                                self.bind_payload("new"), 201)
+                undo = self._break(commands, folder, front, reason)
+                try:
+                    commands.take()
+                finally:
+                    undo()
+                self.assertFalse(self.answered(commands, back),
+                                 "a request behind the front was touched")
+                self.assertNotEqual(self.row_state(commands, back), "answered")
+                commands.take()
+                commands.take()
+                self.assertTrue(self.answered(commands, back), reason)
+                self.assertEqual(self.rows(
+                    commands, "SELECT session_id FROM loop_state"
+                )[0]["session_id"], "new", reason)
+
+    def _break(self, commands, folder, front, reason):
+        """Arm one reason on the front request; return the undo."""
+        import sqlite3
+        if reason == "reserve":
+            reserve = folder / (".reserve-%d" % 199)
+            reserve.write_text("", encoding="utf-8")
+            return lambda: reserve.unlink(missing_ok=True)
+        if reason == "restore":
+            import resume as resume_module
+            real = resume_module.restore_state
+            resume_module.restore_state = lambda conn: {
+                "state": "unaccepted", "drill": "drill-q2",
+                "restored_at": "", "restored_seq": 0}
+            return lambda: setattr(resume_module, "restore_state", real)
+        if reason == "unreadable":
+            real = Path.read_bytes
+            target = str(folder / ("req-%s.json" % front))
+            state = {"done": False}
+
+            def broken(path):
+                if not state["done"] and str(path) == target:
+                    state["done"] = True
+                    raise PermissionError("held open")
+                return real(path)
+            Path.read_bytes = broken
+            return lambda: setattr(Path, "read_bytes", real)
+        if reason in ("locked_claim", "exception"):
+            real = state_commands.StateCommands._claim
+            state = {"once": True}
+            error = (sqlite3.OperationalError("database is locked")
+                     if reason == "locked_claim" else RuntimeError("boom"))
+
+            def flaky(one, request, digest):
+                if state["once"] and request.request_id == front:
+                    state["once"] = False
+                    raise error
+                return real(one, request, digest)
+            state_commands.StateCommands._claim = flaky
+            return lambda: setattr(state_commands.StateCommands, "_claim", real)
+        handlers = commands._handlers
+        saved = dict(handlers)
+        state = {"once": True}
+        if reason == "locked_apply":
+            def wrap(function):
+                def call(conn, ledger_, request):
+                    if state["once"] and request.request_id == front:
+                        state["once"] = False
+                        raise sqlite3.OperationalError("database is locked")
+                    return function(conn, ledger_, request)
+                return call
+            handlers.update({verb: wrap(function)
+                             for verb, function in saved.items()})
+
+            def undo():
+                handlers.clear()
+                handlers.update(saved)
+            return undo
+        if reason == "file_away":
+            real_record = commands._record_handler
+
+            def away(request, revision, digest):
+                if state["once"] and request.request_id == front:
+                    state["once"] = False
+                    path = folder / ("req-%s.json" % front)
+                    if path.is_file():
+                        path.rename(folder / (path.name + ".away"))
+                    raise sqlite3.OperationalError("disk I/O error")
+                return real_record(request, revision, digest)
+            commands._record_handler = away
+
+            def restore():
+                del commands._record_handler
+                for path in folder.glob("req-*.json.away"):
+                    path.rename(folder / path.name[:-len(".away")])
+            return restore
+        raise AssertionError(reason)
+
+    def test_q3_a_live_reserve_waits_and_an_old_or_future_one_is_named(self):
+        commands = self.commands()
+        self.put(commands, "loop_bind", self.bind_payload("old"), 100)
+        commands.take()
+        folder = commands.spool_root / self.sid()
+        live = folder / (".reserve-%d" % 500)
+        live.write_text("", encoding="utf-8")
+        waiting = self.put(commands, "loop_bind", self.bind_payload("new"), 501)
+        answers, named = commands.take()
+        self.assertEqual(answers, [])
+        self.assertFalse(self.answered(commands, waiting))
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertTrue(str(reason).startswith("pending:"), reason)
+        live.unlink()
+        expired = folder / (".reserve-%d" % 502)
+        expired.write_text("", encoding="utf-8")
+        old = time.time() - 600
+        os.utime(expired, (old, old))
+        future = folder / (".reserve-%d" % 503)
+        future.write_text("", encoding="utf-8")
+        ahead = time.time() + 600
+        os.utime(future, (ahead, ahead))
+        answers, named = commands.take()
+        named_text = str(named)
+        self.assertIn("a crashed writer's reserve", named_text)
+        self.assertFalse(expired.exists())
+        self.assertFalse(future.exists())
+        self.assertTrue(self.answered(commands, waiting), named)
+        self.assertEqual(self.rows(commands, "SELECT session_id FROM loop_state"
+                                   )[0]["session_id"], "new")
+
+    def test_a_future_stamp_is_clamped_at_the_write_not_at_the_tick(self):
+        commands = self.commands()
+        self.put(commands, "loop_bind", self.bind_payload("old"), 100)
+        commands.take()
+        written = time.time() - 100
+        self.put(commands, "loop_job0",
+                 self.run_payload("NOMINAL", (), finished_at=now_ms() + 3_600_000),
+                 200, written=written)
+        commands.take()
+        first = self.rows(commands, "SELECT finished_at FROM loop_state"
+                          )[0]["finished_at"]
+        commands.take()
+        second = self.rows(commands, "SELECT finished_at FROM loop_state"
+                           )[0]["finished_at"]
+        self.assertEqual(first, second, "the tick moved the record")
+        limit = int(written) * 1000
+        self.assertGreaterEqual(first, limit)
+        self.assertLessEqual(first, limit + 2_000)
+
+
+class RuleG(_Rules):
+    """RULE G: numbers inside one folder; the binding is the newest bind of
+    the loop's own queue, and every loop bound to the session must allow.
+
+    B2 a/b (review 186f6fa): the gate looked at the session's newest bind over
+    all dirs, so a stop on the other dir was lost, and a clock behind another
+    writer hid a bind. B5: a `received` row whose file is away was skipped.
+    """
+
+    def two(self, commands):
+        self.put(commands, "loop_bind", self.bind_payload("old"), 100)
+        self.put(commands, "loop_job0", self.run_payload("NOMINAL", ()), 101)
+        self.put(commands, "loop_bind", self.bind_payload("old", self.state_dir2),
+                 100, sid=self.sid(self.state_dir2))
+        self.put(commands, "loop_job0",
+                 self.run_payload("ESCALATED", ["STOP"], self.state_dir2),
+                 101, sid=self.sid(self.state_dir2))
+        commands.take()
+        self.assertEqual(self.gate(session="old"), (False,
+                                                    "stops_unresolved:1:STOP"))
+
+    def test_b2a_a_locked_bind_on_one_dir_does_not_let_the_session_out(self):
+        import sqlite3
+        commands = self.commands()
+        self.two(commands)
+        blocked = self.put(commands, "loop_bind",
+                           self.bind_payload("new", self.state_dir2), 200,
+                           sid=self.sid(self.state_dir2))
+        self.put(commands, "loop_bind", self.bind_payload("new"), 201)
+        real = state_commands.StateCommands._claim
+        state = {"once": True}
+
+        def flaky(one, request, digest):
+            if state["once"] and request.request_id == blocked:
+                state["once"] = False
+                raise sqlite3.OperationalError("database is locked")
+            return real(one, request, digest)
+
+        state_commands.StateCommands._claim = flaky
+        try:
+            commands.take()
+        finally:
+            state_commands.StateCommands._claim = real
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)     # the second dir's stop still holds
+        commands.take()
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("stops_unresolved", reason)
+
+    def test_b2b_a_queued_bind_is_not_masked_by_a_newer_one_elsewhere(self):
+        """B2b: a bind still in the queue, at a number behind a clock-set-back
+        writer, is the session's binding-to-be; a newer bind on the other dir
+        may not answer for it."""
+        commands = self.commands()
+        self.two(commands)
+        self.put(commands, "loop_bind", self.bind_payload("new"), 500)
+        commands.take()                       # dir a is "new" and clean
+        self.assertEqual(self.gate(session="new"), (True, "ok"))
+        self.put(commands, "loop_bind",
+                 self.bind_payload("new", self.state_dir2), 400,
+                 sid=self.sid(self.state_dir2))
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertTrue(str(reason).startswith("pending:loop_bind"), reason)
+        commands.take()
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("stops_unresolved:1:STOP", reason)
+        self.assertEqual(self.rows(
+            commands, "SELECT session_id FROM loop_state WHERE loop_id=?",
+            (loop_state.loop_id_of(self.state_dir2),))[0]["session_id"], "new")
+
+    def test_b5_a_received_row_whose_file_is_away_blocks(self):
+        import sqlite3
+        commands = self.commands()
+        self.seeded(commands)
+        folder = commands.spool_root / self.sid()
+        run = self.put(commands, "loop_job0",
+                       self.run_payload("ESCALATED", ["STOP"]), 200)
+        real = commands._handlers["loop_job0"]
+        saved = dict(commands._handlers)
+        state = {"once": True}
+
+        def flaky(conn, ledger_, request):
+            if state["once"]:
+                state["once"] = False
+                raise sqlite3.OperationalError("database is locked")
+            return real(conn, ledger_, request)
+
+        commands._handlers["loop_job0"] = flaky
+        try:
+            commands.take()                  # claimed, no answer
+        finally:
+            commands._handlers.clear()
+            commands._handlers.update(saved)
+        self.assertEqual(self.row_state(commands, run), "received")
+        path = folder / ("req-%s.json" % run)
+        hold = folder / (path.name + ".away")
+        path.rename(hold)
+        allowed, reason = self.gate(session="old")
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:away", str(reason))
+        hold.rename(path)
+        commands.take()
+        self.assertTrue(self.answered(commands, run))
+
+    def test_two_loops_of_which_one_is_stuck_do_not_let_the_session_out(self):
+        commands = self.commands()
+        self.put(commands, "loop_bind", self.bind_payload("both"), 100)
+        self.put(commands, "loop_job0", self.run_payload("NOMINAL", ()), 101)
+        self.put(commands, "loop_bind",
+                 self.bind_payload("both", self.state_dir2), 100,
+                 sid=self.sid(self.state_dir2))
+        self.put(commands, "loop_job0",
+                 self.run_payload("NOMINAL", (), self.state_dir2), 101,
+                 sid=self.sid(self.state_dir2))
+        commands.take()
+        self.assertEqual(self.gate(session="both"), (True, "ok"))
+        stuck = commands.spool_root / self.sid(self.state_dir2)
+        (stuck / (".reserve-%d" % 900)).write_text("", encoding="utf-8")
+        allowed, reason = self.gate(session="both")
+        self.assertFalse(allowed, reason)
+        self.assertIn("reserve", str(reason))
+        self.assertEqual(self.gate(session="nobody"), (True, "not_bound"))
+
+    def test_a_stranded_bind_blocks_its_loop_not_a_session_of_its_own(self):
+        """T2: a bind whose file is away blocks the loop's sessions and a
+        session the store has nowhere, never a session with a loop of its own."""
+        commands = self.commands()
+        self.two(commands)                    # dir a: old, clean; dir b: old, STOP
+        self.put(commands, "loop_bind", self.bind_payload("new"), 200)
+        self.put(commands, "loop_job0",
+                 self.run_payload("NOMINAL", ()), 201)
+        commands.take()                       # new binds dir a, clean
+        self.assertEqual(self.gate(session="new"), (True, "ok"))
+        # a bind whose file is gone: claimed, then away
+        folder = commands.spool_root / self.sid()
+        late = self.put(commands, "loop_bind", self.bind_payload("newer"), 300)
+        path = folder / ("req-%s.json" % late)
+        hold = folder / (path.name + ".away")
+        real = commands._record_handler
+
+        def away(request, revision, digest):
+            if request.request_id == late:
+                path.rename(hold)
+                raise __import__("sqlite3").OperationalError("disk I/O error")
+            return real(request, revision, digest)
+
+        commands._record_handler = away
+        try:
+            commands.take()
+        finally:
+            del commands._record_handler
+        self.assertEqual(self.row_state(commands, late), "received")
+        # the queue names the loop: its sessions are blocked...
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:away", str(reason))
+        allowed, reason = self.gate(state_dir=self.state_dir)
+        self.assertFalse(allowed, reason)
+        self.assertIn("pending:away", str(reason))
+        # ... and so is a session the store has nowhere; not one of its own
+        stranger_allowed, stranger = self.gate(session="stranger")
+        self.assertFalse(stranger_allowed, stranger)
+        self.assertIn("pending:away", str(stranger))
+        old_allowed, old_reason = self.gate(session="old")
+        self.assertFalse(old_allowed, old_reason)      # its own dir b stops it
+        self.assertNotIn("pending:away", str(old_reason))
+        # the documented way out: the one row goes, and the queue moves on
+        commands._conn.execute(
+            "DELETE FROM spool_requests WHERE state='received' AND sid=? AND "
+            "request_id=?", (folder.name, late))
+        commands._conn.commit()
+        hold.unlink(missing_ok=True)
+        commands.take()
+        self.assertEqual(self.gate(session="new"), (True, "ok"))
+
+
+class RuleI(_Rules):
+    """RULE I: the import decides with the original, and refuses by name.
+
+    B3 (review 186f6fa): a stop through the store, then an older clean
+    last_run.json in the dir — `import --all` exited 0 and the hook passed.
+    B4: values files mode reads differently — the import must take over what
+    files mode used, or refuse by name, never answer the other way.
+    """
+
+    def sources(self, session="session-loop", max_age=600_000,
+                verdict="ESCALATED", keys=("K1",)):
+        (self.state_dir / "installed.json").write_text(
+            json.dumps(installed(self.state_dir, session=session,
+                                 max_age=max_age)), encoding="utf-8")
+        (self.state_dir / "job0").mkdir(exist_ok=True)
+        (self.state_dir / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms(), "verdict": verdict, "reason": None,
+            "stops": len(keys), "stop_keys": list(keys)}), encoding="utf-8")
+
+    def test_b3_an_older_clean_run_never_turns_a_stopped_run_back(self):
+        self.sources()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        store = loop_state.Store(loop_state.MODE_CONTROL, self.loop_root,
+                                 self.state / "control.db")
+        commands = self.commands(store)
+        self.put(commands, "loop_job0", self.run_payload("ESCALATED", ["STOP"]),
+                 500)
+        commands.take()
+        self.assertFalse(self.gate(session="session-loop")[0])
+        (self.state_dir / "job0" / "last_run.json").write_text(json.dumps({
+            "finished_at": now_ms() - 600_000, "verdict": "NOMINAL",
+            "reason": None, "stops": 0, "stop_keys": []}), encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("not newer", str(caught.exception))
+        allowed, reason = self.gate(session="session-loop")
+        self.assertFalse(allowed, reason)
+        self.assertIn("stops_unresolved", reason)
+
+    def test_b4_each_value_is_taken_over_as_files_mode_reads_it(self):
+        values = (("stop_keys", "abc"), ("stop_keys", {"K": 1}),
+                  ("stop_keys", None), ("job0_max_age_ms", "abc"),
+                  ("job0_max_age_ms", "600000.0"))
+        for field, value in values:
+            with self.subTest(field=field, value=repr(value)):
+                self.setUp()
+                self.sources(verdict="NOMINAL", keys=())
+                if field == "stop_keys":
+                    path = self.state_dir / "job0" / "last_run.json"
+                else:
+                    path = self.state_dir / "installed.json"
+                document = json.loads(path.read_text("utf-8"))
+                document[field] = value
+                path.write_text(json.dumps(document), encoding="utf-8")
+                try:
+                    was = loop_state._loopctl_module().files_decision(
+                        self.state_dir)
+                except Exception as exc:          # an exception is blocked
+                    was = (False, "raised:%s" % type(exc).__name__)
+                try:
+                    loop_state.import_files(self.loop_root,
+                                            state_dirs=[self.state_dir],
+                                            db=self.state / "control.db")
+                except ifc.InterfaceRefused as exc:
+                    self.assertEqual(exc.code, ifc.REQUEST_INVALID,
+                                     str(exc))
+                    self.assertTrue(str(exc), "a refusal names its file")
+                    continue
+                store = loop_state.Store(loop_state.MODE_CONTROL,
+                                         self.loop_root,
+                                         self.state / "control.db")
+                commands = self.commands(store)
+                commands.publish()
+                now = loop_state.gate(store=store.db, session="session-loop")
+                self.assertEqual(was[0], now[0], (field, value, was, now))
+                if not str(was[1]).startswith("raised:"):
+                    self.assertEqual(loop_state._reason_head(was[1]),
+                                     loop_state._reason_head(now[1]),
+                                     (field, value, was, now))
+
+
 if __name__ == "__main__":
     unittest.main()

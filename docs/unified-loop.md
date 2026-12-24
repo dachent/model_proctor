@@ -316,6 +316,21 @@ loop requests; a spawn in between is refused with "no governor is ticking: run
 `loopctl.py tick`". A refusal names its own way out: a stuck queue names the
 unreadable spool file and says to move it away.
 
+**A bind whose file is gone for good.** A bind is claimed before it is read, so
+a file that disappears between the claim and the read leaves a `received` row
+with no payload. The gate blocks that loop's sessions (the row's own session and
+any bind of the same queue) and a session the store has nowhere else, with the
+entry named (`pending:away:<sid>/req-<id>.json`); it does not hold loops that
+have their own binding. Put the file back and tick, or — when it is gone for
+good — delete that one row, which is the only way the content can be lost:
+
+    python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\
+'DELETE FROM spool_requests WHERE state=\'received\' AND sid=? AND request_id=?', \
+(sys.argv[2], sys.argv[3])); c.commit()" <state>/control.db <sid> <request id>
+
+The queue then moves on and the loop is unbound until a new bind lands; nothing
+else in the store is touched.
+
 ## 10. Follow-ups
 
 - `scripts/install.py` does not yet ship `loop/` (template, spec, loopctl, hook)

@@ -38,6 +38,7 @@ is shared, so a direct write to the store is `possible` and is recorded as such
 Stdlib only, Python 3.10. The governor side imports `ledger` and `state_commands`
 lazily, so the client half needs only `state_service`.
 """
+import calendar
 import hashlib
 import json
 import os
@@ -170,6 +171,23 @@ def _order_of(request):
         return int(prefix)
     digits = "".join(ch for ch in rid if ch.isdigit())
     return int(digits) if digits else 0
+
+
+def _written_ms(request):
+    """When the writer wrote the request, in ms; None when it cannot be read.
+
+    The request's own `requested_at` is the only time that belongs to the
+    record — the tick's clock is the governor's, and a decision may not depend
+    on when the tick came.
+    """
+    text = str(getattr(request, "requested_at", "") or "")[:19]
+    if len(text) != 19:
+        return None
+    try:
+        return int(calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%S"))
+                   * 1000)
+    except (ValueError, TypeError):
+        return None
 
 
 def _refuse(call, code, detail=None):
@@ -604,10 +622,16 @@ class LoopHandlers:
                     "revision": current, "applied": False,
                     "superseded": True, "unnamed": [], "new": 0}
         finished = run.get("finished_at")
+        written = _written_ms(request)
         if isinstance(finished, bool) or not isinstance(finished, (int, float)):
             stamp = now_ms()              # no stamp: the age is "now"
+        elif written is not None:
+            # a stamp later than the moment the writer wrote the request is
+            # clamped to that moment, never to the tick: a governor that ran
+            # later must not make the same record read older (round r8, T1b)
+            stamp = int(min(finished, written + 1000))
         else:
-            stamp = int(min(finished, now_ms()))   # a future stamp is clamped
+            stamp = int(min(finished, now_ms()))   # no write time: this tick
         self._append(conn, ledger, request, "job0", "decision", "loop", loop_id,
                      {"verb": "loop_job0", "verdict": verdict,
                       "stops": run.get("stops"), "stop_keys": keys,
@@ -1509,6 +1533,7 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
     entries, error = _spool_entries(spool_root, rows)
     if error:
         return False, False, error
+    wanted_norm = os.path.normcase(str(wanted)) if wanted else None
     for one in entries:
         if one["kind"] == "unreadable":
             # a file nobody can read could be any loop's bind: it blocks, and
@@ -1516,11 +1541,36 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
             return True, False, "spool_unreadable: %s" % one["path"]
         if one["kind"] == "row" and one["verb"] == "loop_bind":
             # a bind whose file is away is a `received` row, and the row keeps
-            # no payload: whose bind it is cannot be told. Saying not_bound
-            # would let an unbound loop advance, so it blocks with the entry
-            # (rule G's second paragraph: the text names the entry)
-            return True, False, _unfinished(one)
-    wanted_norm = os.path.normcase(str(wanted)) if wanted else None
+            # no payload. The folder names the loop (sid_for), so it blocks
+            # that loop's sessions — the board's and every bind in the same
+            # queue — and a session the store has nowhere else; never a session
+            # that has a loop of its own, or one queue would hold the whole
+            # harness still for ever (round r8, T2)
+            named, this_dir = set(), False
+            for key, entry in (loops or {}).items():
+                if not isinstance(entry, dict):
+                    continue
+                loop_id = str(entry.get("loop_id") or key)
+                if sid_for(loop_id) != one["sid"]:
+                    continue
+                named.add(str(entry.get("session_id") or "").casefold())
+                if wanted_norm is not None and _same_loop(loop_id, wanted):
+                    this_dir = True
+            for other in entries:
+                # only an unfinished bind still names the session it will
+                # move; a settled one is history (the board holds the newest)
+                if (other["sid"] == one["sid"] and other.get("session")
+                        and other["kind"] != "settled"):
+                    named.add(str(other["session"]).casefold())
+            if wanted_norm is not None:
+                if this_dir:
+                    return True, False, _unfinished(one)
+                continue
+            if not session:
+                continue
+            asking = str(session).casefold()
+            if asking in named or not _bound_elsewhere(asking, loops, entries):
+                return True, False, _unfinished(one)
     bound = False
     reason = "ok"
     for key, entry in sorted((loops or {}).items()):
@@ -1563,8 +1613,9 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
         allowed, why = _decide_entry(entry, at_ms)
         if not allowed:
             return True, False, why
-        if len(loops) == 1:
-            reason = why           # one loop answers with its own words
+        # the words of the last loop that answers, as `_gate_files` returns the
+        # words of the last dir it walked: one loop's verdict is its own text
+        reason = why
     # Rule G, second half: a queue of the asking session is never finished
     # while one of its entries is not. This also covers a bind for a loop the
     # board does not name yet (the store has not applied it), which no per-loop
@@ -1583,6 +1634,23 @@ def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
                     and other["kind"] != "settled"]
             return True, False, _unfinished(mine[0] if mine else one)
     return bound, True, reason
+
+
+def _bound_elsewhere(asking, loops, entries):
+    """True when the store knows a loop or a queued bind for this session.
+
+    A session with its own loop is not held still by another loop's stranded
+    bind; a session the store has nowhere could be the one that bind lands.
+    """
+    for entry in (loops or {}).values():
+        if isinstance(entry, dict) and str(
+                entry.get("session_id") or "").casefold() == asking:
+            return True
+    for other in entries:
+        if other.get("session") and \
+                str(other["session"]).casefold() == asking:
+            return True
+    return False
 
 
 def _unfinished(entry):
