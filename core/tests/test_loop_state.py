@@ -43,6 +43,25 @@ import state_service  # noqa: E402
 
 NOW_AT = 1_000_000
 
+#: The environment this module's tests found, taken when they start: leaving it
+#: changed is a failure here rather than in whichever module runs next (r7:
+#: test_paths saw our temp). Every test's own `_restore` puts its four keys back;
+#: this catches anything else the module does.
+_MODULE_ENV = {}
+
+
+def setUpModule():
+    _MODULE_ENV.clear()
+    _MODULE_ENV.update(os.environ)
+
+
+def tearDownModule():
+    changed = sorted(key for key in set(_MODULE_ENV) | set(os.environ)
+                     if _MODULE_ENV.get(key) != os.environ.get(key))
+    if changed:
+        raise AssertionError("test_loop_state left os.environ changed: %s"
+                             % ", ".join(changed))
+
 
 def now_ms():
     return int(time.time() * 1000)
@@ -73,7 +92,14 @@ class _Base(unittest.TestCase):
            "MODEL_PROCTOR_CONTROL_DB")
 
     def setUp(self):
-        self._saved = {key: os.environ.get(key) for key in self.ENV}
+        # A test may set up twice (a subTest that wants a fresh tree). The
+        # environment is saved and restored ONCE: saving again would save the
+        # values this very setUp wrote, and the restore would leave them behind
+        # for the next module (r7: test_paths saw a loop-state path).
+        if not getattr(self, "_env_saved", False):
+            self._saved = {key: os.environ.get(key) for key in self.ENV}
+            self._env_saved = True
+            self.addCleanup(self._restore)
         self.tmp = Path(tempfile.mkdtemp(prefix="loop-state-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.loop_root = self.tmp / "loop"
@@ -87,7 +113,6 @@ class _Base(unittest.TestCase):
         os.environ["BVH_PATH_SPOOL"] = str(self.spool)
         os.environ["MODEL_PROCTOR_LOOP_ROOT"] = str(self.loop_root)
         os.environ.pop("MODEL_PROCTOR_CONTROL_DB", None)
-        self.addCleanup(self._restore)
 
     def _restore(self):
         for key, value in self._saved.items():
@@ -95,6 +120,7 @@ class _Base(unittest.TestCase):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+        self._env_saved = False
 
     # -- the fixtures ------------------------------------------------------
     def store(self):
@@ -1191,7 +1217,13 @@ class _Sources:
                 encoding="utf-8")
 
 
-class ImportTest(_Sources, _Base):
+class ImportCase(_Sources, _Base):
+    """The crossing's fixtures, with no tests of their own: a class that only
+    needs them does not run `ImportTest`'s six tests again (r7 — they ran five
+    times)."""
+
+
+class ImportTest(ImportCase):
     def test_every_field_of_the_files_is_a_row_or_a_named_key(self):
         runner = self.tmp / "runner-state"
         runner.mkdir()
@@ -1217,10 +1249,11 @@ class ImportTest(_Sources, _Base):
             "SELECT * FROM journal_entries ORDER BY seq").fetchall()
         self.assertEqual(len(rows), 3)
         for row in rows:
-            # the store keeps the resolved path, and a short TEMP differs from
-            # it in case alone (CI's runner); the comparison is the path's
+            # the store keeps the resolved path, and CI's TEMP is an 8.3 short
+            # name (RUNNER~1) while the store wrote the long one; resolve both
+            # before comparing — no case difference, a path difference
             self.assertEqual(os.path.normcase(row["journal_id"]),
-                             os.path.normcase(str(runner)))
+                             os.path.normcase(str(runner.resolve())))
             for field in ("task_id", "dispatch_id", "agent", "timeout_s",
                           "runner_pid", "lane", "reinit", "reinit_count"):
                 self.assertIn(field, journal_names)
@@ -1335,7 +1368,7 @@ class ImportTest(_Sources, _Base):
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
 
-class ImportRules(ImportTest):
+class ImportRules(ImportCase):
     """Review C: one unit, whole values, positions, and no lost files."""
 
     def journal(self, lines, name="rs"):
@@ -1417,7 +1450,14 @@ class ImportRules(ImportTest):
 
     def test_a_relative_journal_is_resolved(self):
         path = self.journal([json.dumps({"event": "note"})])
+        # a relative path is only meaningful against a cwd, and TEMP may sit on
+        # another drive than the checkout (CI): ask from the journal's own
+        # folder, and put the cwd back however the test ends (r7)
+        saved = Path.cwd()
+        self.addCleanup(os.chdir, saved)
+        os.chdir(path.parent)
         relative = os.path.relpath(path, Path.cwd())
+        self.assertEqual(relative, path.name)
         loop_state.import_files(self.loop_root, journals=[relative],
                                 db=self.state / "control.db")
         row = self.conn().execute("SELECT journal_id FROM journal_entries"
@@ -2158,7 +2198,7 @@ class GateRetry(_Base):
         self.assertNotIn("clear the finding", hint.lower())
 
 
-class ImportN4(ImportTest):
+class ImportN4(ImportCase):
     """Rule 7: a float stamp, a text age and a broken run are read as files."""
 
     def _decide_both(self):
@@ -2879,7 +2919,7 @@ class RuleG(_Rules):
             "third")                      # both binds behind the row landed, in order
 
 
-class ImportBusy(ImportTest):
+class ImportBusy(ImportCase):
     """A1 (round E): an import that brings something new for a loop refuses
     while that loop's queue holds anything unfinished.
 
@@ -3259,7 +3299,7 @@ class Reimport(_Sources, _Rules):
                          (False, "stops_unresolved:1:KK"))
 
 
-class EqualStamp(ImportTest):
+class EqualStamp(ImportCase):
     """E2: at an equal stamp only the same record is applied again; a run that
     says something else at the same millisecond is refused by name."""
 

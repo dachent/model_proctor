@@ -61,10 +61,16 @@ def spec_for(state_dir, session="session-store"):
 
 class _Case(unittest.TestCase):
     def setUp(self):
-        self._saved = {key: os.environ.get(key) for key in ENV_KEYS}
+        # A test may set up twice (a subTest that wants a fresh root). The
+        # environment is saved and restored ONCE: saving again would save the
+        # values this very setUp wrote, and the restore would leave them behind
+        # (r7: the loop suite's fullsuite run reported them as a LEAK).
+        if not getattr(self, "_env_saved", False):
+            self._saved = {key: os.environ.get(key) for key in ENV_KEYS}
+            self._env_saved = True
+            self.addCleanup(self._restore)
         self._tmp = tempfile.TemporaryDirectory(prefix="loop-store-")
         self.addCleanup(self._tmp.cleanup)
-        self.addCleanup(self._restore)
         self.tmp = Path(self._tmp.name)
         self.root = self.tmp / "loop"
         self.root.mkdir()
@@ -86,6 +92,7 @@ class _Case(unittest.TestCase):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+        self._env_saved = False
 
     # -- the fixtures ------------------------------------------------------
     def store(self):
