@@ -1422,6 +1422,16 @@ class IntakeRule(Base):
             repo.commit({**blob.tree(), lib.SOURCE: b"LEVEL = 5\n"}, blob.head, main),
             main)
 
+        same = Line(repo)
+        same.pr(21, {BUOY: source("Buoy", "test_ring"), "wf.yml": b"x\n"},
+                [row(BUOY, "changed"), row(LIGHT, "dropped")])
+        main = repo.commit({**repo.trees[same.base], "wf.yml": b"x\n",
+                            lib.SOURCE: b"LEVEL = 9\n"}, same.base)
+        scenes["same_blob"] = cls.intake(
+            repo, same,
+            repo.commit({**same.tree(), lib.SOURCE: b"LEVEL = 9\n"}, same.head, main),
+            main)
+
         crossed = Line(repo)
         low = crossed.base
         one = repo.commit({**repo.trees[low], "wf.yml": b"x\n"}, low)
@@ -1491,6 +1501,11 @@ class IntakeRule(Base):
         out = self.out("two_intakes")
         self.assertEqual(out.verdict, "PASS", str(out))
         self.assertEqual(len(out.data.get("intakes") or []), 2, str(out))
+
+    def test_a8_a_path_both_sides_changed_alike_is_an_intake(self):
+        out = self.out("same_blob")
+        self.assertEqual(out.verdict, "PASS", str(out))
+        self.assertEqual(len(out.data.get("intakes") or []), 1, str(out))
 
 
 class IdsBinding(unittest.TestCase):
