@@ -760,7 +760,6 @@ class ScratchRepo:
         self._known = set()
         self._cats = None
         self._dirty = True  # a new process cleans its clone before it works
-        self._patched = []  # the paths this merge's resolution patched
         # one fresh empty folder for this train's git calls (S1)
         self.hooks = Path(tempfile.mkdtemp(prefix="bvh-train-hooks-"))
         if not (self.path / ".git").exists():
@@ -1111,10 +1110,6 @@ class ScratchRepo:
 
     def merge(self, sha, message):
         self.ensure(sha)
-        # which paths a resolution patched belongs to this merge only: a list
-        # left over from an earlier round would be asked about a work tree it
-        # never touched
-        self._patched = []
         out = self._git(["merge", "--no-ff", "--no-edit", "-m", message, sha], cwd=self.path)
         if out.returncode == 0:
             return MergeOutcome(True, False)
@@ -1138,12 +1133,18 @@ class ScratchRepo:
             raise TrainRefused(f"resolution: cannot stage {path}")
 
     def apply_patch(self, patch_path):
+        """Apply a patch to the conflicted work tree; say what it touched.
+
+        Returns (applied, note, the paths the patch names). The paths are the
+        caller's to check for conflict markers: no state is kept between one
+        merge and the next.
+        """
         # the path is unmerged: `git apply --index` refuses it, so the patch is
         # applied to the working tree and staged afterwards, like a hand edit
         try:
             text = Path(patch_path).read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            return False, f"the patch cannot be read: {exc}"
+            return False, f"the patch cannot be read: {exc}", []
         touched = []
         for line in text.splitlines():
             if line.startswith("diff --git "):
@@ -1167,26 +1168,25 @@ class ScratchRepo:
                 continue
             out = self._git(["apply"] + extra + [str(patch_path)], cwd=self.path)
             if out.returncode != 0:
-                return False, (out.stderr or "").strip()[:400]
+                return False, (out.stderr or "").strip()[:400], touched
             if "--index" not in extra:
                 # the worktree half of the resolution: stage what it touched
                 if not touched:
-                    return False, "the patch names no path to stage"
+                    return False, "the patch names no path to stage", []
                 add = self._git(["add", "--"] + touched, cwd=self.path)
                 if add.returncode != 0:
-                    return False, (add.stderr or "").strip()[:400]
-                self._patched = touched
-            return True, ""
-        return False, (check.stderr or "").strip()[:400]
+                    return False, (add.stderr or "").strip()[:400], touched
+            return True, "", touched
+        return False, (check.stderr or "").strip()[:400], touched
 
-    def conflict_marker_paths(self):
-        """Patched files that still hold the complete set of conflict markers (S6).
+    def conflict_marker_paths(self, paths):
+        """The paths of `paths` that still hold the complete set of conflict markers (S6).
 
         A line `=======` alone is a markdown underline, not a conflict; only a
         file holding `<<<<<<< `, `=======` and `>>>>>>> ` together is marked.
         """
         marked = []
-        for rel in getattr(self, "_patched", ()):
+        for rel in paths:
             path = self.path / rel
             try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -2344,7 +2344,7 @@ class MergeTrain:
                         aborted = (entry, f"conflict: {list(outcome.paths)}",
                                    "left out: conflict (no run spent)")
                         break
-                    applied, note = True, ""
+                    applied, note, touched = True, "", []
                     for path, side in (entry.resolution.take or {}).items():
                         try:
                             self.repo.take_side(path, side)
@@ -2352,12 +2352,13 @@ class MergeTrain:
                             applied, note = False, str(exc)
                             break
                     if entry.resolution.patch:
-                        applied, note = self.repo.apply_patch(entry.resolution.patch)
+                        applied, note, touched = self.repo.apply_patch(
+                            entry.resolution.patch)
                     if not applied:
                         aborted = (entry, f"resolution did not apply: {note}",
                                    "left out: resolution did not apply")
                         break
-                    marked = self.repo.conflict_marker_paths()
+                    marked = self.repo.conflict_marker_paths(touched)
                     if marked:
                         aborted = (entry, f"the patch leaves conflict markers in "
                                           f"{marked}",
