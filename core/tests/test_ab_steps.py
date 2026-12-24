@@ -1687,6 +1687,17 @@ class LostBehindARename(Base):
         line.pr(23, {BUOY: source("Buoy", "test_t", "test_q!skipped")},
                 [row(BUOY, "changed"), ren(a, q)])
         scenes["order"] = Scene(line)
+        line = Line(repo, {BUOY: source("Buoy", "test_ring", "test_light")})
+        line.pr(21, {BUOY: None, BEACON: source("Buoy", "test_ring", "test_lamp")},
+                [ren(BUOY, BEACON), row(BEACON, "changed"),
+                 ren(LIGHT, BEACON + "::Buoy.test_lamp")])
+        scenes["file_row_first"] = Scene(line)
+        line = Line(repo, {BUOY: source("Buoy", "test_ring", "test_light")})
+        line.pr(21, {BUOY: None, BEACON: source("Bell", "test_ring", "test_light")},
+                [ren(BUOY, BEACON), row(BEACON, "changed"),
+                 ren(BUOY + "::Buoy.test_ring", BEACON + "::Bell.test_ring"),
+                 ren(BUOY + "::Buoy.test_light", BEACON + "::Bell.test_light")])
+        scenes["class_row_first"] = Scene(line)
         line = Line(repo, {BUOY: source("Buoy", "test_a", "test_b!skipped", "test_z")})
         line.pr(21, {BUOY: source("Buoy", "test_t", "test_b!skipped", "test_z")},
                 [row(BUOY, "changed"), ren(a, t)])
@@ -1747,6 +1758,14 @@ class LostBehindARename(Base):
                          ("FAIL", "undeclared_change"), str(out))
         self.assertEqual(out.data["undeclared"], [BUOY + "::Buoy.test_a"], str(out))
 
+    def test_b1_a_file_row_before_its_id_rows_still_finds_the_new_name(self):
+        out = self.out("file_row_first")
+        self.assertEqual(out.verdict, "PASS", str(out))
+
+    def test_b1_a_moved_file_with_a_renamed_class_reads_its_id_rows_first(self):
+        out = self.out("class_row_first")
+        self.assertEqual(out.verdict, "PASS", str(out))
+
 
 class IntakeEdges(Base):
     """B5 and the small rules: a declaration from main, an octopus, a new test not run."""
@@ -1783,7 +1802,8 @@ class IntakeEdges(Base):
         repo.flush()
         # the fixture writes two parents at most; a real octopus needs plumbing,
         # and it is registered after the last flush (one drops the marks' numbers)
-        octo = repo.git("commit-tree", repo.tree_shas[tree], "-p",
+        octo = repo.git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit-tree", repo.tree_shas[tree], "-p",
                         repo.shas[line.head], "-p", repo.shas[main], "-p",
                         repo.shas[side], "-m", "octopus").strip()
         number = len(repo.trees) + 1
