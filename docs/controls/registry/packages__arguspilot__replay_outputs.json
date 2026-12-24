@@ -77,7 +77,7 @@
         ],
         "expect_exit": 0
       },
-      "acceptance_test": "packages/arguspilot/tests/test_replay_outputs.py::Abort::test_a_refused_run_does_not_truncate_what_is_there",
+      "acceptance_test": "packages/arguspilot/tests/test_replay_outputs.py::Abort::test_a_path_where_the_folder_belongs_is_taken_away_whole",
       "note": "an outputs folder that cannot hold `replay/` refuses by name and leaves the path it found untouched; a half-written set of outputs would read to the compare as a corpus that moved"
     }
   ]

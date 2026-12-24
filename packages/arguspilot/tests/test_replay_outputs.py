@@ -302,8 +302,8 @@ class Abort(unittest.TestCase):
             self.assertEqual(caught.exception.code, "detector_missing")
             self.assertEqual(list(out.rglob("*")), [])
 
+    # An earlier run's place is cleared, not written around.
     def test_a_path_where_the_folder_belongs_is_taken_away_whole(self):
-        """An earlier run's place is cleared, not written around."""
         with tempfile.TemporaryDirectory(prefix="replay-out-") as scratch:
             corpus = _corpus.write(Path(scratch) / "corpus",
                                    expectations=_corpus.expectations())

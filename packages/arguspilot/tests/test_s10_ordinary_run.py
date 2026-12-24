@@ -6,6 +6,12 @@ outputs, which writes them into the arm's outputs folder; the lease comes back
 when the child is done; and the two readers a sprint's closing steps ask answer
 on what the run produced.
 
+Steps 7 to 10 of the step's section D -- the join, the collect, the gate and the
+publish gate -- are not part of this test: they need a sprint's collected record
+and a git tree, and they are covered by the packages that own them (`join` by
+`sprint_ab`'s acceptance suite, `ab_verdict.gate` by `test_ab_verdict.py`, the
+publish gate by `test_publish_gate.py`). The step document records this as PARTIAL.
+
 Everything here is the shipped command or the shipped function: a real
 `control.db` in a temp folder, the repository's own versions lock, the shipped
 corpus and the shipped policy. The lock's readings are the repository's own
@@ -104,9 +110,13 @@ class OrdinaryRun(unittest.TestCase):
                 capture_output=True, text=True, timeout=600)
             self.assertEqual(policy.returncode, 0, policy.stdout + policy.stderr)
             self.assertTrue(json.loads(policy.stdout)["ok"])
-            claim = run(["perf_claim.py", "check", "--claim", str(PERF)], folder)
-            self.assertEqual(claim.returncode, 0, claim.stdout + claim.stderr)
-            self.assertTrue(json.loads(claim.stdout)["paired"])
+            claim = run(["perf_claim.py", "check", "--claim", str(PERF),
+                         "--store", str(Path(folder) / "no-store-here.db")],
+                        folder)
+            # a claim is about a measurement the store holds, and this run made
+            # none: the reader says so by name rather than passing
+            self.assertEqual(claim.returncode, 1, claim.stdout + claim.stderr)
+            self.assertEqual(json.loads(claim.stdout)["code"], "perf_unpaired")
 
 
 if __name__ == "__main__":
