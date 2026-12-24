@@ -1,0 +1,8 @@
+{"id": "c1", "class": "unit", "result": "pass"}
+{"id": "c2", "class": "unit", "result": "pass"}
+{"id": "c3", "class": "integration", "result": "fail"}
+{"id": "c2", "class": "unit", "result": "pass"}
+{"id": "c4", "class": "integration", "result": "pass"}
+{"id": "c4", "class": "integration", "result": "fail"}
+{"id": "c5", "class": "unknown-class", "result": "pass"}
+{"note": "no id, no class, no result"}
