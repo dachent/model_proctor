@@ -662,7 +662,8 @@ class Governor:
                     import dispatch
                     done.append(dict(dispatch.ask_after_close(
                         self, closed["sid"], at=report.at), sid=closed["sid"]))
-            except (GovRefused, ifc.InterfaceRefused, OSError, ValueError) as exc:
+            except (GovRefused, ifc.InterfaceRefused,
+                    state_schema.SchemaRefused, OSError, ValueError) as exc:
                 done.append({"sid": body["sid"], "state": "failed",
                              "code": getattr(exc, "code", type(exc).__name__),
                              "detail": str(exc)[:400]})

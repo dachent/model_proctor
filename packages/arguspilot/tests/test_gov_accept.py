@@ -267,6 +267,63 @@ class ReleaseStop(GovCase):
         self.assertIn("authorized", body["detail"])
 
 
+class Guards(GovCase):
+    """B15: each of the tick's four guards, at the stage the guard lives in."""
+
+    def test_the_release_stop_guard(self):
+        """Red without it: a changed release still starts work."""
+        governor = self.governor()
+        (self.roots.release / "gov" / "tick.py").write_text(
+            "changed\n", encoding="utf-8")
+        report = self.tick(governor)
+        self.assertFalse(report.release["ok"])
+        self.assertEqual(report.dispatch["state"], "stopped")
+        self.assertEqual(report.dispatch["started"], [])
+        self.assertEqual(self.host(governor).sessions, {})
+
+    def test_the_pause_guard(self):
+        """Red without it: an over-floor reading still starts work."""
+        import quota
+        governor = self.governor()
+        report = tick.TickReport(at=governor.now())
+        report.cap = {"state": "held", "reading": dict(
+            reading(), free_bytes=quota.DISK_FLOOR - 1)}
+        body = dispatch.tick(governor, report, None, at=report.at)
+        self.assertEqual(body["state"], "paused", body)
+        self.assertEqual(body["started"], [])
+        self.assertIn("disk_floor", [row["term"] for row in
+                                     body["pause"]["reasons"]])
+        self.assertEqual(self.host(governor).sessions, {})
+
+    def test_the_slot_guard(self):
+        """Red without it: a start happens with no slot taken."""
+        governor = self.governor()
+        report = self.tick(governor)
+        self.assertEqual([row["target"] for row in report.dispatch["started"]],
+                         ["t-1"])
+        slots = governor.leases().held_slots()
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0].session_id,
+                         report.dispatch["started"][0]["session_id"])
+
+    def test_the_holds_guard(self):
+        """Red without it: a hold is not evaluated, or evaluated after the start."""
+        import grant_register
+        register = grant_register.AuthorityRegister(
+            __import__("ledger").Ledger(conn=self.conn))
+        register.place_hold("s7a/lane-a", "wait for the owner",
+                            "github:comment:7",
+                            (ifc.HoldPredicate("time",
+                                               due_at="2099-01-01T00:00:00"),))
+        governor = self.governor()
+        report = self.tick(governor)
+        self.assertTrue(report.hold.get("evaluated"), report.hold)
+        self.assertTrue(report.hold.get("still_held"))
+        self.assertEqual(report.dispatch["started"], [],
+                         "gated work does not start")
+        self.assertEqual(self.host(governor).sessions, {})
+
+
 class Unreadable(GovCase):
     """AC11 through the shipped path: a store of another version refuses and pages."""
 
