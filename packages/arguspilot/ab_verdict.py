@@ -148,7 +148,11 @@ def output_lines(record: Dict[str, Any]) -> List[str]:
             if not isinstance(data, dict) or "verdict" not in data:
                 cells.append("%s: no verdict in the file" % arm)
                 continue
-            counts = data.get("counts") or {}
+            counts = data.get("counts")
+            if not isinstance(counts, dict):
+                cells.append("%s: %s, and its counts are not an object"
+                             % (arm, data.get("verdict")))
+                continue
             cells.append("%s: %s (%s pass, %s fail, %s not measured)"
                          % (arm, data.get("verdict"),
                             counts.get("pass", 0), counts.get("fail", 0),
@@ -160,7 +164,13 @@ def output_lines(record: Dict[str, Any]) -> List[str]:
 def brief(result) -> str:
     """The compare's own brief, then the outputs' counts, then the exit."""
     record = result.record if isinstance(result.record, dict) else None
-    text = ab_cli.render(result) if record is not None else "# Sprint A/B brief\n\n## Verdict\n"
+    text = "# Sprint A/B brief\n\n## Verdict\n"
+    if record is not None:
+        try:
+            text = ab_cli.render(result)
+        except Exception as exc:      # a record of a shape the renderer cannot read
+            text = ("# Sprint A/B brief\n\n- the record's facts cannot be printed: "
+                    "%s: %s\n\n## Verdict\n" % (type(exc).__name__, exc))
     marker = "\n## Verdict\n"
     head, sep, tail = text.rpartition(marker)
     if not sep:                       # a rendering with no verdict block
@@ -191,6 +201,10 @@ def gate(record, waivers: Optional[Dict[str, str]] = None) -> Gate:
             raise Refused("record_invalid",
                           "%s: the record is not an object" % record)
         record = document
+    for key in ("spec", "facts"):
+        if key in record and not isinstance(record[key], dict):
+            raise Refused("record_invalid",
+                          "the record's %s is not an object" % key)
     try:
         result = sprint_ab.compare(record, waivers=waivers)
     except AbRefused as exc:
@@ -289,6 +303,11 @@ def main(argv=None) -> int:
     ask.add_argument("--verdict-id", dest="verdict_id")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
+        for path in (getattr(args, "brief_out", None),
+                     getattr(args, "json_out", None)):
+            if path and not Path(path).parent.is_dir():
+                raise Refused("outputs_unwritable",
+                              "%s: its folder is not there" % path)
         if args.command == "gate":
             answer = gate(args.record, _waivers(args.waiver) or None)
             if args.brief_out:
@@ -309,6 +328,11 @@ def main(argv=None) -> int:
     except AbRefused as exc:
         print(json.dumps({"refused": exc.code, "code": exc.code,
                           "detail": exc.detail}, indent=2))
+        return 2
+    except Exception as exc:          # never a traceback, never an exit of 1
+        print(json.dumps({"refused": "internal_error", "code": "internal_error",
+                          "detail": "%s: %s" % (type(exc).__name__, exc)},
+                         indent=2))
         return 2
 
 

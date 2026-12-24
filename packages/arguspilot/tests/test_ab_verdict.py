@@ -326,6 +326,55 @@ class Shipped(Case):
         self.assertEqual(done.exit, 0, done.text)
         return database
 
+    # Red: a record of any of these shapes gives a traceback and exit 1, which
+    # reads as FAIL; and a --brief-out in a folder that is not there is not
+    # checked before the run.
+    def test_every_shape_of_a_broken_record_is_one_typed_refusal(self):
+        record = json.loads(Path(EVIDENCE["quiet"].record).read_text(
+            encoding="utf-8"))
+        shapes = {
+            "facts as a list": dict(record, facts=[]),
+            "facts.runs as a list": dict(record, facts=dict(record["facts"],
+                                                            runs=[])),
+            "spec as a list": dict(record, spec=["s1"]),
+        }
+        with tempfile.TemporaryDirectory(prefix="ab-shape-") as folder:
+            for name, document in shapes.items():
+                with self.subTest(name):
+                    path = Path(folder) / (name.replace(" ", "-") + ".json")
+                    path.write_text(json.dumps(document), encoding="utf-8")
+                    answer = gate(path)
+                    # a refused record (2) or one the compare cannot use (3), never
+                    # a traceback and never an exit of 1, which reads as FAIL
+                    self.assertIn(answer.exit, (2, 3), str(answer))
+                    self.assertNotIn("Traceback", answer.stdout + answer.stderr)
+                    self.assertTrue(answer.stdout.strip(), str(answer))
+
+    def test_an_output_file_of_the_wrong_shape_is_named_not_crashed_on(self):
+        count_file = Path(EVIDENCE["quiet"].record).parent / "out-reference" / R1
+        saved = count_file.read_bytes()
+        try:
+            count_file.write_text(json.dumps({"verdict": "PASS", "counts": []}),
+                                  encoding="utf-8")
+            answer = gate(EVIDENCE["quiet"].record)
+            self.assertNotIn("Traceback", answer.stdout + answer.stderr)
+            self.assertNotEqual(answer.exit, 1, str(answer))
+            self.assertIn("counts are not an object", answer.stdout)
+        finally:
+            count_file.write_bytes(saved)
+
+    def test_an_output_folder_that_is_not_there_is_refused_before_the_run(self):
+        with tempfile.TemporaryDirectory(prefix="ab-folder-") as folder:
+            blocked = Path(folder) / "nowhere" / "brief.md"
+            argv = [sys.executable, "-B", str(PKG / "ab_verdict.py"), "gate",
+                    "--record", str(EVIDENCE["quiet"].record),
+                    "--brief-out", str(blocked)]
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=300,
+                                  env=lib.ENV)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["code"], "outputs_unwritable")
+            self.assertFalse(blocked.parent.exists())
+
     def test_every_wrong_shape_is_one_typed_refusal(self):
         """Red: a record or a store of the wrong shape raises instead of answering."""
         with tempfile.TemporaryDirectory(prefix="ab-gate-") as folder:
