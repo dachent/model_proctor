@@ -75,6 +75,7 @@ class FakeTracker:
         self.keys = {}
         self.pages_read = 0
         self.writes = 0
+        self._plan_writes = 0
 
     def contract_seed(self):
         return {"ticket_key": TICKET,
@@ -216,10 +217,23 @@ class FakeTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
                                        f"the tracker is at {version!r}")
-        self.plans[key] = plan
+        self.plans[key] = self._stored_plan(key, plan)
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,
                             read_back=plan.digest)
+
+    def _stored_plan(self, key, plan):
+        """The plan as the tracker holds it: a published plan names a locator.
+
+        An outbound plan may carry `locator=""`; a platform gives the object it
+        created its own id, and a home whose locator reads back empty is
+        indistinguishable from a home with no plan.
+        """
+        if plan.locator:
+            return plan
+        self._plan_writes += 1
+        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
+                            plan.digest, plan.version, plan.body)
 
     def set_field(self, key, field, value, intent_key):
         if not key or not field or not value:

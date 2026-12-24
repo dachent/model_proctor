@@ -372,7 +372,8 @@ class StrictTracker:
                                      dependencies=("PROJ-4",)),
         }
         self.comments = {}
-        self.plans = {}
+        self.plans = {TICKET: ifc.PlanView("comment:1", "d", "v1")}
+        self._plan_writes = 0
         self.fields = {}
         self.keys = {}
         self._comment = 0
@@ -511,10 +512,18 @@ class StrictTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
                                        f"the tracker is at {version!r}")
-        self.plans[key] = plan
+        self.plans[key] = self._stored_plan(key, plan)
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,
                             read_back=plan.digest)
+
+    def _stored_plan(self, key, plan):
+        """A published plan names a locator, as a platform ids what it created."""
+        if plan.locator:
+            return plan
+        self._plan_writes += 1
+        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
+                            plan.digest, plan.version, plan.body)
 
     def read_plan(self, key):
         if not key:

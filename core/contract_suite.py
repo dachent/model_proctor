@@ -1150,16 +1150,24 @@ def _scenario_missing_plan(impl):
     if not current.locator or not current.digest:
         raise ContractError(f"after a first publish read_plan still holds no "
                             f"plan: {current!r}")
+    second = impl.publish_plan(key, _plan(locator="", digest="d2", version="v2"),
+                               current.version, "bvh:suite-second-plan")
+    if not isinstance(second, ifc.Delivery):
+        raise ContractError(f"the second publish returned {second!r}")
+    again = impl.read_plan(key)
+    if not again.locator:
+        raise ContractError("a second publish emptied the plan's locator: the "
+                            "home reads as empty, and a planner lane would draft "
+                            "over a plan that exists")
     try:
-        impl.publish_plan(key, _plan(version="v2"), empty.version,
-                          "bvh:suite-second-plan")
+        impl.publish_plan(key, _plan(version="v3"), empty.version,
+                          "bvh:suite-stale-plan")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.VERSION_CONFLICT:
-            raise ContractError(f"a second publish at the first publish's "
-                                f"version refused as {exc.code}")
+            raise ContractError(f"a publish at the first publish's version "
+                                f"refused as {exc.code}")
     else:
-        raise ContractError("two plans were published at the version a first "
-                            "publish uses")
+        raise ContractError("the version a first publish used still publishes")
 
 
 def _scenario_host_settings(impl):
@@ -1188,6 +1196,9 @@ def _scenario_assignment_replay(impl):
     found = impl.lookup_by_key("bvh:suite-assign-1")
     if not isinstance(found, ifc.Found) or found.remote_id != first.remote_id:
         raise ContractError(f"the field write is not found by its key: {found!r}")
+    if found.kind != "field":
+        raise ContractError(f"the field write is found as kind {found.kind!r}: a "
+                            "field write is `field` (LED-4's field_write)")
     try:
         impl.set_field(key, field, "arguspilot.assignment/v1:nonce-2",
                        "bvh:suite-assign-1")
