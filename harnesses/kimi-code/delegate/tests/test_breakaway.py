@@ -927,11 +927,15 @@ class TestDetachCustodyRetry(DelegateTestBase):
                          "spawn would abandon it outside every custody")
 
     def test_the_dispatch_gives_the_launch_one_budget(self):
-        """The launch is handed `time.monotonic() + budget`, never more."""
+        """The launch is handed `time.monotonic() + budget`, never more.
+
+        `(t + budget) - t` may land a hair above `budget` in floating point (a
+        runner once saw 100.00000000000003), so one rounding step is allowed.
+        """
         result, code, calls = self._dispatch(
             [(4321, None)], [("handle", 4321)], payload_rc=0)
         self.assertEqual(result["status"], "completed")
-        self.assertTrue(0 < calls[0] <= delegate._WMI_TOTAL_BUDGET_S,
+        self.assertTrue(0 < calls[0] <= delegate._WMI_TOTAL_BUDGET_S + 1e-6,
                         "the dispatch must hand the launch one budget, "
                         f"measured on the monotonic clock (got {calls[0]})")
         self.assertGreater(calls[0], delegate._WMI_TOTAL_BUDGET_S - 10)
