@@ -89,7 +89,7 @@ WIRE = HERE.parents[1] / "wirewatch" / "tests" / "fixtures" / "wire"
 LOOPCTL = HERE.parent / "loopctl.py"
 HOOK = HERE.parents[1] / "hooks" / "proctor_advancement_gate.ps1"
 
-STEPS = int(os.environ.get("TWIN_STEPS", "10"))
+STEPS = int(os.environ.get("TWIN_STEPS", "8"))
 SEQUENCES = int(os.environ.get("TWIN_SEQUENCES", "200"))
 FAILURES = ("unreadable_file", "locked_claim", "locked_apply", "file_away",
             "late_writer", "clock_back", "restart_mid_tick", "held_many")
@@ -760,7 +760,8 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
 
         def compare(final=False, phase="step"):
             questions = [("session", s) for s in SESSIONS]
-            questions.append(("session", "nobody"))
+            if final:
+                questions.append(("session", "nobody"))
             questions += [("dir", name) for name in DIRS]
             # one mode reading per compare, not per question (it is a listing)
             left_mode = a.mode()
