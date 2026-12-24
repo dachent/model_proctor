@@ -2165,10 +2165,14 @@ class MergeTrain:
         another reason; a cycle holds only the PRs in it. The records answer a
         dependency that is not in this queue entry set only when it is not in
         the queue at all, or its branch is gone: a PR still in the queue has a
-        head of its own, and, not being composed, holds its dependents.
+        head of its own, and, not being composed, holds its dependents. A PR
+        this run already left out (ejected, or removed at composition) is still
+        in the queue, so it holds its dependents too -- the filter that drops it
+        from the entries must not hand them an old record's head instead.
         """
         by_number = dict((entry.number, (entry, head)) for entry, head in eligible)
         queued = {row.get("number") for row in rows or () if isinstance(row.get("number"), int)}
+        queued |= self.gone
         gone = {row.get("number") for row in rows or () if row.get("head_gone")}
         merged = {}
 

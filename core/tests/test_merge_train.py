@@ -2529,6 +2529,54 @@ class DependencyTest(TrainCase):
         self.assertIn("no head", rows[1])
         self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/2.txt"))
 
+    def test_a_dependent_of_a_pr_ejected_after_a_re_push_is_held(self):
+        # N2: PR 1 landed and was pushed again; the new push is red in batch 1
+        # and ejected. PR 2, which depends on it, enters the queue only while
+        # batch 1 runs: the ejected PR is still in the queue, so PR 2 is held,
+        # not composed on the head the old record names.
+        nl = chr(10)
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branches({"pr/1": {"inputs/1.txt": "1" + nl},
+                     "pr/2": {"inputs/2.txt": "2" + nl},
+                     "pr/3": {"inputs/3.txt": "3" + nl}})
+        first = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertEqual(first["landed"], [[1]])
+        fx.branch("pr/1", {"inputs/bad.txt": "new" + nl})
+        seen = []
+        case = self
+
+        class RedWithTheRePush:
+            def __init__(self, inner):
+                self.inner = inner
+                self.calls = inner.calls
+
+            def run(self, sha, **kwargs):
+                seen.append(sha)
+                state = self.inner.run(sha, **kwargs)
+                if fx.git_ok("ls-tree", sha, "inputs/bad.txt",
+                             git_dir=fx.remote).strip():
+                    case.force_status(state.run_id, mt.RED)
+                    return host.read_run(state.run_id)
+                return state
+
+        entries = self.queue(fx, [{"number": 1, "ref": "pr/1"},
+                                  {"number": 3, "ref": "pr/3"},
+                                  {"number": 2, "ref": "pr/2", "depends_on": (1,)}])
+        report = self.train(fx, runner=RedWithTheRePush(runner)).run(
+            lambda: entries if seen else entries[:2])
+        self.assertIsNone(report["refused"], report)
+        self.assertEqual([entry["number"] for entry in report["ejected"]], [1])
+        self.assertEqual(report["landed"], [[3]], report)
+        rows = {row["number"]: row["decision"]
+                for batch in report["batches"] + report["idle"]
+                for row in batch["prs"]}
+        self.assertIn("dependency 1", rows[2])
+        landed = fx.head(BASE_REF)
+        self.assertIsNone(fx.show(landed, "inputs/2.txt"))
+        self.assertIsNone(fx.show(landed, "inputs/bad.txt"))
+
     def test_a_lost_pr_holds_its_dependent_in_a_later_run(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
