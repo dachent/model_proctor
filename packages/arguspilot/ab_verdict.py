@@ -92,22 +92,26 @@ class Gate:
 
 
 class Close:
-    """One Done-ask answer: whether the item may be closed, and why."""
+    """One Done-ask answer: whether the work may be closed, and on what."""
 
     def __init__(self, allowed: bool, verdict: Optional[str], why: str,
                  open_items: Optional[List[str]] = None, verdict_id: str = "",
-                 sprint: str = ""):
+                 sprint: str = "", tree_sha: str = "", manifest_sha256: str = ""):
         self.allowed = allowed
         self.verdict = verdict
         self.why = why
         self.open_items = list(open_items or ())
         self.verdict_id = verdict_id
         self.sprint = sprint
+        self.tree_sha = tree_sha
+        self.manifest_sha256 = manifest_sha256
 
     def payload(self) -> Dict[str, Any]:
         return {"may_close": self.allowed, "verdict": self.verdict,
                 "why": self.why, "open_items": self.open_items,
-                "verdict_id": self.verdict_id, "sprint": self.sprint}
+                "verdict_id": self.verdict_id, "sprint": self.sprint,
+                "tree_sha": self.tree_sha,
+                "manifest_sha256": self.manifest_sha256}
 
 
 # ---------------------------------------------------------------------------
@@ -216,62 +220,107 @@ def gate(record, waivers: Optional[Dict[str, str]] = None) -> Gate:
 # the Done ask
 
 
-def _verdict_row(conn, sprint: Optional[str], verdict_id: Optional[str]):
-    if verdict_id:
-        return conn.execute("SELECT * FROM ab_verdicts WHERE id=?",
-                            (verdict_id,)).fetchone()
-    return conn.execute(
-        "SELECT * FROM ab_verdicts WHERE sprint=? "
-        "ORDER BY created_at DESC, id DESC LIMIT 1", (sprint,)).fetchone()
+def _verdicts(conn, sprint: str) -> list:
+    """Every verdict of the sprint with its B run, newest by the store's sequence."""
+    return [dict(one) for one in conn.execute(
+        "SELECT v.*, r.tree_sha AS b_tree_sha, r.manifest_hash AS b_manifest_hash "
+        "FROM ab_verdicts v LEFT JOIN ab_runs r ON r.id = v.b_run "
+        "WHERE v.sprint=? ORDER BY v.rowid DESC", (sprint,)).fetchall()]
 
 
-def may_close(state, sprint: Optional[str] = None,
+def may_close(state, sprint: str, tree_sha: str, manifest_sha256: str,
               verdict_id: Optional[str] = None) -> Close:
-    """May a Done be given on the stored verdict of this sprint, or this id?"""
-    if not sprint and not verdict_id:
-        raise Refused("argument_invalid",
-                      "a Done asks for one sprint or one verdict id")
+    """May the work on this tree and manifest be closed on this sprint's A/B?
+
+    The Done names what it closes: the sprint, the tree and the manifest hash the
+    caller is about to land. The **newest** verdict of that sprint, by the store's
+    own sequence, has to stand on exactly those -- a PASS of an earlier head never
+    closes a later one. A verdict id may only narrow that: naming an older verdict
+    is refused and the newest one is named back.
+    """
+    for name, value in (("sprint", sprint), ("tree_sha", tree_sha),
+                        ("manifest_sha256", manifest_sha256)):
+        if not isinstance(value, str) or not value.strip():
+            raise Refused("argument_invalid",
+                          "a Done names the %s it closes" % name)
     try:
         conn = state_schema.open_control(Path(state))
     except state_schema.SchemaRefused as exc:
         raise Refused(exc.code, exc.detail or exc.path or "") from None
     try:
-        row = _verdict_row(conn, sprint, verdict_id)
-        if row is None:
+        rows = _verdicts(conn, sprint)
+        if not rows:
             return Close(False, None,
-                         "%s: no verdict is stored for %s"
-                         % (NO_VERDICT, verdict_id or sprint))
+                         "%s: no verdict is stored for %s" % (NO_VERDICT, sprint),
+                         sprint=sprint, tree_sha=tree_sha,
+                         manifest_sha256=manifest_sha256)
+        newest = rows[0]
+        if (newest.get("b_tree_sha"), newest.get("b_manifest_hash")) != (
+                tree_sha, manifest_sha256):
+            return Close(False, newest["verdict"],
+                         "the newest verdict of %s stands on tree %s and manifest "
+                         "%s, not on what is being closed"
+                         % (sprint, str(newest.get("b_tree_sha"))[:7],
+                            str(newest.get("b_manifest_hash"))[:7]),
+                         verdict_id=newest["id"], sprint=sprint, tree_sha=tree_sha,
+                         manifest_sha256=manifest_sha256)
+        chosen = newest
+        if verdict_id:
+            named = [one for one in rows if one["id"] == verdict_id]
+            if not named:
+                return Close(False, newest["verdict"],
+                             "%s: no verdict %r is stored for %s"
+                             % (NO_VERDICT, verdict_id, sprint),
+                             verdict_id=newest["id"], sprint=sprint,
+                             tree_sha=tree_sha, manifest_sha256=manifest_sha256)
+            if named[0]["id"] != newest["id"]:
+                return Close(False, newest["verdict"],
+                             "verdict %r is not the newest of %s: %r is, and an "
+                             "older one may not replace it"
+                             % (verdict_id, sprint, newest["id"]),
+                             verdict_id=newest["id"], sprint=sprint,
+                             tree_sha=tree_sha, manifest_sha256=manifest_sha256)
+            chosen = named[0]
         items = [dict(one) for one in conn.execute(
             "SELECT path, result FROM ab_items WHERE verdict_id=? ORDER BY path",
-            (row["id"],)).fetchall()]
-        waived = {one[0] for one in conn.execute(
-            "SELECT item FROM waivers WHERE verdict_id=?", (row["id"],)).fetchall()}
+            (chosen["id"],)).fetchall()]
+        waivers = {one["item"]: one["owner_source_id"] for one in conn.execute(
+            "SELECT item, owner_source_id FROM waivers WHERE verdict_id=?",
+            (chosen["id"],)).fetchall()}
     finally:
         conn.close()
-    verdict = row["verdict"]
+    answer = dict(sprint=sprint, tree_sha=tree_sha,
+                  manifest_sha256=manifest_sha256, verdict_id=chosen["id"])
+    verdict = chosen["verdict"]
     if verdict in GOOD:
         return Close(True, verdict,
                      "%s closes: nothing the compare looks at moved" % verdict
                      if verdict == NO_OUTPUT_CHANGE else
                      "%s closes: its changes are declared and measured" % verdict,
-                     verdict_id=row["id"], sprint=row["sprint"])
+                     **answer)
     if verdict == INCOMPLETE:
         return Close(False, verdict,
                      "INCOMPLETE is no verdict: the run is repeated, and a waiver "
-                     "covers an item, never a run",
-                     verdict_id=row["id"], sprint=row["sprint"])
+                     "covers an item, never a run", **answer)
+    # a waiver is the owner's, and only a source of the closed list is one
+    unknown = sorted(item for item, source in waivers.items()
+                     if not sprint_ab._owner_source(source))
+    if unknown:
+        return Close(False, verdict,
+                     "a waiver needs an owner source that core/sprint_ab.py accepts; "
+                     "%d item(s) name another source" % len(unknown),
+                     open_items=unknown, **answer)
     open_items = sorted(one["path"] for one in items
-                        if one["result"] != "same" and one["path"] not in waived)
+                        if one["result"] != "same" and one["path"] not in waivers)
     if open_items:
         return Close(False, verdict,
                      "%s closes only with an owner waiver for every item it "
                      "carries; %d item(s) have none"
                      % (verdict, len(open_items)),
-                     open_items=open_items, verdict_id=row["id"],
-                     sprint=row["sprint"])
+                     open_items=open_items, **answer)
     return Close(True, verdict,
                  "every item this %s carries is waived by its owner" % verdict,
-                 verdict_id=row["id"], sprint=row["sprint"])
+                 **answer)
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +348,11 @@ def main(argv=None) -> int:
     judge.add_argument("--json-out")
     ask = commands.add_parser("done", help="may this sprint's item be closed?")
     ask.add_argument("--state", required=True)
-    ask.add_argument("--sprint")
+    ask.add_argument("--sprint", required=True)
+    ask.add_argument("--tree", required=True,
+                     help="the tree the work being closed stands on")
+    ask.add_argument("--manifest", required=True,
+                     help="the manifest hash that tree was measured on")
     ask.add_argument("--verdict-id", dest="verdict_id")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
@@ -318,7 +371,8 @@ def main(argv=None) -> int:
                     encoding="utf-8")
             print(answer.brief)
             return answer.code
-        answer = may_close(args.state, args.sprint, args.verdict_id)
+        answer = may_close(args.state, args.sprint, args.tree, args.manifest,
+                           args.verdict_id)
         print(json.dumps(answer.payload(), indent=2))
         return 0 if answer.allowed else 1
     except Refused as exc:
