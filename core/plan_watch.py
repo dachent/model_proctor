@@ -94,12 +94,13 @@ class Watch(object):
     __slots__ = ("status", "run_id", "ticket_key", "run_digest", "digest_now",
                  "locator_now", "reasons", "read_at", "run_state", "event_id",
                  "recorded", "detail", "owner_source_id", "accepted_digest",
-                 "cause")
+                 "cause", "pause_id")
 
     def __init__(self, status, run_id=None, ticket_key=None, run_digest=None,
                  digest_now=None, locator_now=None, reasons=(), read_at=None,
                  run_state=None, event_id=None, recorded=False, detail=None,
-                 owner_source_id=None, accepted_digest=None, cause=None):
+                 owner_source_id=None, accepted_digest=None, cause=None,
+                 pause_id=None):
         self.status = status
         self.run_id = run_id
         self.ticket_key = ticket_key
@@ -115,6 +116,7 @@ class Watch(object):
         self.owner_source_id = owner_source_id
         self.accepted_digest = accepted_digest
         self.cause = cause
+        self.pause_id = pause_id
 
     @property
     def material(self):
@@ -128,7 +130,8 @@ class Watch(object):
                 "run_state": self.run_state, "event_id": self.event_id,
                 "recorded": self.recorded, "detail": self.detail,
                 "owner_source_id": self.owner_source_id,
-                "accepted_digest": self.accepted_digest, "cause": self.cause}
+                "accepted_digest": self.accepted_digest,
+                "cause": self.cause, "pause_id": self.pause_id}
 
 
 def _utc(at):
@@ -166,21 +169,51 @@ def run_digest(conn, run_id):
     return None
 
 
+def plan_events(conn, run_id):
+    """Every `plan_watch` event for the run, oldest first, as dicts."""
+    out = []
+    for row in conn.execute(
+            "SELECT payload, id FROM events WHERE entity_type=? AND "
+            "entity_id=? ORDER BY seq", (ENTITY, run_id)).fetchall():
+        try:
+            payload = json.loads(row[0] or "{}")
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            payload["event_id"] = row[1]
+            out.append(payload)
+    return out
+
+
 def plan_event(conn, run_id):
     """The newest `plan_watch` event for the run, as a dict, or None."""
-    row = conn.execute(
-        "SELECT payload, id FROM events WHERE entity_type=? AND "
-        "entity_id=? ORDER BY seq DESC LIMIT 1", (ENTITY, run_id)).fetchone()
-    if row is None:
+    events = plan_events(conn, run_id)
+    return events[-1] if events else None
+
+
+def open_pause(conn, run_id):
+    """The plan pause that is still open for the run, or None (P7).
+
+    A pause is open until a `resumed` event names it; the events after the
+    pause (a revert, a second edit, a removal) refer to it by `pause_id` and do
+    not close it.
+    """
+    pause = None
+    closed = set()
+    for payload in plan_events(conn, run_id):
+        if payload.get("cause") == "plan_change" and \
+                payload.get("status") == MATERIAL and payload.get("pause_id"):
+            pause = payload
+        elif payload.get("status") == RESUMED and payload.get("pause_id"):
+            closed.add(payload["pause_id"])
+    if pause is None or pause["pause_id"] in closed:
         return None
-    try:
-        payload = json.loads(row[0] or "{}")
-    except ValueError:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    payload["event_id"] = row[1]
-    return payload
+    return pause
+
+
+def _pause_id(run_id, started, digest_now):
+    seed = "pause:%s:%s:%s" % (run_id, started, digest_now or "removed")
+    return "plan-pause-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:20]
 
 
 def _pause_is_plan(payload):
@@ -209,6 +242,12 @@ def material(run_digest_value, plan):
     if plan.digest != run_digest_value:
         reasons.append(DIGEST_MOVED)
     return reasons
+
+
+def _plan_cause_holds(run_payload):
+    """Whether the run's own last state change was this module's pause."""
+    said = (run_payload or {}).get("reason") or ""
+    return str(said).startswith("the plan changed")
 
 
 def watch(adapter, store, conn, run_id, *, at="", home=None):
@@ -250,24 +289,24 @@ def watch(adapter, store, conn, run_id, *, at="", home=None):
                    locator_now=home.locator if home is not None else None,
                    reasons=reasons, read_at=at, run_state=run["state"],
                    cause="plan_change" if reasons else None)
-    last = plan_event(conn, run_id)
+    pause = open_pause(conn, run_id)
 
     if not reasons:
-        if _pause_is_plan(last) and last.get("digest_now") != started:
-            # the owner put the plan back; the pause stays, and the revert is
-            # recorded once so the ledger is not silent about it
-            key = "revert|%s" % started
-            existing = conn.execute(
-                "SELECT 1 FROM events WHERE entity_type=? AND entity_id=? AND "
-                "id=?", (ENTITY, run_id,
-                         _event_id(REVERTED, run_id, key))).fetchone()
-            if existing is None:
+        if pause is not None and pause.get("digest_now") != started:
+            # the owner put the plan back; the pause stays open, and the revert
+            # is recorded once against *that* pause (P7)
+            key = "%s|%s" % (pause["pause_id"], started)
+            event_id = _event_id(REVERTED, run_id, key)
+            if conn.execute("SELECT 1 FROM events WHERE entity_type=? AND "
+                            "entity_id=? AND id=?",
+                            (ENTITY, run_id, event_id)).fetchone() is None:
                 payload = {"status": REVERTED, "cause": "owner_reverted",
+                           "pause_id": pause["pause_id"],
                            "run_digest": started, "digest_now": started,
                            "read_at": at,
                            "detail": "the home is back at the digest the run "
-                                     "started on; the pause stays until the "
-                                     "owner resumes"}
+                                     "started on; the pause stays open until "
+                                     "the owner resumes"}
                 answer.event_id = _record(store, conn, run_id, ticket, payload,
                                           at, key)
                 answer.recorded = True
@@ -278,97 +317,124 @@ def watch(adapter, store, conn, run_id, *, at="", home=None):
         raise PlanRefused("plan_watch_refused", "the run is %s and cannot be "
                           "paused; the plan changed and this run is not one a "
                           "pause applies to" % (run["state"],), call="watch")
-    if _pause_is_plan(last) and last.get("digest_now") == answer.digest_now \
-            and answer.digest_now is not None:
+    if pause is not None and pause.get("digest_now") == answer.digest_now:
         return answer              # this change is already recorded
 
+    if run["state"] == ACTIVE:
+        with store.unit(conn):
+            store.advance_run(conn, run_id, PAUSED,
+                              store.current_revision(conn, "run", run_id),
+                              at=at, reason="the plan changed: %s"
+                             % ", ".join(reasons))
+            pause_id = _pause_id(run_id, started, answer.digest_now)
+            payload = {"status": MATERIAL, "cause": "plan_change",
+                       "pause_id": pause_id, "reasons": list(reasons),
+                       "run_digest": started,
+                       "digest_now": answer.digest_now,
+                       "locator_now": answer.locator_now, "read_at": at,
+                       "owner_act_required": True,
+                       "state_from": ACTIVE, "state_to": PAUSED}
+            answer.event_id = _record(store, conn, run_id, ticket, payload, at,
+                                      pause_id)
+        answer.recorded = True
+        answer.pause_id = pause_id
+        answer.run_state = PAUSED
+        return answer
+
+    # PAUSED: our pause takes the new digest once; another cause keeps the run
     payload = {"status": MATERIAL, "cause": "plan_change",
                "reasons": list(reasons), "run_digest": started,
                "digest_now": answer.digest_now,
                "locator_now": answer.locator_now, "read_at": at,
                "owner_act_required": True}
-    if run["state"] == PAUSED and not _pause_is_plan(last):
-        payload["paused_elsewhere"] = (last or {}).get("cause") or "not a plan"
-        answer.event_id = _record(store, conn, run_id, ticket, payload, at,
-                                  "%s|%s" % (answer.digest_now,
-                                             store.current_revision(
-                                                 conn, ENTITY, run_id)))
-        answer.recorded = True
-        return answer
-    with store.unit(conn):
-        if run["state"] == ACTIVE:
-            store.advance_run(conn, run_id, PAUSED,
-                              store.current_revision(conn, "run", run_id),
-                              at=at, reason="the plan changed: %s"
-                             % ", ".join(reasons))
-            payload["state_from"] = ACTIVE
-            payload["state_to"] = PAUSED
-        answer.event_id = _record(store, conn, run_id, ticket, payload, at,
-                                  "%s|%s" % (answer.digest_now,
-                                             store.current_revision(
-                                                 conn, ENTITY, run_id)))
+    if pause is not None:
+        payload["pause_id"] = pause["pause_id"]
+        key = "%s|%s" % (pause["pause_id"], answer.digest_now or "removed")
+    else:
+        payload["paused_elsewhere"] = "another cause holds the run"
+        key = "elsewhere|%s" % (answer.digest_now or "removed")
+    answer.event_id = _record(store, conn, run_id, ticket, payload, at, key)
     answer.recorded = True
-    answer.run_state = PAUSED if run["state"] == ACTIVE else run["state"]
+    answer.pause_id = payload.get("pause_id")
     return answer
 
 
 def resume(store, conn, run_id, owner_source_id, *, at=""):
-    """End a plan pause — only the owner's word, only a plan pause (R5)."""
+    """End *that* plan pause — the owner's act names the ticket and the digest."""
     if not isinstance(run_id, str) or not run_id.strip():
         raise ifc.InterfaceRefused(INTERFACE, "resume", ifc.ARGUMENT_MISSING,
                                    "a run id")
     at = _utc(at)
     run = _run(store, conn, run_id)
-    last = plan_event(conn, run_id)
-    if not _pause_is_plan(last) or last.get("status") == RESUMED:
+    pause = open_pause(conn, run_id)
+    if pause is None:
         raise PlanRefused("plan_watch_refused", "the run %r has no open plan "
                           "pause; only a pause this module made is ended by "
                           "resume" % (run_id,), call="resume")
-    if run["state"] != PAUSED:
-        raise PlanRefused("plan_watch_refused", "the run is %s, not paused"
-                          % (run["state"],), call="resume")
+    accepted = pause.get("digest_now")
+    if accepted is None:
+        raise PlanRefused("plan_watch_refused", "the plan was removed, and a "
+                          "removed plan cannot be accepted; a plan must be "
+                          "published before the run goes on", call="resume")
     if not isinstance(owner_source_id, str) or not owner_source_id.strip():
         raise PlanRefused("plan_pause_owner_only", "a pause ends only by the "
                           "owner's act: the resume names the owner channel's "
                           "source id, and %r is not one" % (owner_source_id,),
                           call="resume")
-    owner = conn.execute("SELECT 1 FROM rulings WHERE source_id=? AND "
-                         "author_kind='owner' LIMIT 1",
-                         (owner_source_id,)).fetchone()
-    if owner is None:
+    act = plan_home.owner_act(conn, owner_source_id)
+    if act is None or act[0] != run["ticket_key"] or act[1] != accepted:
         raise PlanRefused("plan_pause_owner_only", "the authority register does "
-                          "not know %r as the owner's word; only a person the "
-                          "register knows as owner ends a pause"
-                          % (owner_source_id,), call="resume")
-    accepted = last.get("digest_now")
+                          "not hold the owner's `PLAN %s %s` line from %r; the "
+                          "act names the ticket and the digest it accepts"
+                          % (run["ticket_key"], accepted, owner_source_id),
+                          call="resume")
+    own_pause = run["state"] == PAUSED and _plan_cause_holds(
+        _last_run_payload(conn, run_id))
     with store.unit(conn):
         store.append(conn, ifc.Event(
             event_id=_event_id("accepted", run_id, "%s|%s"
-                               % (accepted, owner_source_id)),
+                               % (accepted, pause["pause_id"])),
             kind="decision", entity_type="run", entity_id=run_id, at=at,
-            actor="governor", actor_role="governor", ticket_key=run["ticket_key"],
-            run_id=run_id, evidence_hash=accepted,
+            actor="governor", actor_role="governor",
+            ticket_key=run["ticket_key"], run_id=run_id, evidence_hash=accepted,
             payload={"plan_digest": accepted, "cause": "owner_accepted",
-                     "owner_source_id": owner_source_id}),
+                     "owner_source_id": owner_source_id,
+                     "pause_id": pause["pause_id"]}),
             store.current_revision(conn, "run", run_id))
-        store.advance_run(conn, run_id, ACTIVE,
-                          store.current_revision(conn, "run", run_id), at=at,
-                          reason="the plan pause ended by the owner's act (%s)"
-                                 % owner_source_id)
+        if own_pause:
+            store.advance_run(conn, run_id, ACTIVE,
+                              store.current_revision(conn, "run", run_id),
+                              at=at, reason="the plan pause ended by the "
+                                            "owner's act (%s)" % owner_source_id)
         payload = {"status": RESUMED, "cause": "owner_act",
+                   "pause_id": pause["pause_id"],
                    "owner_source_id": owner_source_id,
-                   "accepted_digest": accepted,
-                   "run_digest": accepted, "read_at": at,
-                   "state_from": PAUSED, "state_to": ACTIVE}
+                   "accepted_digest": accepted, "run_digest": accepted,
+                   "read_at": at,
+                   "state_from": PAUSED if own_pause else None,
+                   "state_to": ACTIVE if own_pause else None,
+                   "still_paused": "another cause holds the run"
+                                   if not own_pause else None}
         event_id = _record(store, conn, run_id, run["ticket_key"], payload, at,
-                           "%s|%s" % (accepted,
-                                      store.current_revision(conn, ENTITY,
-                                                             run_id)))
+                           pause["pause_id"])
     return Watch(RESUMED, run_id=run_id, ticket_key=run["ticket_key"],
                  run_digest=accepted, digest_now=accepted, read_at=at,
-                 run_state=ACTIVE, event_id=event_id, recorded=True,
+                 run_state=ACTIVE if own_pause else run["state"],
+                 event_id=event_id, recorded=True,
                  owner_source_id=owner_source_id, accepted_digest=accepted,
                  cause="owner_act")
+
+
+def _last_run_payload(conn, run_id):
+    row = conn.execute(
+        "SELECT payload FROM events WHERE entity_type='run' AND entity_id=? "
+        "ORDER BY seq DESC LIMIT 1", (run_id,)).fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row[0] or "{}")
+    except ValueError:
+        return None
 
 
 # -- the CLI ---------------------------------------------------------------
@@ -435,10 +501,13 @@ def _scene(document):
         _record(store, conn, run_id, ticket,
                 {"status": MATERIAL, "cause": "plan_change",
                  "reasons": [DIGEST_MOVED],
+                 "pause_id": _pause_id(run_id, run.get("plan_digest") or "",
+                                       paused),
                  "run_digest": run.get("plan_digest") or "",
                  "digest_now": paused, "locator_now": "", "read_at":
                  "2026-12-24T00:03:00", "owner_act_required": True},
-                "2026-12-24T00:03:00", paused)
+                "2026-12-24T00:03:00",
+                _pause_id(run_id, run.get("plan_digest") or "", paused))
     for ruling in document.get("rulings") or []:
         import grant_register
         ledger_store = store

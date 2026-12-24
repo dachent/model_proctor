@@ -230,6 +230,111 @@ def owner_authored(plan, home, author):
     return author is not None
 
 
+# -- whose text is in the home? One pure function (P1) ---------------------
+
+EMPTY = "empty"
+OURS = "ours"
+OWNER = "owner"
+STRANGER = "stranger"
+
+
+def whose(view, facts):
+    """Whose text the home holds: EMPTY, OURS, OWNER or STRANGER — purely.
+
+    The one answer the tick, `drafted`, `publish`, `dispatchable` and the watch
+    all use, on the view just read:
+
+      * **EMPTY** — no plan (`view` is None, the planless answer);
+      * **OURS** — the view's digest is the digest of a draft or a publish
+        intent of this ledger (`facts["ours"]`);
+      * **OWNER** — the author's account id is one the project names in
+        `plan_home.allowed_authors` (absent or empty means nobody) and is not
+        the harness's own account (`facts["harness_account"]`);
+      * **STRANGER** — anything else.
+
+    The approved marker, the body's words, a cause name and a row's state
+    decide nothing here: they say what a text is, never whose it is.
+    """
+    if view is None:
+        return EMPTY
+    digest = getattr(view, "digest", None)
+    if isinstance(digest, str) and digest and digest in (facts.get("ours") or ()):
+        return OURS
+    author = facts.get("author")
+    allowed = tuple(facts.get("allowed") or ())
+    own = facts.get("harness_account")
+    if isinstance(author, str) and author and author in allowed:
+        if not (isinstance(own, str) and own and author == own):
+            return OWNER
+    return STRANGER
+
+
+def our_digests(conn, ticket, body=None):
+    """The digests this ledger holds as a draft of ours or a publish of ours."""
+    out = set()
+    for row in conn.execute(
+            "SELECT digest FROM plans WHERE ticket_key=? AND digest_source IN "
+            "('drafted', 'read_back', 'harness')", (ticket,)).fetchall():
+        out.add(row[0])
+    keys = [row[0] for row in conn.execute(
+        "SELECT body_hash FROM remote_write_intents WHERE kind='plan_publish' "
+        "AND ticket_key=?", (ticket,)).fetchall()]
+    if body is not None and isinstance(body, str):
+        if hashlib.sha256(body.encode("utf-8")).hexdigest() in set(keys):
+            out.add(digest_of(body))
+    return out
+
+
+def facts_for(conn, ticket, home, view, author, harness_account=None,
+              body=None):
+    """The facts `whose()` reads, built from the ledger and the project's home."""
+    return {"ours": our_digests(conn, ticket, body),
+            "allowed": tuple((home or {}).get("allowed_authors") or ()),
+            "author": author, "harness_account": harness_account}
+
+
+def open_publish_intents(conn, ticket, body=None):
+    """Our publish intents for the ticket that are still open, with their keys."""
+    out = []
+    for row in conn.execute(
+            "SELECT key, state, body_hash FROM remote_write_intents WHERE "
+            "kind='plan_publish' AND ticket_key=? AND state IN "
+            "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')", (ticket,)).fetchall():
+        if body is None or row["body_hash"] == hashlib.sha256(
+                body.encode("utf-8")).hexdigest():
+            out.append({"key": row["key"], "state": row["state"]})
+    return out
+
+
+# -- the owner's act, as a line (P7) --------------------------------------
+
+OWNER_LINE = re.compile(r"(?im)^[ \t>*\-]*PLAN[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)"
+                        r"[ \t]+([0-9a-f]{64})[ \t]*$")
+
+
+def owner_line(ticket, digest):
+    """The line the owner's act carries: `PLAN <KEY> <digest>`."""
+    return "PLAN %s %s" % (ticket, digest)
+
+
+def owner_act(conn, source_id):
+    """(ticket, digest) the owner's own word names, or None.
+
+    The register holds the line (`rulings.text`), and only a ruling the
+    register knows as owner-authored counts; the last such line that parses
+    wins, so one act names one ticket and one digest.
+    """
+    if not isinstance(source_id, str) or not source_id.strip():
+        return None
+    for row in conn.execute(
+            "SELECT text FROM rulings WHERE source_id=? AND "
+            "author_kind='owner' ORDER BY rowid DESC", (source_id,)).fetchall():
+        match = OWNER_LINE.search(row[0] or "")
+        if match is not None:
+            return match.group(1), match.group(2)
+    return None
+
+
 def author_of(adapter, ticket, plan):
     """The plan's author when the home can be attributed, else None."""
     try:
@@ -415,23 +520,38 @@ def existing_or_draft(adapter, store, conn, ticket, home, *, at=""):
                           event_id=event.event_id, base_version=base)
 
     author = _author_or_none(adapter, ticket, plan, home)
-    actionable(plan, home, author)
-    owner = owner_authored(plan, home, author)
-    source = (author or plan.locator) if owner else None
+    facts = facts_for(conn, ticket, home, plan, author, body=plan.body)
+    side = whose(plan, facts)
+    if side == STRANGER:
+        raise PlanRefused(
+            "plan_not_actionable", "the plan in the home (%r) is not the "
+            "owner's: the author %r is not one the project names in "
+            "plan_home.allowed_authors, and it is not a text this harness "
+            "drafted or published" % (plan.locator, author),
+            call="existing_or_draft")
+    if side == OWNER:
+        actionable(plan, home, author)
+        source = author
+        digest_source = "owner_plan"
+        cause = "owner_plan_consumed"
+        author_source = author
+    else:                     # OURS (P3): the harness's plan stays the harness's
+        source = None
+        digest_source = "read_back"
+        cause = "harness_plan_consumed"
+        author_source = "harness"
 
     made = _plan_row(conn, ticket, plan.digest)
     with store.unit(conn):
         if made is None:
             store.record_plan(
                 conn, _plan_id(ticket, plan.digest), ticket, plan.locator,
-                plan.digest,
-                state="VERIFIED",
-                digest_source="owner_plan" if owner else "read_back",
+                plan.digest, state="VERIFIED", digest_source=digest_source,
                 owner_source_id=source, at=at)
         fact, created = record_current(
             store, conn, ticket, digest=plan.digest, locator=plan.locator,
-            version=plan.version, author_source=author or "unknown",
-            cause="owner_plan_consumed" if owner else "plan_read", at=at)
+            version=plan.version, author_source=author_source,
+            cause=cause, at=at)
     return Resolution(EXISTING, ticket=row, plan=plan, digest=plan.digest,
                       locator=plan.locator, version=plan.version, author=author,
                       author_source=author or "unknown",
@@ -485,12 +605,13 @@ def drafted(store, conn, ticket, body, home, base_version, *, at=""):
                               "the ledger's current plan is at %r, this draft "
                               "was made on %r"
                               % (known.get("version"), base_version)}
-        if known.get("author_source") in ("owner",) or \
-                known.get("cause") == "owner_plan_consumed":
+        if known.get("cause") != "harness_plan_consumed":
             return {"status": CONFLICT, "digest": digest,
                     "base_version": base_version, "written": False,
-                    "detail": "the ticket holds an owner's plan; the harness "
-                              "does not draft over one (PLN-2)"}
+                    "detail": "the ticket holds a plan that is not the "
+                              "harness's (cause %r); the harness does not "
+                              "draft over it (PLN-2)"
+                              % (known.get("cause"),)}
     plan_id = _plan_id(ticket, digest)
     locator = DRAFT_LOCATOR % ticket
     event_id = _event_id("drafted", ticket, "%s|%s" % (digest, base_version))

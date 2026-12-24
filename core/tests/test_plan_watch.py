@@ -96,8 +96,12 @@ class _Base(unittest.TestCase):
 
     def plan(self, body=APPROVED, version="v1",
              locator="tracker:%s/comment/9" % TICKET):
-        return ifc.PlanView(locator=locator, digest=plan_home.digest_of(body),
+        plan = ifc.PlanView(locator=locator, digest=plan_home.digest_of(body),
                             version=version, body=body)
+        self.fake.comments[TICKET] = [ifc.Comment(
+            comment_id="9", author_id="acct-owner",
+            at="2026-12-23T00:00:00", body=body)]
+        return plan
 
     def watch(self, plan=None, raises=None, adapter=None):
         if adapter is not None:
@@ -124,10 +128,11 @@ class _Base(unittest.TestCase):
             "SELECT payload FROM events WHERE entity_type='plan_watch' "
             "ORDER BY seq").fetchall()]
 
-    def owner_ruling(self, source=OWNER_SOURCE):
+    def owner_ruling(self, digest, source=OWNER_SOURCE):
         grant_register.AuthorityRegister(self.store).record_ruling(
             ifc.Ruling(ruling_id="RU-1", kind="owner_rule",
-                       text="I accept the new plan", text_hash="h" * 64,
+                       text=plan_home.owner_line(TICKET, digest),
+                       text_hash="h" * 64,
                        source_id=source, author_kind="owner"))
 
 
@@ -159,8 +164,9 @@ class Pause(_Base):
         # before this tick — the watch still compares with the run's digest
         moved = APPROVED + "2. The owner's edit.\n"
         self.fake.plans[TICKET] = self.plan(body=moved, version="v2")
-        plan_home.existing_or_draft(self.fake, self.store, self.conn, TICKET,
-                                    {"kind": "comment"})
+        plan_home.existing_or_draft(
+            self.fake, self.store, self.conn, TICKET,
+            {"kind": "comment", "allowed_authors": ["acct-owner"]})
         answer = self.watch()
         self.assertEqual(answer.status, plan_watch.MATERIAL)
         self.assertEqual(self.run_row()["state"], "PAUSED")
@@ -235,7 +241,7 @@ class Resume(_Base):
         return answer
 
     def test_a_pause_ends_only_by_the_owners_act(self):
-        self.pause()
+        paused = self.pause()
         for source in (None, "", "   ", "github:comment:99"):
             with self.assertRaises(plan_watch.PlanRefused) as caught:
                 plan_watch.resume(self.store, self.conn, RUN, source,
@@ -243,7 +249,7 @@ class Resume(_Base):
             self.assertEqual(caught.exception.code,
                              plan_watch.PLAN_PAUSE_OWNER_ONLY)
             self.assertEqual(self.run_row()["state"], "PAUSED")
-        self.owner_ruling()
+        self.owner_ruling(paused.digest_now)
         done = plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE,
                                  at="2026-12-24T00:41:00")
         self.assertEqual(done.status, plan_watch.RESUMED)
@@ -254,8 +260,8 @@ class Resume(_Base):
 
     def test_after_a_resume_the_accepted_plan_does_not_pause_again(self):
         moved = self.plan(body=APPROVED + "2. A new step.\n")
-        self.pause()
-        self.owner_ruling()
+        paused = self.pause()
+        self.owner_ruling(paused.digest_now)
         plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE,
                           at="2026-12-24T00:41:00")
         answer = self.watch(moved)
@@ -268,7 +274,7 @@ class Resume(_Base):
                                                            RUN),
                                at="2026-12-24T00:20:00",
                                reason="the budget is spent")
-        self.owner_ruling()
+        self.owner_ruling("b" * 64)
         with self.assertRaises(plan_watch.PlanRefused) as caught:
             plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE)
         self.assertIn("no open plan pause", caught.exception.detail)
@@ -279,8 +285,8 @@ class Resume(_Base):
             plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE)
 
     def test_the_state_and_the_event_are_one_unit(self):
-        self.pause()
-        self.owner_ruling()
+        paused = self.pause()
+        self.owner_ruling(paused.digest_now)
         plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE,
                           at="2026-12-24T00:41:00")
         facts = [json.loads(row["payload"]) for row in self.events()]
@@ -331,7 +337,8 @@ class Cli(unittest.TestCase):
     def test_a_resume_with_the_owners_go_exits_zero(self):
         done = self.run_cli("--resume", self.paused_document(
             owner_source_id="github:comment:7",
-            rulings=[{"id": "RU-1", "source_id": "github:comment:7"}]))
+            rulings=[{"id": "RU-1", "source_id": "github:comment:7",
+                      "text": "PLAN PROJ-1 " + "b" * 64}]))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         report = json.loads(done.stdout)
         self.assertEqual(report["status"], plan_watch.RESUMED)

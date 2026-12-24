@@ -77,6 +77,7 @@ PLAN_PUBLISH_REFUSED = "plan_publish_refused"
 
 ENTITY = "plan_publish"
 VERSION = re.compile(r"v(\d+)\Z")
+_MISSING = object()
 
 
 class PlanRefused(RuntimeError):
@@ -236,7 +237,7 @@ def _db_path(conn):
 
 def publish(adapter, store, ticket, body, config, *, lane, base_version,
             generated=False, owner_go=None, version=None, run_id=None,
-            writer=None, home=None, at=""):
+            writer=None, home=None, gate=None, at=""):
     """Publish one plan text over the version it was made on, and read it back.
 
     `base_version` is the version of the read the plan was made from (the empty
@@ -268,32 +269,32 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
                               % (exc.code, exc.detail or "no detail"),
                               call="publish") from None
         home = plan_home.view(raw, call="publish")
-    if home is not None:
-        known = plan_home.current(store.connection(), ticket)
-        approved = home.body is not None and \
-            plan_home.jira_plan.is_approved_plan(home.body)
-        owner_held = (known is None and approved) or (
-            known is not None and (
-                known.get("cause") == "owner_plan_consumed"
-                or (known.get("author_source") not in (None, "", "unknown",
-                                                       "harness"))))
-        if owner_held:
-            where = known or {"locator": home.locator, "version": home.version}
-            return Publication(
-                CONFLICT, ticket_key=ticket, body=body, version=base_version,
-                detail="the ticket holds another plan (%r at %r), the owner's "
-                       "or one the harness did not read: the harness never "
-                       "publishes over it (PLN-2, R2); nothing was written"
-                       % (where.get("locator"), where.get("version")))
-        if home.version != base_version:
-            return Publication(CONFLICT, ticket_key=ticket, body=body,
-                               version=base_version,
-                               detail="the home moved since the plan was made: "
-                                      "it is at %r, the plan was made on %r; "
-                                      "nothing was written"
-                                      % (home.version, base_version))
-
+    conn = store.connection()
     digest = plan_home.digest_of(body)
+    author = None
+    if home is not None:
+        author = plan_home.author_of(adapter, ticket, home)
+    facts = plan_home.facts_for(conn, ticket, config["plan_home"], home,
+                               author, body=body)
+    side = plan_home.whose(home, facts)
+    if side in (plan_home.OWNER, plan_home.STRANGER):
+        # P2: the harness writes only over an empty home or its own text,
+        # whatever the version says and whatever the ledger holds
+        return Publication(
+            CONFLICT, ticket_key=ticket, body=body,
+            version=home.version if home is not None else "",
+            detail="the home holds %s text (%r at %r); the harness publishes "
+                   "only over an empty home or its own plan (PLN-2, P2); "
+                   "nothing was written"
+                   % (side, home.locator if home is not None else None,
+                      home.version if home is not None else None))
+    if home is not None and home.version != base_version:
+        return Publication(CONFLICT, ticket_key=ticket, body=body,
+                           version=base_version,
+                           detail="the home moved since the plan was made: it "
+                                  "is at %r, the plan was made on %r; nothing "
+                                  "was written" % (home.version, base_version))
+
     new_version = version or next_version(base_version)
     intent_key = _intent_key(ticket, digest, base_version)
     # The tracker gives the published plan its own locator (the interface's
@@ -301,8 +302,18 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
     # the read-back below is where the locator comes from.
     outbound = ifc.PlanView(locator="", digest=digest,
                             version=new_version, body=body)
-    gate = gate_module.OutboundGate(conn=store.connection(), lane=lane,
-                                    policy=config["data_policy"])
+    gate = gate or gate_module.OutboundGate(conn=store.connection(), lane=lane,
+                                           policy=config["data_policy"])
+    # The gate's policy must be the project's `data_policy` (R6): a caller may
+    # hand one in (one verified store per run), and one wired to another policy
+    # would let a plan leave under a rule the config did not state. The policy
+    # has no public reader on the gate, so this is the one private read this
+    # lane makes, and its absence refuses.
+    held = getattr(gate, "_policy", _MISSING)
+    if held is _MISSING or held != config["data_policy"]:
+        raise PlanRefused("plan_publish_refused", "the gate's data_policy is "
+                          "not the project's config's; nothing leaves under "
+                          "another project's rule", call="publish")
     gated = gate.gated_tracker(adapter)
     if writer is None:
         writer = remote_writes.RemoteWriter(
@@ -312,6 +323,23 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
     def call(watched, key):
         return watched.publish_plan(ticket, outbound, base_version, key)
 
+    # P4: the publish starts with its own intent. Our text is already in the
+    # home (a kill after the write, a lost read-back, a retry): settle that
+    # intent and record it, never write a second time.
+    if home is not None and side == plan_home.OURS \
+            and plan_home.same_text(home.body, body):
+        open_ones = plan_home.open_publish_intents(conn, ticket, body)
+        outcome = None
+        for one in open_ones:
+            outcome = writer.send(gated, call, kind=KIND, target=ticket,
+                                  body=body, key=one["key"], ticket_key=ticket,
+                                  run_id=run_id)
+        if outcome is not None:
+            intent_key = outcome.intent.key
+        return _record_it(store, conn, ticket, home, body, new_version,
+                          intent_key, at, sent=bool(open_ones))
+
+    based_on = plan_home.current(conn, ticket)
     outcome = writer.send(gated, call, kind=KIND, target=ticket, body=body,
                           key=intent_key, ticket_key=ticket, run_id=run_id)
     result = outcome.result
@@ -332,7 +360,7 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
             UNVERIFIED, ticket_key=ticket, digest=digest, version=new_version,
             body=body, intent_key=intent_key, sent=True,
             detail="the written plan could not be read back (%s); nothing is "
-                   "recorded as published"
+                   "recorded as published; the next publish settles the intent"
                    % getattr(exc, "code", type(exc).__name__))
     try:
         adapter.validate_delivery(ticket, ifc.Delivery(
@@ -365,23 +393,89 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
                                   "home is at %r); nothing is recorded as "
                                   "current" % (new_version, read_back.version))
 
-    plan_id = "plan-" + hashlib.sha256(
-        ("%s:%s" % (ticket, read_back.digest)).encode("utf-8")).hexdigest()[:24]
-    with store.unit(store.connection()):
-        conn = store.connection()
-        if conn.execute("SELECT 1 FROM plans WHERE ticket_key=? AND digest=?",
-                        (ticket, read_back.digest)).fetchone() is None:
-            store.record_plan(conn, plan_id, ticket, read_back.locator,
-                              read_back.digest, state="VERIFIED",
-                              digest_source="read_back", at=at)
+    # P6: the record's unit first checks that no newer "plan current" event
+    # exists than the one the write was based on; if one does, the home is read
+    # again and what is there now is recorded, never this publish.
+    with store.unit(conn):
+        now = plan_home.current(conn, ticket)
+        based = None if based_on is None else (
+            based_on.get("digest"), based_on.get("locator"),
+            based_on.get("version"))
+        seen = None if now is None else (
+            now.get("digest"), now.get("locator"), now.get("version"))
+        if seen != based:
+            fresh = plan_home.view(adapter.read_plan(ticket), call="published")
+            if fresh is not None:
+                plan_home.record_current(
+                    store, conn, ticket, digest=fresh.digest,
+                    locator=fresh.locator, version=fresh.version,
+                    author_source="unknown", cause="observed", at=at)
+            return Publication(
+                CONFLICT, ticket_key=ticket, digest=digest,
+                version=new_version, body=body, intent_key=intent_key, sent=True,
+                detail="another writer recorded a newer current plan in the gap "
+                       "between this write and its record; what the home holds "
+                       "now is recorded and this publish is not")
+        plan_id = _record_rows(store, conn, ticket, read_back, at)
         fact, created = plan_home.record_current(
             store, conn, ticket, digest=read_back.digest,
             locator=read_back.locator, version=read_back.version,
             author_source="harness", cause="published", at=at)
+    # `published` only if our text is still the home's at that moment
+    still = plan_home.view(adapter.read_plan(ticket), call="published")
+    if still is None or not plan_home.same_text(still.body, body):
+        return Publication(CONFLICT, ticket_key=ticket, digest=digest,
+                           version=new_version, body=body,
+                           intent_key=intent_key, sent=True,
+                           detail="the home moved again before this publish "
+                                  "could be answered; the record follows the "
+                                  "home, not this write")
     return Publication(PUBLISHED, ticket_key=ticket,
                        locator=read_back.locator, digest=read_back.digest,
                        version=read_back.version, body=body, plan_id=plan_id,
                        recorded=created, intent_key=intent_key, sent=True)
+
+
+def _plan_id(ticket, digest):
+    return "plan-" + hashlib.sha256(
+        ("%s:%s" % (ticket, digest)).encode("utf-8")).hexdigest()[:24]
+
+
+def _record_rows(store, conn, ticket, view, at):
+    """One path for rows (P5): drafted -> published -> verified, also new ones."""
+    plan_id = _plan_id(ticket, view.digest)
+    row = conn.execute("SELECT * FROM plans WHERE ticket_key=? AND digest=?",
+                       (ticket, view.digest)).fetchone()
+    if row is None:
+        store.record_plan(conn, plan_id, ticket, view.locator, view.digest,
+                          state="DRAFT", digest_source="read_back", at=at)
+        row = conn.execute("SELECT * FROM plans WHERE ticket_key=? AND "
+                           "digest=?", (ticket, view.digest)).fetchone()
+    state = row["state"]
+    revision = store.current_revision(conn, "plan", plan_id)
+    if state == "DRAFT":
+        store.advance_plan(conn, plan_id, "PUBLISHED", revision, at=at,
+                           locator=view.locator)
+        state, revision = "PUBLISHED", store.current_revision(conn, "plan",
+                                                              plan_id)
+    if state == "PUBLISHED":
+        store.advance_plan(conn, plan_id, "VERIFIED", revision, at=at)
+    return plan_id
+
+
+def _record_it(store, conn, ticket, view, body, version, intent_key, at,
+               sent):
+    """P4's repair: our text is already the home's — record it, write nothing."""
+    with store.unit(conn):
+        plan_id = _record_rows(store, conn, ticket, view, at)
+        fact, created = plan_home.record_current(
+            store, conn, ticket, digest=view.digest, locator=view.locator,
+            version=view.version, author_source="harness", cause="published",
+            at=at)
+    return Publication(PUBLISHED, ticket_key=ticket, locator=view.locator,
+                       digest=view.digest, version=view.version, body=body,
+                       plan_id=plan_id, recorded=created, intent_key=intent_key,
+                       sent=sent)
 
 
 def dispatchable(conn, adapter, ticket, *, store=None):
@@ -419,21 +513,13 @@ def dispatchable(conn, adapter, ticket, *, store=None):
                           "tick must record it and a fresh approval is needed"
                           % (home.digest, home.locator, known.get("digest"),
                              known.get("locator")), call="dispatchable")
-    row = conn.execute("SELECT * FROM plans WHERE ticket_key=? AND digest=?",
-                       (ticket, home.digest)).fetchone()
-    if row is not None and row["digest_source"] in plan_home.OWNER_SOURCES:
-        if known.get("author_source") in (None, "", "unknown"):
-            raise PlanRefused("plan_publish_refused",
-                              "the plan is recorded as the owner's, and no "
-                              "author is known: an author who is not known is "
-                              "not the owner", call="dispatchable")
-    approved = store.plan_digest(conn, ticket)
-    if approved != home.digest:
+    approved = store.plan_approved(conn, ticket, home.digest)
+    if not approved:
         raise PlanRefused("plan_publish_refused",
-                          "the ledger approves no plan with this digest (it "
-                          "approves %r, the home holds %r): an owner plan with "
-                          "its author, or a council PASS for exactly this "
-                          "artifact is required" % (approved, home.digest),
+                          "the ledger has not approved this digest (%r): an "
+                          "owner plan from a known author, the owner's own "
+                          "`PLAN <KEY> <digest>` line, or a council PASS for "
+                          "exactly this artifact is required" % (home.digest,),
                           call="dispatchable")
     return Dispatch(ticket, home.digest, home.locator, home.version)
 

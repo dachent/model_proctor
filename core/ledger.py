@@ -67,6 +67,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 from typing import List, NamedTuple, Optional
@@ -135,6 +136,10 @@ AB_RUN_TRANSITIONS = {
 FINAL_VERDICTS = ("PASS", "FAIL", "NO OUTPUT CHANGE")
 # PLN-2: an existing owner-authored plan is used as-is, with no plan council.
 OWNER_PLAN_SOURCES = ("owner_comment", "owner_plan")
+#: The owner's own act, as a line: `PLAN <KEY> <digest>` (S-PLN-C's P7). The
+#: same line is the go for a generated plan and endorses *that* artifact.
+_OWNER_LINE = re.compile(r"(?im)^[ \t>*\-]*PLAN[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)"
+                         r"[ \t]+([0-9a-f]{64})[ \t]*$")
 _INT_MIN, _INT_MAX = -2 ** 63, 2 ** 63 - 1
 _SEQ_RETRIES = 5
 _UNIT_COUNTER = [0]
@@ -1110,6 +1115,46 @@ class Ledger:
         if latest[0] == "PASS" and latest[1]:
             return row["digest"]
         return None
+
+    def plan_approved(self, conn, ticket_key, digest):
+        """Whether *this digest* is approved for the ticket (PLN-2's two ways).
+
+        Asked for the digest, never for "the newest row": an owner-authored
+        plan is approved by its recorded owner source, and any other plan only
+        by the council's latest round **for exactly this artifact** being PASS.
+        A, B, A is therefore approved again when A was: the question is about
+        the artifact, not about which row came last.
+        """
+        _check_text("plan_approved", "ticket", ticket_key, required=True)
+        _check_text("plan_approved", "digest", digest, required=True)
+        rows = conn.execute(
+            "SELECT * FROM plans WHERE ticket_key=? AND digest=? ORDER BY rowid "
+            "DESC", (ticket_key, digest)).fetchall()
+        if not rows:
+            return False
+        ones = {row["id"] for row in rows}
+        for row in rows:
+            if row["digest_source"] in OWNER_PLAN_SOURCES:
+                source = self._plan_facts(conn, row["id"])
+                if source.get("owner_source_id"):
+                    return True
+        for plan_id in ones:
+            latest = conn.execute(
+                "SELECT verdict, reviewer_count FROM plan_rounds WHERE "
+                "plan_id=? AND artifact_hash=? ORDER BY round_no DESC LIMIT 1",
+                (plan_id, digest)).fetchone()
+            if latest is not None and latest[0] == "PASS" and latest[1]:
+                return True
+        # the owner's own act names the ticket and the digest (the same line
+        # that is the go for a generated plan): it approves *that* artifact,
+        # whoever wrote the text
+        for row in conn.execute(
+                "SELECT text FROM rulings WHERE author_kind='owner'").fetchall():
+            match = _OWNER_LINE.search(row[0] or "")
+            if match is not None and match.group(1) == ticket_key and \
+                    match.group(2) == digest:
+                return True
+        return False
 
     @staticmethod
     def _plan_facts(conn, plan_id):

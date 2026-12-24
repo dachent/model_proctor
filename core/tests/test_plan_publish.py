@@ -197,10 +197,13 @@ class Publish(_Base):
     def test_a_home_that_moved_since_the_plan_was_made_is_conflict(self):
         # the plan was made on a planless home; the owner has written one since
         self.owner_plan(body=APPROVED + "the owner's own words\n", version="v3")
-        answer = self.publish(base_version="")
+        config = project_config.validate(
+            valid() | {"plan_home": {"kind": "comment",
+                                     "allowed_authors": ["acct-owner"]}})
+        answer = self.publish(base_version="", config=config)
         self.assertEqual(answer.status, plan_publish.CONFLICT)
         self.assertFalse(answer.sent)
-        self.assertIn("never publishes over", answer.detail)
+        self.assertIn("owner text", answer.detail)
         self.assertIn("the owner's own words", self.fake.plans[TICKET].body)
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.conn.execute(
@@ -216,12 +219,24 @@ class Publish(_Base):
 
     def test_an_approved_plan_is_never_published_over(self):
         self.owner_plan(version="v1")
-        answer = self.publish(base_version="v1")
+        config = project_config.validate(
+            valid() | {"plan_home": {"kind": "comment",
+                                     "allowed_authors": ["acct-owner"]}})
+        answer = self.publish(base_version="v1", config=config)
         self.assertEqual(answer.status, plan_publish.CONFLICT)
-        self.assertIn("never publishes over", answer.detail)
+        self.assertIn("owner text", answer.detail)
         self.assertEqual(self.fake.plans[TICKET].digest,
                          plan_home.digest_of(APPROVED))
         self.assertEqual(self.rows(), [])
+
+    def test_a_strangers_plan_is_never_published_over(self):
+        self.owner_plan(version="v1", author="acct-stranger")
+        config = project_config.validate(
+            valid() | {"plan_home": {"kind": "comment",
+                                     "allowed_authors": ["acct-owner"]}})
+        answer = self.publish(base_version="v1", config=config)
+        self.assertEqual(answer.status, plan_publish.CONFLICT)
+        self.assertIn("stranger text", answer.detail)
 
     def test_a_lost_reply_is_settled_not_written_twice(self):
         # the adapter wrote and then the reply was lost: the writer's look-up
@@ -404,30 +419,25 @@ class Dispatch(_Base):
         self.publish(body=DRAFTED)
         with self.assertRaises(plan_publish.PlanRefused) as caught:
             plan_publish.dispatchable(self.conn, self.fake, TICKET)
-        self.assertIn("approves no plan", caught.exception.detail)
+        self.assertIn("not approved this digest", caught.exception.detail)
 
     def test_an_owner_plan_with_a_known_author_is_dispatchable(self):
         self.owner_plan()
-        plan_home.existing_or_draft(self.fake, self.store, self.conn, TICKET,
-                                    {"kind": "comment"})
+        plan_home.existing_or_draft(
+            self.fake, self.store, self.conn, TICKET,
+            {"kind": "comment", "allowed_authors": ["acct-owner"]})
         found = plan_publish.dispatchable(self.conn, self.fake, TICKET)
         self.assertEqual(found.digest, plan_home.digest_of(APPROVED))
 
-    def test_an_owner_plan_with_no_known_author_is_refused(self):
-        self.owner_plan()
-        self.fake.comments.clear()
-        plan_home.existing_or_draft(self.fake, self.store, self.conn, TICKET,
-                                    {"kind": "comment"})
-        # the row claims the owner's word; the current event knows no author
-        plan_home.record_current(self.store, self.conn, TICKET,
-                                 digest=plan_home.digest_of(APPROVED),
-                                 locator="tracker:%s/comment/9" % TICKET,
-                                 version="v1", author_source="unknown",
-                                 cause="owner_plan_consumed",
-                                 at="2026-12-24T03:00:00")
-        with self.assertRaises(plan_publish.PlanRefused) as caught:
+    def test_a_strangers_plan_is_never_adopted_nor_dispatchable(self):
+        self.owner_plan(author="acct-stranger")
+        with self.assertRaises(plan_home.PlanRefused) as caught:
+            plan_home.existing_or_draft(
+                self.fake, self.store, self.conn, TICKET,
+                {"kind": "comment", "allowed_authors": ["acct-owner"]})
+        self.assertEqual(caught.exception.code, plan_home.PLAN_NOT_ACTIONABLE)
+        with self.assertRaises(plan_publish.PlanRefused):
             plan_publish.dispatchable(self.conn, self.fake, TICKET)
-        self.assertIn("author", caught.exception.detail)
 
 
 class Cli(unittest.TestCase):

@@ -117,7 +117,7 @@ class _Base(unittest.TestCase):
                                                   at="2026-12-23T00:00:00",
                                                   body=body)]
 
-    def go(self, home=HOME):
+    def go(self, home=OWNER_HOME):
         return plan_home.existing_or_draft(self.fake, self.store, self.conn,
                                            TICKET, home,
                                            at="2026-12-24T01:00:00")
@@ -128,6 +128,9 @@ class Read(_Base):
         body = "## Implementation Plan\r\nStatus: APPROVED\r\n1. Ship it.\r\n"
         stated = "3f" * 32
         self.fake.plans[TICKET] = plan_of(body=body, digest=stated)
+        self.fake.comments[TICKET] = [ifc.Comment(
+            comment_id="9", author_id=OWNER, at="2026-12-23T00:00:00",
+            body=body)]
         answer = self.go()
         self.assertEqual(answer.status, plan_home.EXISTING)
         self.assertEqual(answer.digest, stated)
@@ -208,8 +211,15 @@ class Read(_Base):
         with self.assertRaises(plan_home.PlanRefused) as caught:
             self.go(OWNER_HOME)
         self.assertEqual(caught.exception.code, plan_home.PLAN_NOT_ACTIONABLE)
-        self.assertIn("author is not known", caught.exception.detail)
+        self.assertIn("not the owner's", caught.exception.detail)
         self.assertEqual(self.rows(), [])
+
+    def test_no_allowed_authors_means_nobody_is_the_owner(self):
+        self.owner_plan(author=OWNER)
+        with self.assertRaises(plan_home.PlanRefused) as caught:
+            self.go({"kind": "comment"})
+        self.assertEqual(caught.exception.code, plan_home.PLAN_NOT_ACTIONABLE)
+        self.assertIn("not the owner's", caught.exception.detail)
 
     def test_an_outsider_is_not_adopted(self):
         self.owner_plan(author=OUTSIDER)
