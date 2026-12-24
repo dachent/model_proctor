@@ -288,6 +288,15 @@ class SessionHost:
         if injected is not None:
             if not self.instances.alive(injected):
                 raise self._unreachable("call", injected)
+            try:
+                current = self.instances.read()
+            except SessionHostRefused:
+                raise self._unreachable("call") from None
+            if current.instance_id != injected.instance_id:
+                raise _refuse(
+                    "call", ifc.CHECK_REFUSED,
+                    f"{injected.instance_id!r} is not the instance the host "
+                    f"publishes ({current.instance_id!r}); nothing was sent")
             inst = injected
         else:
             try:
@@ -518,7 +527,10 @@ class SessionHost:
         if self.slots is None:
             raise _refuse("bind", ifc.ARGUMENT_MISSING,
                           "no slot gate: a start takes its slot first")
-        return self.slots.take(lane, slot_key, agent, ttl_seconds, lease_id)
+        try:
+            return self.slots.take(lane, slot_key, agent, ttl_seconds, lease_id)
+        except ifc.InterfaceRefused as exc:
+            raise _refuse("bind", exc.code, exc.detail) from None
 
     def _write_row(self, *, sid, title, lane, sprint, instance, parent_sid,
                    lease_id, slot_key, read_back, previous_sid=None):
@@ -701,6 +713,14 @@ class SessionHost:
                 return one.session_id
         return None
 
+    def _scope_of(self, lease_id):
+        """The lease's own scope: a re-created session takes it as its key."""
+        if self.conn is None:
+            return None
+        row = self.conn.execute("SELECT scope FROM leases WHERE id=?",
+                                (lease_id,)).fetchone()
+        return None if row is None else row["scope"]
+
     def ensure(self, row, lease_id, *, instance=None, slot_key=None,
                parent_name=None):
         """The session a row names is on the host; a deleted idle one is made
@@ -718,7 +738,8 @@ class SessionHost:
             if exc.code != ifc.KEY_LOOKUP_MISSING:
                 raise
         made = self.bind(row.get("lane") or "", row["name"], lease_id,
-                         slot_key or sid, parent_sid=row.get("parent_sid"),
+                         slot_key or self._scope_of(lease_id) or sid,
+                         parent_sid=row.get("parent_sid"),
                          parent_name=parent_name, instance=inst,
                          previous_sid=sid)
         return replace(made, recreated=made.ok)
@@ -772,6 +793,23 @@ class SessionHost:
                 "counts": {"file": len([one for one in file_ids if one]),
                            "table": len(table), "host": len(listing)}}
 
+    # -- a wake is a start too --------------------------------------------
+    def wake(self, sid, text, prompt_id, *, lane, slot_key, lease_id,
+             instance=None, bearer=None):
+        """Take the slot, then prompt a retained session.
+
+        A wake starts work, so it takes its slot before the prompt, through the
+        same gate a create uses; a refused prompt gives the slot back.
+        """
+        slot = self._take(lane, slot_key, None, self.ttl_seconds, lease_id)
+        try:
+            sent = self.prompt(sid, text, prompt_id, instance=instance,
+                               bearer=bearer)
+        except BaseException:
+            self.slots.release(slot.slot_id, slot_key)
+            raise
+        return sent, slot
+
     # -- the end of one start ---------------------------------------------
     def release(self, binding):
         """Give the slot back; the row is the governor's to close."""
@@ -779,4 +817,7 @@ class SessionHost:
             raise _refuse("release", ifc.ARGUMENT_MISSING, "no slot gate")
         if not isinstance(binding, Binding) or not binding.slot_id:
             raise _refuse("release", ifc.ARGUMENT_MISSING, "no slot to release")
-        return self.slots.release(binding.slot_id, binding.slot_key)
+        try:
+            return self.slots.release(binding.slot_id, binding.slot_key)
+        except ifc.InterfaceRefused as exc:
+            raise _refuse("release", exc.code, exc.detail) from None
