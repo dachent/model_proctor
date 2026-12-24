@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""S6 P02: the scope diff, the owner land condition, the directive write-back.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -v
+"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+REPO = HERE.parents[3]
+CORE = REPO / "core"
+PKG = REPO / "packages" / "arguspilot"
+for _path in (str(CORE), str(PKG)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import closure_scope  # noqa: E402
+import grant_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import state_schema as schema  # noqa: E402
+
+TICKET = "PROJ-7"
+OWNER_COMMENT = "jira:comment:2001"
+
+_TEMPLATE = []
+
+
+def template_root():
+    """One migrated store per process; a test copies it instead of building it."""
+    if not _TEMPLATE:
+        root = Path(tempfile.mkdtemp(prefix="bvh-s6-p02-template-"))
+        conn = schema.open_control(root / "control.db", create=True)
+        conn.commit()
+        conn.close()
+        _TEMPLATE.append(root)
+    return _TEMPLATE[0]
+
+
+def ruled(ruling_id, text, *, kind="scope", author="owner",
+          source_id=OWNER_COMMENT):
+    return ifc.Ruling(ruling_id=ruling_id, kind=kind, text=text, text_hash="",
+                      source_id=source_id, author_kind=author)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-s6-p02-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        origin = template_root()
+        for name in ("control.db", "control.db-wal", "control.db-shm"):
+            if (origin / name).exists():
+                shutil.copyfile(str(origin / name), str(self.tmp / name))
+        self.conn = schema.open_control(self.tmp / "control.db", create=False)
+        self.addCleanup(self.conn.close)
+        self.register = grant_register.AuthorityRegister(
+            ledger_module.Ledger(conn=self.conn))
+
+    def ruling(self, ruling_id, text, **kwargs):
+        return self.register.record_ruling(ruled(ruling_id, text, **kwargs))
+
+    def directive(self, ruling_id, text, ticket=TICKET):
+        self.ruling(ruling_id, text, kind="directive")
+        return self.register.record_directive(ruling_id, text, ticket_key=ticket)
+
+    def refused(self, code, call, *args, **kwargs):
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            call(*args, **kwargs)
+        self.assertEqual(ctx.exception.code, code, str(ctx.exception))
+        return ctx.exception
+
+
+class Scope(Base):
+    """AUT-4: an item outside the ruled scope is not dispatched."""
+
+    def ruling_scope(self, text="SCOPE: packages/arguspilot/**\n"):
+        self.ruling("S6-SCOPE-1", text)
+        return "S6-SCOPE-1"
+
+    def test_an_item_outside_the_ruled_scope_is_not_dispatched(self):
+        scope = self.ruling_scope()
+        refusal = self.refused(
+            closure_scope.SCOPE_OUTSIDE, closure_scope.dispatch_verdict,
+            self.register, TICKET, scope_ruling=scope,
+            changed=["packages/arguspilot/closure_scope.py",
+                     "core/state_schema.py"])
+        self.assertIn("core/state_schema.py", refusal.detail)
+
+    def test_the_same_change_inside_the_ruled_scope_is_dispatched(self):
+        scope = self.ruling_scope()
+        answer = closure_scope.dispatch_verdict(
+            self.register, TICKET, scope_ruling=scope,
+            changed=["packages/arguspilot/closure_scope.py"])
+        self.assertEqual(answer["scope"], ["packages/arguspilot/**"])
+        self.assertEqual(answer["outside"], [])
+
+    def test_the_scope_is_read_from_the_ruling_and_not_from_the_plan(self):
+        self.ruling("S6-SCOPE-2", "SCOPE: docs/steps/**\n")
+        refusal = self.refused(
+            closure_scope.SCOPE_OUTSIDE, closure_scope.dispatch_verdict,
+            self.register, TICKET, scope_ruling="S6-SCOPE-2",
+            changed=["packages/arguspilot/another.py"])
+        self.assertIn("packages/arguspilot/another.py", refusal.detail)
+
+    def test_a_scope_ruling_the_owner_did_not_write_rules_nothing(self):
+        self.ruling("S6-SCOPE-3", "SCOPE: packages/arguspilot/**\n",
+                    author="harness")
+        self.refused(closure_scope.SCOPE_NOT_OWNER,
+                     closure_scope.dispatch_verdict, self.register, TICKET,
+                     scope_ruling="S6-SCOPE-3", changed=[])
+
+    def test_a_scope_ruling_that_is_absent_rules_nothing(self):
+        self.refused(closure_scope.SCOPE_RULING_MISSING,
+                     closure_scope.dispatch_verdict, self.register, TICKET,
+                     scope_ruling="S6-SCOPE-404", changed=[])
+
+    def test_a_ruling_with_no_scope_line_names_no_path(self):
+        self.ruling("S6-SCOPE-4", "the owner said keep it small\n")
+        self.refused(closure_scope.SCOPE_RULING_MISSING,
+                     closure_scope.dispatch_verdict, self.register, TICKET,
+                     scope_ruling="S6-SCOPE-4", changed=[])
+
+
+class Directive(Base):
+    """AUT-3: a directive is written back to its ticket before dispatch."""
+
+    def test_dispatch_is_refused_until_the_ruling_is_written_back(self):
+        self.ruling("S6-SCOPE-1", "SCOPE: packages/arguspilot/**\n")
+        directive = self.directive("S6-DIR-1",
+                                   "GO: P6-29\nuse the shared scanner\n")
+        self.refused(
+            closure_scope.DIRECTIVE_UNWRITTEN, closure_scope.dispatch_verdict,
+            self.register, TICKET, scope_ruling="S6-SCOPE-1",
+            changed=["packages/arguspilot/closure_scope.py"])
+        self.register.mark_directive_written_back(directive["id"],
+                                                 "jira:comment:3001")
+        answer = closure_scope.dispatch_verdict(
+            self.register, TICKET, scope_ruling="S6-SCOPE-1",
+            changed=["packages/arguspilot/closure_scope.py"])
+        self.assertEqual(answer["directives"], 1)
+
+
+class Go(Base):
+    """AUT-3 / 5.1 #53: an untracked "Go" is flagged, never obeyed."""
+
+    def setUp(self):
+        super().setUp()
+        self.ruling("S6-SCOPE-1", "SCOPE: packages/arguspilot/**\n")
+
+    def test_an_untracked_go_is_flagged(self):
+        refusal = self.refused(
+            closure_scope.GO_UNTRACKED, closure_scope.dispatch_verdict,
+            self.register, TICKET, scope_ruling="S6-SCOPE-1",
+            changed=["packages/arguspilot/closure_scope.py"],
+            ticket_text="the owner commented:\nGO: P6-29\n")
+        self.assertIn("P6-29", refusal.detail)
+
+    def test_a_go_backed_by_a_register_row_is_tracked(self):
+        directive = self.directive("S6-DIR-2", "GO: P6-29\nproceed\n")
+        self.register.mark_directive_written_back(directive["id"],
+                                                 "jira:comment:3002")
+        answer = closure_scope.dispatch_verdict(
+            self.register, TICKET, scope_ruling="S6-SCOPE-1",
+            changed=["packages/arguspilot/closure_scope.py"],
+            ticket_text="the owner commented:\nGO: P6-29\n")
+        self.assertEqual(answer["go"], ["P6-29"])
+
+
+class Land(Base):
+    """5.1 #13 / AUT-1: the owner land condition is the register's hold."""
+
+    def hold(self, predicates, scope=TICKET):
+        return self.register.place_hold(
+            scope, "land only after the integration PR merged",
+            "jira:comment:2002", predicates)
+
+    def test_the_owner_land_condition_comes_from_the_ruling(self):
+        self.hold([ifc.HoldPredicate("pr_merged", repo="example/repo",
+                                     pr_number=12)])
+        refusal = self.refused(
+            closure_scope.LAND_CONDITION_UNMET, closure_scope.land_verdict,
+            self.register, TICKET, facts={})
+        self.assertIn("pr_merged:example/repo#12", refusal.detail)
+        answer = closure_scope.land_verdict(
+            self.register, TICKET,
+            facts={"pr_merged": {"example/repo": {12: True}}})
+        self.assertTrue(answer["land"])
+        self.assertEqual(answer["condition"], ["pr_merged:example/repo#12"])
+        self.assertEqual(answer["holds"][0]["source_id"], "jira:comment:2002")
+
+    def test_a_land_condition_not_in_the_ruling_is_not_used(self):
+        self.hold([ifc.HoldPredicate("pr_merged", repo="example/repo",
+                                     pr_number=12)])
+        self.refused(
+            closure_scope.LAND_CONDITION_NOT_RULED, closure_scope.land_verdict,
+            self.register, TICKET,
+            facts={"pr_merged": {"example/repo": {12: True}}},
+            claimed=["ticket_status:PROJ-7=DONE"])
+
+    def test_a_ticket_with_no_hold_has_no_land_condition(self):
+        answer = closure_scope.land_verdict(self.register, TICKET, facts={})
+        self.assertTrue(answer["land"])
+        self.assertIsNone(answer["condition"])
+
+
+class Scene(unittest.TestCase):
+    """The shipped check: a scene runs one verdict and exits on its outcome."""
+
+    def scene(self, **kwargs):
+        document = {
+            "case": "dispatch", "ticket": TICKET, "scope_ruling": "S6-SCOPE-1",
+            "rulings": [{"id": "S6-SCOPE-1", "kind": "scope",
+                         "source_id": OWNER_COMMENT,
+                         "text": "SCOPE: packages/arguspilot/**\n"}],
+            "changed": ["packages/arguspilot/closure_scope.py"],
+        }
+        document.update(kwargs)
+        return document
+
+    def cli(self, document):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = closure_scope.main(["--scene", str(path)])
+        return code, out.getvalue().strip()
+
+    def test_a_change_inside_the_ruled_scope_passes_the_shipped_check(self):
+        code, text = self.cli(self.scene())
+        self.assertEqual(code, 0, text)
+        self.assertEqual(json.loads(text)["scope"], ["packages/arguspilot/**"])
+
+    def test_a_change_outside_the_ruled_scope_exits_with_its_code(self):
+        code, text = self.cli(self.scene(changed=["core/ledger.py"]))
+        self.assertEqual(code, 2, text)
+        self.assertEqual(json.loads(text)["code"], closure_scope.SCOPE_OUTSIDE)
+
+
+class Shape(Base):
+    """A wrong shape is one typed refusal, never a traceback."""
+
+    def setUp(self):
+        super().setUp()
+        self.ruling("S6-SCOPE-1", "SCOPE: packages/arguspilot/**\n")
+
+    def test_a_change_that_is_not_a_list_of_paths_is_refused(self):
+        for wrong in (5, "packages/arguspilot/x.py", {"a": 1}, ["ok.py", 5]):
+            with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+                closure_scope.dispatch_verdict(
+                    self.register, TICKET, scope_ruling="S6-SCOPE-1",
+                    changed=wrong)
+            self.assertEqual(ctx.exception.code, ifc.ARGUMENT_MISSING, wrong)
+
+    def test_a_claimed_condition_that_is_one_string_is_refused(self):
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.land_verdict(self.register, TICKET, facts={},
+                                       claimed="ticket_status:PROJ-7=DONE")
+        self.assertEqual(ctx.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_a_membership_document_of_the_wrong_shape_is_refused(self):
+        for wrong in ({}, {"members": []}, {"members": "PROJ-11"}, None):
+            with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+                closure_scope.scope_reduction(wrong)
+            self.assertEqual(ctx.exception.code,
+                             closure_scope.MEMBERSHIP_UNREADABLE, wrong)
+
+
+class Shipped(unittest.TestCase):
+    """The module as it ships: its CLI, a relative path, no stand-in in the env."""
+
+    def run_cli(self, cwd, *args):
+        import subprocess
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("ARGUS_SELFTEST", "ARGUS_SESSION_ID",
+                              "DELEGATE_CONFIG")}
+        env["PYTHONIOENCODING"] = "utf-8"
+        return subprocess.run(
+            [sys.executable, str(PKG / "closure_scope.py"), *args],
+            cwd=str(cwd), env=env, capture_output=True, text=True, timeout=180)
+
+    def scene(self, **kwargs):
+        document = {
+            "case": "dispatch", "ticket": TICKET, "scope_ruling": "S6-SCOPE-1",
+            "rulings": [{"id": "S6-SCOPE-1", "kind": "scope",
+                         "source_id": OWNER_COMMENT,
+                         "text": "SCOPE: packages/arguspilot/**\n"}],
+            "changed": ["packages/arguspilot/closure_scope.py"],
+        }
+        document.update(kwargs)
+        return document
+
+    def test_the_shipped_check_runs_from_a_relative_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "scene.json").write_text(json.dumps(self.scene()),
+                                              encoding="utf-8")
+            done = self.run_cli(tmp, "--scene", "scene.json")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        answer = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual(answer["scope"], ["packages/arguspilot/**"])
+
+    def test_a_scene_of_the_wrong_shape_is_one_typed_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.json"
+            path.write_text(
+                json.dumps(self.scene(case="reduction", rows={"a": 1},
+                                      membership={
+                                          "schema": "bvh.replay.members/1",
+                                          "family": "R3",
+                                          "confirmed_by": "owner",
+                                          "members": [{"id": "11",
+                                                       "state": "open"}]})),
+                encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = closure_scope.main(["--scene", str(path)])
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue().strip())["code"],
+                         ifc.ARGUMENT_MISSING)
+
+
+if __name__ == "__main__":
+    unittest.main()

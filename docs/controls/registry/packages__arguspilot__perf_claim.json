@@ -1,0 +1,76 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/perf_claim.py",
+  "controls": [
+    {
+      "id": "p09-one-arm",
+      "requirement": "PERF-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/perf_claim.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/perf_claim.py",
+        "check"
+      ],
+      "seed": {
+        "files": {
+          "claim.json": "{\"schema\": \"bvh.perf.claim/1\", \"claim_id\": \"PC-9\", \"statement\": \"arm b is faster\", \"arms\": [\"arm-a\", \"arm-b\"], \"measurement\": {\"measurement_id\": \"M-1\", \"definitional_id\": \"D-1\", \"attempt_no\": 2, \"script_path\": \"time_pair.py\", \"script_sha256\": \"0000000000000000000000000000000000000000000000000000000000000001\", \"script_commit\": \"0000000000000000000000000000000000000001\", \"run_by\": \"runner\", \"started_at\": \"2026-01-01T00:00:00Z\", \"ended_at\": null, \"results\": {\"arm-a\": {\"work\": 9}}, \"discriminating\": true, \"refused_reason\": null}}"
+        },
+        "args": [
+          "--claim",
+          "claim.json"
+        ],
+        "expect_exit": 1,
+        "expect_code": "perf_unpaired"
+      },
+      "twin": {
+        "files": {
+          "claim.json": "{\"schema\": \"bvh.perf.claim/1\", \"claim_id\": \"PC-10\", \"statement\": \"arm b is faster\", \"arms\": [\"arm-a\", \"arm-b\"], \"measurement\": {\"measurement_id\": \"M-2\", \"definitional_id\": \"D-1\", \"attempt_no\": 2, \"script_path\": \"time_pair.py\", \"script_sha256\": \"0000000000000000000000000000000000000000000000000000000000000002\", \"script_commit\": \"0000000000000000000000000000000000000002\", \"run_by\": \"runner\", \"started_at\": \"2026-01-01T00:00:00Z\", \"ended_at\": null, \"results\": {\"arm-a\": {\"work\": 9}, \"arm-b\": {\"work\": 2}}, \"discriminating\": true, \"refused_reason\": null}}"
+        },
+        "args": [
+          "--claim",
+          "claim.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_perf_claim.py::Claim::test_a_claim_without_a_paired_measurement_is_rejected",
+      "note": "a claim whose measurement holds one candidate is a sentence about one arm, and no comparison can rest on it; the clean twin's measurement holds both arms over a repeated attempt with results that differ"
+    },
+    {
+      "id": "p09-equal-results",
+      "requirement": "PERF-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/perf_claim.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/perf_claim.py",
+        "check"
+      ],
+      "seed": {
+        "files": {
+          "claim.json": "{\"schema\": \"bvh.perf.claim/1\", \"claim_id\": \"PC-11\", \"statement\": \"arm b is faster\", \"arms\": [\"arm-a\", \"arm-b\"], \"measurement\": {\"measurement_id\": \"M-3\", \"definitional_id\": \"D-1\", \"attempt_no\": 2, \"script_path\": \"time_pair.py\", \"script_sha256\": \"0000000000000000000000000000000000000000000000000000000000000003\", \"script_commit\": \"0000000000000000000000000000000000000003\", \"run_by\": \"runner\", \"started_at\": \"2026-01-01T00:00:00Z\", \"ended_at\": null, \"results\": {\"arm-a\": {\"work\": 5}, \"arm-b\": {\"work\": 5}}, \"discriminating\": true, \"refused_reason\": null}}"
+        },
+        "args": [
+          "--claim",
+          "claim.json"
+        ],
+        "expect_exit": 1,
+        "expect_code": "perf_unpaired"
+      },
+      "twin": {
+        "files": {
+          "claim.json": "{\"schema\": \"bvh.perf.claim/1\", \"claim_id\": \"PC-12\", \"statement\": \"arm b is faster\", \"arms\": [\"arm-a\", \"arm-b\"], \"measurement\": {\"measurement_id\": \"M-4\", \"definitional_id\": \"D-1\", \"attempt_no\": 3, \"script_path\": \"time_pair.py\", \"script_sha256\": \"0000000000000000000000000000000000000000000000000000000000000004\", \"script_commit\": \"0000000000000000000000000000000000000004\", \"run_by\": \"runner\", \"started_at\": \"2026-01-01T00:00:00Z\", \"ended_at\": null, \"results\": {\"arm-a\": {\"work\": 5}, \"arm-b\": {\"work\": 6}}, \"discriminating\": true, \"refused_reason\": null}}"
+        },
+        "args": [
+          "--claim",
+          "claim.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_perf_claim.py::Claim::test_a_paired_claim_stands",
+      "note": "two arms that gave the same result measured nothing between them, so the claim is refused rather than read as a tie; the clean twin differs by one unit of work"
+    }
+  ]
+}

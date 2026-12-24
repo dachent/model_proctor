@@ -1,0 +1,274 @@
+"""P01: the launcher's first gate answers RUN-1 before anything starts.
+
+Every case drives the shipped CLI or the module's public entry point; the
+readings are a fixture file, never this machine, so the suite is hermetic.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from _support import PKG, REPO_ROOT, import_package
+
+import_package()
+import launch_gate  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "launch"
+LOCK = json.loads((FIXTURES / "versions.lock.json").read_text(encoding="utf-8"))
+OK = json.loads((FIXTURES / "observed.ok.json").read_text(encoding="utf-8"))
+MISMATCH = json.loads(
+    (FIXTURES / "observed.mismatch.json").read_text(encoding="utf-8"))
+
+
+def readings_from_lock(lock):
+    """Readings that match a lock exactly — the positive control's input."""
+    out = {}
+    for name, entry in lock["components"].items():
+        out[name] = {"version": entry["version"], "sha256": entry.get("sha256")}
+    return out
+
+
+def write_config(folder, data):
+    """One launch.json in `folder`, with the fixture lock copied beside it."""
+    folder = Path(folder)
+    (folder / "versions.lock.json").write_text(
+        json.dumps(LOCK), encoding="utf-8")
+    document = {"schema": launch_gate.SCHEMA, "lock": "versions.lock.json",
+                "credentials": {}, "surfaces": {}}
+    document.update(data)
+    path = folder / "launch.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def cli(*args, env=None):
+    """The shipped CLI, with a controlled environment and a scratch cwd."""
+    with tempfile.TemporaryDirectory(prefix="launch-cli-") as scratch:
+        environment = dict(os.environ if env is None else env,
+                           TEMP=scratch, TMP=scratch, TMPDIR=scratch,
+                           PYTHONIOENCODING="utf-8")
+        return subprocess.run(
+            [sys.executable, str(PKG / "launch_gate.py"), *args],
+            cwd=scratch, env=environment, capture_output=True, text=True,
+            timeout=120)
+
+
+class Surfaces(unittest.TestCase):
+    # 5 #57 / RQ1-46: an enabled surface with no producer stops the launch.
+    # No docstring: core/seed_runner.py reads the verdict from the "... ok" after
+    # the method name, and unittest prints a docstring in its place.
+    def test_an_enabled_surface_without_a_producer_refuses(self):
+        with tempfile.TemporaryDirectory(prefix="launch-surface-") as tmp:
+            config = write_config(
+                tmp, {"surfaces": {"runner": {"enabled": True,
+                                              "producer": "producer.py"}}})
+            looked_for = str(Path(tmp).resolve() / "producer.py")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK)
+            self.assertEqual(caught.exception.code, "surface_without_producer")
+            text = " ".join(caught.exception.problems)
+            self.assertIn("runner", text, "the surface is not named")
+            self.assertIn(looked_for, text, "the path it looked for is not named")
+
+            # The clean twin: the same surface with its producer on disk passes.
+            (Path(tmp) / "producer.py").write_text("# producer\n",
+                                                   encoding="utf-8")
+            report = launch_gate.require_launch(config, observed=OK)
+            self.assertTrue(report["ok"])
+            self.assertTrue(report["surfaces"]["runner"]["exists"])
+
+            # A disabled surface needs no producer.
+            config = write_config(
+                tmp, {"surfaces": {"runner": {"enabled": False}}})
+            self.assertTrue(launch_gate.require_launch(config, observed=OK)["ok"])
+
+
+class Credential(unittest.TestCase):
+    def test_a_missing_credential_fails_before_launch(self):
+        """5 #43: a named credential that is not set refuses, and names only itself."""
+        with tempfile.TemporaryDirectory(prefix="launch-cred-") as tmp:
+            config = write_config(
+                tmp, {"credentials": {"agent_key": "BVH_TEST_AGENT_KEY"}})
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK, environ={})
+            self.assertEqual(caught.exception.code, "credential_missing")
+            text = " ".join(caught.exception.problems)
+            self.assertIn("agent_key", text)
+            self.assertIn("BVH_TEST_AGENT_KEY", text)
+
+            # The clean twin: the variable set (to any non-blank value) passes,
+            # and the value never reaches the report.
+            report = launch_gate.require_launch(
+                config, observed=OK,
+                environ={"BVH_TEST_AGENT_KEY": "value-1234-not-a-real-key"})
+            self.assertTrue(report["ok"])
+            self.assertNotIn("value-1234", json.dumps(report))
+
+            # An empty variable is not a credential either.
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK,
+                                           environ={"BVH_TEST_AGENT_KEY": "  "})
+            self.assertEqual(caught.exception.code, "credential_missing")
+
+            # The shipped CLI agrees: exit 4, the code in the JSON report.
+            with tempfile.TemporaryDirectory(prefix="launch-cred-cli-") as cwd:
+                env = {key: value for key, value in os.environ.items()
+                       if key != "BVH_TEST_AGENT_KEY"}
+                done = cli("--config", str(config), "--observed",
+                           str(FIXTURES / "observed.ok.json"), "--json", env=env)
+                del cwd
+            self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
+                             done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["code"], "credential_missing")
+
+
+class Refusal(unittest.TestCase):
+    # The lock names Superpowers; a machine without it refuses every launch.
+    # No docstring: see Surfaces above.
+    def test_a_missing_component_is_named_and_the_exit_is_documented(self):
+        with tempfile.TemporaryDirectory(prefix="launch-lock-") as tmp:
+            config = write_config(tmp, {})
+            done = cli("--config", str(config), "--observed",
+                       str(FIXTURES / "observed.mismatch.json"), "--json")
+            self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
+                             done.stdout + done.stderr)
+            report = json.loads(done.stdout)
+            self.assertEqual(report["code"], "preflight_refused")
+            problems = " ".join(report["problems"])
+            self.assertIn("superpowers", problems, "the missing component is not named")
+            self.assertIn("gitleaks", problems, "a second mismatch is dropped")
+            self.assertFalse(report["ok"])
+
+            # A lock that cannot be read refuses too — never a pass.
+            config = write_config(tmp, {"lock": "absent.lock"})
+            done = cli("--config", str(config), "--observed",
+                       str(FIXTURES / "observed.ok.json"), "--json")
+            self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
+                             done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["code"], "preflight_refused")
+
+            # The clean twin: matching readings pass, exit 0.
+            config = write_config(tmp, {})
+            done = cli("--config", str(config), "--observed",
+                       str(FIXTURES / "observed.ok.json"), "--json")
+            self.assertEqual(done.returncode, launch_gate.EXIT_OK,
+                             done.stdout + done.stderr)
+
+
+class Config(unittest.TestCase):
+    def test_an_empty_unreadable_or_odd_config_refuses(self):
+        """A config that cannot be read is a refusal, never an empty surface set."""
+        with tempfile.TemporaryDirectory(prefix="launch-config-") as tmp:
+            folder = Path(tmp)
+            (folder / "versions.lock.json").write_text(json.dumps(LOCK),
+                                                       encoding="utf-8")
+            empty = folder / "empty.json"
+            empty.write_text("", encoding="utf-8")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.load_config(empty)
+            self.assertEqual(caught.exception.code, "launch_config_refused")
+
+            duplicate = folder / "duplicate.json"
+            duplicate.write_text('{"schema": "bvh.launch/1", '
+                                 '"schema": "bvh.launch/1"}', encoding="utf-8")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.load_config(duplicate)
+            self.assertEqual(caught.exception.code, "launch_config_refused")
+
+            secret = folder / "secret.json"
+            secret.write_text(json.dumps({
+                "schema": launch_gate.SCHEMA,
+                "credentials": {"agent_key": "literal-key-material-9f3a"}}),
+                encoding="utf-8")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.load_config(secret)
+            self.assertEqual(caught.exception.code, "launch_config_refused")
+            self.assertNotIn("literal-key-material", str(caught.exception))
+
+            unknown = folder / "unknown.json"
+            unknown.write_text(json.dumps({"schema": launch_gate.SCHEMA,
+                                           "surface": {}}), encoding="utf-8")
+            with self.assertRaises(launch_gate.LaunchRefused):
+                launch_gate.load_config(unknown)
+
+    def test_every_wrong_shape_is_one_named_refusal(self):
+        """A list for the document, a null for a surface, a number for a name."""
+        with tempfile.TemporaryDirectory(prefix="launch-shapes-") as tmp:
+            folder = Path(tmp)
+            shapes = {
+                "list.json": '["bvh.launch/1"]',
+                "null.json": '{"schema": "bvh.launch/1", "surfaces": null}',
+                "number.json": '{"schema": "bvh.launch/1", "lock": 7}',
+                "surface-null.json": ('{"schema": "bvh.launch/1", '
+                                      '"surfaces": {"runner": null}}'),
+                "enabled-text.json": ('{"schema": "bvh.launch/1", "surfaces": '
+                                      '{"runner": {"enabled": "yes"}}}'),
+                "credential-list.json": ('{"schema": "bvh.launch/1", '
+                                         '"credentials": ["a"]}'),
+            }
+            for name, text in shapes.items():
+                path = folder / name
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(shape=name):
+                    with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                        launch_gate.load_config(path)
+                    self.assertEqual(caught.exception.code,
+                                     "launch_config_refused")
+                    self.assertTrue(caught.exception.problems or
+                                    caught.exception.detail)
+            # One bad item does not hide the others: three faults, three problems.
+            many = folder / "many.json"
+            many.write_text(json.dumps({
+                "schema": "wrong/1", "lock": 7, "extra": True,
+                "surfaces": {"runner": {"enabled": "yes"}}}), encoding="utf-8")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.load_config(many)
+            self.assertGreaterEqual(len(caught.exception.problems), 4,
+                                    caught.exception.problems)
+            self.assertNotIn("Traceback", str(caught.exception))
+
+
+class Shipped(unittest.TestCase):
+    def test_the_shipped_config_passes_its_own_gate(self):
+        """The repository's own launch.json names only producers that exist here."""
+        config = launch_gate.load_config(PKG / "launch.json")
+        lock = json.loads((REPO_ROOT / "versions.lock.json")
+                          .read_text(encoding="utf-8"))
+        report = launch_gate.require_launch(
+            config, observed=readings_from_lock(lock))
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(report["surfaces"], "the shipped config enables nothing")
+        for name, surface in report["surfaces"].items():
+            self.assertTrue(surface["exists"], f"{name} has no producer")
+
+    def test_the_gate_on_this_machine_is_a_report_not_a_crash(self):
+        """The entry point as it ships: real readings, relative config, no stand-in."""
+        import os
+        with tempfile.TemporaryDirectory(prefix="launch-prod-") as scratch:
+            env = dict(os.environ, TEMP=scratch, TMP=scratch, TMPDIR=scratch,
+                       PYTHONIOENCODING="utf-8")
+            done = subprocess.run([sys.executable, str(PKG / "launch_gate.py"),
+                                   "--config", "launch.json", "--json"],
+                                  cwd=str(PKG), env=env, capture_output=True,
+                                  text=True, timeout=180)
+            self.assertIn(done.returncode, (launch_gate.EXIT_OK,
+                                            launch_gate.EXIT_REFUSED),
+                          done.stdout + done.stderr)
+            self.assertNotIn("Traceback", done.stdout + done.stderr)
+            report = json.loads(done.stdout)
+            self.assertEqual(report["ok"], done.returncode == launch_gate.EXIT_OK)
+            self.assertTrue(report["lock"].endswith("versions.lock.json"))
+            if done.returncode == launch_gate.EXIT_REFUSED:
+                self.assertEqual(report["code"], "preflight_refused")
+                # Every problem names the component it is about.
+                for problem in report["problems"]:
+                    self.assertRegex(problem, r"^(kimi_code|superpowers|gitleaks|python)")
+            else:
+                self.assertTrue(report["components"])
+
+
+if __name__ == "__main__":
+    unittest.main()

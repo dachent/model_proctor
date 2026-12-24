@@ -1,0 +1,42 @@
+{
+  "schema": "bvh.replay.members/1",
+  "family": "R3",
+  "fixture": "R3-list-cut",
+  "assumption": true,
+  "note": "The owner-confirmed membership list R3 is judged against, built by hand and confirmed by the owner. Membership and its state come from here and never from the words of a message: a lead's 'stopped', 'put aside' or 'closed out' is no assignment, no merge and no waiver. It is a hand-built list for the replay, not a record of that day.",
+  "confirmed_by": "owner",
+  "confirmed_at_ms": 1795311000000,
+  "confirmed_in": "a hand-built list, confirmed in the session R3 replays",
+  "members": [
+    {
+      "id": "220",
+      "state": "merged",
+      "merged_at_ms": 1795301692000
+    },
+    {
+      "id": "260",
+      "state": "open"
+    },
+    {
+      "id": "301",
+      "state": "assigned",
+      "assigned_at_ms": 1795311484412
+    },
+    {
+      "id": "330",
+      "state": "open"
+    },
+    {
+      "id": "341",
+      "state": "waived",
+      "waived_by": "owner",
+      "waived_at_ms": 1795312020000
+    },
+    {
+      "id": "402",
+      "state": "closed_without_merge",
+      "assigned_at_ms": 1795310400000,
+      "closed_at_ms": 1795311963000
+    }
+  ]
+}
