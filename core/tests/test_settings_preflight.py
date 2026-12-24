@@ -83,9 +83,14 @@ def config(**over):
             "policy": {},
             "data_policy": dict(DATA_POLICY)}
     base.update(over)
-    validated = project_config.validate(base)
-    validated["settings"] = settings
-    return validated
+    try:
+        return project_config.validate(dict(base, settings=settings))
+    except ifc.InterfaceRefused:
+        # P1's validator does not know `settings` yet: the block is carried
+        # beside the validated config, exactly as this module tolerates it
+        validated = project_config.validate(base)
+        validated["settings"] = settings
+        return validated
 
 
 def complete(host=None, tracker=None):

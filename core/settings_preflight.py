@@ -291,19 +291,23 @@ def _text(call, name, value):
 def _validated(config):
     """The project config, validated by P1's one validator.
 
-    Until S-PLN-B's `settings.release_refs` key is in that validator (the lead's
-    ruling of 2026-12-24 gives it there), the block this module reads is carried
-    beside the validated config instead of through it; the moment `TOP_KEYS`
-    knows `settings`, the plain call is the one that runs.
+    `settings` is S-PLN-B's key to add (the lead's ruling of 2026-12-24 gives the
+    release refs there). Until that validator knows it, its refusal of the unknown
+    key is answered by validating the rest of the config and carrying the block
+    beside it; every other refusal comes back untouched, and the moment the
+    validator accepts the key the first call is the one that runs.
     """
-    known = getattr(project_config, "TOP_KEYS", ())
-    if "settings" in known:
+    try:
         return project_config.validate(config)
-    rest = {name: value for name, value in config.items() if name != "settings"}
-    validated = project_config.validate(rest)
-    if "settings" in config:
-        validated["settings"] = config["settings"]
-    return validated
+    except ifc.InterfaceRefused as exc:
+        if "settings" not in str(exc) or "unknown key" not in str(exc):
+            raise
+        rest = {name: value for name, value in config.items()
+                if name != "settings"}
+        validated = project_config.validate(rest)
+        if "settings" in config:
+            validated["settings"] = config["settings"]
+        return validated
 
 
 # -- the reads ----------------------------------------------------------------

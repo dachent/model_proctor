@@ -115,9 +115,10 @@ states is reported `unknown`, never `absent`.
 **Where the refs come from** (ruling 1). `main` is the config's
 `code.default_branch`; release refs are `settings.release_refs` (a list, empty
 when the project releases from none — required). `settings` is S-PLN-B's key to
-add; until its validator knows the key, `_validated()` carries the block beside
-the validated config, and the moment `TOP_KEYS` holds `settings` the plain
-`project_config.validate` call is the one that runs. The integration refs stay a
+add; until its validator knows the key, `_validated()` answers its refusal of
+the unknown key by validating the rest of the config and carrying the block
+beside it, and the moment the validator accepts the key the first call is the
+one that runs (every other refusal comes back untouched). The integration refs stay a
 caller argument: one per sprint, and no config key names them.
 
 **One thing this package cannot show** (ruling 5): that the governor's verdict is
