@@ -259,25 +259,48 @@ def json_rows(path):
 
 
 def _look(conn):
-    """(json rows, store rows) — the JSON **first**, then the store in one look.
+    """(json rows, the store rows that matter) — JSON **first**, then one look.
 
     The order is the rule: a writer that takes an orphan over between two looks
-    could otherwise leave the row in neither list and the lane reading free. The
-    store's rows and its ids come from one statement, so a takeover either
-    happened before it (the row is the store's) or after it (the row is still an
-    orphan).
+    could otherwise leave the row in neither list and the lane reading free. One
+    statement answers both questions the caller has — the store's own **open**
+    rows (answered from the partial index over open rows) and the rows the JSON
+    names (each by a primary-key search) — so a takeover either happened before it
+    (the row is the store's) or after it (the row is still an orphan).
+
+    The work does not follow the store's size: on 40,000 closed rows the plan is
+    a scan of the open-rows index and a search per named id, never a scan of the
+    table (`test_the_store_is_read_by_key_only`; the gate's own cost test is
+    `test_outbound_gate.py::StoreCostTest`). `json_each` hands the ids back byte
+    for byte (a NUL, non-ASCII text, digits as text), which
+    `OrphanTest::test_odd_ids_come_out_equal` holds.
     """
     directory = _control_dir(conn)
     if directory is None:
         return [], []
     rows = json_rows(directory / incidents.STORE_NAME)
+    wanted = []
+    for row in rows:
+        for key in (str(row["id"]), effective_id(row)):
+            if key not in wanted:
+                wanted.append(key)
     try:
         held = [dict(row) for row in conn.execute(
-            "SELECT id, lane, session, target, rules, status, opened_at, "
-            "closed_at FROM incidents")]
+            LOOK_SQL, (json.dumps(wanted),))]
     except sqlite3.Error as exc:
         raise failure(None, exc) from None
     return rows, held
+
+
+#: One statement: the store's open rows, and the rows a JSON id names. The first
+#: branch is answered from `incidents_one_open_per_lane_target` (the partial index
+#: over open rows), the second by a primary-key search per id.
+LOOK_SQL = ("SELECT id, lane, session, target, rules, status, opened_at, "
+            "closed_at FROM incidents WHERE status='open' "
+            "UNION "
+            "SELECT id, lane, session, target, rules, status, opened_at, "
+            "closed_at FROM incidents "
+            "WHERE id IN (SELECT value FROM json_each(?))")
 
 
 def _orphan_rows(rows, held):

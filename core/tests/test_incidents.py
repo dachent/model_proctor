@@ -1387,6 +1387,109 @@ class OrphanTest(IncidentCase):
         self.assertEqual(closed["closed"]["source_id"], "owner-1")
         self.assertFalse(self.mod.lane_blocked(self.state, "s1/r"))
 
+    def test_the_store_is_read_by_key_only(self):
+        """One statement, a search by key: never a scan of the incidents table."""
+        conn = self.store_conn()
+        plan = [row[3] for row in conn.execute(
+            "EXPLAIN QUERY PLAN " + incidents_store.LOOK_SQL,
+            (json.dumps(["INC-1"]),))]
+        self.assertTrue(plan, "no plan")
+        bad = [line for line in plan if line.startswith("SCAN incidents")
+               and "incidents_one_open_per_lane_target" not in line]
+        self.assertEqual(bad, [], plan)
+        self.assertTrue(any("SEARCH incidents USING" in line for line in plan),
+                        plan)
+        self.big_rows(conn, 40000)
+        steps = {"n": 0}
+        conn.set_progress_handler(
+            lambda: steps.__setitem__("n", steps["n"] + 1), 100)
+        try:
+            list(conn.execute(incidents_store.LOOK_SQL, (json.dumps(["B7"]),)))
+        finally:
+            conn.set_progress_handler(None, 0)
+        self.assertLess(steps["n"] * 100, 2000,
+                        f"{steps['n'] * 100} steps on 40000 closed rows")
+
+    def test_odd_ids_come_out_equal(self):
+        """json_each hands an id back unchanged: NUL, non-ASCII, digits as text."""
+        odd = ["a\u0000b", "\u00e9t\u00e9-\u4e2d\u6587", "0000000000000001"]
+        conn = self.store_conn()
+        conn.execute("BEGIN IMMEDIATE")
+        for index, key in enumerate(odd):
+            conn.execute(
+                "INSERT INTO incidents(id, lane, target, rules, status, "
+                "opened_at) VALUES(?, ?, 't', '[]', 'open', 't')",
+                (key, "s1/odd-%d" % index))
+        conn.execute("COMMIT")
+        path = self.state / "incidents.json"
+        path.write_text(json.dumps({"schema": "bvh.incidents/v1", "incidents": [
+            {"id": key, "lane": "s1/odd-%d" % index, "session": None,
+             "target": "t", "rules": ["k"], "status": "open",
+             "opened_at": "2026-12-21T00:00:00", "closed": None}
+            for index, key in enumerate(odd)]}), encoding="utf-8")
+        listed = self.mod.open_incidents(self.state)
+        self.assertEqual(sorted(row["id"] for row in listed), sorted(odd))
+        # each is the store's own row, not an orphan of the same name
+        self.assertEqual(len(listed), len(odd))
+
+    def test_a_held_json_row_and_three_kinds_of_row_cost_the_same(self):
+        """40,000 closed rows beside 3 JSON rows: one held, one orphan, one repeat."""
+        conn = self.store_conn()
+        self.big_rows(conn, 40000)
+        conn.execute("INSERT INTO incidents(id, lane, target, rules, status, "
+                     "opened_at) VALUES('OPEN-1', 's1/a', 't', '[]', 'open', "
+                     "'t')")
+        target = str(self.tmp / "w.txt")
+        path = self.state / "incidents.json"
+        held = {"id": "OPEN-1", "lane": "s1/a", "session": None,
+                "target": target, "rules": ["k"], "status": "open",
+                "opened_at": "2026-12-21T00:00:00", "closed": None}
+        orphan = {"id": "INC-orphan", "lane": "s1/b", "session": None,
+                  "target": target, "rules": ["k"], "status": "open",
+                  "opened_at": "2026-12-21T00:00:00", "closed": None}
+        repeat = {"id": "INC-row", "lane": "s1/c", "session": None,
+                  "target": target, "rules": ["k"], "status": "open",
+                  "opened_at": "2026-12-21T00:00:00", "closed": None,
+                  "hit_id": "INC-repeat"}
+        path.write_text(json.dumps({"schema": "bvh.incidents/v1",
+                                    "incidents": [held, orphan, repeat]}),
+                        encoding="utf-8")
+
+        def steps(action):
+            counts = {"n": 0}
+            conn.set_progress_handler(
+                lambda: counts.__setitem__("n", counts["n"] + 1), 100)
+            try:
+                action()
+            finally:
+                conn.set_progress_handler(None, 0)
+            return counts["n"]
+
+        self.assertLess(steps(lambda: incidents_store.orphans(conn)), 60)
+        self.assertLess(steps(lambda: incidents_store.open_incidents(conn)), 60)
+        self.assertLess(
+            steps(lambda: self.mod.open_incident(self.state, lane="s1/d",
+                                                 target="d.txt", rules=["k"])),
+            200)
+        self.assertLess(
+            steps(lambda: self.mod.require_lane(self.state, "s1/clean")), 60)
+        lanes = {row["lane"] for row in self.mod.open_incidents(self.state)}
+        self.assertTrue({"s1/b", "s1/c"} <= lanes, lanes)
+
+    def store_conn(self):
+        conn = incidents_store.open_store(self.db)
+        self.addCleanup(conn.close)
+        return conn
+
+    def big_rows(self, conn, count):
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO incidents(id, lane, target, rules, status, opened_at, "
+            "closed_at, close_record, close_source_id) VALUES(?, 'closed', ?, "
+            "'[]', 'closed', 't', 't', ?, 'C-1')",
+            ((f"B{i}", f"t{i}", "record " * 120) for i in range(count)))
+        conn.execute("COMMIT")
+
     def test_an_interrupt_passes_through_after_the_rollback(self):
         real = incidents_store.open_incident
 
