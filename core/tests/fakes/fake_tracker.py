@@ -17,13 +17,18 @@ What it is built to show, because the rules it stands in for are proved here:
     other — and it counts the pages it served (`pages_read`, `pages_served`), so
     a conformance run that reads a part and calls it a board fails (TRK-1).
   * **A link in both directions.** PROJ-4 and PROJ-5 depend on each other: the
-    fixture's cycle. Neither is ever ready, and the suite's cycle scenario reads
-    the links back through `read_ticket` before it believes the claim.
-  * **Settings with their state.** The tracker states its three mandatory
-    conditions, one of them `unknown` (readable, outcome not shown), so a
-    consumer cannot pass by reading "all present" (CFG-2, R22).
-  * **A field write that is one per key.** `set_field` records the intent key it
-    spent; the same key with the same arguments returns the delivery it made, and
+    fixture's cycle. Both are offered on the board — the adapter judges nothing,
+    and refusing a cycle is `core/readiness.py`'s — and PROJ-11 is the ticket
+    whose link cannot be read, so reading it refuses rather than answering "no
+    dependencies".
+  * **Settings with their state.** The tracker states `done_statuses` with one
+    `owner_only:<status>` per name, one of the conditions `unknown` (readable,
+    outcome not shown), so a consumer cannot pass by reading "all present"
+    (CFG-2, R22).
+  * **A field write over a version, one per key.** `set_field` holds one value
+    per ticket and field over the version that was read, leaves its key in a note
+    comment, and a lookup answers the hash of the value alone; the same key with
+    the same arguments returns the delivery it made, and
     any other write under that key is `DUPLICATE_EVENT` (PLN-4's replay).
 
 No network, no policy, no clock: every value is invented and every state is in
