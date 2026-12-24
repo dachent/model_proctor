@@ -840,6 +840,45 @@ class TickOrder(_Base):
         self.assertEqual(row["session_id"], "session-new")
         self.assertEqual(row["job_seq"], 202)
 
+    def test_a_one_shot_tick_reaches_a_loop_behind_the_tried_failures(self):
+        """Review N6: every tick a new process, and the bind is still reached."""
+        import sqlite3
+        store = self.create()
+        handlers = loop_state.LoopHandlers()
+        mapping = handlers.mapping()
+
+        def bad(conn, ledger, request):
+            raise sqlite3.OperationalError("database or disk is full")
+
+        def commands():
+            one = state_commands.StateCommands(
+                store.db, store.spool, store.state_root,
+                handlers=dict(mapping, journal_append=bad),
+                snapshot_parts={"loop": handlers.snapshot_part})
+            self.addCleanup(one.close)
+            return one
+        for index in range(201):
+            state_service.write_request(commands().spool_root,
+                                        ifc.StateRequest(
+                request_id="a%03d" % index, sid="s1", verb="journal_append",
+                register_revision=0,
+                payload={"source": "runner", "journal_id": "bad",
+                         "record": {"event": "e"}, "actor_role": "governor"},
+                requested_at=loop_state.utc_now(time.time() + 1)))
+        target = "%020d-z" % 999          # written last, for another loop
+        state_service.write_request(commands().spool_root, ifc.StateRequest(
+            request_id=target, sid="s1", verb="loop_bind", register_revision=0,
+            payload={"loop_id": "C:/one-shot",
+                     "installed": installed(self.state_dir, "session-loop"),
+                     "expected_revision": 0, "actor_role": "owner"},
+            requested_at=loop_state.utc_now(time.time() + 1)))
+        self.assertEqual(commands().take()[0], [])   # every attempt fails
+        found = []
+        for _tick in range(2):
+            answers, _named = commands().take()
+            found += [one.request_id for one in answers if one.ok]
+        self.assertIn(target, found)
+
     def test_a_pending_bind_makes_its_row_pending_for_every_session(self):
         commands = self.commands()
         self.bind(commands)

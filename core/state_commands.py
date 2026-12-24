@@ -317,6 +317,21 @@ class StateCommands:
             taken.add(one)
             fresh.append(one)
         fresh.sort(key=_written_order)
+        # A request tried in an earlier process (its row is here, still
+        # `received`) comes after the ones never tried, so a one-shot tick —
+        # every `loopctl tick` a new process — reaches what it can instead of
+        # spending its places on the same failures for ever. A request behind a
+        # tried one of its own loop keeps the written order (rule 2), so only a
+        # loop with a tried request moves back.
+        queue = tried_first + fresh
+        if tried_first:
+            tried_loops = {self._loop_of(one) for one in tried_first}
+            looked = fresh[:4 * SETTLE_BATCH]
+            ahead, behind = [], []
+            for one in looked:
+                (behind if self._loop_of(one) in tried_loops
+                 else ahead).append(one)
+            queue = ahead + tried_first + behind + fresh[4 * SETTLE_BATCH:]
         # answers a failed publish or a kill left out: the missing ones first,
         # from the tick's own listing rather than a stat per request. A correct
         # file is only compared, never rewritten; a wrong one is replaced by the
@@ -336,7 +351,7 @@ class StateCommands:
         # overtaken (r4, B1). The cap is on what is attempted, so a loop whose
         # place is spent on failures cannot shut the requests behind it out
         # (r10: 201 failing ones, then a good one in another loop).
-        for sid, request_id in tried_first + fresh:
+        for sid, request_id in queue:
             if sid in blocked:
                 continue        # later requests of this loop wait, unanswered
             if len(attempted) >= SETTLE_BATCH:
@@ -466,6 +481,24 @@ class StateCommands:
                 continue
             self._paths.pop(key, None)
             self._seen.discard(key)
+
+    def _loop_of(self, key):
+        """The loop a queued request is written for; a journal is its own sid.
+
+        The one loop identity the spool can read without its handler's help is
+        the payload's `loop_id`, which every loop verb carries; a request that
+        has none (a journal line) is its sid's own, so a journal's failure never
+        moves a loop's request behind it (one-shot ticks, review N6).
+        """
+        path = self._paths.get(key)
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+            return key[0]
+        payload = body.get("payload") if isinstance(body, dict) else None
+        if isinstance(payload, dict) and payload.get("loop_id"):
+            return str(payload["loop_id"])
+        return key[0]
 
     def _row(self, sid, request_id):
         return self._conn.execute(
