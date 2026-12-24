@@ -61,7 +61,7 @@ definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
 | TRK-1 complete pagination, cycle refused (the suite's half) | `test_fake_adapters.py::Pagination::test_every_page_is_read`, `::Cycle::…` | the fake reads one page (`pages_read` is 1, the count assertion fails); a cycle member is offered |
 | CFG-2's read surface (R22) | `test_fake_adapters.py::Settings::test_a_setting_whose_outcome_is_not_shown_reads_unknown`, `::test_a_ref_the_host_does_not_know_is_refused_not_unfettered` | the reference answers every ref, or reports `unknown` as `present` |
 | PLN-4's replay (the suite's half) | `test_fake_adapters.py::FieldWrite::test_a_replayed_assignment_is_refused_and_the_first_is_found` | the same intent key writes twice |
-| STO-6/STO-7 on the new write | `test_outbound_gate.py` sweeps (`TRACKER_WRITES` now includes `set_field`) | the proxy calls the inner adapter without `check_write`: ten subtests fail |
+| STO-6/STO-7 on the new write | `test_outbound_gate.py` sweeps (`TRACKER_WRITES` now includes `set_field`) | the proxy calls the inner adapter without `check_write`: the `set_field` subtests of the write sweep, the raw-text sweep and the argument sweep fail |
 | the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (nine negative controls) | any of the four rules is removed from a scenario |
 | the leak | `test_state_schema.py::VersionTest::test_a_file_that_is_not_a_database_leaves_no_connection_open` | the old `_open_readonly` leaves the handle open (the closed-check sees `file is not a database`) |
 | CTL-1 on the entry point | `docs/controls/registry/conformance.json`, run by `core/seed_runner.py --all` | a seed that passes, or a twin that fails |
