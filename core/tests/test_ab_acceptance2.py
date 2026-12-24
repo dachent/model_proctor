@@ -168,11 +168,13 @@ class G1CountsPerArm(Stored, unittest.TestCase):
         first, flag = {**sail, MANIFEST: three}, {FLAG: source("Flag", "test_raise")}
         out = {
             "first sprint": Scene(Line(repo(), brought=True).pr(21, first, [row(SAIL, "added")])),
-            "new suite": sprint(sail, row(SAIL, "added")),
-            "new suite not run": sprint(sail, row(SAIL, "added")).set(HOIST, None),
+            "new suite": sprint(first, row(SAIL, "added")),
+            "new suite, manifest silent": sprint(sail, row(SAIL, "added")),
+            "new suite not run": sprint(first, row(SAIL, "added")).set(HOIST, None),
             "suite dropped": sprint({ROPE: None}, row(ROPE, "dropped")),
             "suite dropped in silence": sprint({ROPE: None}),
-            "suite moved": sprint({ROPE: None, SAIL: lib.base_files()[ROPE]}, renamed(ROPE, SAIL)),
+            "suite moved": sprint({ROPE: None, SAIL: lib.base_files()[ROPE], MANIFEST: manifest(
+                suites=["lib/harbor/tests", "sail/tests"])}, renamed(ROPE, SAIL)),
             "result left out": sprint(BUOY2, row(BUOY, "changed"), row(LIGHT, "dropped"))
             .set(LIGHT, None),
         }
@@ -186,6 +188,9 @@ class G1CountsPerArm(Stored, unittest.TestCase):
     def test_a_new_suite_that_ran_is_good(self):
         """Without G1: a suite can only be added by a sprint that is never judged."""
         self.good("new suite", **{HOIST: "added"})
+    def test_a_new_suite_that_the_manifest_does_not_name_gives_no_verdict(self):
+        """Without it: the next sprint is refused for a gap that this one made."""
+        self.no_verdict("new suite, manifest silent", "manifest_incomplete", names="sail/tests")
     def test_a_new_suite_that_did_not_run_gives_no_verdict(self):
         """Without G1: the sprint adds a suite that nobody ever ran, and passes."""
         self.no_verdict("new suite not run", "results_short", names=SAIL)

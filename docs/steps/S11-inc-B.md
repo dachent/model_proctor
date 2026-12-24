@@ -30,7 +30,9 @@ Each rule sits in one place in the code: say it there, not twice.
    the suites are the manifest's plus that arm's baseline's, and a suite the
    arm's baseline does not have is expected with 0. Every `test_*.py` under any
    tests folder of the arm that holds a test needs a result in it. An id that
-   came or went still needs a declaration.
+   came or went still needs a declaration. Who adds, moves or drops a suite
+   changes `docs/ab/manifest.json` in the same PR: a suite the head's baseline
+   counts and the manifest read does not name is `manifest_incomplete` there.
 2. **A tree entry is (mode, id), everywhere (G2).** A `chmod` is a change of that
    file, in the item and in the pinned check's own list.
 3. **One table, one function for declarations (G3).** `R5_TABLE` is what
@@ -141,7 +143,9 @@ the baseline counts and the head's manifest does not name is
 `manifest_incomplete`, in the sprint that causes the difference as well as in a
 sprint whose base left the gap (the base's own drift is reported, never excused);
 a suite the manifest names that the head's baseline no longer has is a retired
-suite, not a gap. It names `suites`, `workflows` (the counted ones),
+suite, not a gap. Who adds, moves or drops a suite changes
+`docs/ab/manifest.json` in the same PR — the scene that adds `sail/tests` also
+writes the suite into the manifest. It names `suites`, `workflows` (the counted ones),
 `test_steps` (the name of each workflow's test step), `commands`, and `outputs`
 (one path per replay fixture, relative to an arm's outputs folder). A base
 manifest written before `test_steps` existed is completed by the head's step
