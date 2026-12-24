@@ -37,13 +37,19 @@ process (`sys.exit` in a fixture, `os._exit`) each keep their own row or their o
 not a row, `run` names it and refuses (`test_outside_root`, exit 2).
 
 The report names what it measured: `commit`, `tree` and `dirty` from git (a tree
-that is no repository is `not_a_repository`), and `run_id`/`attempt` from
-`GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` when the host sets them. It says `incomplete`
-before discovery starts, and `complete` with the run's exit code only if the run
-returned normally and the rows fit `testsRun` — the hook rows beside the test rows
-— so a lost or invented row is never complete. Progress is written at most every
-fifth of a second; a progress write that fails is silent, the last one decides,
-and a last one that fails makes the run red with the reason on stderr.
+that is no repository is `not_a_repository`; `dirty` is the suite folder's own
+`git status --porcelain --untracked-files=all`, so a touched time stamp is not a
+change and an untracked test file is), and `run_id`/`attempt` from
+`GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` when the host sets them. An old report at the
+path is removed before the first write, and a removal or first write that fails
+stops the run red by name. It says `incomplete` before discovery starts, and
+`complete` with the run's exit code only if the run returned normally and every
+test the suite collected before the run has a row — one a class or module hook
+took away is accounted for by the hook's row — so a test that stops the result
+(`result.stop()`) or any other lost or invented row is `failed`, with both numbers
+in `note`. Progress is written at most every fifth of a second; a progress write
+that fails is silent, the last one decides, and a last one that fails makes the
+run red with the reason on stderr.
 
 ## The joined report
 
@@ -61,16 +67,27 @@ manifest's **blob** at `--sha` (or at `--manifest-at`, for an arm whose own tree
 has none) — the working copy is never read — and `outputs` is an absolute path.
 
 A suite of the manifest that is not in the tree of `--sha` is finished with no
-test and listed in `absent`; a suite that is there and has no finished report
-leaves `incomplete`. Every suite report must name the same tree — which is how a
-pull request's merge checkout still matches, its commit differing while its tree
-is the base's — be not `dirty`, come from one run and one attempt, and agree with
-`--run-id`/`--attempt`. Refusals, exit 2, `{"refused": code, "code": code,
+test and listed in `absent`; a suite that is in the tree under another case is
+refused (`suite_case_differs`); a suite that is there and has no finished report
+leaves `incomplete`; a `complete` report with no test of a suite that has test
+files is refused (`report_empty_suite`). Every suite report must name the same
+tree — which is how a pull request's merge checkout still matches, its commit
+differing while its tree is the base's — carry `dirty` as `true` or `false`, hold
+only ids under its own suite folder, come from one run and one attempt, and agree
+with `--run-id`/`--attempt`. `--root` must be the top of its tree
+(`root_not_top`), and `--manifest` must name a path inside it
+(`manifest_outside_root`). Refusals, exit 2, `{"refused": code, "code": code,
 "detail": ...}`: `argument_invalid`, `manifest_missing`, `manifest_invalid`,
-`report_invalid`, `report_suite_differs`, `outputs_missing`, `sha_invalid`,
-`git_failed`, `not_a_repository`, `run_elsewhere`, `run_dirty`, `run_mixed`,
-`run_id_differs`, `attempt_differs`, `test_outside_root`. An incomplete arm exits
-1 with its report written.
+`manifest_outside_root`, `report_invalid`, `report_suite_differs`,
+`report_id_outside_suite`, `report_empty_suite`, `outputs_missing`, `sha_invalid`,
+`git_failed`, `not_a_repository`, `root_not_top`, `suite_case_differs`,
+`run_elsewhere`, `run_dirty`, `run_mixed`, `run_id_differs`, `attempt_differs`,
+`test_outside_root`. An incomplete arm exits 1 with its report written.
+
+CI joins arm B itself: a last step of the `suites` job runs the join over that
+run's own `test-reports/` when `docs/ab/manifest.json` is in the tree, prints the
+status and the number of tests, is red if the join refuses, and the upload keeps
+`report.json` beside the reports.
 
 ## From a frozen head to three reports
 
@@ -122,6 +139,9 @@ shipped entry point, with a clean twin.
 - The rows are at most a fifth of a second behind the run; a killed run keeps the
   tests it had finished.
 - `join` reads results, not reasons: two arms that both fail are `same`.
-- A report from a tree with tracked changes is refused, so an arm runs on a clean
-  checkout; `test-reports/` and `current-counts.json` are untracked and do not
-  count as changes.
+- A report whose suite folder had tracked changes or an untracked test file is
+  refused, so an arm runs on a clean suite; `test-reports/` and
+  `current-counts.json` sit outside the suite and do not count as changes.
+- The manifest rule is one per sprint, and a sprint that adds a suite while the
+  base already has a manifest needs both arms to agree on which manifest is the
+  sprint's; that rule is S11's, before sprint 2.

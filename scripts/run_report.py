@@ -38,7 +38,7 @@ import traceback
 import unittest
 
 # The controls this module ships; core/control_registry.py scans it.
-CONTROLS = ("s-rep-join-refuses-an-absent-manifest",)
+CONTROLS = ("s-rep-run-refuses-a-suite-outside-its-root",)
 SUITE_SCHEMA = "bvh.run.suite/1"
 MANIFEST_SCHEMA = "bvh.ab.manifest/1"
 RESULTS = ("pass", "fail", "error", "skipped")
@@ -339,14 +339,23 @@ def _git(root, argv, code, binary=False):
     return run.stdout if binary else run.stdout.strip()
 
 
-def _facts(root):
-    """What this run measured: the commit, its tree, and whether it was dirty."""
+def _facts(root, suite):
+    """What this run measured: the commit, its tree, and whether its own folder was dirty.
+
+    `git status --porcelain --untracked-files=all -- <suite>` compares the index
+    with the content it recorded — a touched time stamp is not a change — and sees
+    an untracked test file the suite folder would run; GIT_OPTIONAL_LOCKS=0 keeps
+    the call from writing a refreshed index.
+    """
     resolved = _git(root, ["rev-parse", "HEAD", "HEAD^{tree}"], "not_a_repository").split()
     if len(resolved) != 2 or not all(HEX40.match(part) for part in resolved):
         _refuse("not_a_repository", "%s names no commit" % root)
-    dirty = subprocess.run(["git", "-C", root, "diff-index", "--quiet", "HEAD", "--"],
-                           capture_output=True, timeout=300).returncode != 0
-    return {"commit": resolved[0], "tree": resolved[1], "dirty": dirty}
+    status = subprocess.run(["git", "-C", root, "status", "--porcelain",
+                             "--untracked-files=all", "--", suite],
+                            capture_output=True, timeout=300,
+                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    return {"commit": resolved[0], "tree": resolved[1],
+            "dirty": bool(status.stdout.strip())}
 
 
 def _host(name, kind=str):
@@ -368,33 +377,80 @@ def _status_code(result):
     return 0
 
 
+def _hook_covers(hook, test):
+    """A class or module hook's row accounts for the tests it took away."""
+    if "::" not in hook or "::" not in test:
+        return False
+    hpath, hname = hook.split("::", 1)
+    tpath, tname = test.split("::", 1)
+    if hpath != tpath:
+        return False
+    hook_name = hname.rsplit(".", 1)[-1]
+    if hook_name.endswith("Module"):
+        return True                            # every test of that module file
+    return tname.split(".", 1)[0] == hname.rsplit(".", 1)[0]
+
+
+def _shortfall(result, planned):
+    """(status note or None): every collected test has a row, or a hook's row says why."""
+    if result.shouldStop:
+        return "the run stopped after %d of %d collected tests" % (
+            len(result.case_rows()), len(planned))
+    rows = result.case_rows()
+    hooks = [key for key in result.rows if key.rsplit(".", 1)[-1] in HOOKS]
+    extra = [key for key in rows if key not in planned]
+    if extra:
+        return "%d rows name no collected test: %s" % (len(extra), extra[:2])
+    missing = [key for key in planned if key not in result.rows]
+    lost = [key for key in missing if not any(_hook_covers(hook, key) for hook in hooks)]
+    if lost:
+        return "%d tests collected, %d have no row and no hook: %s" % (
+            len(planned), len(lost), lost[:2])
+    return None
+
+
 def cmd_run(args):
     root = os.path.abspath(args.root or os.getcwd())
     out = os.path.abspath(args.out)
     _enter(root)
-    facts = _facts(root)
+    facts = _facts(root, args.suite)
     document = {"schema": SUITE_SCHEMA, "suite": args.suite, "status": "incomplete",
                 "exit_code": None, "commit": facts["commit"], "tree": facts["tree"],
                 "dirty": facts["dirty"], "run_id": _host("GITHUB_RUN_ID"),
                 "attempt": _host("GITHUB_RUN_ATTEMPT", int), "tests": {}}
+    try:
+        if os.path.isdir(out):
+            raise IsADirectoryError(out)
+        if os.path.exists(out):
+            os.remove(out)                     # an old report is never left behind
+    except OSError as exc:
+        print("run_report: the old report %s could not be removed (%s): %s"
+              % (out, type(exc).__name__, exc), file=sys.stderr)
+        return 1
     sink = _Sink(out, document)
-    sink.write(force=True)                     # incomplete on disk before discovery
-    consumed = {}
+    if not sink.write(force=True):             # incomplete on disk before discovery
+        print("run_report: the report %s could not be written: %s"
+              % (out, sink.failed), file=sys.stderr)
+        return 1
+    consumed, planned = {}, []
+    paths = _Paths(root, args.suite, None)
 
     class Runner(_Runner):
         def _makeResult(self):
             result = super()._makeResult()
-            result.paths = _Paths(root, args.suite, loader)
+            result.paths = paths
             result.rows, result.saved = document["tests"], sink.write
             return result
 
         def run(self, test):
+            planned[:] = [_test_id(one, paths) for one in _flatten(test)]
             result = super().run(test)
             result.finish()
             consumed["result"] = result
             return result
 
     loader = _Loader()
+    paths.loader = loader
     argv = [sys.argv[0] or "python", "discover", "-s", args.suite]
     sys.argv[:] = argv
     status, code = "complete", 0
@@ -414,8 +470,10 @@ def cmd_run(args):
     else:
         code = _status_code(program.result)
     result = consumed.get("result")
-    if result is not None and status == "complete" and len(result.case_rows()) != result.testsRun:
-        status = "failed"                      # a row lost or invented: not a report
+    if result is not None and status == "complete":
+        note = _shortfall(result, planned)
+        if note:
+            status, document["note"] = "failed", note
     outside = list(result.paths.outside) if result is not None else []
     if outside:
         status, code = "failed", 2
@@ -460,13 +518,9 @@ def _manifest(args, root, commit):
     path = os.path.abspath(args.manifest)
     rel = _relative(path, root)
     if rel is None:
-        if not os.path.isfile(path):
-            _refuse("manifest_missing", path)
-        with open(path, "rb") as handle:
-            raw = handle.read()                # the caller's own copy, outside the tree
-    else:
-        at = args.manifest_at or commit
-        raw = _git(root, ["cat-file", "blob", "%s:%s" % (at, rel)], "manifest_missing", True)
+        _refuse("manifest_outside_root", "%s is not inside %s" % (path, root))
+    at = args.manifest_at or commit
+    raw = _git(root, ["cat-file", "blob", "%s:%s" % (at, rel)], "manifest_missing", True)
     try:
         data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, ValueError) as exc:
@@ -494,10 +548,17 @@ def _suite_report(folder, suite):
     if data.get("suite") != suite:
         _refuse("report_suite_differs", "%s names suite %r, the manifest %r"
                 % (path, data.get("suite"), suite))
+    if not isinstance(data.get("dirty"), bool):
+        _refuse("report_invalid", "%s: dirty must be true or false, not %r"
+                % (path, data.get("dirty")))
     if not isinstance(data.get("tests"), dict):
         _refuse("report_invalid", "%s: tests must be an object" % path)
+    prefix = suite.rstrip("/") + "/"
     found = {}
     for name, row in data["tests"].items():
+        if "::" not in name or not name.split("::", 1)[0].startswith(prefix):
+            _refuse("report_id_outside_suite", "%s: %s is not under %s"
+                    % (path, name, prefix))
         value = row.get("result") if isinstance(row, dict) else row
         if value not in RESULTS:
             _refuse("report_invalid", "%s: %s is %r" % (path, name, value))
@@ -522,6 +583,9 @@ def cmd_join(args):
     if not str(args.run_id).strip():
         _refuse("argument_invalid", "--run-id must name the host's run")
     _git(root, ["rev-parse", "--git-dir"], "not_a_repository")
+    top = _git(root, ["rev-parse", "--show-toplevel"], "not_a_repository")
+    if os.path.normcase(os.path.abspath(top)) != os.path.normcase(root):
+        _refuse("root_not_top", "%s is not the top of its tree (%s)" % (root, top))
     resolved = _git(root, ["rev-parse", "%s^{commit}" % args.sha,
                            "%s^{commit}^{tree}" % args.sha], "sha_invalid").split()
     if len(resolved) != 2 or not all(HEX40.match(part) for part in resolved):
@@ -530,10 +594,16 @@ def cmd_join(args):
     manifest, digest = _manifest(args, root, commit)
     if not os.path.isdir(args.outputs):
         _refuse("outputs_missing", args.outputs)
+    listing = _git(root, ["ls-tree", "-r", "--name-only", commit],
+                   "sha_invalid").splitlines()
     tests, unfinished, absent, runs = {}, [], [], set()
     for suite in manifest["suites"]:
-        if not _git(root, ["ls-tree", "-r", "--name-only", commit, "--", suite],
-                    "sha_invalid"):
+        prefix = suite.rstrip("/") + "/"
+        inside = [path for path in listing if path.startswith(prefix)]
+        if not inside and any(path.lower().startswith(prefix.lower())
+                              for path in listing):
+            _refuse("suite_case_differs", "%s is in the tree in another case" % suite)
+        if not inside:
             absent.append(suite)               # not in this tree: finished with no test
             continue
         report, why = _suite_report(args.suites, suite)
@@ -550,6 +620,11 @@ def cmd_join(args):
             unfinished.append({"suite": suite,
                                "why": "the suite report is %r" % report["status"]})
             continue
+        has_tests = any(path.endswith(".py") and os.path.basename(path).startswith("test")
+                        for path in inside)
+        if not report["tests"] and has_tests:
+            _refuse("report_empty_suite", "%s says complete with no test, and %s has "
+                    "test files" % (suite, suite))
         tests.update(report["tests"])
     if len(runs) > 1:
         _refuse("run_mixed", "suite reports of %d runs or attempts: %s"

@@ -3,7 +3,7 @@
   "module": "scripts/run_report.py",
   "controls": [
     {
-      "id": "s-rep-join-refuses-an-absent-manifest",
+      "id": "s-rep-run-refuses-a-suite-outside-its-root",
       "requirement": "AB-1",
       "owner_step": "S10",
       "module": "scripts/run_report.py",
@@ -11,43 +11,37 @@
       "entry_point": [
         "python",
         "{repo}/scripts/run_report.py",
-        "join",
+        "run",
         "--root",
-        "{repo}",
-        "--manifest",
-        "m.json",
-        "--suites",
-        "reports",
-        "--outputs",
-        "out",
-        "--run-id",
-        "1",
-        "--attempt",
-        "1",
-        "--sha",
-        "HEAD",
-        "--out",
-        "r.json"
+        "{repo}"
       ],
       "seed": {
         "files": {
-          "reports/.keep": ""
+          "tests/test_away.py": "import unittest\n\n\nclass Away(unittest.TestCase):\n    def test_away(self):\n        pass\n"
         },
+        "args": [
+          "--suite",
+          "{tree}/tests",
+          "--out",
+          "r.json"
+        ],
         "expect_exit": 2,
-        "expect_code": "manifest_missing"
+        "expect_code": "test_outside_root"
       },
       "twin": {
         "files": {
-          "m.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"suites\": [\n    \"no/such/tests\"\n  ],\n  \"outputs\": [\n    \"r.json\"\n  ]\n}\n",
-          "reports/.keep": ""
+          "keep.txt": ""
         },
-        "dirs": [
-          "out"
+        "args": [
+          "--suite",
+          "harnesses/kimi-code/wirewatch/tests",
+          "--out",
+          "r.json"
         ],
         "expect_exit": 0
       },
-      "acceptance_test": "scripts/tests/test_run_report.py::Join::test_an_absent_manifest_is_refused",
-      "note": "a joined report is never built from a manifest that is not there; the clean twin joins a manifest whose one suite is absent at that commit"
+      "acceptance_test": "scripts/tests/test_run_report.py::SafetyNet::test_a_suite_outside_the_root_is_refused_by_name",
+      "note": "a suite whose files are not in the measured tree has no honest id, so the run refuses it by name instead of writing a path of this computer; the clean twin runs the repository's own smallest suite"
     }
   ]
 }

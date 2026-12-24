@@ -166,6 +166,28 @@ class Leaves(unittest.TestCase):
     def test_a(self):
         os._exit(0)
 '''
+STOPPED = '''import unittest
+
+
+class Stops(unittest.TestCase):
+    def test_a(self):
+        self._outcome.result.stop()
+
+    def test_b(self):
+        pass
+
+    def test_c(self):
+        pass
+'''
+GRABBED = '''import os
+import unittest
+
+
+class Grab(unittest.TestCase):
+    def test_takes_the_report_path(self):
+        os.remove("r.json")
+        os.makedirs("r.json")
+'''
 
 
 def git(directory, *argv, check=True):
@@ -408,6 +430,31 @@ class Crash(unittest.TestCase):
         self.assertEqual(document["status"], "failed")
         self.assertEqual(document["exit_code"], 1)
 
+    def test_a_test_that_stops_the_run_leaves_the_rest_without_a_row(self):
+        base = tree({"tests/test_stop.py": STOPPED})
+        ours = program(["run", "--suite", "tests", "--out", "r.json"], base)
+        self.assertEqual(ours.returncode, 0)          # unittest is happy: the tests ran
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "failed")
+        self.assertEqual(len(document["tests"]), 1)
+        self.assertIn("1 of 3 collected tests", document["note"])
+
+
+    def test_a_last_write_that_fails_is_red_with_its_reason(self):
+        base = tree({"tests/test_grab.py": GRABBED})
+        ours = program(["run", "--suite", "tests", "--out", "r.json"], base)
+        self.assertEqual(ours.returncode, 1)
+        self.assertIn("could not be written", ours.stderr)
+        self.assertIn("r.json", ours.stderr)
+
+    def test_an_old_report_that_cannot_be_removed_is_red_before_the_run(self):
+        base = tree({"tests/test_a.py": SAME, "r.json/.keep": ""})
+        ours = program(["run", "--suite", "tests", "--out", "r.json"], base)
+        self.assertEqual(ours.returncode, 1)
+        self.assertIn("could not be removed", ours.stderr)
+        self.assertNotIn("could not be written", ours.stderr)   # it stopped there
+        self.assertIn("r.json", ours.stderr)
+
 
 class Identity(unittest.TestCase):
     def test_an_inherited_test_names_its_concrete_class_and_its_file(self):
@@ -470,6 +517,17 @@ class Measured(unittest.TestCase):
                 {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2"})
         document = report(base / "r.json")
         self.assertEqual((document["run_id"], document["attempt"]), ("4242", 2))
+
+    def test_a_touched_file_is_not_dirty_and_an_untracked_test_is(self):
+        base = tree({"tests/test_a.py": SAME})
+        program(["run", "--suite", "tests", "--out", "r1.json"], base)
+        self.assertIs(report(base / "r1.json")["dirty"], False)
+        os.utime(base / "tests/test_a.py", None)       # a time stamp, not a change
+        program(["run", "--suite", "tests", "--out", "r2.json"], base)
+        self.assertIs(report(base / "r2.json")["dirty"], False)
+        (base / "tests/test_new.py").write_text(SAME, encoding="utf-8")
+        program(["run", "--suite", "tests", "--out", "r3.json"], base)
+        self.assertIs(report(base / "r3.json")["dirty"], True)
 
     def test_a_tree_that_is_no_repository_is_refused(self):
         base = tree({"tests/test_a.py": SAME}, repo=False)
@@ -543,6 +601,13 @@ class Join(unittest.TestCase):
                              {"schema": "bvh.ab.manifest/1",
                               "suites": ["tests", "extra/tests"], "outputs": ["r.json"]}),
                          "docs/ab/bad.json": "{}",
+                         "docs/ab/two.json": json.dumps(
+                             {"schema": "bvh.ab.manifest/1",
+                              "suites": ["tests", "extra/tests"],
+                              "outputs": ["r.json"]}),
+                         "docs/ab/case.json": json.dumps(
+                             {"schema": "bvh.ab.manifest/1", "suites": ["Tests"],
+                              "outputs": ["r.json"]}),
                          "extra/tests/test_e.py": SAME})
         cls.reports = cls.case / "reports"
         cls.reports.mkdir()
@@ -633,7 +698,7 @@ class Join(unittest.TestCase):
                      "--out", "r.json")
 
     def test_a_report_that_is_not_one_is_refused(self):
-        folder = self.variant(tests={"x": "maybe"})
+        folder = self.variant(tests={"tests/test_a.py::Same.test_same": "maybe"})
         self.refusal("report_invalid", "--suites", str(folder), "--out", "r.json")
 
     def test_a_report_of_another_suite_is_refused(self):
@@ -676,6 +741,73 @@ class Join(unittest.TestCase):
                                      "--out", "r.json"])
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out.getvalue())["refused"], "not_a_repository")
+
+    def test_a_root_that_is_not_the_top_of_its_tree_is_refused(self):
+        self.refusal("root_not_top", "--root", str(self.case / "tests"), "--out", "r.json")
+
+    def test_a_manifest_outside_the_root_is_refused(self):
+        outside = Path(tempfile.mkdtemp(prefix="run-report-manifest-")) / "m.json"
+        outside.write_text((self.case / "docs/ab/m.json").read_text(encoding="utf-8"),
+                           encoding="utf-8")
+        self.refusal("manifest_outside_root", "--manifest", str(outside),
+                     "--out", "r.json")
+
+    def test_a_suite_named_in_another_case_is_refused(self):
+        self.refusal("suite_case_differs", "--manifest", "docs/ab/case.json",
+                     "--out", "r.json")
+
+    def test_a_report_with_an_id_outside_its_suite_is_refused(self):
+        folder = self.variant(tests={"other/tests/test_x.py::Same.test_same": "pass"})
+        self.refusal("report_id_outside_suite", "--suites", str(folder),
+                     "--out", "r.json")
+
+    def test_an_empty_complete_report_of_a_suite_with_tests_is_refused(self):
+        folder = self.variant(tests={})
+        self.refusal("report_empty_suite", "--suites", str(folder), "--out", "r.json")
+
+    def test_a_dirty_that_is_not_a_flag_is_refused(self):
+        folder = self.variant(dirty="no")
+        self.refusal("report_invalid", "--suites", str(folder), "--out", "r.json")
+
+    def test_two_runs_in_one_folder_are_refused(self):
+        (self.case / "mixed").mkdir(exist_ok=True)
+        (self.case / "mixed/tests.json").write_bytes(self.good.read_bytes())
+        outcome = program(["run", "--suite", "extra/tests",
+                           "--out", str(self.case / "mixed/extra__tests.json")],
+                          self.case, None,
+                          {"GITHUB_RUN_ID": "8", "GITHUB_RUN_ATTEMPT": "1"})
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        self.refusal("run_mixed", "--suites", "mixed", "--manifest", "docs/ab/two.json",
+                     "--out", "r.json")
+
+    def test_the_manifest_at_commit_decides_the_hash(self):
+        base = tree({"tests/test_a.py": SAME, "out/.keep": "",
+                     "docs/ab/m.json": json.dumps(
+                         {"schema": "bvh.ab.manifest/1", "suites": ["tests"],
+                          "outputs": ["r.json"]})})
+        first = git(base, "rev-parse", "HEAD").stdout.strip()
+        first_blob = subprocess.run(["git", "-C", str(base), "cat-file", "blob",
+                                     "HEAD:docs/ab/m.json"],
+                                    capture_output=True, timeout=120).stdout
+        (base / "docs/ab/m.json").write_text(json.dumps(
+            {"schema": "bvh.ab.manifest/1", "suites": ["tests"],
+             "outputs": ["r.json"], "note": "second"}), encoding="utf-8")
+        git(base, *GIT, "commit", "-qam", "second")
+        outcome = program(["run", "--suite", "tests", "--out", "reports/tests.json"],
+                          base, None, {"GITHUB_RUN_ID": "9", "GITHUB_RUN_ATTEMPT": "1"})
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        for extra, expect in ((["--manifest-at", first], first_blob),
+                              ([], None)):
+            out = "at.json" if expect else "head.json"
+            done = program(["join", "--manifest", "docs/ab/m.json", "--suites", "reports",
+                            "--outputs", "out", "--run-id", "9", "--attempt", "1",
+                            "--sha", "HEAD", "--out", out] + extra, base)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            digest = report(base / out)["manifest_sha256"]
+            if expect is None:
+                self.assertNotEqual(digest, hashlib.sha256(first_blob).hexdigest())
+            else:
+                self.assertEqual(digest, hashlib.sha256(expect).hexdigest())
 
 
 class RealTree(unittest.TestCase):

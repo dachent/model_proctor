@@ -121,6 +121,19 @@ jobs:
           python -c "import sys, pathlib; sys.path.insert(0, 'scripts'); import install; t = pathlib.Path(sys.argv[1]); missing = [n for n in install.REQUIRED_AFTER_INSTALL if not (t / n).is_file()]; print('missing:', missing); sys.exit(1 if missing else 0)" $tools
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Test-Path (Join-Path $skills "model-proctor/SKILL.md"))) { Write-Host "skill not installed"; exit 1 }
+      - name: One report for arm B, when this tree carries the sprint's manifest
+        # Nobody has joined a real arm B artifact yet: this is the same join the
+        # sprint's compare reads, over this run's own reports. A tree without the
+        # manifest (before #173) says so; a refusal is red.
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path docs/ab/manifest.json)) { Write-Host "no docs/ab/manifest.json at this tree: no arm B report"; exit 0 }
+          New-Item -ItemType Directory -Force -Path evals/replay/out | Out-Null
+          python scripts/run_report.py join --manifest docs/ab/manifest.json --suites test-reports --outputs evals/replay/out --run-id ${{ github.run_id }} --attempt ${{ github.run_attempt }} --sha HEAD --out report.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $r = Get-Content report.json -Raw | ConvertFrom-Json
+          Write-Host "arm B report: status=$($r.status) tests=$($r.tests.PSObject.Properties.Name.Count) absent=$($r.absent -join ',')"
       - name: Keep this run's per-test reports
         # Even a failed run must leave its reports behind: they are the arm's
         # evidence for the sprint compare, and a red suite is the case they matter most.
@@ -131,4 +144,5 @@ jobs:
           path: |
             test-reports/
             current-counts.json
+            report.json
           if-no-files-found: warn
