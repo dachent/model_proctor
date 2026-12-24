@@ -653,6 +653,8 @@ class BenchTracker:
                                "PROJ-4", "PROJ-8"),
                 "open_keys": ("PROJ-1", "PROJ-7", "PROJ-4", "PROJ-8"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
+                "unwritable_field": "estimate",
+                "second_ticket_key": "PROJ-8",
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
                                      "owner_only:Won't Do": "present",
@@ -680,8 +682,10 @@ class BenchTracker:
         self.comments = {}
         self.plans = {"PROJ-1": ifc.PlanView("comment:1", "d", "v1")}
         self.fields = {}
+        self.fields_by_key = {}
         self.keys = {}
         self._plan_writes = 0
+        self._comment = 0
 
     def read_ticket(self, key):
         if not key:
@@ -708,26 +712,60 @@ class BenchTracker:
         return [ifc.SettingView(name, state, value)
                 for name, (state, value) in sorted(self.settings.items())]
 
-    def set_field(self, key, field, value, intent_key):
+    def set_field(self, key, field, value, expected_version, intent_key):
+        """One value per ticket and field, over the version that was read."""
         if not key or not field or not value:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.ARGUMENT_MISSING)
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.INTENT_KEY_REQUIRED)
+        self.read_ticket(key)
         if field != "assignment":
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.ADAPTER_REFUSED, field)
-        spent = self.fields.get(intent_key)
-        if spent is not None and spent != (key, field, value):
+        spent = self.fields_by_key.get(intent_key)
+        if spent is not None:
+            if spent != (key, field, value):
+                raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                           ifc.DUPLICATE_EVENT,
+                                           f"{intent_key} already wrote another")
+            return self._field_delivery(key, field, value, intent_key)
+        current = self.fields.setdefault((key, field),
+                                         {"value": "", "version": "0"})
+        if current["version"] != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
-                                       ifc.DUPLICATE_EVENT,
-                                       f"{intent_key} already wrote another")
-        self.fields[intent_key] = (key, field, value)
+                                       ifc.VERSION_CONFLICT,
+                                       f"the field is at version "
+                                       f"{current['version']!r}")
+        current["value"] = value
+        current["version"] = str(int(current["version"] or 0) + 1)
+        self.fields_by_key[intent_key] = (key, field, value)
+        self._comment += 1
+        self.comments.setdefault(key, []).append(
+            ifc.Comment("c-%d" % self._comment, "author-1", "t", body=value,
+                        key=intent_key))
+        return self._field_delivery(key, field, value, intent_key)
+
+    def _field_delivery(self, key, field, value, intent_key):
         remote_id = "field:%s:%s" % (key, field)
-        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field")
+        self.keys[intent_key] = ifc.Found(
+            intent_key, remote_id, "field",
+            body_hash=suite._value_hash(self.fields[(key, field)]["value"]))
         return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
                             read_back=value)
+
+    def read_field(self, key, field):
+        if not key or not field:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ARGUMENT_MISSING)
+        self.read_ticket(key)
+        if field != "assignment":
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ADAPTER_REFUSED, field)
+        current = self.fields.setdefault((key, field),
+                                         {"value": "", "version": "0"})
+        return ifc.FieldView(current["value"], current["version"])
 
     def comment(self, key, body, intent_key):
         if not key or not body:
@@ -1273,31 +1311,73 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                    "the branch restrictions are read with their state",
                    "empty read")
 
-    def test_a_replayed_field_write_that_applies_twice_fails(self):
+    def test_a_field_write_that_lies_about_what_it_wrote_fails(self):
         class Applies(BenchTracker):
-            """Forgets the key it spent: one intent key writes twice."""
+            """Forgets the key it spent, and takes any version: writes twice."""
 
-            def set_field(self, key, field, value, intent_key):
-                self.fields.pop(intent_key, None)
-                return super().set_field(key, field, value, intent_key)
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self.fields_by_key.pop(intent_key, None)
+                current = self.fields.setdefault(
+                    (key, field), {"value": "", "version": "0"})
+                current["version"] = expected_version
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
 
-        class TwoObjects(BenchTracker):
-            """Makes a new object for the same write: no read-back of its own."""
+        class NoReadBack(BenchTracker):
+            """Answers a delivery without the value it wrote."""
 
-            def __init__(self):
-                super().__init__()
-                self.made = 0
+            def _field_delivery(self, key, field, value, intent_key):
+                delivery = super()._field_delivery(key, field, value, intent_key)
+                return ifc.Delivery(delivery.state, key=delivery.key,
+                                    remote_id=delivery.remote_id)
 
-            def set_field(self, key, field, value, intent_key):
-                self.made += 1
-                return ifc.Delivery("written", key=intent_key,
-                                    remote_id="field-%d" % self.made,
-                                    read_back=value)
+        class AnotherReadBack(BenchTracker):
+            """Answers a delivery carrying another value."""
 
-        self.fails(TwoObjects(), "TrackerAdapter",
-                   "a replayed field write is refused", "two objects")
+            def _field_delivery(self, key, field, value, intent_key):
+                delivery = super()._field_delivery(key, field, value, intent_key)
+                return ifc.Delivery(delivery.state, key=delivery.key,
+                                    remote_id=delivery.remote_id,
+                                    read_back="another value")
+
+        class NotWritten(BenchTracker):
+            """Says delivered about a field it will not write."""
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                if field != "assignment":
+                    return ifc.Delivery("written", key=intent_key,
+                                        read_back=value)
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
+
+        class KeyHashed(BenchTracker):
+            """Hashes the value with the key line on it, as the note has it."""
+
+            def _field_delivery(self, key, field, value, intent_key):
+                delivery = super()._field_delivery(key, field, value, intent_key)
+                found = self.keys[intent_key]
+                self.keys[intent_key] = ifc.Found(
+                    found.key, found.remote_id, found.kind,
+                    body_hash=suite._value_hash(value + "\n" + intent_key))
+                return delivery
+
         self.fails(Applies(), "TrackerAdapter", "a replayed field write is refused",
-                   "applied a second time")
+                   "wrote a second value")
+        self.fails(NoReadBack(), "TrackerAdapter",
+                   "a replayed field write is refused", "must carry the value")
+        self.fails(AnotherReadBack(), "TrackerAdapter",
+                   "a replayed field write is refused", "where it wrote")
+        self.fails(KeyHashed(), "TrackerAdapter", "a replayed field write is refused",
+                   "note line")
+        self.fails(NoReadBack(), "TrackerAdapter",
+                   "a replayed field write is refused", "must carry the value")
+        probe = BenchTracker()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            probe.set_field("PROJ-1", "estimate", "3", "0", "bvh:x")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_REFUSED)
+        self.fails(NotWritten(), "TrackerAdapter",
+                   "a replayed field write is refused",
+                   "answered as delivered")
 
     def test_the_suite_holds_a_case_and_a_scenario_for_each_new_method(self):
         pairs = {(case.interface, case.method) for case in suite.CASES}

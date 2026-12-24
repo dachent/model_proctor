@@ -29,6 +29,7 @@ What it is built to show, because the rules it stands in for are proved here:
 No network, no policy, no clock: every value is invented and every state is in
 this file. Stdlib only, Python 3.10.
 """
+import hashlib
 import os
 import sys
 
@@ -47,6 +48,11 @@ ASSIGNMENT_FIELD = "assignment"
 # What publish_plan takes as its expected_version for a first publish: the
 # version a home that holds no plan answers with.
 FIRST_VERSION = ""
+
+
+def _value_hash(value):
+    """The hash a field write's Found carries: the value, alone."""
+    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
 
 
 def _open(tickets, keys):
@@ -81,6 +87,7 @@ class FakeTracker:
         self.comments = {}
         self.plans = {TICKET: ifc.PlanView("comment:1", "d", "v1")}
         self.fields = {}
+        self.fields_by_key = {}
         self.keys = {}
         self.pages_read = 0
         self.writes = 0
@@ -94,6 +101,8 @@ class FakeTracker:
                 "open_keys": ("PROJ-1", "PROJ-7", "PROJ-4", "PROJ-8"),
                 "cycle_keys": CYCLE,
                 "field_name": ASSIGNMENT_FIELD,
+                "unwritable_field": "estimate",
+                "second_ticket_key": "PROJ-8",
                 "tracker_settings": {name: state
                                      for name, (state, _value)
                                      in self.settings.items()}}
@@ -244,7 +253,8 @@ class FakeTracker:
         return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
                             plan.digest, plan.version, plan.body)
 
-    def set_field(self, key, field, value, intent_key):
+    def set_field(self, key, field, value, expected_version, intent_key):
+        """One value per ticket and field, over the version that was read."""
         if not key or not field or not value:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.ARGUMENT_MISSING)
@@ -255,13 +265,46 @@ class FakeTracker:
         if field != ASSIGNMENT_FIELD:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
                                        ifc.ADAPTER_REFUSED, field)
-        spent = self.fields.get(intent_key)
-        if spent is not None and spent != (key, field, value):
+        spent = self.fields_by_key.get(intent_key)
+        if spent is not None:
+            if spent != (key, field, value):
+                raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                           ifc.DUPLICATE_EVENT,
+                                           f"{intent_key} already wrote another")
+            return self._field_delivery(key, field, value, intent_key)
+        current = self.fields.setdefault(
+            (key, field), {"value": "", "version": "0"})
+        if current["version"] != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
-                                       ifc.DUPLICATE_EVENT,
-                                       f"{intent_key} already wrote another")
-        self.fields[intent_key] = (key, field, value)
+                                       ifc.VERSION_CONFLICT,
+                                       f"the field is at version "
+                                       f"{current['version']!r}")
+        current["value"] = value
+        current["version"] = str(int(current["version"] or 0) + 1)
+        self.fields_by_key[intent_key] = (key, field, value)
+        # the key lives in a note comment, written after the field
+        self.writes += 1
+        note = ifc.Comment("c-%d" % self.writes, "author-1",
+                           "2026-12-24T00:00:00", body=value, key=intent_key)
+        self.comments.setdefault(key, []).append(note)
+        return self._field_delivery(key, field, value, intent_key)
+
+    def _field_delivery(self, key, field, value, intent_key):
         remote_id = "field:%s:%s" % (key, field)
-        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field")
+        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field",
+                                          body_hash=_value_hash(
+                                              self.fields[(key, field)]["value"]))
         return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
                             read_back=value)
+
+    def read_field(self, key, field):
+        if not key or not field:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ARGUMENT_MISSING)
+        self.read_ticket(key)
+        if field != ASSIGNMENT_FIELD:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ADAPTER_REFUSED, field)
+        current = self.fields.setdefault(
+            (key, field), {"value": "", "version": "0"})
+        return ifc.FieldView(current["value"], current["version"])
