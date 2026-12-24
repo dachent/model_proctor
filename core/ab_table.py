@@ -87,14 +87,32 @@ def judge_item(happening_: str, kinds: set) -> Tuple[str, str]:
     return item, (effect if met else otherwise)
 
 
+def _in_scope(path: str) -> bool:
+    return path.startswith("tests/") or "/tests/" in path
+
+
+def _is_id(name: str) -> bool:
+    return isinstance(name, str) and "::" in name
+
+
+def _method(name: str) -> str:
+    return name.split("::", 1)[1] if _is_id(name) else ""
+
+
 class Declared:
     """The declarations of one record, each checked against its own step.
 
-    Every step is the PR's merge against its first parent: the facts hold, per
-    merge, the test files and ids it changed. A row is true only when that step
-    did exactly what the row says (a rename needs its `from` gone and its `to`
-    new). The net result A to B is judged afterwards, so what two steps cancel
-    out needs nothing, and no row is ever added up with another.
+    Every step is a pull request's merge against its first parent (`facts
+    ["steps"]`): the test files it made, changed or dropped and the ids that came
+    or went over all test files of its two trees. A row is true only when that
+    step did exactly what the row says — `added` an id the step brought,
+    `dropped` one it lost, `renamed` only a `from` gone and a `to` new, `changed`
+    a file it touched (or the `to` of its own true move) or an id it touched or
+    whose result changed. A row is never true because the net result changed
+    somewhere else: that fallback accepted a lost test renamed onto an existing
+    one. The net result A to B decides afterwards only whether an item an
+    undeclared step change left behind still differs; what two steps cancel out
+    needs nothing.
     """
 
     def __init__(self, facts: Dict[str, Any], moved: Dict[str, str] = None,
@@ -110,152 +128,397 @@ class Declared:
                 row["registered"] = where
                 row["pr"] = block.get("pr")
                 (self.rows if where == "preregistered" else self.late).append(row)
-        self.steps = {step.get("pr"): step for step in facts.get("steps") or []}
+        self.step_list = list(facts.get("steps") or [])
+        self.steps: Dict[Any, Dict[str, Any]] = {}
+        for step in self.step_list:
+            for number in step.get("prs") or [step.get("pr")]:
+                self.steps[number] = step
+        self.up = {step.get("merge"): step.get("first_parent") for step in self.step_list}
+        order = (facts.get("git") or {}).get("commits") or []
+        self.pos = {sha: number for number, sha in enumerate(order)}
         runs = facts.get("runs") or {}
-        self.before = set(results_of(runs.get("reference") or {}))
-        after = results_of(runs.get("candidate") or {})
-        self.after = set(after)
-        self.after_results = after
+        self.before_results = results_of(runs.get("reference") or {})
+        self.after_results = results_of(runs.get("candidate") or {})
+        self.before = set(self.before_results)
+        self.after = set(self.after_results)
+        ids = (facts.get("git") or {}).get("ids") or {}
+        self.base_ids = {one for rows in (ids.get("base") or {}).values() for one in rows}
+        self.head_ids = {one for rows in (ids.get("head") or {}).values() for one in rows}
+        entries = (facts.get("tests_files") or {})
+        self.base_files = entries.get("base") or (runs.get("reference") or {}).get("files") or {}
+        self.head_files = entries.get("head") or (runs.get("candidate") or {}).get("files") or {}
+        self._truth: Dict[int, bool] = {}
+        self._cache: Dict[Any, Any] = {}
 
-    def fits(self, row: Dict[str, Any]) -> bool:
-        """Did the row's own step do it, or the net result? (ruling 1a and 1c)"""
-        return self._step_fits(row) or self._net_fits(row)
+    # -- one row, one step -------------------------------------------------
+    def step_of(self, row: Dict[str, Any]):
+        return self.steps.get(row.get("pr"))
 
-    def _net_fits(self, row: Dict[str, Any]) -> bool:
-        """A row is true when the net result is the happened thing of that kind."""
-        name = row.get("from") if row.get("kind") == "renamed" else row.get("test")
-        if not isinstance(name, str):
-            return False
-        state = self.moved.get(name)
-        if state is None:
-            return False
-        was = self.after_results.get(name)
-        before = None
-        for arm in ("reference", "repeat"):
-            before = None
-        is_output = name in self.outputs
-        happened = happening(state, None, was, is_output)
-        _row = row_for(happened)
-        kinds = _row[2]
-        kind = row.get("kind")
-        return any(kind in group for group in kinds)
+    def _files(self, step) -> Dict[str, str]:
+        return step.get("files") or {}
 
-    def _step_fits(self, row: Dict[str, Any]) -> bool:
-        """Did the row's own step do exactly what the row says? (ruling 1a)"""
-        step = self.steps.get(row.get("pr"))
-        if step is None:
+    def _rename_sides(self, step) -> set:
+        key = ("sides", id(step))
+        if key not in self._cache:
+            self._cache[key] = {one for pair in step.get("renamed") or [] for one in pair}
+        return self._cache[key]
+
+    def _rename_tos(self, step) -> set:
+        """The `to` of every true file rename row of this step."""
+        key = ("tos", id(step))
+        if key not in self._cache:
+            found = set()
+            for row in self.rows:
+                if row.get("kind") == "renamed" and self.step_of(row) is step \
+                        and not _is_id(row.get("from")) and not _is_id(row.get("to")) \
+                        and self.true(row):
+                    found.add(row["to"])
+            self._cache[key] = found
+        return self._cache[key]
+
+    def _id_exists_after(self, name: str, step) -> bool:
+        gone, came = step.get("gone") or {}, step.get("new") or {}
+        if name in gone:
             return False
-        files = dict(step.get("files") or [])
-        added = set(step.get("added") or [])
-        dropped = set(step.get("dropped") or [])
-        kept = set(step.get("kept") or [])
-        kind = row.get("kind")
-        if kind == "renamed":
-            old, new = row.get("from"), row.get("to")
-            if not (isinstance(old, str) and isinstance(new, str)):
-                return False
-            if "::" in old or "::" in new:
-                return old in dropped and new in added
-            return files.get(old) == "D" and files.get(new) == "A"
-        test = row.get("test") or ""
-        is_id = "::" in test
-        path = test.split("::", 1)[0] if is_id else test
-        renames = [one for one in step.get("renamed") or []]
-        moved_to = {new for _old, new in renames}
-        if not is_id and path not in files and "/tests/" not in path \
-                and not path.startswith("tests/") and path not in self.outputs:
-            return True            # a path outside the tests and the outputs
-        if kind == "changed":
-            if files.get(path) == "M":
+        if name in came:
+            return True
+        path = name.split("::", 1)[0]
+        info = (step.get("changed_ids") or {}).get(path)
+        return True if info is None else name in (info.get("after") or [])
+
+    def _touched(self, name: str, step) -> bool:
+        path = name.split("::", 1)[0]
+        if name in (step.get("gone") or {}) or name in (step.get("new") or {}):
+            return True
+        sides = self._rename_sides(step)
+        files = self._files(step)
+        if path in files or path in sides:
+            return True
+        for one in (step.get("modules") or {}).get(path) or []:
+            if one in files or one in sides:
                 return True
-            if not is_id:
-                if path in moved_to:
-                    return True    # the new path of a move: `changed` for it
-                # the same PR may rename onto it by hand (edited while moved)
-                for other in self.rows:
-                    if other.get("kind") == "renamed" \
-                            and other.get("pr") == row.get("pr") \
-                            and other.get("to") == path \
-                            and files.get(other.get("from")) == "D":
-                        return True
-                return False
-            return (test in kept or test in added) and path in files
-        if kind == "added":
-            return (test in added) if is_id else files.get(path) == "A"
-        if kind == "dropped":
-            return (test in dropped) if is_id else files.get(path) == "D"
-        if kind == "newly_skipped":
-            touched_later = any(other.get("pr") != row.get("pr")
-                                and any(one[0] == path
-                                        for one in other.get("files") or [])
-                                for other in self.steps.values())
-            if is_id:
-                return (path in files or test in kept or test in added) \
-                    and (touched_later or self.after_results.get(test) == "skipped")
-            return any(self.after_results.get(one) == "skipped"
-                       for one in self.after if one.startswith(path + "::"))
         return False
 
-    def counterpart(self, name: str) -> str:
-        """The id on the other side of a true rename that names this one, or ""."""
-        is_id = "::" in name
-        path = name.split("::", 1)[0] if is_id else name
-        method = name.split("::", 1)[1] if is_id else ""
+    def true(self, row: Dict[str, Any]) -> bool:
+        """Did the row's own step do exactly what the row says? (ruling 1a)"""
+        key = id(row)
+        if key in self._truth:
+            return self._truth[key]
+        self._truth[key] = False          # a rename row cannot make itself true
+        step = self.step_of(row)
+        ok = False
+        if step is not None and row.get("registered") == "preregistered":
+            ok = self._true_in(row, step)
+        self._truth[key] = ok
+        return ok
+
+    def _true_in(self, row: Dict[str, Any], step) -> bool:
+        kind = row.get("kind")
+        if kind == "renamed":
+            return self._rename_true(row, step)
+        name = row.get("test")
+        if not isinstance(name, str) or not name:
+            return False
+        if name in self.outputs:
+            state = self.moved.get(name)
+            return {"added": ADDED, "dropped": GONE,
+                    "changed": CHANGED}.get(kind) == state
+        path = name.split("::", 1)[0]
+        files = self._files(step)
+        if kind == "newly_skipped":
+            return self._skip_true(name, step, path)
+        if _is_id(name):
+            if kind == "added":
+                return name in (step.get("new") or {})
+            if kind == "dropped":
+                return name in (step.get("gone") or {})
+            if kind == "changed":
+                return self._changed_id_true(name, step, path)
+            return False
+        if not _in_scope(path):
+            return True            # a path outside the tests and the outputs
+        status = files.get(path)
+        if kind == "added":
+            return status == "A"
+        if kind == "dropped":
+            return status == "D"
+        if kind == "changed":
+            if status == "M":
+                return True
+            return path in self._rename_tos(step)
+        return False
+
+    def _changed_id_true(self, name: str, step, path: str) -> bool:
+        if not self._id_exists_after(name, step):
+            return False
+        files = self._files(step)
+        sides = self._rename_sides(step)
+        if files.get(path) == "M" or path in sides:
+            return True
+        for one in (step.get("modules") or {}).get(path) or []:
+            if files.get(one) == "M" or one in sides:
+                return True
+        was, now = self.before_results.get(name), self.after_results.get(name)
+        return (name in self.before and name in self.after and was != now)
+
+    def _is_later(self, other, step) -> bool:
+        """Is `other` after `step` on the first-parent line?"""
+        current = other.get("first_parent")
+        for _ in range(len(self.step_list) + 2):
+            if current == step.get("merge"):
+                return True
+            found = self.up.get(current)
+            if not found or found == current:
+                return False
+            current = found
+        return False
+
+    def _later_touched(self, name: str, step) -> bool:
+        """Did a step after this one touch the id's file (and so end its skip)?"""
+        path = name.split("::", 1)[0]
+        for other in self.step_list:
+            if other is step or not self._is_later(other, step):
+                continue
+            files = self._files(other)
+            sides = self._rename_sides(other)
+            if path in files or path in sides:
+                return True
+            if any(one in files or one in sides
+                   for one in (other.get("modules") or {}).get(path) or []):
+                return True
+            if name in (other.get("gone") or {}) or name in (other.get("new") or {}):
+                return True
+        return False
+
+    def _skip_true(self, name: str, step, path: str) -> bool:
+        """`newly_skipped`: a statement about the results (ruling 1, 3)."""
+        if _is_id(name):
+            if not self._id_exists_after(name, step):
+                return False
+            if self.after_results.get(name) == "skipped":
+                if self._touched(name, step):
+                    return True
+                return self.before_results.get(name) == "skipped"   # an environment skip
+            # the skip ended later: the row was true when its own step made it
+            return self._touched(name, step) and self._later_touched(name, step)
+        if not self._touched(path, step):
+            return False
+        return any(value == "skipped" for key, value in self.after_results.items()
+                   if key.startswith(path + "::"))
+
+    def _rename_true(self, row: Dict[str, Any], step) -> bool:
+        old, new = row.get("from"), row.get("to")
+        if not (isinstance(old, str) and isinstance(new, str) and old and new):
+            return False
+        if _is_id(old) != _is_id(new):
+            return False
+        if _is_id(old):
+            return old in (step.get("gone") or {}) and new in (step.get("new") or {})
+        files = self._files(step)
+        return files.get(old) == "D" and files.get(new) == "A"
+
+    # -- the step's own items and what the rows cover ----------------------
+    def _changed_file_edit(self, step, path: str) -> bool:
+        """Is the edit of a moved-onto file named by a `changed` row of its step?"""
         for row in self.rows:
-            if row.get("kind") != "renamed" or not self.fits(row):
+            if self.step_of(row) is not step or not self.true(row):
+                continue
+            if row.get("kind") == "changed":
+                test = row.get("test") or ""
+                if test == path or test.startswith(path + "::"):
+                    return True
+        return False
+
+    def _covers(self, row: Dict[str, Any], step) -> set:
+        """The step's items this true row names (a file covers its ids by the table)."""
+        covered = set()
+        kind = row.get("kind")
+        files = self._files(step)
+        if kind == "renamed":
+            old, new = row["from"], row["to"]
+            if _is_id(old) or _is_id(new):
+                covered.add(old)
+                covered.add(new)
+                return covered
+            covered.add(old)
+            identical = [list(pair) for pair in step.get("renamed") or []]
+            if [old, new] in identical or self._changed_file_edit(step, new):
+                covered.add(new)
+            gone_methods = {_method(one) for one, home in
+                            (step.get("gone") or {}).items() if home == old}
+            came_methods = {_method(one) for one, home in
+                            (step.get("new") or {}).items() if home == new}
+            paired = gone_methods & came_methods
+            for one, path in (step.get("gone") or {}).items():
+                if path == old and _method(one) in paired:
+                    covered.add(one)
+            for one, path in (step.get("new") or {}).items():
+                if path == new and _method(one) in paired:
+                    covered.add(one)
+            return covered
+        name = row.get("test") or ""
+        path = name.split("::", 1)[0]
+        if not _is_id(name):
+            if files.get(path) in ("A", "D", "M"):
+                covered.add(path)
+                for one, home in (step.get("gone") if files.get(path) == "D"
+                                  else step.get("new") if files.get(path) == "A"
+                                  else {}).items():
+                    if home == path:
+                        covered.add(one)
+            return covered
+        if name in (step.get("new") or {}):
+            covered.add(name)
+        if name in (step.get("gone") or {}):
+            covered.add(name)
+        if kind == "changed" and (files.get(path) == "M"
+                                  or path in self._rename_tos(step)):
+            covered.add(path)      # an id row `changed` still covers its file
+        return covered
+
+    def uncovered(self) -> Dict[str, List[str]]:
+        """{step key: the step's items that no true row of that step covers}."""
+        out: Dict[str, List[str]] = {}
+        for step in self.step_list:
+            items = set(step.get("files") or {})
+            items |= set(step.get("gone") or {})
+            items |= set(step.get("new") or {})
+            covered: set = set()
+            for row in self.rows:
+                if self.step_of(row) is step and self.true(row):
+                    covered |= self._covers(row, step)
+            left = sorted(items - covered)
+            if left:
+                out[step.get("merge") or str(step.get("pr"))] = left
+        return out
+
+    def gone_at_end(self, name: str) -> bool:
+        """Is this lost id accounted for by the last step that touched its file?
+
+        A file that was dropped and later re-added under the same path is the
+        last word of the sprint on that path: an id of the base it no longer
+        brings is lost there, and the earlier `dropped` row of the file cannot
+        speak for the file that came back.
+        """
+        path = name.split("::", 1)[0]
+        last = None
+        for step in self.step_list:
+            files = self._files(step)
+            if not (path in files or path in self._rename_sides(step)
+                    or name in (step.get("gone") or {})
+                    or name in (step.get("new") or {})):
+                continue
+            if last is None or self.pos.get(step.get("merge"), -1) < \
+                    self.pos.get(last.get("merge"), -1):
+                last = step
+        if last is None:
+            return True
+        if (self._files(last).get(path) != "A"):
+            return True                  # gone already, or the file went with it
+        covered: set = set()
+        for row in self.rows:
+            if self.step_of(row) is last and self.true(row):
+                covered |= self._covers(row, last)
+        return name in covered
+
+    def differs(self, name: str) -> bool:
+        """Does this item differ between base and head (ruling 1c)?"""
+        if _is_id(name):
+            if (name in self.base_ids) != (name in self.head_ids):
+                return True
+            return self.before_results.get(name) != self.after_results.get(name)
+        return self.base_files.get(name) != self.head_files.get(name)
+
+    # -- what a name's true rows say ---------------------------------------
+    def _paired(self, step, old: str, new: str, name: str) -> bool:
+        """Does a file move cover this id's Class.method (same on both sides)?"""
+        method = _method(name)
+        if not method:
+            return False
+        gone = {_method(one) for one, home in (step.get("gone") or {}).items()
+                if home == old}
+        came = {_method(one) for one, home in (step.get("new") or {}).items()
+                if home == new}
+        return method in gone and method in came
+
+    def _one_back(self, name: str) -> str:
+        for row in self.rows:
+            if row.get("kind") != "renamed" or not self.true(row):
                 continue
             old, new = row["from"], row["to"]
-            if not is_id:
-                if name == old:
-                    return new
-                if name == new:
-                    return old
-                continue
-            if name == old:
-                return new if "::" in new else "%s::%s" % (new, method)
             if name == new:
-                return old if "::" in old else "%s::%s" % (old, method)
-            if "::" not in old and path == old:
-                return "%s::%s" % (new, method)
-            if "::" not in new and path == new:
-                return "%s::%s" % (old, method)
+                return old
+            if _is_id(name) and not _is_id(new):
+                path = name.split("::", 1)[0]
+                if path == new and not _is_id(old) \
+                        and self._paired(self.step_of(row), old, new, name):
+                    return "%s::%s" % (old, _method(name))
         return ""
+
+    def _one_forward(self, name: str) -> str:
+        for row in self.rows:
+            if row.get("kind") != "renamed" or not self.true(row):
+                continue
+            old, new = row["from"], row["to"]
+            if name == old:
+                return new
+            if _is_id(name) and not _is_id(old):
+                path = name.split("::", 1)[0]
+                if path == old and not _is_id(new) \
+                        and self._paired(self.step_of(row), old, new, name):
+                    return "%s::%s" % (new, _method(name))
+        return ""
+
+    def back(self, name: str) -> str:
+        """The name this item had at the base, following true moves backwards."""
+        for _ in range(32):
+            found = self._one_back(name)
+            if not found or found == name:
+                return name
+            name = found
+        return name
+
+    def forward(self, name: str) -> str:
+        for _ in range(32):
+            found = self._one_forward(name)
+            if not found or found == name:
+                return name
+            name = found
+        return name
+
+    def counterpart(self, name: str) -> str:
+        """The name on the other side of a true rename that names this one, or ""."""
+        found = self._one_back(name) or self._one_forward(name)
+        return found
+
+    def kind_of(self, name: str) -> str:
+        return self.moved.get(name) or ""
 
     def kinds(self, name: str) -> Tuple[set, bool]:
         """(the kinds of the true rows that name this item, whether a true rename moved it)."""
-        is_id = "::" in name
+        is_id = _is_id(name)
         path = name.split("::", 1)[0] if is_id else name
         kinds, rename = set(), False
         for row in self.rows:
-            if not self.fits(row):
+            if not self.true(row):
                 continue
             if row.get("kind") == "renamed":
                 old, new = row["from"], row["to"]
                 if is_id:
-                    method = name.split("::", 1)[1]
-                    to_id = new if "::" in new else "%s::%s" % (new, method)
-                    from_id = old if "::" in old else "%s::%s" % (old, method)
-                    if name == old and (to_id in self.after or (
-                            "::" not in new and _has_method(self.after, method))):
+                    if name in (old, new):
                         rename = True
-                    elif name == new and (from_id in self.before or (
-                            "::" not in old and _has_method(self.before, method))):
-                        rename = True
-                    elif "::" not in old and path == old and (
-                            to_id in self.after or _has_method(self.after, method)):
-                        rename = True
-                    elif "::" not in new and path == new and (
-                            from_id in self.before or _has_method(self.before, method)):
-                        rename = True
-                elif name in (old, new) and "::" not in old and "::" not in new:
+                    elif not _is_id(old) and not _is_id(new) and path in (old, new):
+                        step = self.step_of(row)
+                        if self._paired(step, old, new, name):
+                            rename = True
+                elif name in (old, new) and not _is_id(old) and not _is_id(new):
                     rename = True
                 continue
-            test = row["test"]
+            test = row.get("test")
             if test == name:
                 kinds.add(row["kind"])
-            elif is_id and test == path:
-                if row["kind"] in FILE_KINDS:
-                    kinds.add(row["kind"])
+            elif is_id and test == path and row["kind"] in FILE_KINDS:
+                kinds.add(row["kind"])
             elif not is_id and test.startswith(name + "::") \
                     and row["kind"] in FILE_KINDS:
                 kinds.add(row["kind"])
@@ -263,11 +526,26 @@ class Declared:
 
     def identical(self, old: str, new: str) -> bool:
         """Did one step move `old` to `new` with the same bytes and mode?"""
-        for step in self.steps.values():
+        for step in self.step_list:
             for pair in step.get("renamed") or []:
                 if list(pair) == [old, new]:
                     return True
         return False
+
+    def rename_source(self, path: str) -> str:
+        """The base path a true file move took into `path`, or ""."""
+        for row in self.rows:
+            if row.get("kind") == "renamed" and self.true(row) \
+                    and row.get("to") == path and not _is_id(path):
+                return row.get("from") or ""
+        return ""
+
+    def is_moved_edit(self, path: str) -> bool:
+        """Is this file a move's `to` whose bytes differ from its `from`?"""
+        source = self.rename_source(path)
+        if not source:
+            return False
+        return self.base_files.get(source) != self.head_files.get(path)
 
     def names(self) -> List[Dict[str, Any]]:
         return list(self.rows)
@@ -276,7 +554,7 @@ class Declared:
         """The items whose own row is not true for its step (ruling 1a)."""
         out: List[str] = []
         for row in self.rows:
-            if not self.fits(row):
+            if not self.true(row):
                 out.append(row.get("from") if row.get("kind") == "renamed"
                            else row.get("test"))
         return sorted({one for one in out if isinstance(one, str) and one})
@@ -293,7 +571,7 @@ class Declared:
 
     def renames(self) -> List[Tuple[str, str]]:
         return [(row["from"], row["to"]) for row in self.rows
-                if row.get("kind") == "renamed"]
+                if row.get("kind") == "renamed" and self.true(row)]
 
     def late_names(self) -> List[str]:
         """The items a late declaration names, both sides of a rename."""
@@ -304,10 +582,3 @@ class Declared:
             else:
                 out.append(row.get("test"))
         return [one for one in out if isinstance(one, str) and one]
-
-
-def judge_item(happening_: str, kinds: set) -> Tuple[str, str]:
-    """(ledger item, effect) for one item, read from the one table."""
-    _name, item, groups, effect, otherwise = row_for(happening_)
-    met = all(any(one in kinds for one in group) for group in groups)
-    return item, (effect if met else otherwise)
