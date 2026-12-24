@@ -501,8 +501,18 @@ class Declared:
         One pass over the true rename rows as the line lists them, so a name used
         again later is not chased backwards (a→t, t→a, a→t ends at t), and a
         file moved with the item in it carries an id the tree reader never saw.
+        Within one step the id rows go first: a `renamed` of the test is what the
+        file move then leaves alone, and a file row read first would lose it.
         """
-        for row in self._ordered_renames(backwards=False):
+        rows = self._ordered_renames(backwards=False)
+        ordered = []
+        for row in rows:
+            steps = self.step_of(row)
+            where = self.line.get(steps[0].get("merge")) if steps else None
+            ordered.append((where if where is not None else -1,
+                            0 if _is_id(row.get("from")) or _is_id(row.get("to"))
+                            else 1, row))
+        for _where, _kind, row in sorted(ordered, key=lambda one: (-one[0], one[1])):
             if row.get("kind") != "renamed" or not self.true(row):
                 continue
             old, new = row["from"], row["to"]
