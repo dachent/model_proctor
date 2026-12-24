@@ -1499,6 +1499,57 @@ class DerivedTest(TrainCase):
         self.assertEqual(fx.show(landed, "derived.json"), fx.show(base, "derived.json"))
         self.assertIsNone(fx.show(landed, "v.py"), "the .gitattributes PR is left out whole")
 
+    def test_a_stacked_pr_that_merged_the_base_does_not_own_the_bases_files(self):
+        # N1: PR 2 is stacked on PR 1 and has merged the newer base, so it has
+        # two merge bases with the base branch; git's three-dot diff picks PR 1
+        # and the counts.txt the base regenerated looks like PR 2's own change.
+        # A path is the PR's own only when it differs from every merge base.
+        nl = chr(10)
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branches({"pr/1": {"inputs/1.txt": "1" + nl},
+                     "pr/9": {"inputs/9.txt": "9" + nl}})
+        root = fx.head(BASE_REF)
+        first = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 9, "ref": "pr/9"}]))
+        self.assertEqual(first["landed"], [[9]])
+        # PR 1 is made again from the old base, with a commit newer than the
+        # base's, so git's own three-dot diff picks PR 1 as the base
+        time.sleep(1.1)
+        fx.git_ok("fetch", "--quiet", "origin")
+        fx.git_ok("checkout", "-qf", "-B", "pr/1", root)
+        fx.write("inputs/1.txt", "1" + nl)
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "-qm", "one")
+        fx.git_ok("push", "-qf", "origin", "pr/1")
+        fx.git_ok("checkout", "-qf", "-B", "pr/2", fx.head("pr/1"))
+        fx.git_ok("merge", "-q", "--no-edit", fx.head(BASE_REF))
+        fx.write("notes2.txt", "two" + nl)
+        fx.git_ok("add", "-A")
+        fx.git_ok("commit", "-qm", "two")
+        fx.git_ok("push", "-qf", "origin", "pr/2")
+        second = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertEqual(second["landed"], [[1]])
+        self.assertEqual(len(fx.git_ok("merge-base", "--all", fx.head(BASE_REF),
+                                       fx.head("pr/2"), git_dir=fx.remote).split()), 2,
+                         "the scene needs two merge bases")
+        # PR 3 really edits the derived file in the same scene: it stays out
+        fx.branch("pr/3", {"counts.txt": "hand edit" + nl})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}, {"number": 2, "ref": "pr/2",
+                                                "depends_on": (1,)},
+                 {"number": 3, "ref": "pr/3"}]))
+        self.assertIsNone(report["refused"], report)
+        self.assertEqual(report["landed"], [[2]], report)
+        batch = self.batch(report)
+        rows = {row["number"]: row["decision"] for row in batch["prs"]}
+        self.assertEqual(rows[2], "composed")
+        self.assertIn("derived path", rows[3])
+        landed = fx.head(BASE_REF)
+        self.assertEqual(fx.show(landed, "notes2.txt"), "two" + nl)
+        self.assertEqual(fx.show(landed, "counts.txt"), fx.regenerate_at(landed))
+
     def test_a_stale_derived_file_is_red(self):
         # regenerate=False: the file is checked, never rewritten, and a stale
         # one is red before any run is spent

@@ -756,6 +756,7 @@ class ScratchRepo:
         self._index_cache = {}
         self._tree_cache = {}
         self._base_cache = {}
+        self._bases_cache = {}
         self._known = set()
         self._cats = None
         self._dirty = True  # a new process cleans its clone before it works
@@ -902,6 +903,46 @@ class ScratchRepo:
         self._base_cache[key] = value
         self._base_cache[(str(right), str(left))] = value
         return value
+
+    def merge_bases(self, left, right):
+        """Every merge base of two commits, kept by pair: they cannot change.
+
+        A PR that merged the base into itself shares more than one merge base
+        with it; `git merge-base --all` is what says so.
+        """
+        key = (str(left), str(right))
+        if key in self._bases_cache:
+            return self._bases_cache[key]
+        out = self._git(["merge-base", "--all", left, right], cwd=self.path)
+        if out.returncode != 0:
+            if out.returncode == 1:
+                raise NoCommonHistory(f"no common history between "
+                                      f"{str(left)[:12]} and {str(right)[:12]}")
+            raise TrainRefused(f"no merge base for {str(left)[:12]} and "
+                               f"{str(right)[:12]}")
+        value = tuple(sorted(out.stdout.split()))
+        self._bases_cache[key] = value
+        self._bases_cache[(str(right), str(left))] = value
+        return value
+
+    def own_changes(self, base_sha, head):
+        """[(status, path)] of what this PR brought, against every merge base.
+
+        `git diff base...head` picks one merge base, so for a stacked PR that
+        merged the base into itself the other base's files (a regenerated
+        `counts.txt`, a script folder, `.gitattributes`) look like the PR's own
+        change. A path is the PR's own only when it differs from every merge
+        base; the status is the one against the first.
+        """
+        bases = self.merge_bases(base_sha, head)
+        if not bases:
+            raise TrainRefused(f"no merge base for {str(base_sha)[:12]} and "
+                               f"{str(head)[:12]}")
+        own = self.diff_paths(bases[0], head)
+        for other in bases[1:]:
+            seen = {path for _status, path in self.diff_paths(other, head)}
+            own = [(status, path) for status, path in own if path in seen]
+        return own
 
     def is_ancestor(self, maybe_ancestor, rev):
         """True, False, or None when the question cannot be answered.
@@ -2232,7 +2273,7 @@ class MergeTrain:
             aborted = None
             self.repo.ensure_many([head for _entry, head in live])
             for entry, head in live:
-                own = self.repo.diff_paths(base_sha, head, three_dot=True)
+                own = self.repo.own_changes(base_sha, head)
                 composition.changes.append((entry, head, {path for _status, path in own}))
                 composition.statuses[entry.number] = {path: status
                                                       for status, path in own}
