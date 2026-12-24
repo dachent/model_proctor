@@ -94,6 +94,22 @@ def _owner_source(source) -> bool:
     return isinstance(source, str) and any(form.fullmatch(source) for form in OWNER_FORMS)
 
 
+def answer_sha(data) -> str:
+    """The commit a saved host answer names: branches/main or git/ref/heads/main.
+
+    GitHub answers `GET /branches/main` with `commit.sha` and `GET /git/ref/...`
+    with `object.sha`; anything else names no commit and is refused by the caller.
+    """
+    if not isinstance(data, dict):
+        return ""
+    for key, inside in (("commit", "sha"), ("object", "sha")):
+        found = data.get(key)
+        if isinstance(found, dict) and isinstance(found.get(inside), str) \
+                and ab_git.SHA40.match(found[inside]):
+            return found[inside]
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # collect
 
@@ -218,6 +234,18 @@ def collect(spec_source) -> Dict[str, Any]:
     host_spec = spec.get("host")
     if not isinstance(host_spec, dict):
         raise AbRefused("spec_invalid", "host")
+    # the admission's own answer about main: the saved API answer says which
+    # commit main is, and its sha must be the main_ref the spec admits (point C).
+    source_sha = None
+    source_path = admission.get("main_source")
+    if source_path:
+        if not isinstance(source_path, str):
+            raise AbRefused("spec_invalid", "admission.main_source")
+        source_sha = answer_sha(named("admission.main_source", source_path,
+                                      "spec_invalid"))
+        if not source_sha:
+            raise AbRefused("spec_invalid",
+                            "admission.main_source names no commit sha")
     prs = named("host.pull_requests", host_spec.get("pull_requests"),
                 "spec_invalid")
     if not isinstance(prs, list):
@@ -320,7 +348,9 @@ def collect(spec_source) -> Dict[str, Any]:
                     ("base_sha", "base_tree_sha", "head_sha", "head_tree_sha",
                      "base_contained", "commits", "merges", "attribution", "derived",
                      "pinned_diff", "ids", "line")},
-            "admission": {"main_tree_sha": facts["main_tree_sha"]},
+            "admission": {"main_tree_sha": facts["main_tree_sha"],
+                          "main_ref": facts.get("main_ref"),
+                          "main_source": source_sha},
             "shared_state": {"ok": bool(shared.get("ok")),
                              "detail": shared.get("detail")},
             "manifest": manifest,
@@ -482,7 +512,13 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     if git.get("base_contained") is not True:
         return _stop(result, NOT_MEASURED, "base_not_contained",
                      "the base is not an ancestor of the frozen head (AB-1 R17 ii)")
-    if (facts.get("admission") or {}).get("main_tree_sha") != git.get("base_tree_sha"):
+    admission = facts.get("admission") or {}
+    if admission.get("main_source") and admission.get("main_source") != admission.get("main_ref"):
+        return _stop(result, NOT_MEASURED, "stale_a",
+                     "the host's saved answer says main is %s; the spec's main_ref "
+                     "is %s" % (admission.get("main_source"),
+                                admission.get("main_ref")))
+    if admission.get("main_tree_sha") != git.get("base_tree_sha"):
         return _stop(result, NOT_MEASURED, "stale_a",
                      "A's tree is not main's tree at admission")
     if (facts.get("shared_state") or {}).get("ok") is not True:
@@ -556,8 +592,11 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     unattributed = sorted(sha for sha, row in (git.get("attribution") or {}).items()
                           if row.get("kind") == "unattributed")
     if unattributed:
+        named = ["%s: %s" % (sha, (git["attribution"][sha] or {}).get("why"))
+                 if (git["attribution"][sha] or {}).get("why") else sha
+                 for sha in unattributed]
         return _stop(result, NOT_MEASURED, "unattributed_commit",
-                     "commits outside every pull request", unattributed)
+                     "commits outside every pull request", named)
 
     def early_verdict():
         """What the host and the pinned check say, or None (G4, R2)."""

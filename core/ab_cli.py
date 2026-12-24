@@ -34,12 +34,16 @@ def render(result: "Result") -> str:
     git = facts.get("git") or {}
     manifest = facts.get("manifest") or {}
     runs = facts.get("runs") or {}
+    admission = facts.get("admission") or {}
     lines = ["# Sprint %s A/B brief" % result.record.get("sprint"), "",
              "| item | value |", "|---|---|",
              "| base | `%s` (tree `%s`) |"
              % (git.get("base_sha"), git.get("base_tree_sha")),
              "| frozen head | `%s` (tree `%s`) |"
              % (git.get("head_sha"), git.get("head_tree_sha")),
+             "| main's saved answer | %s |"
+             % ("`%s`" % admission["main_source"]
+                if admission.get("main_source") else "none"),
              "| the counted B run | `%s` attempt %s |"
              % ((runs.get("candidate") or {}).get("run_id"),
                 (runs.get("candidate") or {}).get("attempt")),
@@ -54,6 +58,11 @@ def render(result: "Result") -> str:
                      if row.get("kind") == "intake")
     lines += ["", "## Intakes of main on the line"]
     lines += ["- none"] if not intakes else ["- `%s`" % sha for sha in intakes]
+    if not admission.get("main_source"):
+        lines += ["- main_source: none — the spec names no saved answer from the "
+                  "host, so a PASS from this record cannot be traced to main. Its "
+                  "store is documented as refused in docs/steps/S11-inc-B.md, and "
+                  "not enforced while the acceptance files give no main_source."]
     lines += ["", "## Commits outside every pull request"]
     if not out:
         lines.append("- none")
@@ -121,11 +130,14 @@ def render(result: "Result") -> str:
     return "\n".join(lines)
 
 def payload(result: "Result") -> Dict[str, Any]:
-    git = (result.record.get("facts") or {}).get("git") or {}
+    facts = result.record.get("facts") or {}
+    git = facts.get("git") or {}
+    admission = facts.get("admission") or {}
     intakes = sorted(sha for sha, row in (git.get("attribution") or {}).items()
                      if row.get("kind") == "intake")
     return {"verdict": result.verdict, "reason": result.reason, "items": result.items,
             "intakes": intakes,
+            "main_source": admission.get("main_source") or "none",
             "undeclared": result.undeclared,
             "missing_declared": result.missing_declared,
             "declared": result.declared, "waived": result.waived,
