@@ -2647,6 +2647,17 @@ class RuleG(_Rules):
         commands.take()
         self.assertTrue(self.answered(commands, run))
 
+    def test_the_binding_names_the_bind_not_an_older_entry(self):
+        """RULE G: the session's binding is the newest bind of that queue, so
+        the text names that bind — not the job0 that happens to be its front."""
+        commands = self.commands()
+        self.seeded(commands)                     # dir a: old, clean
+        self.put(commands, "loop_job0", self.run_payload("NOMINAL", ()), 200)
+        bind = self.put(commands, "loop_bind", self.bind_payload("new"), 201)
+        allowed, reason = self.gate(session="new")
+        self.assertFalse(allowed, reason)
+        self.assertEqual(reason, "pending:loop_bind:req-%s.json" % bind)
+
     def test_two_loops_of_which_one_is_stuck_do_not_let_the_session_out(self):
         commands = self.commands()
         self.put(commands, "loop_bind", self.bind_payload("both"), 100)
@@ -2761,6 +2772,32 @@ class RuleI(_Rules):
         allowed, reason = self.gate(session="session-loop")
         self.assertFalse(allowed, reason)
         self.assertIn("stops_unresolved", reason)
+
+    def test_i3_a_number_in_stop_keys_or_a_negative_age_is_refused_by_name(self):
+        """I3: the import says it in words, never a raw CHECK or a TypeError."""
+        self.sources(verdict="NOMINAL", keys=())
+        (self.state_dir / "installed.json").write_text(json.dumps(
+            installed(self.state_dir, max_age=-5)), encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("job0_max_age_ms", str(caught.exception))
+        self.assertIn("-5", str(caught.exception))
+        self.setUp()
+        self.sources(verdict="NOMINAL", keys=())
+        path = self.state_dir / "job0" / "last_run.json"
+        run = json.loads(path.read_text("utf-8"))
+        run["stop_keys"] = [7]
+        path.write_text(json.dumps(run), encoding="utf-8")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            loop_state.import_files(self.loop_root,
+                                    state_dirs=[self.state_dir],
+                                    db=self.state / "control.db")
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("stop_keys", str(caught.exception))
+        self.assertFalse((self.loop_root / "store.json").exists())
 
     def test_b4_each_value_is_taken_over_as_files_mode_reads_it(self):
         values = (("stop_keys", "abc"), ("stop_keys", {"K": 1}),
