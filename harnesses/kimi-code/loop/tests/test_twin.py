@@ -694,30 +694,19 @@ def _same(bound_session, asked):
 
 
 def _stranded_bind(side):
-    """True when B holds a bind row whose file is away and whose folder no loop
-    the board names owns.
+    """True when B holds a bind row whose file is away.
 
     That row keeps no payload, so the store cannot tell whose bind it is; the
-    gate blocks the loop's own sessions and a session it has nowhere, and a
+    gate blocks that loop's own sessions and a session it has nowhere, and a
     session with a loop of its own goes free (T2). The files, which applied the
     bind at once, can still see that session's dir. The difference is the row's
     missing payload and nothing else: it is asked here by state, never by seed.
     """
     try:
         rows, _why = loop_state._store_rows(side.db)
-        if not rows:
-            return False
-        stranded = {row[4] for row in rows.values()
-                    if row[0] == "received" and row[3] == "loop_bind"}
-        if not stranded:
-            return False
-        snapshot = state_service.read_snapshot(side._store().state_root)
-        loop_part = ((snapshot.payload or {}).get("parts") or {}).get(
-            "loop") or {}
-        known = {loop_state.sid_for(str(entry.get("loop_id") or key))
-                 for key, entry in (loop_part.get("loops") or {}).items()
-                 if isinstance(entry, dict)}
-        return bool(stranded - known)
+        return bool(rows) and any(
+            row[0] == "received" and row[3] == "loop_bind"
+            for row in rows.values())
     except Exception:
         return False
 
