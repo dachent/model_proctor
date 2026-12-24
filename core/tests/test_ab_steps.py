@@ -1165,14 +1165,14 @@ class Unseen(unittest.TestCase):
         self.assertEqual((verdict, missing, undeclared), ("PASS", [], []))
 
 
-_LIB_RESULTS = lib.results
+_ORIGINAL_RESULTS = lib.results
 NL = bytes([10])
 
 
 def _marked_results(tree):
     """The run as the lib reads it, plus `#@ Class.test[=result]` and `#- Class.test`."""
     import re as _re
-    out = _LIB_RESULTS(tree)
+    out = _ORIGINAL_RESULTS(tree)
     for path, (_mode, data) in tree.items():
         if not path.endswith(".py"):
             continue
@@ -1185,15 +1185,14 @@ def _marked_results(tree):
     return out
 
 
-lib.results = _marked_results
-
-
 class ReadAndIntake(Base):
     """B1 lost in the run, B2 a row for the wrong step, B4 a waiver, C an intake."""
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls._old_results = _ORIGINAL_RESULTS
+        lib.results = _marked_results
         repo = cls.repo
         base = lib.base_files()[BUOY]
         cls.scenes = {}
@@ -1263,6 +1262,10 @@ class ReadAndIntake(Base):
         repo.flush()
         cls.running = {name: repo.pool.submit(scene.go)
                        for name, scene in cls.scenes.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        lib.results = cls._old_results
 
     @staticmethod
     def intake(repo, line, merge, main):
