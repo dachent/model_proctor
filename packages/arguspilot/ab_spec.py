@@ -80,6 +80,8 @@ CONTROLS = (
     "s10-ab-policy-disabled",
     "s10-ab-policy-loosened",
     "s10-ab-policy-unknown-key",
+    "s10-ab-policy-shape",
+    "s10-ab-last-runs-bad",
 )
 
 CODES = (
