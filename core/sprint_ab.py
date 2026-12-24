@@ -761,8 +761,10 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         if mark_late(name):
             continue
         end = declared.forward(name)
-        if end in after or declared.is_dropped(end):
+        if end in after or declared.is_dropped(end) or declared.is_dropped(name):
             continue
+        if end in undeclared:
+            continue          # a step's own items already name this loss
         undeclared.add(name)
     # an id no tree reader sees: the results moved it, so a true row must name it
     for name, state in sorted(moved.items()):

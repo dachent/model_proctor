@@ -496,11 +496,21 @@ class Declared:
         return name
 
     def forward(self, name: str) -> str:
-        for _ in range(32):
-            found = self._one_forward(name)
-            if not found or found == name:
-                return name
-            name = found
+        """The name this item has after every true move, in step order.
+
+        One pass over the true rename rows as the line lists them, so a name used
+        again later is not chased backwards (a→t, t→a, a→t ends at t), and a
+        file moved with the item in it carries an id the tree reader never saw.
+        """
+        for row in self._ordered_renames(backwards=False):
+            if row.get("kind") != "renamed" or not self.true(row):
+                continue
+            old, new = row["from"], row["to"]
+            if name == old:
+                name = new
+            elif _is_id(name) and not _is_id(old) and not _is_id(new):
+                if name.split("::", 1)[0] == old:
+                    name = "%s::%s" % (new, _method(name))
         return name
 
     def counterpart(self, name: str) -> str:
