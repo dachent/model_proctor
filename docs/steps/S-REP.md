@@ -37,10 +37,15 @@ process (`sys.exit` in a fixture, `os._exit`) each keep their own row or their o
 not a row, `run` names it and refuses (`test_outside_root`, exit 2).
 
 The report names what it measured: `commit`, `tree` and `dirty` from git (a tree
-that is no repository is `not_a_repository`; `dirty` is the suite folder's own
-`git status --porcelain --untracked-files=all`, so a touched time stamp is not a
-change and an untracked test file is), and `run_id`/`attempt` from
-`GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` when the host sets them. An old report at the
+that is no repository is `not_a_repository`; `dirty` is true when any tracked file
+of the tree differs in content, staged or not — `git status --porcelain
+--untracked-files=no` over the whole tree — or when an untracked file lies in the
+suite's folder, `git status --porcelain --untracked-files=all -- <suite>`; both run
+with `GIT_OPTIONAL_LOCKS=0`, a touched time stamp is not a change, the run's own
+report and `test-reports/` are untracked outside a suite and do not count, and a
+git call that fails refuses the run rather than calling it clean), and
+`run_id`/`attempt` from `GITHUB_RUN_ID`/`GITHUB_RUN_ATTEMPT` when the host sets
+them. An old report at the
 path is removed before the first write, and a removal or first write that fails
 stops the run red by name. It says `incomplete` before discovery starts, and
 `complete` with the run's exit code only if the run returned normally and every

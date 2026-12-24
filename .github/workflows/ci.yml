@@ -128,6 +128,9 @@ jobs:
         if: always()
         shell: pwsh
         run: |
+          $reports = @(Get-ChildItem test-reports -Filter *.json -ErrorAction SilentlyContinue)
+          $dirty = @($reports | Where-Object { (Get-Content $_.FullName -Raw | ConvertFrom-Json).dirty -eq $true })
+          Write-Host "arm B reports: $($reports.Count) suites, $($dirty.Count) say the tree was dirty"
           if (-not (Test-Path docs/ab/manifest.json)) { Write-Host "no docs/ab/manifest.json at this tree: no arm B report"; exit 0 }
           New-Item -ItemType Directory -Force -Path evals/replay/out | Out-Null
           python scripts/run_report.py join --manifest docs/ab/manifest.json --suites test-reports --outputs evals/replay/out --run-id ${{ github.run_id }} --attempt ${{ github.run_attempt }} --sha HEAD --out report.json

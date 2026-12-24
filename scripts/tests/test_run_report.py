@@ -533,6 +533,28 @@ class Measured(unittest.TestCase):
         program(["run", "--suite", "tests", "--out", "r4.json"], base)
         self.assertIs(report(base / "r4.json")["dirty"], True)
 
+    def test_a_tracked_change_outside_the_suite_is_dirty(self):
+        base = tree({"tests/test_a.py": SAME, "core/ledger.py": "VALUE = 1\n"})
+        program(["run", "--suite", "tests", "--out", "r1.json"], base)
+        self.assertIs(report(base / "r1.json")["dirty"], False)
+        (base / "core/ledger.py").write_text("VALUE = 2\n", encoding="utf-8")
+        program(["run", "--suite", "tests", "--out", "r2.json"], base)
+        self.assertIs(report(base / "r2.json")["dirty"], True)
+
+    def test_a_staged_change_is_dirty(self):
+        base = tree({"tests/test_a.py": SAME, "core/ledger.py": "VALUE = 1\n"})
+        (base / "core/ledger.py").write_text("VALUE = 3\n", encoding="utf-8")
+        git(base, *GIT, "add", "core/ledger.py")
+        program(["run", "--suite", "tests", "--out", "r1.json"], base)
+        self.assertIs(report(base / "r1.json")["dirty"], True)
+
+    def test_a_git_that_cannot_read_the_index_is_refused_by_name(self):
+        base = tree({"tests/test_a.py": SAME})
+        (base / ".git/index").write_bytes(b"not an index")
+        outcome = program(["run", "--suite", "tests", "--out", "r.json"], base)
+        self.assertEqual(outcome.returncode, 2, outcome.stderr)
+        self.assertEqual(json.loads(outcome.stdout)["refused"], "git_failed")
+
     def test_a_tree_that_is_no_repository_is_refused(self):
         base = tree({"tests/test_a.py": SAME}, repo=False)
         outcome = program(["run", "--suite", "tests", "--out", "r.json"], base)
@@ -664,11 +686,15 @@ class Join(unittest.TestCase):
         self.assertEqual(document["sha"], self.sha)
         self.assertTrue(os.path.isabs(document["outputs"]), document["outputs"])
         working = self.case / "docs/ab/m.json"
-        before = hashlib.sha256(working.read_bytes()).hexdigest()
+        original = working.read_bytes()
+        before = hashlib.sha256(original).hexdigest()
         working.write_text("{}", encoding="utf-8")      # the working file is not read
-        status, _ = self.answer("--out", "rep2.json")
-        self.assertEqual(status, 0)
-        again = report(self.case / "rep2.json")
+        try:
+            status, _ = self.answer("--out", "rep2.json")
+            self.assertEqual(status, 0)
+            again = report(self.case / "rep2.json")
+        finally:
+            working.write_bytes(original)               # the fixture stays clean
         self.assertEqual(again["manifest_sha256"], document["manifest_sha256"])
         self.assertEqual(again["manifest_sha256"], before)
         self.assertEqual(again["tests"], document["tests"])

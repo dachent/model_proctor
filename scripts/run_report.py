@@ -326,10 +326,14 @@ def _enter(root):
     sys.path.insert(0, root)
 
 
-def _git(root, argv, code, binary=False):
+NO_LOCKS = {"GIT_OPTIONAL_LOCKS": "0"}
+
+
+def _git(root, argv, code, binary=False, locks=None):
+    env = dict(os.environ, **locks) if locks else None
     try:
         run = subprocess.run(["git", "-C", root] + list(argv), capture_output=True,
-                             text=not binary, timeout=300)
+                             text=not binary, timeout=300, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         _refuse("git_failed", "%s: %s" % (type(exc).__name__, exc))
     if run.returncode != 0:
@@ -340,23 +344,29 @@ def _git(root, argv, code, binary=False):
 
 
 def _facts(root, suite):
-    """What this run measured: the commit, its tree, and whether its own folder was dirty.
+    """What this run measured: the commit, its tree, and whether the tree was dirty.
 
-    `git status --porcelain --untracked-files=all -- <suite>` is git's answer for
-    the suite folder, with GIT_OPTIONAL_LOCKS=0 so the call writes nothing: a
-    touched time stamp is not a change, an untracked test file is, and the
-    `__pycache__` a run itself leaves is not.
+    `dirty` is a tracked file of the whole tree whose content differs, staged or
+    not, or an untracked file in the suite's folder — never the report, the
+    reports folder or the count cache, which are untracked and outside a suite.
+    Both calls run with GIT_OPTIONAL_LOCKS=0, so they write nothing, and a git
+    call that fails refuses the run: an unreadable tree is not a clean one.
     """
-    resolved = _git(root, ["rev-parse", "HEAD", "HEAD^{tree}"], "not_a_repository").split()
+    resolved = _git(root, ["rev-parse", "HEAD", "HEAD^{tree}"], "not_a_repository",
+                    locks=NO_LOCKS).split()
     if len(resolved) != 2 or not all(HEX40.match(part) for part in resolved):
         _refuse("not_a_repository", "%s names no commit" % root)
-    status = subprocess.run(["git", "-C", root, "status", "--porcelain",
-                             "--untracked-files=all", "--", suite,
-                             ":(exclude)**/__pycache__/**", ":(exclude)**/*.pyc"],
-                            capture_output=True, timeout=300,
-                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    changed = _git(root, ["status", "--porcelain", "--untracked-files=no"], "git_failed",
+                   locks=NO_LOCKS)
+    suite_path = suite if os.path.isabs(suite) else os.path.join(root, suite)
+    untracked = ""
+    if _relative(os.path.abspath(suite_path), root) is not None:
+        untracked = _git(root, ["status", "--porcelain", "--untracked-files=all", "--",
+                                suite, ":(exclude)**/__pycache__/**",
+                                ":(exclude)**/*.pyc"], "git_failed", locks=NO_LOCKS)
     return {"commit": resolved[0], "tree": resolved[1],
-            "dirty": bool(status.stdout.strip())}
+            "dirty": bool(changed.strip())
+            or any(line.startswith("??") for line in untracked.splitlines())}
 
 
 def _host(name, kind=str):
