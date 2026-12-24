@@ -705,8 +705,8 @@ class NotCovered(Case):
         self.undeclared("dropped under changed", CLOSE)
 
     def test_a_test_lost_in_a_moved_file(self):
-        """Red: a move is the way to drop a test."""
-        self.undeclared("lost in a move", PRESS + "::Press.test_filter")
+        """Red: a move is the way to drop a test, or hides the edit beside it."""
+        self.undeclared("lost in a move", MILL, PRESS + "::Press.test_filter")
 
     def test_an_undeclared_new_test(self):
         """Red: what a sprint adds is not on record."""
