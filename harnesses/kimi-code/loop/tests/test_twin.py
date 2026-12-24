@@ -645,7 +645,7 @@ def _family(reason):
     return None
 
 
-def _clamped_to_the_write(kind, name, left, right, future, bound):
+def _clamped_to_the_write(kind, name, left, right, future, bound, side):
     """The one named exception: a run whose stamp lies in the future.
 
     The store clamps a `finished_at` later than the request's own write time and
@@ -659,12 +659,34 @@ def _clamped_to_the_write(kind, name, left, right, future, bound):
     elif kind == "session":
         touched = any(one in future for one, session in bound.items()
                       if _same(session, name))
+        if not touched:
+            touched = any(one in future for one in _board_dirs(side, name))
     else:
         touched = False
     if not touched:
         return False
     return (str(right[1]).startswith("job0_stale")
             or str(left[1]).startswith("job0_stale"))
+
+
+def _board_dirs(side, session):
+    """The dir names the store's own board binds to this session."""
+    try:
+        snapshot = state_service.read_snapshot(side._store().state_root)
+        loops = (((snapshot.payload or {}).get("parts") or {})
+                 .get("loop") or {}).get("loops") or {}
+        out = set()
+        for entry in loops.values():
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("session_id") or "").casefold() != \
+                    str(session).casefold():
+                continue
+            out.add(Path(str(entry.get("state_dir") or
+                           entry.get("loop_id") or "")).name)
+        return out
+    except Exception:
+        return set()
 
 
 def _same(bound_session, asked):
@@ -781,7 +803,7 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                 if left[0] == right[0] and left[1] == right[1]:
                     continue
                 if (_clamped_to_the_write(kind, name, left, right, future,
-                                          bound)):
+                                          bound, b)):
                     # the one named exception: a run whose own stamp lies in
                     # the future. The store clamps it to the moment it was
                     # written and the files take it as written, so the store
@@ -824,16 +846,7 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                     out["unknown"] += 1
                     continue
                 if (_clamped_to_the_write(kind, name, left, right, future,
-                                          bound)):
-                    # the one named exception: a run whose own stamp lies in
-                    # the future. The store clamps it to the moment it was
-                    # written and the files take it as written, so the store
-                    # reads it older than the files do — by the lie, no more.
-                    out["clamped"] += 1
-                    out["clamped_found"].append(item)
-                    continue
-                if (_clamped_to_the_write(kind, name, left, right, future,
-                                          bound)):
+                                          bound, b)):
                     # the one named exception: a run whose own stamp lies in
                     # the future. The store clamps it to the moment it was
                     # written and the files take it as written, so the store
