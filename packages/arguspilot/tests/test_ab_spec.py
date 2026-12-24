@@ -226,6 +226,19 @@ class Preregistration(unittest.TestCase):
                              "the SOP gate judged; the compare is the one judge")
 
 
+class Shapes(unittest.TestCase):
+    def test_a_policy_or_a_spec_of_the_wrong_shape_is_refused_by_name(self):
+        for document in ({"arms": "three"}, {"schema": "bvh.ab.policy/9"}):
+            with self.subTest(document=document):
+                codes = [code for code, _detail
+                         in ab_spec.check_policy(document)]
+                self.assertEqual(codes, ["ab_policy_shape"])
+        answer = ab_spec.check({"repo": {}, "admission": {}, "shared_state": {}},
+                               stage="before_b")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_spec_invalid"])
+
+
 class LastRuns(unittest.TestCase):
     def test_last_runs_never_ended_well_is_named_before_the_sprint(self):
         # #27: named before the sprint starts, from reports that exist by then.
