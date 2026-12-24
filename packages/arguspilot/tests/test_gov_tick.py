@@ -43,6 +43,22 @@ def tick_events(conn):
                                     "entity_type='tick' ORDER BY seq")]
 
 
+def _plain(path):
+    """A Windows path with no extended prefix, its 8.3 names resolved, casefolded.
+
+    The runner's TEMP is an 8.3 (`SCR~1`) spelling while the copy is written in
+    the long one, so the two strings can name one folder and differ.
+    """
+    text = os.path.abspath(str(path))
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+    try:
+        text = os.path.realpath(text)
+    except OSError:
+        pass
+    return os.path.normcase(text)
+
+
 class GovernorCase(GovCase):
     """A governor over the temporary root, with the gate's own tracker."""
 
@@ -275,8 +291,10 @@ class Session(GovernorCase):
         closed = report.sessions[0]
         self.assertEqual(closed["state"], "closed", closed)
         self.assertEqual(closed["comparison"]["match"], True, closed)
-        self.assertTrue(closed["copy"]["path"].startswith(
-            str(self.roots.custody)), closed["copy"])
+        # the one custody folder, compared the way Windows spells it: the runner's
+        # TEMP may be an extended (`\\?\`) path while the copy is written plain
+        self.assertTrue(_plain(closed["copy"]["path"]).startswith(
+            _plain(self.roots.custody) + os.sep), closed["copy"])
         self.assertTrue(os.path.isabs(closed["copy"]["path"]))
         self.assertTrue(closed["at"].endswith("+00:00"), closed["at"])
         stored = self.conn.execute(
