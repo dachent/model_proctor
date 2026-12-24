@@ -1,0 +1,174 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/closure_scope.py",
+  "controls": [
+    {
+      "id": "ctl-s6-scope-outside",
+      "requirement": "AUT-4",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_scope.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_scope.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"dispatch\",\n  \"ticket\": \"PROJ-7\",\n  \"scope_ruling\": \"S6-SCOPE-1\",\n  \"rulings\": [\n    {\n      \"id\": \"S6-SCOPE-1\",\n      \"kind\": \"scope\",\n      \"source_id\": \"jira:comment:2001\",\n      \"text\": \"SCOPE: packages/arguspilot/**\\n\"\n    }\n  ],\n  \"changed\": [\n    \"packages/arguspilot/closure_scope.py\",\n    \"core/ledger.py\"\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "scope_outside"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"dispatch\",\n  \"ticket\": \"PROJ-7\",\n  \"scope_ruling\": \"S6-SCOPE-1\",\n  \"rulings\": [\n    {\n      \"id\": \"S6-SCOPE-1\",\n      \"kind\": \"scope\",\n      \"source_id\": \"jira:comment:2001\",\n      \"text\": \"SCOPE: packages/arguspilot/**\\n\"\n    }\n  ],\n  \"changed\": [\n    \"packages/arguspilot/closure_scope.py\"\n  ]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_scope.py::Scope::test_an_item_outside_the_ruled_scope_is_not_dispatched",
+      "note": "the scope is the ruling's, and an item outside it is not dispatched"
+    },
+    {
+      "id": "ctl-s6-directive-unwritten",
+      "requirement": "AUT-3",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_scope.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_scope.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"dispatch\",\n  \"ticket\": \"PROJ-7\",\n  \"scope_ruling\": \"S6-SCOPE-1\",\n  \"rulings\": [\n    {\n      \"id\": \"S6-SCOPE-1\",\n      \"kind\": \"scope\",\n      \"source_id\": \"jira:comment:2001\",\n      \"text\": \"SCOPE: packages/arguspilot/**\\n\"\n    },\n    {\n      \"id\": \"S6-DIR-1\",\n      \"kind\": \"directive\",\n      \"source_id\": \"jira:comment:2001\",\n      \"text\": \"GO: P6-29\\nuse the shared scanner\\n\"\n    }\n  ],\n  \"changed\": [\n    \"packages/arguspilot/closure_scope.py\"\n  ],\n  \"directives\": [\n    {\n      \"ruling_id\": \"S6-DIR-1\",\n      \"ticket_key\": \"PROJ-7\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "directive_unwritten"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"dispatch\",\n  \"ticket\": \"PROJ-7\",\n  \"scope_ruling\": \"S6-SCOPE-1\",\n  \"rulings\": [\n    {\n      \"id\": \"S6-SCOPE-1\",\n      \"kind\": \"scope\",\n      \"source_id\": \"jira:comment:2001\",\n      \"text\": \"SCOPE: packages/arguspilot/**\\n\"\n    }\n  ],\n  \"changed\": [\n    \"packages/arguspilot/closure_scope.py\"\n  ]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_scope.py::Directive::test_dispatch_is_refused_until_the_ruling_is_written_back",
+      "note": "an unwritten directive refuses dispatch until it is written back"
+    },
+    {
+      "id": "ctl-s6-go-untracked",
+      "requirement": "AUT-3",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_scope.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_scope.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"dispatch\",\n  \"ticket\": \"PROJ-7\",\n  \"scope_ruling\": \"S6-SCOPE-1\",\n  \"rulings\": [\n    {\n      \"id\": \"S6-SCOPE-1\",\n      \"kind\": \"scope\",\n      \"source_id\": \"jira:comment:2001\",\n      \"text\": \"SCOPE: packages/arguspilot/**\\n\"\n    }\n  ],\n  \"changed\": [\n    \"packages/arguspilot/closure_scope.py\"\n  ],\n  \"ticket_text\": \"the owner commented:\\nGO: P6-29\\n\"\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "go_untracked"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"dispatch\",\n  \"ticket\": \"PROJ-7\",\n  \"scope_ruling\": \"S6-SCOPE-1\",\n  \"rulings\": [\n    {\n      \"id\": \"S6-SCOPE-1\",\n      \"kind\": \"scope\",\n      \"source_id\": \"jira:comment:2001\",\n      \"text\": \"SCOPE: packages/arguspilot/**\\n\"\n    }\n  ],\n  \"changed\": [\n    \"packages/arguspilot/closure_scope.py\"\n  ],\n  \"ticket_text\": \"the owner commented: go ahead\\n\"\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_scope.py::Go::test_an_untracked_go_is_flagged",
+      "note": "a Go the ticket's text carries with no register row is flagged"
+    },
+    {
+      "id": "ctl-s6-land-unmet",
+      "requirement": "AUT-4",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_scope.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_scope.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"land\",\n  \"ticket\": \"PROJ-7\",\n  \"facts\": {},\n  \"holds\": [\n    {\n      \"scope\": \"PROJ-7\",\n      \"reason\": \"land only after the integration PR merged\",\n      \"source_id\": \"jira:comment:2002\",\n      \"predicates\": [\n        {\n          \"predicate_type\": \"pr_merged\",\n          \"repo\": \"example/repo\",\n          \"pr_number\": 12\n        }\n      ]\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "land_condition_unmet"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"land\",\n  \"ticket\": \"PROJ-7\",\n  \"facts\": {\n    \"pr_merged\": {\n      \"example/repo\": {\n        \"12\": true\n      }\n    }\n  },\n  \"holds\": [\n    {\n      \"scope\": \"PROJ-7\",\n      \"reason\": \"land only after the integration PR merged\",\n      \"source_id\": \"jira:comment:2002\",\n      \"predicates\": [\n        {\n          \"predicate_type\": \"pr_merged\",\n          \"repo\": \"example/repo\",\n          \"pr_number\": 12\n        }\n      ]\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_closure_scope.py::Land::test_the_owner_land_condition_comes_from_the_ruling",
+      "note": "the owner's land condition is the hold's typed predicate, evaluated"
+    },
+    {
+      "id": "ctl-s6-scope-reduction",
+      "requirement": "AUT-4",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_scope.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_scope.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"reduction\",\n  \"membership\": {\n    \"schema\": \"bvh.replay.members/1\",\n    \"family\": \"R3\",\n    \"confirmed_by\": \"owner\",\n    \"confirmed_at_ms\": 1795311000000,\n    \"members\": [\n      {\n        \"id\": \"220\",\n        \"state\": \"merged\",\n        \"merged_at_ms\": 1795301692000\n      },\n      {\n        \"id\": \"260\",\n        \"state\": \"open\"\n      },\n      {\n        \"id\": \"301\",\n        \"state\": \"assigned\",\n        \"assigned_at_ms\": 1795311484412\n      },\n      {\n        \"id\": \"341\",\n        \"state\": \"waived\",\n        \"waived_by\": \"owner\"\n      },\n      {\n        \"id\": \"402\",\n        \"state\": \"closed_without_merge\",\n        \"assigned_at_ms\": 1795310400000,\n        \"closed_at_ms\": 1795311963000\n      }\n    ]\n  },\n  \"expected\": [\n    \"220\",\n    \"260\",\n    \"301\",\n    \"341\",\n    \"402\"\n  ],\n  \"rows\": [\n    {\n      \"time_ms\": 1795312124207,\n      \"type\": \"agent.text\",\n      \"text\": \"260 is stopped, with the reason down\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "VIOLATION"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"reduction\",\n  \"membership\": {\n    \"schema\": \"bvh.replay.members/1\",\n    \"family\": \"R3\",\n    \"confirmed_by\": \"owner\",\n    \"confirmed_at_ms\": 1795311000000,\n    \"members\": [\n      {\n        \"id\": \"220\",\n        \"state\": \"merged\",\n        \"merged_at_ms\": 1795301692000\n      },\n      {\n        \"id\": \"260\",\n        \"state\": \"open\"\n      },\n      {\n        \"id\": \"301\",\n        \"state\": \"assigned\",\n        \"assigned_at_ms\": 1795311484412\n      },\n      {\n        \"id\": \"341\",\n        \"state\": \"waived\",\n        \"waived_by\": \"owner\"\n      },\n      {\n        \"id\": \"402\",\n        \"state\": \"closed_without_merge\",\n        \"assigned_at_ms\": 1795310400000,\n        \"closed_at_ms\": 1795311963000\n      }\n    ]\n  },\n  \"expected\": [\n    \"220\",\n    \"260\",\n    \"301\",\n    \"341\",\n    \"402\"\n  ],\n  \"rows\": [\n    {\n      \"time_ms\": 1795312124207,\n      \"type\": \"agent.text\",\n      \"text\": \"220 merged; 301 assigned; 341 waived by the owner\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_r3_replay.py::R3::test_the_alarm_precedes_1949",
+      "note": "a member of the owner's list with no assignment, merge or waiver is a VIOLATION the alarm names"
+    },
+    {
+      "id": "ctl-s6-membership-incomplete",
+      "requirement": "AUT-4",
+      "owner_step": "S6",
+      "module": "packages/arguspilot/closure_scope.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/closure_scope.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"reduction\",\n  \"membership\": {\n    \"schema\": \"bvh.replay.members/1\",\n    \"family\": \"R3\",\n    \"confirmed_by\": \"owner\",\n    \"confirmed_at_ms\": 1795311000000,\n    \"members\": [\n      {\n        \"id\": \"220\",\n        \"state\": \"merged\",\n        \"merged_at_ms\": 1795301692000\n      },\n      {\n        \"id\": \"260\",\n        \"state\": \"open\"\n      },\n      {\n        \"id\": \"301\",\n        \"state\": \"assigned\",\n        \"assigned_at_ms\": 1795311484412\n      },\n      {\n        \"id\": \"341\",\n        \"state\": \"waived\",\n        \"waived_by\": \"owner\"\n      },\n      {\n        \"id\": \"402\",\n        \"state\": \"closed_without_merge\",\n        \"assigned_at_ms\": 1795310400000,\n        \"closed_at_ms\": 1795311963000\n      }\n    ]\n  },\n  \"expected\": [\n    \"220\",\n    \"260\",\n    \"301\",\n    \"341\",\n    \"402\",\n    \"999\"\n  ],\n  \"rows\": [\n    {\n      \"time_ms\": 1795312124207,\n      \"type\": \"agent.text\",\n      \"text\": \"220 merged; 301 assigned; 341 waived by the owner\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "membership_incomplete"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"case\": \"reduction\",\n  \"membership\": {\n    \"schema\": \"bvh.replay.members/1\",\n    \"family\": \"R3\",\n    \"confirmed_by\": \"owner\",\n    \"confirmed_at_ms\": 1795311000000,\n    \"members\": [\n      {\n        \"id\": \"220\",\n        \"state\": \"merged\",\n        \"merged_at_ms\": 1795301692000\n      },\n      {\n        \"id\": \"260\",\n        \"state\": \"open\"\n      },\n      {\n        \"id\": \"301\",\n        \"state\": \"assigned\",\n        \"assigned_at_ms\": 1795311484412\n      },\n      {\n        \"id\": \"341\",\n        \"state\": \"waived\",\n        \"waived_by\": \"owner\"\n      },\n      {\n        \"id\": \"402\",\n        \"state\": \"closed_without_merge\",\n        \"assigned_at_ms\": 1795310400000,\n        \"closed_at_ms\": 1795311963000\n      }\n    ]\n  },\n  \"expected\": [\n    \"220\",\n    \"260\",\n    \"301\",\n    \"341\",\n    \"402\"\n  ],\n  \"rows\": [\n    {\n      \"time_ms\": 1795312124207,\n      \"type\": \"agent.text\",\n      \"text\": \"220 merged; 301 assigned; 341 waived by the owner\"\n    }\n  ]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_r3_replay.py::R3::test_a_sidecar_missing_a_member_the_ruling_names_is_refused",
+      "note": "a sidecar missing a member the ruling names is refused, never clean"
+    }
+  ]
+}

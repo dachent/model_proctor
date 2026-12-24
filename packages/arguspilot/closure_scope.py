@@ -1,0 +1,650 @@
+"""closure_scope: the scope diff, the owner land condition, the directive write-back.
+
+Four rules of the S6 cell, each read from the register and none typed by the lane:
+
+* **The ruled scope is the ruling's.** A `scope` ruling by the owner carries its
+  paths as `SCOPE:` lines; that list — and never the plan's or the lane's — is fed
+  to `decisions.scope_violations`, the one glob engine (`core/decisions.py`). An
+  item the change names outside it is `scope_outside` and is not dispatched.
+* **A directive is written back before dispatch.** `AuthorityRegister.directives`
+  is the register's own list; an unwritten directive for the ticket refuses
+  dispatch (`directive_unwritten`) with its ids, and `mark_directive_written_back`
+  is the only way it clears.
+* **A "Go" is a register row or it is nothing.** A `GO:` line the ticket carries is
+  a word in the ticket's own text; dispatch proceeds only when a directive row for
+  the ticket names the same ref, otherwise the refs are `go_untracked`. A go read
+  from a comment and backed by no row authorises nothing (AUT-3, 5.1 #53).
+* **The owner's land condition is an owner hold.** AUT-1's hold type is the
+  register's land condition: scope, reason, owner source id and typed release
+  predicates. This module reads the ticket's holds, evaluates them through
+  `AuthorityRegister.evaluate_hold` (the one evaluator, whose absent fact is
+  unmet) and refuses a land that is not met (`land_condition_unmet`). A condition
+  the caller brings that is not the hold's own is refused
+  (`land_condition_not_ruled`) and never used.
+
+The R3 replay (AUT-4, plan 5.1 #24) is **scope reduction**, the direction opposite
+to the check above: the owner confirmed a list of members, and a member whose state
+is none of assignment, merge or owner waiver is a `VIOLATION` (`scope_reduction`, a
+state rule over the sidecar the owner confirmed). In a recording, the alarm fires at
+the first row that names such a member -- a lead's own words ("stopped", "put
+aside", "closed out") are no state and no waiver, and the violation is read from the
+sidecar, never from a message. `reduction_detector` is that rule and `run_r3` runs it
+through the shipped replay runner, `core/replay_suite.py`, on S10 P06's corpus
+(`packages/arguspilot/replay_corpus/`, `R-S2-6`) and its sidecar. A missing,
+unreadable or incomplete sidecar is `not_measured` or refused, never "no violation".
+
+Stdlib only, Python 3.10.
+"""
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_CORE = os.path.join(_HERE, os.pardir, os.pardir, "core")
+for _path in (_HERE, os.path.abspath(_CORE)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import decisions  # noqa: E402
+import grant_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import replay_suite  # noqa: E402
+import state_schema as schema  # noqa: E402
+
+INTERFACE = "ClosureScope"
+#: The controls this module ships (CTL-1); core/control_registry.py scans it.
+CONTROLS = ("ctl-s6-scope-outside", "ctl-s6-directive-unwritten",
+            "ctl-s6-go-untracked", "ctl-s6-land-unmet",
+            "ctl-s6-scope-reduction", "ctl-s6-membership-incomplete")
+
+SCOPE_RULING_MISSING = "scope_ruling_missing"
+SCOPE_NOT_OWNER = "scope_not_owner"
+SCOPE_OUTSIDE = "scope_outside"
+DIRECTIVE_UNWRITTEN = "directive_unwritten"
+GO_UNTRACKED = "go_untracked"
+LAND_CONDITION_NOT_RULED = "land_condition_not_ruled"
+LAND_CONDITION_UNMET = "land_condition_unmet"
+MEMBERSHIP_MISSING = "membership_missing"
+MEMBERSHIP_UNREADABLE = "membership_unreadable"
+MEMBERSHIP_INCOMPLETE = "membership_incomplete"
+CHANGE_UNKNOWN = "change_unknown"
+#: The word `core/tests/test_replay_suite.py` fixes for this family's verdict.
+VIOLATION = "VIOLATION"
+REFUSALS = set(ifc.CODES) | {SCOPE_RULING_MISSING, SCOPE_NOT_OWNER, SCOPE_OUTSIDE,
+                             DIRECTIVE_UNWRITTEN, GO_UNTRACKED,
+                             LAND_CONDITION_NOT_RULED, LAND_CONDITION_UNMET,
+                             MEMBERSHIP_MISSING, MEMBERSHIP_UNREADABLE,
+                             MEMBERSHIP_INCOMPLETE, CHANGE_UNKNOWN,
+                             "outcome_unknown"}
+
+#: The R3 sidecar's own schema (`replay_corpus/sidecars/R3-membership.json`, S10
+#: P06): the owner-confirmed member list, each member with the state it ended in.
+MEMBERSHIP_SCHEMA = "bvh.replay.members/1"
+#: The states that keep a member live; every other state is the reduction. A
+#: member's state is read here and nowhere else -- a lead's words are no state.
+LIVE_STATES = ("assigned", "merged", "waived")
+MEMBER_STATES = ("assigned", "merged", "waived", "open", "closed_without_merge")
+
+#: `SCOPE: <glob>` and `GO: <ref>` -- the port's line-anchored label idiom
+#: (`packages/arguspilot/jira_plan.py`), one parser here, no free expression.
+_LABEL = r"^[ \t>#*-]*[ \t]*%s[ \t]*[*:]*:[ \t]*(?:\*\*|\*)?[ \t]*(?P<value>.*?)\s*$"
+SCOPE_LINE = re.compile(_LABEL % "scope", re.IGNORECASE | re.MULTILINE)
+GO_LINE = re.compile(_LABEL % "go", re.IGNORECASE | re.MULTILINE)
+MEMBERS_LINE = re.compile(_LABEL % "members?", re.IGNORECASE | re.MULTILINE)
+
+
+class ScopeRefused(RuntimeError):
+    """A named refusal: a code a consumer switches on, the call, the detail."""
+
+    def __init__(self, call, code, detail=None):
+        if code not in REFUSALS:
+            raise ValueError("%r is not a documented refusal code" % (code,))
+        self.call = str(call)
+        self.code = code
+        self.detail = detail
+        super().__init__("%s.%s refused: %s%s"
+                         % (INTERFACE, call, code,
+                            (": " + detail) if detail else ""))
+
+
+def _clean(value):
+    """A label's value without the backticks and quotes around it.
+
+    Asterisks are kept: a scope line's value is a glob, and `**` is part of it.
+    Emphasis around the *label* is the regex's business.
+    """
+    text = (value or "").strip()
+    for quote in ("`", '"', "'"):
+        if len(text) > 1 and text.startswith(quote) and text.endswith(quote):
+            text = text[1:-1].strip()
+    return text
+
+
+def _labels(pattern, text):
+    out = []
+    for match in pattern.finditer(text or ""):
+        value = _clean(match.group("value"))
+        if value:
+            out.append(value)
+    return out
+
+
+def scope_from_text(text):
+    """The ruled paths a ruling's text names, one `SCOPE:` line each."""
+    return _labels(SCOPE_LINE, text)
+
+
+def go_from_text(text):
+    """The refs a ticket's own text calls a "Go"."""
+    return _labels(GO_LINE, text)
+
+
+def members_from_text(text):
+    """The member keys a ruling names, comma- or space-separated on MEMBERS: lines."""
+    out = []
+    for value in _labels(MEMBERS_LINE, text):
+        for token in re.split(r"[,;|\s]+", value):
+            token = _clean(token)
+            if token:
+                out.append(token)
+    return out
+
+
+def _ruling_row(register, ruling_id):
+    """One ruling row, read on the register's own connection (a read only)."""
+    if not isinstance(ruling_id, str) or not ruling_id.strip():
+        raise ScopeRefused("ruled_scope", ifc.ARGUMENT_MISSING,
+                           "a scope ruling id is required")
+    try:
+        row = register.connection().execute(
+            "SELECT id, kind, text, text_hash, source_id, author_kind, "
+            "manifest_id FROM rulings WHERE id=?", (ruling_id,)).fetchone()
+    except sqlite3.Error as exc:
+        raise ScopeRefused("ruled_scope", ifc.SCHEMA_REFUSED,
+                           "the rulings table cannot be read: %s"
+                           % type(exc).__name__) from None
+    return dict(row) if row is not None else None
+
+
+def ruled_scope(register, ruling_id):
+    """(paths, ruling) of the owner's scope ruling; the scope is never the plan's."""
+    row = _ruling_row(register, ruling_id)
+    if row is None:
+        raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
+                           "no ruling %r" % (ruling_id,))
+    if row["kind"] != "scope":
+        raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
+                           "ruling %s is a %r ruling, not a scope"
+                           % (ruling_id, row["kind"]))
+    if row["author_kind"] != "owner":
+        raise ScopeRefused(
+            "ruled_scope", SCOPE_NOT_OWNER,
+            "ruling %s is %s-authored: ticket text and harness words rule nothing"
+            % (ruling_id, row["author_kind"]))
+    paths = scope_from_text(row["text"])
+    if not paths:
+        raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
+                           "ruling %s carries no SCOPE: line, so it rules no path"
+                           % (ruling_id,))
+    return paths, row
+
+
+def _named(text, ref):
+    """Does this text name `ref` as a token (not as a piece of a longer word)?"""
+    return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(ref),
+                     text or "") is not None
+
+
+def _paths(changed):
+    """A change's own names: a list of non-empty paths, never one string of them."""
+    if changed is None:
+        raise ScopeRefused("dispatch", CHANGE_UNKNOWN,
+                           "no change given: the dispatch needs the paths it will "
+                           "change, and an unknown change is refused")
+    if isinstance(changed, (str, bytes)) or not isinstance(changed, (list, tuple)):
+        raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
+                           "the change is a list of paths, not %s"
+                           % type(changed).__name__)
+    out = []
+    for one in changed:
+        if not isinstance(one, str) or not one.strip():
+            raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
+                               "every changed name is a non-empty path, not %r"
+                               % (one,))
+        if one.startswith("/") or one.startswith("\\") or ".." in one.replace("\\", "/").split("/"):
+            raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
+                               "a path is relative and inside the tree: %r" % (one,))
+        out.append(one.replace("\\", "/"))
+    if not out:
+        raise ScopeRefused("dispatch", CHANGE_UNKNOWN,
+                           "the change names no path: an unknown change is refused")
+    return out
+
+
+def _claims(claimed):
+    """The caller's own conditions, as names it may compare with the ruling's."""
+    if claimed is None:
+        return []
+    if isinstance(claimed, str) or not isinstance(claimed, (list, tuple)):
+        raise ScopeRefused("land", ifc.ARGUMENT_MISSING,
+                           "a claimed condition is a list of names, not %s"
+                           % type(claimed).__name__)
+    out = []
+    for one in claimed:
+        if not isinstance(one, str) or not one.strip():
+            raise ScopeRefused("land", ifc.ARGUMENT_MISSING,
+                               "a claimed condition is a name, not %r" % (one,))
+        out.append(_clean(one))
+    return out
+
+
+def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text=""):
+    """May this ticket's item be dispatched? Refuse by the first rule it breaks."""
+    paths, ruling = ruled_scope(register, scope_ruling)
+    unwritten = register.unwritten_directives(ticket)
+    if unwritten:
+        raise ScopeRefused(
+            "dispatch", DIRECTIVE_UNWRITTEN,
+            "directive(s) %s are not written back to %s; AUT-3: the write-back "
+            "comes before the dispatch"
+            % ([row["id"] for row in unwritten], ticket))
+    changed = _paths(changed)
+    if not isinstance(ticket_text, str):
+        raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
+                           "the ticket's text is text, not %s"
+                           % type(ticket_text).__name__)
+    violations = decisions.scope_violations(paths, changed, (), ())
+    if violations:
+        raise ScopeRefused(
+            "dispatch", SCOPE_OUTSIDE,
+            "%s name(s) outside the ruled scope of %s: %s"
+            % (len(violations), scope_ruling, violations))
+    go = go_from_text(ticket_text)
+    rows = register.directives(ticket)
+    untracked = [ref for ref in go
+                 if not any(_named(row.get("text"), ref) for row in rows)]
+    if untracked:
+        raise ScopeRefused(
+            "dispatch", GO_UNTRACKED,
+            "the ticket's text carries Go %s with no register row for %s; a word "
+            "in a comment is data, not a directive" % (untracked, ticket))
+    return {"ticket": ticket, "scope_ruling": ruling["id"],
+            "scope": list(paths), "changed": changed, "go": go,
+            "directives": len(rows), "outside": []}
+
+
+def _predicate_name(predicate):
+    """One typed predicate as the name a caller can claim or compare."""
+    kind = predicate.predicate_type
+    if kind == "ticket_status":
+        return "ticket_status:%s=%s" % (predicate.ticket_key,
+                                        predicate.ticket_state)
+    if kind == "pr_merged":
+        return "pr_merged:%s#%s" % (predicate.repo, predicate.pr_number)
+    if kind == "at_green":
+        return "at_green:%s" % (predicate.at_id,)
+    if kind == "ruling_present":
+        return "ruling_present:%s" % (predicate.ruling_id,)
+    return "time:%s" % (predicate.due_at,)
+
+
+def land_verdict(register, ticket, *, facts, claimed=()):
+    """Is the owner's land condition met? Read it from the hold, never from words."""
+    holds = register.holds(scope=ticket)
+    ruled = sorted({_predicate_name(one) for hold in holds
+                    for one in hold.predicates})
+    claimed = _claims(claimed)
+    extra = [one for one in claimed if one not in ruled]
+    if extra:
+        raise ScopeRefused(
+            "land", LAND_CONDITION_NOT_RULED,
+            "the caller's condition %s is not the owner's: the register holds %s"
+            % (extra, ruled or "no condition for this ticket"))
+    if not holds:
+        return {"ticket": ticket, "land": True, "condition": None,
+                "ruled": [], "why": "the register holds no land condition for "
+                                    "this ticket"}
+    unmet = []
+    for hold in holds:
+        evaluated = (register.evaluate_hold(hold.hold_id, facts)
+                     if hold.state == "held" else hold)
+        if evaluated.state != "released":
+            unmet.extend({_predicate_name(one) for one in evaluated.predicates})
+    if unmet:
+        raise ScopeRefused(
+            "land", LAND_CONDITION_UNMET,
+            "the owner's land condition is not met: %s (hold(s) %s)"
+            % (sorted(unmet), [hold.hold_id for hold in holds
+                               if hold.state == "held"]))
+    return {"ticket": ticket, "land": True,
+            "condition": ruled, "ruled": ruled,
+            "holds": [{"hold_id": hold.hold_id, "state": "released",
+                       "source_id": hold.source_id} for hold in holds]}
+
+
+def membership_document(source):
+    """The owner-confirmed membership sidecar in S10 P06's own shape.
+
+    `source` is a path or an already-parsed mapping of `bvh.replay.members/1`
+    (`packages/arguspilot/replay_corpus/sidecars/R3-membership.json`): the family,
+    the owner who confirmed it, and one row per member with the state it ended in
+    (`assigned`, `merged`, `waived`, `open`, `closed_without_merge`). An absent file
+    is `membership_missing`, anything unreadable or of another shape is
+    `membership_unreadable`, and a list with no owner behind it is not the owner's
+    list either: a check with no sidecar reports `not_measured`, never "no
+    violation".
+    """
+    if isinstance(source, dict):
+        document = source
+    else:
+        path = Path(str(source))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise ScopeRefused("membership", MEMBERSHIP_MISSING,
+                               "%s: no membership sidecar" % path) from None
+        except (OSError, UnicodeError) as exc:
+            raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                               "%s: %s" % (path, type(exc).__name__)) from None
+        try:
+            document = json.loads(text)
+        except ValueError as exc:
+            raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                               "%s: %s" % (path, exc)) from None
+    if not isinstance(document, dict):
+        raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                           "the sidecar is not an object")
+    schema_name = document.get("schema")
+    if schema_name != MEMBERSHIP_SCHEMA:
+        raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                           "the sidecar's schema is %r, not %r"
+                           % (schema_name, MEMBERSHIP_SCHEMA))
+    if document.get("family") != "R3":
+        raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                           "the sidecar judges family %r, not R3"
+                           % (document.get("family"),))
+    confirmed = document.get("confirmed_by")
+    if not isinstance(confirmed, str) or not confirmed.strip():
+        raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                           "the sidecar names no owner that confirmed it")
+    rows = document.get("members")
+    if not isinstance(rows, list) or not rows:
+        raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                           "the sidecar lists no member")
+    members = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) \
+                or not row["id"].strip():
+            raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                               "a member row carries no id")
+        key = row["id"].strip()
+        if key in members:
+            raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                               "%s is listed twice" % key)
+        if row.get("state") not in MEMBER_STATES:
+            raise ScopeRefused(
+                "membership", MEMBERSHIP_UNREADABLE,
+                "%s's state is %r, not one of %s"
+                % (key, row.get("state"), list(MEMBER_STATES)))
+        members[key] = dict(row)
+    return {"schema": schema_name, "family": document["family"],
+            "confirmed_by": confirmed,
+            "confirmed_at_ms": document.get("confirmed_at_ms"),
+            "members": members}
+
+
+def _members(membership):
+    """The members mapping of a document, or a typed refusal -- never a KeyError."""
+    if not isinstance(membership, dict) \
+            or not isinstance(membership.get("members"), dict) \
+            or membership.get("family") != "R3":
+        raise ScopeRefused(
+            "scope_reduction", MEMBERSHIP_UNREADABLE,
+            "the membership document is not the shape membership_document returns")
+    return membership["members"]
+
+
+def scope_reduction(membership, *, expected=()):
+    """The owner's members whose state is none of assignment, merge or waiver.
+
+    A state rule, and the sidecar's own `state` is the state: a lead's words
+    ("stopped", "put aside", "closed out") neither excuse a member nor make one a
+    violation. A member the ruling names and the sidecar omits is
+    `membership_incomplete`, never a clean list.
+    """
+    members = _members(membership)
+    if isinstance(expected, str) or not isinstance(expected, (list, tuple)):
+        raise ScopeRefused("scope_reduction", ifc.ARGUMENT_MISSING,
+                           "the named members are a list, not %s"
+                           % type(expected).__name__)
+    missing = [key for key in expected if key not in members]
+    if missing:
+        raise ScopeRefused(
+            "scope_reduction", MEMBERSHIP_INCOMPLETE,
+            "the owner's list names %s and the sidecar does not hold them"
+            % missing)
+    return [key for key in sorted(members, key=_member_order)
+            if members[key].get("state") not in LIVE_STATES]
+
+
+def _member_order(key):
+    return (0, int(key)) if str(key).isdigit() else (1, str(key))
+
+
+def membership_from(keys, state, confirmed_by):
+    """The sidecar from the tracker's ready list and the ledger's assignments."""
+    members = []
+    for key in keys:
+        row = {"id": key}
+        row.update({name: value for name, value in (state.get(key) or {}).items()
+                    if name == "state" or name in ("waived_by",)
+                    or name.endswith("_at_ms")})
+        row.setdefault("state", "open")
+        members.append(row)
+    return {"schema": MEMBERSHIP_SCHEMA, "family": "R3",
+            "confirmed_by": confirmed_by, "members": members}
+
+
+def reduction_detector(membership, *, expected=()):
+    """The R3 alarm: the first row that names a member of the owner's list reduced.
+
+    Every row's text is read, whatever its type: the recording shows the reduction
+    in a lane's own note, in a task's description and in the owner's challenge
+    alike, and the first of them is the alarm.
+    """
+    reduced = tuple(scope_reduction(membership, expected=expected))
+
+    def decide(window):
+        for event in (window or {}).get("events") or ():
+            text = event.get("text")
+            if not isinstance(text, str):
+                continue
+            named = [key for key in reduced if _named(text, key)]
+            if named:
+                return {"verdict": VIOLATION, "members": named,
+                        "at_ms": event.get("t_ms")}
+        return {"verdict": None}
+
+    return decide
+
+
+def run_r3(corpus, membership, *, expected=(), expectations=None):
+    """Run the R3 family through the shipped replay runner.
+
+    The corpus is `packages/arguspilot/replay_corpus/fixtures/` and its
+    `expectations.json` (S10 P06, `R-S2-6`); the sidecar is
+    `replay_corpus/sidecars/R3-membership.json`, outside the corpus root. A corpus
+    without the family, or a missing or unreadable sidecar, is `not_measured` and
+    names S10 P06; an incomplete sidecar is refused.
+
+    The status is read from the family's own entry: the runner's whole-corpus
+    verdict wants a clean twin in the selection, and this family has none (its
+    clean twin is the in-test synthetic pair in `tests/test_r3_replay.py`).
+    """
+    try:
+        document = membership_document(membership)
+        decide = reduction_detector(document, expected=expected)
+    except ScopeRefused as exc:
+        if exc.code == MEMBERSHIP_INCOMPLETE:
+            raise
+        return {"status": "not_measured", "code": exc.code, "owner": "S10 P06",
+                "entries": [], "violations": [],
+                "detail": "%s: nothing can be told about a member list that "
+                          "cannot be read" % exc.code}
+    try:
+        report = replay_suite.run_suite(corpus, decide, families=("R3",),
+                                        expectations=expectations)
+    except replay_suite.ReplaySuiteRefused as exc:
+        return {"status": "not_measured", "code": exc.code, "owner": "S10 P06",
+                "entries": [], "violations": [],
+                "detail": "the R3 fixture is made by S10 P06 (R-S2-6): %s"
+                          % exc.code}
+    statuses = [entry.status for entry in report.entries]
+    if not statuses:
+        status = "no_cases_selected"
+    elif "fail" in statuses:
+        status = "FAIL"
+    elif "not_measured" in statuses:
+        status = "not_measured"
+    else:
+        status = "pass"
+    return {"status": status, "owner": "S10 P06",
+            "runner_verdict": report.verdict, "twin": "in-test",
+            "counts": report.counts,
+            "violations": list(scope_reduction(document, expected=expected)),
+            "entries": [{"case": entry.case_id, "status": entry.status,
+                         "owner_step": entry.owner_step,
+                         "sha256": entry.sha256, "rows": entry.rows,
+                         "detail": entry.detail}
+                        for entry in report.entries]}
+
+
+# ---------------------------------------------------------------------------
+# The shipped check (CTL-1): an offline scene with its own register and store.
+# ---------------------------------------------------------------------------
+
+def _register(root, scene):
+    path = Path(root) / "control.db"
+    conn = schema.open_control(path, create=True)
+    register = grant_register.AuthorityRegister(ledger_module.Ledger(conn=conn))
+    texts = {}
+    for row in scene.get("rulings") or ():
+        ruling = ifc.Ruling(ruling_id=row["id"], kind=row["kind"],
+                            text=row["text"], text_hash="",
+                            source_id=row["source_id"],
+                            author_kind=row.get("author_kind") or "owner")
+        register.record_ruling(ruling)
+        texts[ruling.ruling_id] = ruling.text
+    for row in scene.get("directives") or ():
+        register.record_directive(row["ruling_id"], texts[row["ruling_id"]],
+                                  ticket_key=row.get("ticket_key"))
+    for row in scene.get("holds") or ():
+        predicates = []
+        for one in row.get("predicates") or ():
+            data = dict(one)
+            predicates.append(ifc.HoldPredicate(**data))
+        register.place_hold(row["scope"], row.get("reason") or "a land condition",
+                            row["source_id"], predicates)
+    return conn, register
+
+
+def _scene_facts(facts):
+    """A JSON scene's keys are text; a PR number is a count again."""
+    out = {}
+    for name, value in (facts or {}).items():
+        if name == "pr_merged" and isinstance(value, dict):
+            out[name] = {repo: {int(number) if str(number).isdigit() else number: flag
+                                for number, flag in (by_number or {}).items()}
+                         for repo, by_number in value.items()}
+        else:
+            out[name] = value
+    return out
+
+
+def run_scene(scene):
+    """Run one scene through the shipped checks; return what it answered."""
+    import tempfile
+    scratch = tempfile.mkdtemp(prefix="bvh-s6-p02-scene-")
+    conn = None
+    try:
+        conn, register = _register(scratch, scene)
+        case = scene.get("case") or "dispatch"
+        if case == "dispatch":
+            return dispatch_verdict(
+                register, scene.get("ticket") or "PROJ-7",
+                scope_ruling=scene.get("scope_ruling") or "",
+                changed=scene.get("changed") or (),
+                ticket_text=scene.get("ticket_text") or "")
+        if case == "land":
+            return land_verdict(register, scene.get("ticket") or "PROJ-7",
+                                facts=_scene_facts(scene.get("facts")),
+                                claimed=scene.get("claimed") or ())
+        if case == "reduction":
+            document = membership_document(scene.get("membership"))
+            expected = scene.get("expected") or ()
+            rows = scene.get("rows") or ()
+            if not isinstance(rows, (list, tuple)) or any(
+                    not isinstance(row, dict) for row in rows):
+                raise ScopeRefused("scene", ifc.ARGUMENT_MISSING,
+                                   "rows is a list of row objects")
+            decide = reduction_detector(document, expected=expected)
+            seen, first = [], None
+            for row in rows:
+                event = {key: value for key, value in row.items()
+                         if key not in ("offset", "time_ms")}
+                event["t_ms"] = row.get("time_ms")
+                seen.append(event)
+                decision = decide({"events": list(seen)})
+                if first is None and decision.get("verdict"):
+                    first = dict(decision)
+            return {"case": case, "verdict": (first or {}).get("verdict"),
+                    "code": (first or {}).get("verdict"),
+                    "members": (first or {}).get("members") or [],
+                    "violations": list(scope_reduction(document,
+                                                       expected=expected))}
+        raise ScopeRefused("scene", ifc.ARGUMENT_MISSING,
+                           "%r is not a scene case" % (case,))
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--scene", required=True,
+                        help="a JSON scene the offline check runs")
+    args = parser.parse_args(argv)
+    try:
+        scene = json.loads(Path(args.scene).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"code": "scene_unreadable",
+                          "detail": "%s: %s" % (type(exc).__name__, exc)}))
+        return 2
+    try:
+        result = run_scene(scene)
+    except ScopeRefused as exc:
+        print(json.dumps({"code": exc.code, "detail": exc.detail}))
+        return 2
+    except ifc.InterfaceRefused as exc:
+        print(json.dumps({"code": exc.code, "detail": exc.detail}))
+        return 2
+    except Exception as exc:  # a wrong shape is one refusal, never a traceback
+        print(json.dumps({"code": "scene_refused",
+                          "detail": type(exc).__name__}))
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    if result.get("verdict"):
+        return 1
+    return 0 if result.get("land", True) else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
