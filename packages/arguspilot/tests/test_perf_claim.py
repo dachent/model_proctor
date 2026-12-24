@@ -80,6 +80,12 @@ class Claim(unittest.TestCase):
                 "refused already": (changed(refused_reason="output_cap"),
                                     ("M-6d1f0a2c9b7e4a51", pair, 2, None,
                                      "output_cap"), "refused"),
+                "the same clock for both": (
+                    changed(results={"arm-a": {"children": 2, "seconds": 2},
+                                     "arm-b": {"children": 3, "seconds": 2}}),
+                    ("M-6d1f0a2c9b7e4a51",
+                     {"arm-a": {"children": 2, "seconds": 2},
+                      "arm-b": {"children": 3, "seconds": 2}}), "equal seconds"),
                 "no measured time": (changed(results={"arm-a": {"work": 9},
                                                       "arm-b": {"work": 2}}),
                                      ("M-6d1f0a2c9b7e4a51",
