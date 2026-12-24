@@ -1525,7 +1525,7 @@ def _spool_entries(spool_root, rows):
                 when = names[name].stat(follow_symlinks=False).st_mtime
             except OSError:
                 continue
-            if when > now or now - when > RESERVE_SECONDS:
+            if abs(now - when) > RESERVE_SECONDS:
                 continue                    # a crashed writer is not a queue
             out.append({"sid": folder.name,
                         "number": int(name[len(".reserve-"):]), "name": name,
