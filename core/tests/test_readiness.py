@@ -247,6 +247,14 @@ class Shape(_Base):
                 self.assertTrue(read.faults, key)
                 self.assertEqual(read.faults[0]["reason"], "unusable_key", key)
 
+    def test_a_null_dependency_list_is_unreadable_not_a_crash(self):
+        broken = ticket("A-1")
+        object.__setattr__(broken, "dependencies", None)
+        read = readiness.scan(FakeTracker([broken]))
+        self.assertFalse(read.faults)
+        answer = readiness.judge(read)
+        self.assertEqual(answer.blocked[0]["reason"], "unreadable")
+
     def test_a_text_dependency_list_is_unreadable_not_read_letter_by_letter(self):
         broken = ticket("A-1")
         object.__setattr__(broken, "dependencies", "A-2")
@@ -552,6 +560,53 @@ class Concurrency(_Store):
         rows = self.events()
         self.assertEqual(len(rows), 2, rows)
         self.assertEqual([row.revision_after for row in rows], [1, 2])
+
+
+class AgainstTheFake(unittest.TestCase):
+    """The same rules on S-PLN-A's shared fake, not on this file's stand-in."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "core" / "tests"))
+        from fakes import fake_tracker
+        self.fake_module = fake_tracker
+        self.fake = fake_tracker.FakeTracker()
+        self.addCleanup(sys.path.remove, str(ROOT / "core" / "tests"))
+
+    def scan_fixture(self):
+        # the selection is the query's, as a governor builds it from its config
+        keys = ["PROJ-1", "PROJ-7", "PROJ-8", "PROJ-4", "PROJ-5", "PROJ-2",
+                "PROJ-3"]
+        return readiness.scan(self.fake, {"keys": keys}, page_size=10, reads=2)
+
+    def test_the_fixture_board_is_judged_by_readiness(self):
+        read = self.scan_fixture()
+        self.assertFalse(read.faults, read.faults)
+        answer = readiness.judge(read)
+        self.assertEqual(answer.status, "READY")
+        self.assertIn("PROJ-1", answer.keys())
+        reasons = {one["key"]: one["reason"] for one in answer.blocked}
+        self.assertEqual(reasons.get("PROJ-4"), "cycle")
+        self.assertEqual(reasons.get("PROJ-5"), "cycle")
+        # the fake's finished tickets are not on the board at all
+        self.assertNotIn("PROJ-2", answer.keys())
+
+    def test_the_fixture_s_cycle_members_are_named(self):
+        read = self.scan_fixture()
+        answer = readiness.judge(read)
+        named = [one for one in answer.blocked if one["reason"] == "cycle"]
+        self.assertTrue(named)
+        for one in named:
+            self.assertTrue(one["cycle"] and one["cycle"].startswith("PROJ-4")
+                            or one["cycle"].startswith("PROJ-5"), one["cycle"])
+
+    def test_the_fake_serves_a_short_page_and_readiness_reads_past_it(self):
+        # the fake caps a page at two whatever it is asked for
+        keys = ["PROJ-1", "PROJ-7", "PROJ-8", "PROJ-4", "PROJ-5"]
+        read = readiness.scan(self.fake, {"keys": keys}, page_size=50)
+        self.assertFalse(read.faults)
+        self.assertGreaterEqual(read.pages, 3)
+        self.assertEqual(len({one["key"] for one in read.tickets
+                              if "reason" not in one}), 5)
 
 
 class Cli(unittest.TestCase):
