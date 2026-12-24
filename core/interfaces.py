@@ -833,7 +833,21 @@ class TrackerAdapter(Protocol):
     """TRK-2: one interface; S-PLN owns its conformance suite and fake."""
 
     def read_ticket(self, key: str) -> TicketView:
-        """ARGUMENT_MISSING on an empty key; ADAPTER_UNKNOWN is a refusal."""
+        """One ticket: its own status text, and the keys it waits for (TRK-1, TRK-2).
+
+        `TicketView.state` is the tracker's own status text, unchanged: which
+        texts mean workable, done or held is the project's config
+        (`tracker.statuses {workable, done, held}`), not the adapter's.
+
+        `TicketView.dependencies` is **always** the keys that must be complete
+        before this ticket. The adapter normalises: it is given the config's
+        tracker link (`tracker.blocks_link`, the link's name and direction) when
+        it is constructed, reads only that link, and reports the blockers — never
+        the tickets this one blocks. A link it cannot read makes the ticket
+        **unreadable** (`ADAPTER_UNKNOWN`), never a ticket with no dependencies.
+
+        ARGUMENT_MISSING on an empty key; ADAPTER_UNKNOWN is a refusal.
+        """
 
     def list_ready(self, query: Dict[str, Any]) -> List[TicketView]:
         """The board: every ticket of the selection that is **not finished**.
@@ -1023,23 +1037,39 @@ class CodeHost(Protocol):
         (CFG-2, MRG-4).
 
         One entry per setting name, `state` from `SETTING_STATES`, `value` the
-        platform's own words (`"owner only"`, `"required: 1"`). ARGUMENT_MISSING
-        on an empty ref; ADAPTER_UNKNOWN when the host does not know the ref: a
-        ref nobody can read is not a branch with no restrictions, because that
-        would read as "everything allowed" (CFG-2 refuses on a configured ref it
-        cannot read, naming it).
+        platform's own words (`"owner only"`, `"required: 1"`).
+
+        `ref` is a full ref name, or a **pattern with one trailing `*`**
+        (`release/*`). The answer for a pattern is, per setting, the **weakest**
+        over every ref that matches it **and** over a ref that would be created
+        under it — `absent` weaker than `unknown`, `unknown` weaker than
+        `present` — because a rule that holds on one branch under the pattern is
+        no rule for the branches to come; where the host cannot tell, the state is
+        `unknown`. A rule that has no effect (zero approvals, an empty list) is
+        stated `absent`, not `present`, with its value beside it.
+
+        ARGUMENT_MISSING on an empty ref; ADAPTER_UNKNOWN when the host does not
+        know the ref: a ref nobody can read is not a branch with no restrictions,
+        because that would read as "everything allowed" (CFG-2 refuses on a
+        configured ref it cannot read, naming it).
         """
 
     def runs_for_commit(self, repo: str, sha: str) -> List[RunView]:
-        """Every run for exactly this commit; [] is legitimate and is not a pass."""
+        """Every run for exactly this commit; [] is legitimate and is not a pass.
+
+        The order is the **host's own and unspecified**: a consumer that needs an
+        order sorts by `RunView.started_at`, and one that needs a run the host did
+        not start refuses rather than guessing.
+        """
 
     def read_run(self, run_id: str) -> RunView:
         """One run by id, with its status and job list.
 
-        `RunView.started_at` is the host's own start time in UTC with `Z`;
-        `None` means the host does not say, and a consumer that needs an order
-        refuses rather than guessing (MRG-1). A time without `Z` is not a time
-        this interface carries.
+        `RunView.started_at` is the host's own start time: UTC with `Z`, seconds
+        and optional fractions (`2026-12-24T10:00:00.123Z`), and a value that is
+        not a real date and time is not a time this interface carries. `None`
+        means the host does not say, and a consumer that needs an order refuses
+        rather than guessing (MRG-1).
         """
 
     def validate_delivery(self, repo: str, number: int,

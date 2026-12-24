@@ -74,6 +74,9 @@ class FakeCodeHost:
                           "no_force_push": ("present", None),
                           "no_deletion": ("present", None)},
         }
+        # What a ref created under a pattern would be born with, and so what the
+        # pattern's weakest answer has to account for.
+        self.pattern_future = {"release/*": {"no_force_push": "absent"}}
         self.prs = {}
         self.comments = {}
         self.keys = {}
@@ -95,9 +98,15 @@ class FakeCodeHost:
                 "blob_path": "AGENTS.md", "run_id": "run-1", "repo": REPO,
                 "run_ids": ("run-1", "run-2"),
                 "run_commit": BASE_SHA,
+                "count_settings": ("required_approvals",),
                 "host_settings": {ref: {name: state
                                         for name, (state, _value) in stated.items()}
-                                  for ref, stated in self.settings.items()}}
+                                  for ref, stated in self.settings.items()},
+                "host_patterns": {
+                    "release/*": {"pr_only": "present",
+                                  "required_checks": "present",
+                                  "no_force_push": "absent",
+                                  "no_deletion": "present"}}}
 
     # -- refs and commits --------------------------------------------------
     def _commit_of(self, rev):
@@ -149,6 +158,7 @@ class FakeCodeHost:
         return self.blobs[(sha, path)]
 
     def compare(self, base_ref, head_ref):
+        """Up to date, and how far ahead or behind, by walking the ancestry."""
         if not base_ref or not head_ref:
             raise ifc.InterfaceRefused("CodeHost", "compare",
                                        ifc.ARGUMENT_MISSING)
@@ -156,8 +166,22 @@ class FakeCodeHost:
         head = self._commit_of(head_ref)
         if base is None or head is None:
             raise ifc.InterfaceRefused("CodeHost", "compare", ifc.ADAPTER_UNKNOWN)
-        return ifc.Compare(base_ref, head_ref, self._ancestor(base, head),
-                           ahead=0 if self._ancestor(base, head) else 1)
+        behind = self._reachable(base) - self._reachable(head)
+        ahead = self._reachable(head) - self._reachable(base)
+        return ifc.Compare(base_ref, head_ref, not behind,
+                           ahead=len(ahead), behind=len(behind))
+
+    def _reachable(self, commit):
+        """This commit and every ancestor of it."""
+        seen = set()
+        stack = [commit]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(self.parents.get(current, ()))
+        return seen
 
     def create_branch(self, name, rev, intent_key):
         if not name:
@@ -204,12 +228,16 @@ class FakeCodeHost:
 
     # -- pull requests -----------------------------------------------------
     def open_pr(self, head_ref, base_ref, title, body, intent_key):
+        """One pull request per intent key, with a commit its base does not have."""
         if not head_ref or not base_ref or not title:
             raise ifc.InterfaceRefused("CodeHost", "open_pr",
                                        ifc.ARGUMENT_MISSING)
         if not intent_key:
             raise ifc.InterfaceRefused("CodeHost", "open_pr",
                                        ifc.INTENT_KEY_REQUIRED)
+        spent = self.keys.get(intent_key)
+        if spent is not None and spent.kind == "pr":
+            return int(spent.remote_id)
         head = self.read_head(head_ref)
         base = self.read_head(base_ref)
         if head == base:
@@ -224,15 +252,25 @@ class FakeCodeHost:
         return self._pr_number
 
     def pr_state(self, number):
+        """The PR as the host reads it now: its refs' current heads, its approvals."""
         if not number:
             raise ifc.InterfaceRefused("CodeHost", "pr_state",
                                        ifc.ARGUMENT_MISSING)
-        if number not in self.prs:
+        stored = self.prs.get(number)
+        if stored is None:
             raise ifc.InterfaceRefused("CodeHost", "pr_state",
                                        ifc.ADAPTER_UNKNOWN, number)
-        return self.prs[number]
+        head = self.refs.get(stored.head_ref, stored.head_sha)
+        base = self.refs.get(stored.base_ref, stored.base_sha)
+        approved = self.approvals.get(number, {})
+        return ifc.PrView(stored.repo, stored.number, stored.head_ref, head,
+                          stored.base_ref, base, stored.author_id,
+                          stored.state, stored.mergeable, stored.merge_sha,
+                          tuple(sorted(approved.get(head, ()))),
+                          stored.checks)
 
     def merge(self, number, expected_head, expected_base, message, intent_key):
+        """A merge pinned to the head the PR has now and the base it composes on."""
         if not expected_head or not expected_base:
             raise ifc.InterfaceRefused("CodeHost", "merge",
                                        ifc.ARGUMENT_MISSING)
@@ -240,6 +278,10 @@ class FakeCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "merge",
                                        ifc.INTENT_KEY_REQUIRED)
         view = self.pr_state(number)
+        if view.state == "merged":
+            raise ifc.InterfaceRefused("CodeHost", "merge", ifc.ADAPTER_REFUSED,
+                                       f"{number} is already merged at "
+                                       f"{view.merge_sha}")
         if view.base_sha != expected_base:
             raise ifc.InterfaceRefused("CodeHost", "merge", ifc.BASE_MOVED,
                                        f"composed on {expected_base}, "
@@ -249,6 +291,7 @@ class FakeCodeHost:
                                        f"expected {expected_head}, "
                                        f"found {view.head_sha}")
         merge_commit = self._new_commit((view.base_sha, view.head_sha))
+        # the base moves with the merge; the PR keeps its head ref
         self.refs[view.base_ref] = merge_commit
         self.prs[number] = ifc.PrView(
             view.repo, view.number, view.head_ref, view.head_sha, view.base_ref,
@@ -273,6 +316,7 @@ class FakeCodeHost:
                             remote_id=f"check-{name}", read_back=state)
 
     def approve(self, number, expected_head, intent_key):
+        """An approval is of a **head**; it shows in that head's pr_state."""
         if not number or not expected_head:
             raise ifc.InterfaceRefused("CodeHost", "approve",
                                        ifc.ARGUMENT_MISSING)
@@ -284,7 +328,8 @@ class FakeCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "approve", ifc.HEAD_MOVED,
                                        f"expected {expected_head}, "
                                        f"found {view.head_sha}")
-        self.approvals[number] = expected_head
+        self.approvals.setdefault(number, {}).setdefault(
+            expected_head, []).append("governor")
         self.keys[intent_key] = ifc.Found(intent_key, f"approval-{number}",
                                           "approval")
         return ifc.Delivery("read_back", key=intent_key,
@@ -331,16 +376,45 @@ class FakeCodeHost:
         return ["pinned-check", "suites"]
 
     def read_settings(self, ref):
-        """The ref's restrictions; an unknown ref is refused, never "none"."""
+        """A ref's restrictions, or a pattern's weakest; an unknown ref is refused."""
         if not ref:
             raise ifc.InterfaceRefused("CodeHost", "read_settings",
                                        ifc.ARGUMENT_MISSING)
+        if ref.endswith("*") and "*" not in ref[:-1]:
+            return self._pattern(ref)
         stated = self.settings.get(ref)
         if stated is None:
             raise ifc.InterfaceRefused("CodeHost", "read_settings",
                                        ifc.ADAPTER_UNKNOWN, ref)
         return [ifc.SettingView(name, state, value)
                 for name, (state, value) in sorted(stated.items())]
+
+    def _pattern(self, pattern):
+        """Per setting, the weakest over the matching refs and a ref to come.
+
+        `absent` is weaker than `unknown`, and `unknown` weaker than `present`:
+        a rule that holds on one branch under the pattern is no rule for the
+        branches to come, and a setting nobody states under it is `unknown`
+        (the host cannot tell).
+        """
+        prefix = pattern[:-1]
+        matching = [stated for name, stated in self.settings.items()
+                    if name.startswith(prefix)]
+        future = self.pattern_future.get(pattern, {})
+        names = {name for stated in matching for name in stated}
+        names |= set(future)
+        rank = {"absent": 0, "unknown": 1, "present": 2}
+        out = []
+        for name in sorted(names):
+            states = [stated[name][0] for stated in matching if name in stated]
+            if name in future:
+                states.append(future[name])
+            weakest = min(states, key=lambda state: rank.get(state, 1))
+            values = [stated[name][1] for stated in matching
+                      if name in stated and stated[name][1]]
+            out.append(ifc.SettingView(name, weakest,
+                                       values[0] if values else None))
+        return out
 
     def runs_for_commit(self, repo, sha):
         if not repo or not sha:
