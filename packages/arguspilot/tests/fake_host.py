@@ -120,7 +120,9 @@ class FakeHost:
         self.server.daemon_threads = True
         self.server.owner = self
         self.port = self.server.server_port
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.02},
+                         daemon=True).start()
         return self
 
     def stop(self):
