@@ -23,6 +23,9 @@ import interfaces as ifc  # noqa: E402
 
 BASE_REF = "integration/s1"
 TICKET = "PROJ-1"
+# What publish_plan takes as its expected_version for a first publish: the
+# version a home that holds no plan answers with.
+FIRST_VERSION = ""
 
 
 def sha_of(text):
@@ -53,8 +56,12 @@ class StrictCodeHost:
         self.prs = {}
         self.keys = {}
         self.comments = {}
-        self.runs = {RUN_ID: ifc.RunView(RUN_ID, BASE_SHA, "success",
-                                        jobs=("suites",))}
+        self.runs = {
+            RUN_ID: ifc.RunView(RUN_ID, BASE_SHA, "success", jobs=("suites",),
+                                started_at="2026-12-24T09:00:00Z"),
+            "run-2": ifc.RunView("run-2", BASE_SHA, "failure", jobs=("suites",),
+                                 started_at="2026-12-24T10:00:00Z"),
+        }
         self._number = 0
         self._commit = 0
         self.open_pairs = set()
@@ -82,7 +89,12 @@ class StrictCodeHost:
     def contract_seed(self):
         return {"base_ref": BASE_REF, "base_sha": BASE_SHA,
                 "head_sha": HEAD_SHA, "blob_path": "AGENTS.md",
-                "run_id": RUN_ID, "repo": "example/repo"}
+                "run_id": RUN_ID, "repo": "example/repo",
+                "run_ids": (RUN_ID, "run-2"), "run_commit": BASE_SHA,
+                "host_settings": {BASE_REF: {"pr_only": "present",
+                                             "required_checks": "present",
+                                             "no_force_push": "present",
+                                             "governor_approval": "unknown"}}}
 
     # -- refs -------------------------------------------------------------
     def _known(self, rev):
@@ -304,6 +316,18 @@ class StrictCodeHost:
                                        ifc.ARGUMENT_MISSING)
         return ["pinned-check", "suites"]
 
+    def read_settings(self, ref):
+        """The restrictions of the base ref it knows, and no other ref."""
+        if not ref:
+            raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                       ifc.ARGUMENT_MISSING)
+        stated = self.contract_seed()["host_settings"].get(ref)
+        if stated is None:
+            raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                       ifc.ADAPTER_UNKNOWN, ref)
+        return [ifc.SettingView(name, state)
+                for name, state in sorted(stated.items())]
+
     def runs_for_commit(self, repo, sha):
         if not repo or not sha:
             raise ifc.InterfaceRefused("CodeHost", "runs_for_commit",
@@ -328,19 +352,46 @@ class StrictCodeHost:
 
 
 class StrictTracker:
-    """A tracker whose only preloaded row is the seeded ticket."""
+    """A tracker whose only preloaded rows are the seeded tickets.
+
+    Six tickets besides the seeded one: three more open ones, two that close a
+    dependency cycle (declared as the fixture's cycle in `contract_seed()`), and
+    two finished ones that a board read must leave out. The tracker judges
+    nothing: a blocked ticket and a cycle member come back like any other.
+    """
 
     def __init__(self):
-        self.tickets = {TICKET: ifc.TicketView(TICKET, "CODING", 0,
-                                               title="the seeded ticket",
-                                               body="the body")}
+        self.tickets = {
+            TICKET: ifc.TicketView(TICKET, "CODING", 0,
+                                   title="the seeded ticket", body="the body"),
+            "PROJ-2": ifc.TicketView("PROJ-2", "CODING", 0),
+            "PROJ-3": ifc.TicketView("PROJ-3", "CODING", 0),
+            "PROJ-4": ifc.TicketView("PROJ-4", "CODING", 0,
+                                     dependencies=("PROJ-5",)),
+            "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 0,
+                                     dependencies=("PROJ-4",)),
+            "PROJ-6": ifc.TicketView("PROJ-6", "DONE", 3),
+            "PROJ-8": ifc.TicketView("PROJ-8", "DONE", 3),
+        }
         self.comments = {}
-        self.plans = {}
+        self.plans = {TICKET: ifc.PlanView("comment:1", "d", "v1")}
+        self._plan_writes = 0
+        self.fields = {}
         self.keys = {}
         self._comment = 0
 
     def contract_seed(self):
-        return {"ticket_key": TICKET}
+        return {"ticket_key": TICKET,
+                "planless_key": "PROJ-2",
+                "board_keys": ("PROJ-1", "PROJ-6", "PROJ-3", "PROJ-8",
+                               "PROJ-4", "PROJ-5"),
+                "open_keys": ("PROJ-1", "PROJ-3", "PROJ-4", "PROJ-5"),
+                "cycle_keys": ("PROJ-4", "PROJ-5"),
+                "tracker_settings": {"done_statuses": "present",
+                                     "owner_only:Done": "present",
+                                     "owner_only:Won't Do": "present",
+                                     "transition_automations_off": "present",
+                                     "smart_commits_off": "unknown"}}
 
     def _ticket(self, key):
         if not key:
@@ -360,8 +411,42 @@ class StrictTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no selection in the query")
-        return [self.tickets[key] for key in query["keys"]
-                if key in self.tickets]
+        page = query.get("page") or 1
+        size = query.get("page_size") or 50
+        board = [self.tickets[key] for key in query["keys"]
+                 if key in self.tickets and self.tickets[key].state != "DONE"]
+        return board[(page - 1) * size:page * size]
+
+    def read_settings(self):
+        stated = self.contract_seed()["tracker_settings"]
+        values = {"done_statuses": "Done\nWon't Do",
+                  "owner_only:Done": "owner only",
+                  "owner_only:Won't Do": "owner only"}
+        return [ifc.SettingView(name, state, values.get(name))
+                for name, state in sorted(stated.items())]
+
+    def set_field(self, key, field, value, intent_key):
+        """One field write per intent key: a replayed one is refused (PLN-4)."""
+        if not key or not field or not value:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.INTENT_KEY_REQUIRED)
+        if field != "assignment":
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.ADAPTER_REFUSED, field)
+        self._ticket(key)
+        spent = self.fields.get(intent_key)
+        if spent is not None and spent != (key, field, value):
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.DUPLICATE_EVENT,
+                                       f"{intent_key} already wrote another")
+        self.fields[intent_key] = (key, field, value)
+        remote_id = "assignment-" + key
+        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field")
+        return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
+                            read_back=value)
 
     def comment(self, key, body, intent_key):
         if not key or not body:
@@ -423,24 +508,35 @@ class StrictTracker:
                                        ifc.INTENT_KEY_REQUIRED)
         self._ticket(key)
         current = self.plans.get(key)
-        if current is not None and current.version != expected_version:
+        version = FIRST_VERSION if current is None else current.version
+        if version != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
-                                       f"the tracker is at {current.version}")
-        self.plans[key] = plan
+                                       f"the tracker is at {version!r}")
+        self.plans[key] = self._stored_plan(key, plan)
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key,
                             read_back=plan.digest)
+
+    def _stored_plan(self, key, plan):
+        """A published plan names a locator, as a platform ids what it created."""
+        if plan.locator:
+            return plan
+        self._plan_writes += 1
+        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
+                            plan.digest, plan.version, plan.body)
 
     def read_plan(self, key):
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
                                        ifc.ARGUMENT_MISSING)
         plan = self.plans.get(key)
-        if plan is None:
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, key)
-        return plan
+        if plan is not None:
+            return plan
+        if key in self.tickets:
+            return ifc.PlanView("", "", FIRST_VERSION, None)
+        raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                   ifc.ADAPTER_UNKNOWN, key)
 
     def validate_delivery(self, key, expected):
         if not key or expected is None:
