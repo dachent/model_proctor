@@ -89,6 +89,7 @@ def compared_paths(record, result) -> List[str]:
         run = runs.get(arm) or {}
         for key in ("tests", "files", "outputs"):
             paths |= set(run.get(key) or {})
+    paths |= set(result.items) | set(result.undeclared) | set(result.missing_declared)
     paths = sorted(paths)
     if result.verdict not in (ab.PASS, ab.NO_OUTPUT_CHANGE):
         paths.append("reason:%s" % (result.reason or "unknown"))

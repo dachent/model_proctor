@@ -82,12 +82,18 @@ def judge(facts, rows_of, outputs=()):
     runs = wired["runs"]
     moved = sprint_ab.compare_arms(runs["reference"], runs["candidate"], outputs)
     declared = ab_table.Declared(wired, moved, outputs)
-    missing, seen = list(declared.false_rows()), {}
-    for old, new in declared.renames():
-        if old in seen or new in seen.values():
-            missing.append(old)
-            continue
-        seen[old] = new
+    missing = list(declared.false_rows())
+    groups = {}
+    for one in declared.rows:
+        if one.get("kind") == "renamed" and declared.true(one):
+            for where in declared.step_of(one):
+                groups.setdefault(id(where), []).append(one)
+    for group in groups.values():
+        froms = [one["from"] for one in group]
+        tos = [one["to"] for one in group]
+        for one in group:
+            if froms.count(one["from"]) > 1 or tos.count(one["to"]) > 1:
+                missing.append(one["from"])
     missing = sorted(set(one for one in missing if one))
     before, after = ab_table.results_of(runs["reference"]), ab_table.results_of(runs["candidate"])
     undeclared = {one for ones in declared.uncovered().values() for one in ones}
@@ -196,6 +202,68 @@ class LostTests(unittest.TestCase):
 
 class Chains(unittest.TestCase):
     """Steps that belong together: each row true for its own step."""
+
+    def test_a_test_renamed_then_lost_stays_lost(self):
+        lamp = BUOY + "::Buoy.test_lamp"
+        facts = sprint(
+            [step([21], files={BUOY: "M"}, gone={LIGHT: BUOY}, new={lamp: BUOY}),
+             step([22], files={BUOY: "M"}, gone={lamp: BUOY})],
+            {}, {RING: "pass", LIGHT: "pass"}, {RING: "pass"},
+            ({BUOY: "1 a"}, {BUOY: "1 c"}))
+        verdict, reason, _m, undeclared = judge(facts, {
+            21: [row(BUOY, "changed"), ren(LIGHT, lamp)],
+            22: [row(BUOY, "changed")]})
+        self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
+        self.assertEqual(undeclared, [lamp])
+
+    def test_a_file_moved_then_deleted_stays_undeclared(self):
+        beacon = {one: BEACON for one in (BEACON + "::Buoy.test_ring",
+                                          BEACON + "::Buoy.test_light")}
+        facts = sprint(
+            [step([21], files={BUOY: "D", BEACON: "A"},
+                  gone={RING: BUOY, LIGHT: BUOY}, new=beacon, renamed=[[BUOY, BEACON]]),
+             step([22], files={BEACON: "D"}, gone=dict(beacon))],
+            {}, {RING: "pass", LIGHT: "pass"}, {},
+            ({BUOY: "1 a"}, {}))
+        verdict, reason, _m, undeclared = judge(facts, {
+            21: [ren(BUOY, BEACON)], 22: []})
+        self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
+        self.assertIn(BEACON + "::Buoy.test_light", undeclared)
+
+    def test_move_a_silent_loss_then_move_again_stays_undeclared(self):
+        beacon = {one: BEACON for one in (BEACON + "::Buoy.test_ring",
+                                          BEACON + "::Buoy.test_light")}
+        hull = {one: HULL for one in (HULL + "::Buoy.test_ring",)}
+        facts = sprint(
+            [step([21], files={BUOY: "D", BEACON: "A"},
+                  gone={RING: BUOY, LIGHT: BUOY}, new=beacon, renamed=[[BUOY, BEACON]]),
+             step([22], files={BEACON: "M"}, gone={BEACON + "::Buoy.test_light": BEACON}),
+             step([23], files={BEACON: "D", HULL: "A"},
+                  gone={BEACON + "::Buoy.test_ring": BEACON},
+                  new=hull, renamed=[[BEACON, HULL]])],
+            {}, {RING: "pass", LIGHT: "pass"}, {HULL + "::Buoy.test_ring": "pass"},
+            ({BUOY: "1 a"}, {HULL: "1 b"}))
+        verdict, _reason, _m, undeclared = judge(facts, {
+            21: [ren(BUOY, BEACON)], 22: [], 23: [ren(BEACON, HULL)]})
+        self.assertEqual(verdict, FAIL)
+        self.assertIn(BEACON + "::Buoy.test_light", undeclared)
+
+    def test_a_move_reverted_and_made_again_is_a_pass(self):
+        beacon = {one: BEACON for one in (BEACON + "::Buoy.test_ring",
+                                          BEACON + "::Buoy.test_light")}
+        back = {one: BUOY for one in (RING, LIGHT)}
+        facts = sprint(
+            [step([21], files={BUOY: "D", BEACON: "A"},
+                  gone={RING: BUOY, LIGHT: BUOY}, new=beacon, renamed=[[BUOY, BEACON]]),
+             step([22], files={BUOY: "A", BEACON: "D"},
+                  gone=dict(beacon), new=dict(back), renamed=[[BEACON, BUOY]]),
+             step([23], files={BUOY: "D", BEACON: "A"},
+                  gone=dict(back), new=dict(beacon), renamed=[[BUOY, BEACON]])],
+            {}, {RING: "pass", LIGHT: "pass"}, {one: "pass" for one in beacon},
+            ({BUOY: "1 a"}, {BEACON: "1 a"}))
+        verdict, _reason, missing, undeclared = judge(facts, {
+            21: [ren(BUOY, BEACON)], 22: [ren(BEACON, BUOY)], 23: [ren(BUOY, BEACON)]})
+        self.assertEqual((verdict, missing, undeclared), ("PASS", [], []))
 
     def test_b2_add_in_one_step_and_rename_in_the_next(self):
         deck = PIER + "::Pier.test_a", PIER + "::Pier.test_b"
@@ -720,6 +788,18 @@ class Ownership(Base):
         return ab_git.facts(str(repo.path), repo.shas[line.base], repo.shas[line.head],
                             prs, main_ref=repo.shas[line.base])
 
+    def test_a_merge_no_pull_request_names_is_unattributed(self):
+        shop = self.repo
+        root = lib.Line(shop).base
+        side = shop.commit({**shop.trees[root], BUOY: buoy("test_ring")}, root)
+        merge = shop.commit(dict(shop.trees[side]), root, side)
+        shop.flush()
+        prs = []
+        facts = ab_git.facts(str(shop.path), shop.shas[root], shop.shas[merge], prs,
+                             main_ref=shop.shas[root])
+        self.assertEqual(facts["attribution"][shop.shas[merge]]["kind"],
+                         "unattributed")
+
     def test_a_direct_push_before_a_pull_request_is_unattributed(self):
         line = Line(self.repo)
         line.push({lib.SOURCE: b"LEVEL = 7\n"})
@@ -740,6 +820,16 @@ class Ownership(Base):
 
 class Store(Base):
     """The store under another sprint name."""
+
+    def test_a_waived_undeclared_pass_is_stored(self):
+        """The owner's waiver makes compare say PASS; the store must not refuse it."""
+        line = Line(self.repo).pr(21, {BUOY: buoy("test_ring")})
+        self.repo.flush()
+        one = Scene(line).waive(BUOY, BUOY + "::Buoy.test_light")
+        out = one.go()
+        self.assertEqual(out.verdict, "PASS", str(out))
+        answer = one.store(self.repo.database(), "V-1")
+        self.assertEqual((answer.exit, answer.data.get("stored")), (0, True), str(answer))
 
     def test_a_sprint_name_that_is_not_the_records_is_refused(self):
         line = Line(self.repo).pr(21, {lib.SOURCE: b"LEVEL = 3\n"})
@@ -894,8 +984,79 @@ class Ids(Base):
                              for one, test in names.items() if test}
         self.assertEqual(sorted(real - mine)[:5], [],
                          "count_tests sees ids the tool does not")
-        self.assertEqual(sorted(mine - real)[:5], [], "the tool invents ids")
+        # count_tests does not read a TestCase that only has runTest; unittest does,
+        # and `Discovery` below proves ab_ids equals unittest's own discovery.
+        extra = {one for one in mine - real
+                 if one.split("::", 1)[-1].endswith("_Inner.runTest")}
+        self.assertEqual(sorted((mine - real) - extra)[:5], [],
+                         "the tool invents ids")
+        self.assertEqual(sorted(extra), sorted(one for one in mine
+                                               if one.endswith("_Inner.runTest")))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Discovery(unittest.TestCase):
+    """The ids ab_ids reads equal what unittest's own discovery finds, both ways."""
+
+    def test_zero_difference_to_unittest_discovery_on_this_tree(self):
+        """Red: a case unittest would run (a runTest, a source-folder base) is unseen."""
+        repo = _HERE.parents[1].resolve()
+        suites = json.loads((repo / MANIFEST).read_text(encoding="utf-8"))["suites"]
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        loader = unittest.TestLoader()
+        found = set()
+
+        def walk(suite):
+            for one in suite:
+                if isinstance(one, unittest.TestSuite):
+                    walk(one)
+                    continue
+                module = sys.modules.get(type(one).__module__)
+                path = getattr(module, "__file__", None)
+                if not path:
+                    continue
+                relative = Path(path).resolve().relative_to(repo).as_posix()
+                found.add("%s::%s.%s" % (relative, type(one).__name__,
+                                         one._testMethodName))
+        for suite in suites:
+            walk(loader.discover(str(repo / suite), top_level_dir=str(repo / suite)))
+        tree = _flat_tree(repo)
+        mine = set()
+        for path in sorted(tree):
+            mine |= set(ab_ids.analyse(tree[path][1].decode("utf-8", "replace"),
+                                       path, load=_tree_loader(tree))[0])
+        self.assertEqual(sorted(found - mine), [], "unittest runs ids the tool never saw")
+        self.assertEqual(sorted(mine - found), [], "the tool invents ids")
+        self.assertEqual(len(found), len(mine))
+
+
+def _flat_tree(repo):
+    """Every Python file under a tests folder, as (mode, bytes), for the loader."""
+    out = {}
+    for path in repo.rglob("*.py"):
+        relative = path.relative_to(repo).as_posix()
+        if ab_git.in_test_scope(relative):
+            out[relative] = ("100644", path.read_bytes())
+    return out
+
+
+class Coverage(unittest.TestCase):
+    """A row covers its own file only, never another file's ids."""
+
+    def test_a_dropped_file_row_does_not_cover_another_files_id(self):
+        other = "lib/harbor/tests/test_quay.py::Quay.test_moor"
+        facts = sprint(
+            [step([21], files={BUOY: "D", QUAY: "M"},
+                  gone={RING: BUOY, LIGHT: BUOY, other: QUAY},
+                  changed_ids={QUAY: {"before": [other], "after": []}})],
+            {}, {RING: "pass", LIGHT: "pass", other: "pass"}, {},
+            ({BUOY: "1 a", QUAY: "2 q"}, {QUAY: "2 r"}),
+            ids=([RING, LIGHT, other], []))
+        verdict, reason, _m, undeclared = judge(facts, {21: [row(BUOY, "dropped"),
+                                                          row(QUAY, "changed")]})
+        self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
+        self.assertEqual(undeclared, [other])

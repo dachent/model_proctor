@@ -71,8 +71,7 @@ class Module:
                         module_of[alias.asname or alias.name] = (
                             statement.module or "", alias.name)
             own = [inner.name for inner in node.body
-                   if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   and inner.name.startswith("test")]
+                   if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef))]
             module_of = dict(self.at_top, **module_of)
             self.classes[node.name] = {"bases": bases, "own": own,
                                        "from": module_of}

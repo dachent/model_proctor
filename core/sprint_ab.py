@@ -792,6 +792,9 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         if item not in ITEM_RESULTS:
             item = CHANGED
         result.items[name] = item
+    found_undeclared = set(undeclared)
+    for name in sorted(found_undeclared):
+        result.items.setdefault(name, CHANGED)   # a waiver of it needs an item to name
     undeclared = {one for one in undeclared if one not in result.waived}
     for name in sorted(undeclared):
         state = moved.get(name)
@@ -803,7 +806,7 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                             "pull request next time" % name)
     uncertain = {name for name, item in result.items.items()
                  if item in (NOT_MEASURED_ITEM, MISSING)}
-    allowed = set(moved) | uncertain | set(undeclared)
+    allowed = set(moved) | uncertain | found_undeclared
     for name in sorted(result.waived):
         if not _owner_source(result.waived[name]):
             return _stop(result, NOT_MEASURED, "invalid_waiver",
