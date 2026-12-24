@@ -1,0 +1,90 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/ab_spec.py",
+  "controls": [
+    {
+      "id": "s10-ab-policy-disabled",
+      "requirement": "AB-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/ab_spec.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/ab_spec.py",
+        "--check-policy",
+        "{tree}/policy.json"
+      ],
+      "seed": {
+        "files": {
+          "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"enabled\": false\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "ab_policy_disabled"
+      },
+      "twin": {
+        "files": {
+          "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"enabled\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Policy::test_a_config_that_disables_ab_is_refused",
+      "note": "AB-1: the config may tighten and never disable; `enabled: false` is refused and the same policy left enabled is accepted"
+    },
+    {
+      "id": "s10-ab-policy-loosened",
+      "requirement": "AB-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/ab_spec.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/ab_spec.py",
+        "--check-policy",
+        "{tree}/policy.json"
+      ],
+      "seed": {
+        "files": {
+          "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"noise_floor\": {\n    \"repeats\": 0\n  }\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "ab_policy_loosened"
+      },
+      "twin": {
+        "files": {
+          "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"noise_floor\": {\n    \"repeats\": 2\n  }\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Policy::test_a_config_that_disables_ab_is_refused",
+      "note": "a lowered noise floor is a loosening and is refused; a raised one is a tightening and is accepted"
+    },
+    {
+      "id": "s10-ab-policy-unknown-key",
+      "requirement": "AB-1",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/ab_spec.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/ab_spec.py",
+        "--check-policy",
+        "{tree}/policy.json"
+      ],
+      "seed": {
+        "files": {
+          "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"relax\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "ab_policy_unknown_key"
+      },
+      "twin": {
+        "files": {
+          "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"arms\": 4\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Policy::test_an_unknown_key_is_refused",
+      "note": "a key no rule reads is refused rather than ignored, so a typo cannot silently relax the A/B"
+    }
+  ]
+}
