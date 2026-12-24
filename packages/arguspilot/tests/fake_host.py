@@ -1,31 +1,24 @@
 #!/usr/bin/env python3
-"""A fake Kimi Code host: a real loopback HTTP server for the adapter's tests.
+"""A fake Kimi Code host: a real loopback HTTP server that tells the truth.
 
 It serves the calls of `host_api_table.json` — the table made from the host's
-own API description — and it checks every request against that table before it
-answers: the route, the method, the body's required keys and the query's keys.
-A request outside the table gets the host's own refusal shape (`code` 40001,
-`msg` "unsupported action"), and every answer is the host's envelope
-`{code, msg, data, request_id}` with `code == 0`.
+own description, `$ref`s resolved — and it **checks itself against that table**:
 
-The shipped `HTTPTransport` talks to it in the adapter's tests, so a test
-exercises the same code a governor runs, over a socket, with a real bearer
-check.
+* every request is checked before it is answered (route, method, body against
+  the body schema, query keys against the query set);
+* every answer it composes is checked against the call's success schema, with
+  extra and missing keys refused. An answer that does not fit is not sent:
+  it is recorded in `invalid_answers` and answered 503, so a test can assert the
+  fake never lied (`Base` does, in `tearDown`).
 
-The knobs are what a test needs from a host, one attribute each:
+The host's own behaviours S3 measured are here by name: the listing pages at
+`page_size` with `has_more`/`next_page_token`; a used prompt id answers 40927;
+an idle session answers `cancelled:false`; a prompt that has started answers
+`aborted:false`; a restart publishes a new `server_id`; a reply can be lost
+**before** the act or **after** it; and a body can be dripped.
 
-| knob | what it does |
-|---|---|
-| `lose_create_reply` | the create lands and the connection is dropped with no answer |
-| `delay_listings` | the create lands only after that many listing calls |
-| `outage` | every request is dropped with no answer, and nothing is applied |
-| `swallow` | `{sid: n}`: the next n prompts on that session are dropped with no answer |
-| `slow` | `(seconds, chunk)`: a listing answers very slowly, to test the deadline |
-| `error` | `(code, msg)`: the next answer carries that refusal code |
-| `drop_queue_on_cancel` | when True a cancel also empties the queue; by default the host starts the next queued prompt as a new turn (S3's finding) |
-
-`requests` records one row per request that reached the server: the method, the
-route name, the body's keys, and the bearer's hash — never the bearer.
+The shipped `HTTPTransport` talks to it in the adapter's tests: the same code a
+governor runs, over a socket, with a real bearer check.
 """
 import hashlib
 import json
@@ -39,7 +32,8 @@ import host_api_table
 TABLE = host_api_table.load()
 CALLS = TABLE["calls"]
 OK = TABLE["api"]["ok_code"]
-ENVELOPE_KEYS = tuple(TABLE["api"]["envelope"])
+PAGE = 100
+CONFLICT = 40927          # the description's ErrorPromptIdConflict
 
 
 def _pattern(path):
@@ -61,6 +55,76 @@ def _sha(text):
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:12]
 
 
+def _type_ok(kind, value):
+    if kind is None:
+        return True
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "object":
+        return isinstance(value, dict)
+    if kind == "array":
+        return isinstance(value, list)
+    if kind == "null":
+        return value is None
+    return True
+
+
+def check(schema, value, where="", out=None):
+    """Every way `value` does not fit `schema`; [] means it fits."""
+    out = out if out is not None else []
+    if not isinstance(schema, dict):
+        return out
+    for alt_key in ("anyOf", "oneOf"):
+        if isinstance(schema.get(alt_key), list):
+            best = None
+            for alt in schema[alt_key]:
+                found = check(alt, value, where, [])
+                if not found:
+                    return out
+                best = found if best is None else best
+            out.extend(best or [f"{where}: no alternative fits"])
+            return out
+    if schema.get("nullable") and value is None:
+        return out
+    enum = schema.get("enum")
+    if enum is not None and value not in enum:
+        out.append(f"{where}: {value!r} is not one of {enum}")
+    kind = schema.get("type")
+    if kind is not None and not _type_ok(kind, value):
+        out.append(f"{where}: {type(value).__name__} is not {kind}")
+        return out
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        for key in schema.get("required") or ():
+            if key not in value:
+                out.append(f"{where}: no {key}")
+        if schema.get("additionalProperties") is False:
+            for key in value:
+                if key not in props:
+                    out.append(f"{where}: extra {key}")
+        for key, inner in props.items():
+            if key in value:
+                check(inner, value[key], f"{where}.{key}", out)
+    if isinstance(value, list) and schema.get("items"):
+        for index, one in enumerate(value):
+            check(schema["items"], one, f"{where}[{index}]", out)
+    return out
+
+
+def _fits(schema, value):
+    return check(schema, value, "answer")
+
+
+class _Drop(Exception):
+    """The connection is dropped with no answer (a lost reply)."""
+
+
 class FakeHost:
     """One host process: sessions, queues, turns, and a server on its own port."""
 
@@ -71,26 +135,30 @@ class FakeHost:
         self.token = token
         self.sessions = {}
         self.requests = []
+        self.invalid_answers = []
         self.creates = 0
         self.lists = 0
         self.pending = []
-        self.lose_create_reply = False
+        self.page_size_cap = PAGE
+        self.lose_before_act = False
+        self.lose_after_act = False
         self.delay_listings = 0
         self.outage = False
         self.swallow = {}
-        self.slow = None
+        self.drip = None
         self.error = None
-        self.drop_queue_on_cancel = False
         self.error_on = None
+        self.drop_queue_on_cancel = False
         self._seq = 0
         self._lock = threading.Lock()
         self.server = None
         self.port = None
+        self.started_at = 1_798_000_000_000
+        self.updated_at = 1_798_000_000_000
 
     # -- lifecycle --------------------------------------------------------
     def __enter__(self):
-        self.start()
-        return self
+        return self.start()
 
     def __exit__(self, *exc):
         self.stop()
@@ -118,7 +186,6 @@ class FakeHost:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
-        self.server.owner = self
         self.port = self.server.server_port
         threading.Thread(target=self.server.serve_forever,
                          kwargs={"poll_interval": 0.02},
@@ -131,12 +198,17 @@ class FakeHost:
             self.server.server_close()
             self.server = None
 
+    def restart(self, server_id=None):
+        """A host restart: a new `server_id`, the same sessions."""
+        self.server_id = server_id or ("srv-%d" % (len(self.requests) + 2))
+        return self.server_id
+
     # -- test knobs -------------------------------------------------------
     def add(self, session_id, title, metadata=None, activity="idle"):
         self.sessions[session_id] = {
             "id": session_id, "title": title, "activity": activity,
             "metadata": dict(metadata or {}), "turns": [], "queued": [],
-            "active": None}
+            "active": None, "archived": False}
         return session_id
 
     def delete(self, session_id):
@@ -197,47 +269,60 @@ class FakeHost:
             self.requests.append({"method": method, "path": target,
                                   "route": name, "query": sorted(query),
                                   "keys": sorted(body) if isinstance(body, dict)
-                                  and not isinstance(body, list) else [],
+                                  else [],
                                   "bearer": _sha(bearer)})
+        try:
+            self._dispatch(handler, name, match, row, body, query, bearer)
+        except _Drop:
+            try:
+                handler.close_connection = True
+                handler.wfile.flush()
+            except OSError:
+                pass
+
+    def _dispatch(self, handler, name, match, row, body, query, bearer):
         if self.outage:
-            self._drop(handler)
-            return
+            raise _Drop()
         if bearer != "Bearer " + self.token:
-            self._answer(handler, 401, 40101, "Unauthorized")
+            self._answer(handler, 401, 40101, "Unauthorized", None)
             return
         if name is None:
             self._answer(handler, 200, 40001,
-                         f"unsupported action: {target.rsplit('/', 1)[-1]}")
+                         f"unsupported action: {handler.path.rsplit('/', 1)[-1]}",
+                         None)
             return
-        if not isinstance(body, dict) and body is not None:
-            self._answer(handler, 200, 40001, "the body is not an object")
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            self._answer(handler, 200, 40001, "the body is not an object", None)
             return
-        body = body or {}
-        for key in row["body_required"]:
-            if key not in body:
-                self._answer(handler, 200, 40001, f"no {key}")
-                return
-        unknown = sorted(set(body) - set(row["body_keys"]))
-        if unknown:
-            self._answer(handler, 200, 40001, f"unsupported field: {unknown}")
+        problems = _fits(row["body"], body)
+        if problems:
+            self._answer(handler, 200, 40001, "; ".join(problems)[:200], None)
             return
         unknown_query = sorted(set(query) - set(row["query"]))
         if unknown_query:
             self._answer(handler, 200, 40001,
-                         f"unsupported query: {unknown_query}")
+                         f"unsupported query: {unknown_query}", None)
             return
         if self.error is not None and self.error_on in (None, name):
             code, msg = self.error
             self.error = None
-            self._answer(handler, 200, code, msg)
+            self._answer(handler, 200, code, msg, None)
             return
-        if self.slow is not None and name == "list":
-            seconds, chunk = self.slow
-            self.slow = None
+        if self.drip is not None and name == "list":
+            seconds, chunk = self.drip
+            self.drip = None
             self._drip(handler, seconds, chunk)
             return
+        if self.lose_before_act:
+            self.lose_before_act = False
+            raise _Drop()
         status, code, msg, data = self._handle(name, match, body, query)
-        self._answer(handler, status, code, msg, data)
+        if self.lose_after_act:
+            self.lose_after_act = False
+            raise _Drop()
+        self._answer(handler, status, code, msg, data, name)
 
     def _route(self, method, target):
         for name, want, pattern, row in ROUTES:
@@ -248,24 +333,26 @@ class FakeHost:
                 return name, match.groupdict(), row
         return None, {}, None
 
-    def _answer(self, handler, status, code, msg="", data=None):
-        payload = json.dumps({"code": code, "msg": msg,
-                              "data": data if data is not None else {},
-                              "request_id": "req-%d" % len(self.requests)},
-                             ensure_ascii=False).encode("utf-8")
+    def _answer(self, handler, status, code, msg="", data=None, name=None):
+        envelope = {"code": code, "msg": msg,
+                    "data": data if code != OK else data,
+                    "request_id": "req-%d" % len(self.requests)}
+        if code == OK and name is not None:
+            problems = _fits(CALLS[name]["answer"]["ok"], envelope)
+            if problems:
+                self.invalid_answers.append({"call": name,
+                                             "problems": problems[:6]})
+                envelope = {"code": 50301, "msg": "the fake's answer does not "
+                                                  "fit the table",
+                            "data": None, "request_id": envelope["request_id"]}
+                status, code = 503, 50301
+        payload = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
         try:
             handler.send_response(status)
             handler.send_header("Content-Type", "application/json")
             handler.send_header("Content-Length", str(len(payload)))
             handler.end_headers()
             handler.wfile.write(payload)
-            handler.wfile.flush()
-        except OSError:
-            pass
-
-    def _drop(self, handler):
-        try:
-            handler.close_connection = True
             handler.wfile.flush()
         except OSError:
             pass
@@ -279,7 +366,7 @@ class FakeHost:
             for _ in range(int(seconds)):
                 handler.wfile.write(b" " * int(chunk))
                 handler.wfile.flush()
-                threading.Event().wait(1.0)
+                threading.Event().wait(0.2)
         except OSError:
             pass
 
@@ -289,8 +376,8 @@ class FakeHost:
             return 200, OK, "success", {
                 "server_id": self.server_id, "server_version": self.host_version,
                 "kimi_agent_protocol_version": "1.0.0", "product": "kimi-code-desktop",
-                "started_at": 0, "home_dir": "<home>", "open_in_apps": [],
-                "dangerous_bypass_auth": False,
+                "started_at": self.started_at, "home_dir": "<home>",
+                "open_in_apps": [], "dangerous_bypass_auth": False,
                 "capabilities": {"websocket": True, "file_upload": True,
                                  "fs_query": True, "mcp": True, "tasks": True,
                                  "interactions_list": True, "session_wait": True,
@@ -304,27 +391,30 @@ class FakeHost:
                                                       key=lambda one: one["id"])
                     if wanted is None
                     or (wanted == "true") == bool(one["turns"] or one["active"])]
-            return 200, OK, "success", {"items": rows, "total": len(rows),
-                                        "has_more": False}
+            start = int(query.get("page") or 0)
+            size = min(int(query.get("page_size") or self.page_size_cap),
+                       self.page_size_cap)
+            page = rows[start * size:(start + 1) * size]
+            has_more = (start + 1) * size < len(rows)
+            return 200, OK, "success", {
+                "items": page, "total": len(rows), "has_more": has_more,
+                "next_page_token": ("page-%d" % (start + 1)) if has_more else ""}
         if name == "create":
             self.creates += 1
             self._seq += 1
             sid = "session_%03d" % self._seq
             one = {"id": sid, "title": body.get("title") or "",
                    "activity": "idle", "metadata": dict(body.get("metadata") or {}),
-                   "turns": [], "queued": [], "active": None,
-                   "agent_config": dict(body.get("agent_config") or {})}
+                   "turns": [], "queued": [], "active": None, "archived": False}
             if self.delay_listings:
                 self.pending.append([self.delay_listings, sid, one])
             else:
                 self.sessions[sid] = one
-            if self.lose_create_reply:
-                raise _Drop()
             return 200, OK, "success", self._view(one)
         sid = path.get("session_id")
         one = self.sessions.get(sid)
         if one is None:
-            return 200, 40401, "session not found: %s" % sid, {}
+            return 200, 40401, "session not found: %s" % sid, None
         if name == "session":
             return 200, OK, "success", self._view(one)
         if name == "rename":
@@ -346,6 +436,8 @@ class FakeHost:
             if self.swallow.get(sid, 0) > 0:
                 self.swallow[sid] -= 1
                 raise _Drop()
+            if self.prompts_seen(prompt_id):
+                return 200, CONFLICT, "prompt id already in use", None
             return 200, OK, "success", self._prompt(one, prompt_id, body)
         if name == "abort":
             prompt_id = path["prompt_id"]
@@ -363,31 +455,26 @@ class FakeHost:
             else:
                 self._advance(one)
             return 200, OK, "success", {"cancelled": had}
-        return 200, 40001, "unsupported action", {}
+        return 200, 40001, "unsupported action", None
 
-    @staticmethod
-    def _view(one):
-        return {"id": one["id"], "title": one["title"],
+    def _view(self, one):
+        view = {"id": one["id"], "title": one["title"],
                 "activity": one["activity"], "metadata": one["metadata"],
-                "busy": one["activity"] != "idle",
-                "last_turn_outcome": (one["turns"][-1]["outcome"]
-                                      if one["turns"] else None),
-                "agent_config": one.get("agent_config") or {},
-                "created_at": 0}
+                "archived": bool(one.get("archived")),
+                "workspace_id": "ws-test", "cwd": "<cwd>",
+                "created_at": self.started_at, "updated_at": self.updated_at}
+        if one["turns"]:
+            view["last_turn_outcome"] = one["turns"][-1]["outcome"]
+        return view
 
-    @staticmethod
-    def _prompt_view(prompt):
+    def _prompt_view(self, prompt):
         return {"prompt_id": prompt["prompt_id"],
                 "status": prompt.get("status") or "queued",
                 "content": prompt.get("content") or [],
                 "user_message_id": "msg-" + prompt["prompt_id"],
-                "created_at": 0}
+                "created_at": self.started_at}
 
     def _prompt(self, one, prompt_id, body):
-        if self.prompts_seen(prompt_id):
-            return {"prompt_id": prompt_id, "status": "running",
-                    "accepted_as": "turn", "user_message_id": "msg-" + prompt_id,
-                    "content": body.get("content")}
         delivery = body.get("delivery") or "queue"
         item = {"prompt_id": prompt_id, "content": body.get("content"),
                 "status": "queued"}
@@ -398,15 +485,9 @@ class FakeHost:
                     "accepted_as": "turn", "user_message_id": "msg-" + prompt_id,
                     "content": body.get("content")}
         if delivery == "steer":
-            # S3's finding: the host makes a new turn, in parallel, and the
-            # prompt id lands on that turn's user item.
             one["queued"].pop()
             self._seq += 1
-            turn = {"turn_id": "turn_%03d" % self._seq, "ordinal": len(one["turns"]) + 2,
-                    "prompt_id": prompt_id, "status": "running",
-                    "outcome": None, "prompt_ids": [prompt_id],
-                    "items": [{"type": "user_message", "status": "running",
-                               "prompt_ids": [prompt_id], "text": "steer"}]}
+            turn = self._turn(one, prompt_id, "steer")
             one["turns"].append(turn)
             return {"prompt_id": prompt_id, "status": "queued",
                     "accepted_as": "steer", "user_message_id": "msg-" + prompt_id,
@@ -415,22 +496,28 @@ class FakeHost:
                 "accepted_as": "queue", "user_message_id": "msg-" + prompt_id,
                 "content": body.get("content")}
 
+    def _turn(self, one, prompt_id, text):
+        """One turn as the description holds it (ordinal, kind, steps, items)."""
+        ordinal = len(one["turns"]) + 1
+        return {"turn_id": "turn_%03d" % self._seq, "ordinal": ordinal,
+                "kind": "agent", "status": "running",
+                "started_at": self.started_at,
+                "steps": [{"index": 1, "outcome": "completed",
+                           "finish_reason": "stop"}],
+                "items": [{"type": "user_message", "status": "running",
+                           "prompt_ids": [prompt_id], "text": text,
+                           "origin": "user", "placement": "opener",
+                           "attachments": [], "skills": [],
+                           "item_id": "item-%03d" % self._seq,
+                           "created_at": self.started_at}]}
+
     def _advance(self, one):
         if one["active"] is not None or not one["queued"]:
-            one["activity"] = "idle" if one["active"] is None else one["activity"]
             return
         item = one["queued"].pop(0)
         self._seq += 1
         item["status"] = "running"
-        one["active"] = {"turn_id": "turn_%03d" % self._seq,
-                         "ordinal": len(one["turns"]) + 1,
-                         "prompt_id": item["prompt_id"],
-                         "content": item.get("content") or [],
-                         "prompt_ids": [item["prompt_id"]],
-                         "status": "running", "outcome": None,
-                         "items": [{"type": "user_message", "status": "running",
-                                    "prompt_ids": [item["prompt_id"]],
-                                    "text": "prompt"}]}
+        one["active"] = self._turn(one, item["prompt_id"], "prompt")
         one["activity"] = "turn"
 
     def _land(self):
@@ -442,20 +529,3 @@ class FakeHost:
             else:
                 still.append(item)
         self.pending = still
-
-
-class _Drop(Exception):
-    """The connection is dropped with no answer (a lost reply)."""
-
-
-def _wrap(method):
-    """Run a handler method; a `_Drop` closes the connection without answering."""
-    def run(host, handler, verb):
-        try:
-            method(host, handler, verb)
-        except _Drop:
-            host._drop(handler)
-    return run
-
-
-FakeHost._serve = _wrap(FakeHost._serve)

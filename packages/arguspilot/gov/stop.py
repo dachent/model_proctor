@@ -138,81 +138,28 @@ def _outcome_state(result):
     return state if state in ("done", "not_done", "unknown") else "unknown"
 
 
-def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
-         wait_seconds=5.0):
-    """The ordered stop; `quiet` is the read-back's answer, never a guess.
-
-    `host` is the SessionHost adapter (`session`, `prompts`, `abort`, `cancel`).
-    `observed` is the process list the store recorded for the tree (rows or
-    identities). `kill_started()` ends the jobs of the processes the governor
-    started and returns their process handles' verdicts. `wait(seconds)` is the
-    bounded wait before the read-back; it defaults to a real wait of
-    `wait_seconds`, because a helper still exiting must not fail an honest stop.
-    """
-    settled = order(sessions)
-    if not settled:
-        raise StopRefused("stop", ifc.ARGUMENT_MISSING,
-                          "a stop names the tree it stops")
-    failures = []
-    before = {}
-    aborted = []
-    for sid in settled:
-        try:
-            record = host.session(sid)
-            queue = host.prompts(sid)
-        except Exception as exc:                     # one bad session, not all
-            if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
-                before[sid] = {"read": "gone", "turn": None, "queued": None,
-                               "processes": []}
+def _descendants(pid, table):
+    """Every process under `pid`, from the store's own table (Toolhelp)."""
+    if not table:
+        return []
+    children = {}
+    for child, parent in table.items():
+        children.setdefault(parent, []).append(child)
+    out, stack = [], [pid]
+    seen = {pid}
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child in seen:
                 continue
-            failures.append({"sid": sid, "step": "observe",
-                             "why": f"{type(exc).__name__}: {exc}"})
-            before[sid] = {"read": "failed", "turn": None, "queued": None,
-                           "processes": [one.as_dict() for one in
-                                         _recorded(observed, sid)
-                                         if alive(one)]}
-            continue
-        before[sid] = {"read": "ok", "turn": record.activity,
-                       "last_turn_outcome": record.last_turn_outcome,
-                       "queued": list(queue.queued),
-                       "processes": [one.as_dict() for one in
-                                     _recorded(observed, sid) if alive(one)]}
-        for prompt_id in list(getattr(queue, "queued", ())):
-            result = host.abort(sid, prompt_id)
-            state = _outcome_state(result)
-            aborted.append({"sid": sid, "prompt_id": prompt_id, "state": state})
-            if state == "not_done":
-                failures.append({"sid": sid, "step": "abort",
-                                 "prompt_id": prompt_id,
-                                 "why": getattr(result, "detail", "")})
-    for sid in settled:
-        result = host.cancel(sid)
-        state = _outcome_state(result)
-        if state != "not_done":
-            continue
-        gone = False
-        try:                                   # a gone session is stopped when
-            host.session(sid)                  # the read says it is gone
-        except Exception as exc:
-            gone = getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING
-        if not gone:
-            failures.append({"sid": sid, "step": "cancel",
-                             "why": getattr(result, "detail", "")})
-    killed = None
-    if kill_started is not None:
-        try:
-            killed = kill_started()
-        except Exception as exc:
-            killed = None
-            failures.append({"step": "job", "why": f"{type(exc).__name__}: {exc}"})
-        if killed is False:
-            failures.append({"step": "job",
-                             "why": "the job kill did not end the tree"})
-    if wait is not None:
-        wait(wait_seconds)
-    else:
-        time.sleep(wait_seconds)
-    readback = {}
+            seen.add(child)
+            out.append(child)
+            stack.append(child)
+    return out
+
+
+def _survey(host, settled, observed, verdicts, table):
+    """The state of the tree: reads, processes (and descendants), the job."""
+    readback, failures = {}, []
     for sid in settled:
         try:
             record = host.session(sid)
@@ -221,28 +168,140 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
             if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
                 readback[sid] = {"read": "gone"}
                 continue
-            readback[sid] = {"read": "failed", "why": f"{type(exc).__name__}: "
-                                                      f"{exc}"}
+            readback[sid] = {"read": "failed",
+                             "why": f"{type(exc).__name__}: {exc}"}
             failures.append({"sid": sid, "step": "readback",
                              "why": readback[sid]["why"]})
             continue
-        still = [one for one in _recorded(observed, sid) if alive(one)]
+        alive_now = []
+        for one in _recorded(observed, sid):
+            if alive(one):
+                alive_now.append(one.as_dict())
+                for child in _descendants(one.pid, table):
+                    if lease_store._running(child) is not False:
+                        alive_now.append({"pid": child, "descendant": True})
         readback[sid] = {"read": "ok", "activity": record.activity,
-                         "turn": record.activity,
-                         "queued": list(queue.queued),
-                         "processes": [one.as_dict() for one in still]}
-    quiet = (not failures
-             and all((one["read"] == "gone")
-                     or (one["read"] == "ok" and one.get("activity") == "idle"
-                         and not one.get("queued") and not one.get("processes"))
-                     for one in readback.values()))
+                         "queued": list(getattr(queue, "queued", ())),
+                         "processes": alive_now}
+    if verdicts is not None:
+        given = verdicts if isinstance(verdicts, (list, tuple)) else [verdicts]
+        if not given or any(one is not True for one in given):
+            failures.append({"step": "job",
+                             "why": "a job kill was not confirmed"})
+    return readback, failures
+
+
+def _quiet(readback, failures):
+    if failures:
+        return False
+    for one in readback.values():
+        if one["read"] == "gone":
+            continue
+        if one["read"] != "ok":
+            return False
+        if one.get("activity") != "idle":
+            return False
+        if one.get("queued"):
+            return False
+        if one.get("processes"):
+            return False
+    return True
+
+
+def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
+         wait_seconds=2.0, deadline_s=30.0):
+    """Stop the tree by looping to a wanted state, not by a list of verbs.
+
+    Each pass asks every session of the tree — children first — to drop its
+    queue (`abort` per id) and cancel; **any answer or fault is noted and the
+    next session follows**, so one bad row never abandons the rest. Then the
+    states, the recorded processes and their descendants, and the job's verdicts
+    are read. Quiet needs every session idle or gone, no recorded process and no
+    descendant alive, and every kill confirmed `True`. A pass that leaves work
+    standing is repeated until the deadline.
+    """
+    settled = order(sessions)
+    if not settled:
+        raise StopRefused("stop", ifc.ARGUMENT_MISSING,
+                          "a stop names the tree it stops")
+    notes = []
+    before = {}
+    aborted = []
+    for sid in settled:
+        try:
+            record = host.session(sid)
+            queue = host.prompts(sid)
+            before[sid] = {"read": "ok", "activity": record.activity,
+                           "last_turn_outcome": record.last_turn_outcome,
+                           "queued": list(queue.queued)}
+        except Exception as exc:
+            before[sid] = {"read": "failed",
+                           "why": f"{type(exc).__name__}: {exc}"}
+    verdicts = None
+    readback, failures = {}, []
+    started = time.monotonic()
+    while True:
+        for sid in settled:
+            try:
+                queue = host.prompts(sid)
+            except Exception as exc:
+                notes.append({"sid": sid, "step": "prompts",
+                              "why": f"{type(exc).__name__}: {exc}"})
+                queue = None
+            for prompt_id in list(getattr(queue, "queued", ()) or ()):
+                try:
+                    result = host.abort(sid, prompt_id)
+                    state = _outcome_state(result)
+                    aborted.append({"sid": sid, "prompt_id": prompt_id,
+                                    "state": state})
+                    if state != "done":
+                        notes.append({"sid": sid, "step": "abort",
+                                      "prompt_id": prompt_id,
+                                      "why": getattr(result, "detail", "")})
+                except Exception as exc:
+                    notes.append({"sid": sid, "step": "abort",
+                                  "prompt_id": prompt_id,
+                                  "why": f"{type(exc).__name__}: {exc}"})
+            try:
+                result = host.cancel(sid)
+                if _outcome_state(result) != "done" and not _is_idle_answer(
+                        result):
+                    notes.append({"sid": sid, "step": "cancel",
+                                  "why": getattr(result, "detail", "")})
+            except Exception as exc:
+                notes.append({"sid": sid, "step": "cancel",
+                              "why": f"{type(exc).__name__}: {exc}"})
+        if kill_started is not None and verdicts is None:
+            try:
+                verdicts = kill_started()
+            except Exception as exc:
+                verdicts = [False]
+                notes.append({"step": "job",
+                              "why": f"{type(exc).__name__}: {exc}"})
+        if wait is not None:
+            wait(wait_seconds)
+        else:
+            time.sleep(wait_seconds)
+        readback, failures = _survey(host, settled, observed, verdicts,
+                                     lease_store._process_table())
+        if _quiet(readback, failures):
+            break
+        if time.monotonic() - started >= deadline_s:
+            break
     report = {"settled": settled, "before": before, "aborted": aborted,
-              "killed": killed, "readback": readback, "quiet": quiet,
-              "failures": failures}
-    if not quiet:
+              "notes": notes, "readback": readback, "failures": failures,
+              "killed": verdicts, "quiet": _quiet(readback, failures)}
+    if not report["quiet"]:
         raise StopRefused("readback", ifc.POLICY_REFUSED,
                           f"the stop is not quiet: {report_kept(report)}")
     return report
+
+
+def _is_idle_answer(result):
+    """`cancelled:false` from an idle session is a fine answer (S3 line 24)."""
+    data = getattr(result, "data", None)
+    return _outcome_state(result) == "not_done" and isinstance(data, dict) \
+        and data.get("cancelled") is False
 
 
 def report_kept(report):
@@ -293,16 +352,26 @@ def start(argv, **kwargs):
     return process
 
 
-def in_job(process):
-    """True only when Windows itself says the process is in a job."""
+def in_job(process, job=None):
+    """True only when Windows says the process is in **that** job.
+
+    `job` is the handle the join used (`process._bvh_job`, set by
+    `core/hooks_check.py`'s helper); asking with no handle answers "any job",
+    which proves nothing on a machine whose own shell is already in one (S3
+    line 20).
+    """
     import ctypes
     from ctypes import wintypes
+    handle = job if job is not None else getattr(process, "_bvh_job", None)
+    if not handle:
+        return False
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE,
                                         ctypes.POINTER(wintypes.BOOL))
     kernel32.IsProcessInJob.restype = wintypes.BOOL
     inside = wintypes.BOOL()
-    ok = kernel32.IsProcessInJob(wintypes.HANDLE(int(process._handle)), None,
+    ok = kernel32.IsProcessInJob(wintypes.HANDLE(int(process._handle)),
+                                 wintypes.HANDLE(int(handle)),
                                  ctypes.byref(inside))
     return bool(ok and inside.value)
 
