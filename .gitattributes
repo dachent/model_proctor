@@ -2,3 +2,6 @@ core/tests/test_ab_acceptance.py text eol=lf
 core/tests/ab_acceptance_lib.py text eol=lf
 core/tests/test_ab_acceptance2.py text eol=lf
 core/tests/ab_acceptance2_lib.py text eol=lf
+packages/arguspilot/replay_corpus/fixtures/*.jsonl text eol=lf
+packages/arguspilot/replay_corpus/fixtures/expectations.json text eol=lf
+packages/arguspilot/replay_corpus/sidecars/*.json text eol=lf

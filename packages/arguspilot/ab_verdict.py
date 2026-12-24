@@ -74,12 +74,19 @@ class Refused(RuntimeError):
 class Gate:
     """One gate call: the compare's own result and the exit it stands for."""
 
-    def __init__(self, result, brief: str):
+    def __init__(self, result, brief: str, outputs=None):
         self.result = result
         self.brief = brief
         self.verdict = result.verdict
         self.reason = result.reason
         self.code = EXIT.get(result.verdict, 3)
+        # a verdict beside an output file that says FAIL, or one that is empty,
+        # is not a pass whatever the hashes agree on
+        self.outputs = list(outputs or ())
+        if any(one["verdict"] == "FAIL" for one in self.outputs):
+            self.code = 1
+        elif any(one["verdict"] == "empty" for one in self.outputs):
+            self.code = 3 if self.code == 0 else self.code
 
     @property
     def good(self) -> bool:
@@ -88,6 +95,7 @@ class Gate:
     def payload(self) -> Dict[str, Any]:
         document = ab_cli.payload(self.result)
         document["exit"] = self.code
+        document["outputs"] = self.outputs
         return document
 
 
@@ -181,6 +189,13 @@ def brief(result) -> str:
         head, sep, tail = text, marker, ""
     lines = ["", "## Replay outputs, by what each file says it measured"]
     lines += output_lines(record)
+    states = output_states(record)
+    if states:
+        bad = [one["path"] for one in states
+               if one["verdict"] in ("FAIL", "empty")]
+        if bad:
+            lines.append("- this is not a pass: %d output file(s) say FAIL or are "
+                         "empty (%s)" % (len(bad), ", ".join(bad)))
     lines.append("")
     verdict_line = "%s%s" % (result.verdict,
                              " (%s)" % result.reason if result.reason else "")
@@ -191,6 +206,55 @@ def brief(result) -> str:
 
 # ---------------------------------------------------------------------------
 # the gate
+
+
+def output_states(record) -> List[dict]:
+    """{path, verdict} per manifest output, as each arm's file says it measured.
+
+    Only a file that says something is judged: zero bytes is empty, and a JSON
+    object whose `verdict` is `FAIL` or blank is a family that did not pass. A
+    file of another shape (an arm's own binary, a document of its own) gets no
+    opinion here -- the compare hashes it, and that is all this reader can say.
+    """
+    out = []
+    if not isinstance(record, dict):
+        return out
+    facts = record.get("facts") or {}
+    runs = facts.get("runs") or {}
+    for path in list((facts.get("manifest") or {}).get("outputs") or []):
+        states = []
+        for arm in ("reference", "candidate"):
+            folder = (runs.get(arm) or {}).get("folder")
+            states.append(_say(folder, path))
+        worst = "FAIL" if "FAIL" in states else (
+            "empty" if "empty" in states else "")
+        out.append({"path": path, "reference": states[0], "candidate": states[1],
+                    "verdict": worst})
+    return out
+
+
+def _say(folder, path) -> str:
+    """What one arm's file says: FAIL, empty, or nothing this reader can judge."""
+    if not folder:
+        return ""
+    target = Path(folder) / path
+    try:
+        data = target.read_bytes()
+    except OSError:
+        return ""
+    if not data.strip():
+        return "empty"
+    try:
+        document = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeError, ValueError):
+        return ""
+    if not isinstance(document, dict) or "verdict" not in document:
+        return ""
+    if document["verdict"] == "FAIL":
+        return "FAIL"
+    if not isinstance(document["verdict"], str) or not document["verdict"].strip():
+        return "empty"
+    return ""
 
 
 def gate(record, waivers: Optional[Dict[str, str]] = None) -> Gate:
@@ -213,7 +277,8 @@ def gate(record, waivers: Optional[Dict[str, str]] = None) -> Gate:
         result = sprint_ab.compare(record, waivers=waivers)
     except AbRefused as exc:
         raise Refused(exc.code, exc.detail) from None
-    return Gate(result, brief(result))
+    states = output_states(result.record)
+    return Gate(result, brief(result), states)
 
 
 # ---------------------------------------------------------------------------

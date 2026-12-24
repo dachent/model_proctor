@@ -234,6 +234,56 @@ class OneRun(unittest.TestCase):
         self.assertEqual(digests.pop(), replay_outputs.corpus_digest(CORPUS))
 
 
+class Notes(unittest.TestCase):
+    # Red: a --detector for a family this run does not judge is ignored without a
+    # word, and the family then reads "no detector".
+    def test_a_detector_for_another_family_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix="replay-note-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            for family in ("R99", "r3"):
+                with self.subTest(family):
+                    with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                        replay_outputs.produce(
+                            corpus, Path(scratch) / "out",
+                            detectors={family: "detectors:fires"},
+                            detector_dirs=[str(FIXTURES)])
+                    self.assertEqual(caught.exception.code, "detector_unknown")
+
+    # Red: a detector that ends the process takes the run with it -- exit 0 and
+    # no files at all.
+    def test_a_detector_that_ends_the_process_is_that_family_s_fail(self):
+        with tempfile.TemporaryDirectory(prefix="replay-note-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            documents = replay_outputs.produce(
+                corpus, Path(scratch) / "out",
+                detectors={"R4": "detectors:ends"}, detector_dirs=[str(FIXTURES)])
+        by_family = {document["family"]: document for document in documents}
+        self.assertEqual(by_family["R4"]["verdict"], "FAIL")
+        self.assertTrue(by_family["R4"]["cases"])
+        for case in by_family["R4"]["cases"]:
+            self.assertIn("ended the run", case["detail"])
+        self.assertEqual(replay_outputs.exit_code(documents), 1)
+
+    # Red: a green job beside a family that failed, because produce exits 0.
+    def test_a_file_that_says_fail_makes_the_command_exit_one(self):
+        with tempfile.TemporaryDirectory(prefix="replay-note-") as scratch:
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            out = Path(scratch) / "out"
+            done = run_module("replay_outputs.py", "produce",
+                              "--corpus", str(corpus), "--out", str(out),
+                              "--detector", "R1=detectors:never",
+                              "--detector-dir", str(FIXTURES))
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            good = run_module("replay_outputs.py", "produce",
+                              "--corpus", str(corpus), "--out", str(out),
+                              "--detector", "R1=detectors:fires",
+                              "--detector-dir", str(FIXTURES))
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+
+
 class Abort(unittest.TestCase):
     def test_an_aborted_run_leaves_no_partial_file(self):
         """R1 is judged first and passes; R3's detector does not exist, and the

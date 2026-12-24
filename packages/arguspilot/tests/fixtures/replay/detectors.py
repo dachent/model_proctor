@@ -27,6 +27,14 @@ def never(window):
     return {"verdict": None, "evidence": {}}
 
 
+def ends(window):
+    """A detector that ends the whole process, which must not end the run."""
+    events = window.get("events") or []
+    if events and (events[0].get("case") or "").startswith("R4"):
+        raise SystemExit(0)
+    return {"verdict": None, "evidence": {}}
+
+
 def breaks(window):
     """A detector that raises for R3, so the producer's run aborts mid-way."""
     events = window.get("events") or []
