@@ -77,6 +77,17 @@ Each rule sits in one place in the code: say it there, not twice.
    if that PR was merged inside the range; an open PR (the admission PR is one)
    attributes nothing. A squash merge keeps its commits out of the range, so its
    commit is `unattributed`.
+   An **intake** of main is the one merge main cannot make itself: a PR-less
+   merge on the first-parent line whose second parent is main or an ancestor of
+   it. Its **M** is the merge base of its two parents — more than one, or none,
+   is no intake. Every path it differs on from its first parent must be one main
+   changed between M and the second parent, one the sprint left as M had it, and
+   carry the second parent's blob; and every path main changed that the sprint
+   left alone must be taken over, so nothing of main is left out. A path both
+   sides changed is no intake unless both have the same blob. Anything else is
+   `unattributed_commit`, and the brief names the wrong paths, the first one
+   first. An intake is no step and needs no declaration; it is named in the
+   brief and in the JSON (`intakes`).
 6. **Store stores what compare said (G6).** Every verdict compare can give is
    storable in full: every item (the manifest's outputs too, missing and waived),
    the runs, the declarations, the waivers with their source ids. "already" only
@@ -201,7 +212,8 @@ repository:
 ```json
 {"sprint": "s1",
  "repo": {"path": "<clone>", "base_ref": "<base sha>", "head_ref": "<head sha>"},
- "admission": {"main_ref": "<main's head at that moment>"},
+ "admission": {"main_ref": "<main's head at that moment>",
+               "main_source": "branches-main.json"},
  "shared_state": {"ok": true},
  "host": {"runs": "runs.json", "attempts": "attempts", "pull_requests": "pulls.json",
           "pinned_summary": "pinned.json"},
@@ -225,8 +237,11 @@ the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
 - **The id form.** A result is keyed `path::Class.test`, the class being the one
   unittest collects it on: an inherited test is listed under every case that runs
   it (`core/tests/test_hull.py::Hull.test_dry`), never under the mixin it is
-  written in. The reader is `core/ab_ids.py`, and it is the same collection
-  `scripts/count_tests.py` does.
+  written in. The last binding of a name in a class body decides what unittest
+  collects: `test_light = None` (or another constant) takes the name away, for
+  the class and its subclasses, and a later `def` brings it back; an alias, a
+  call or a wrapped test stays a test. The reader is `core/ab_ids.py`, and it is
+  the same collection `scripts/count_tests.py` does.
 - **A skip no test file causes.** A test can go pass → skipped because a source
   file outside the tests changed (a platform dependency, a feature flag). Its
   step changed no test file, so no `newly_skipped` row can be true for it: the
@@ -246,6 +261,15 @@ the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
 - **The pull request list.** `GET /pulls?state=all` is paged: follow `Link: rel
   ="next"` until it stops and save the concatenation, newest first, as sent.
   A PR is merged here only if its `merge_commit_sha` lies in `base..head`.
+- **Who says what main is.** `admission.main_ref` is the sha the admission
+  admits; `admission.main_source` is the host's own saved answer
+  (`GET /repos/{owner}/{repo}/branches/main` or `GET /git/ref/heads/main`, as
+  sent). The answer's sha must equal `main_ref`, otherwise the verdict is
+  NOT_MEASURED `stale_a` and names both numbers; a named source that cannot be
+  read is `spec_invalid`. Without one the brief and the JSON say
+  `main_source: none`, and nothing ties A to main: the store is meant to refuse
+  a PASS from such a record, and that refusal is not enforced while the two
+  acceptance files give no `main_source` (S11-inc-E).
 -  **The host's run list.** `ghx` prints a table, not JSON: fetch with
   `ghx <path>` (or `-Paged`) and keep the JSON body; a table is not an input.
 - **The store.** It is one SQLite file made by the repository's own code:
@@ -347,3 +371,11 @@ here and a stale one cannot linger.
   host's runs; its codes are shown by tests (`core/tests/test_ab_refusals.py`,
   one per code). The trusted part is the pinned check on main and the owner's
   own look.
+- **Three names in play (known, pinned).** A rename `a`→`t`, then `b`→`a`, then
+  `t` skipped in silence reads as PASS: three unusual things in one run, put in
+  a test as today's answer and not repaired now (S11-inc-E).
+- The real sprint's first trial with an intake read NOT_MEASURED `results_short`
+  because the intake was too wide and took main's old test files; with the rule
+  above the same head reads PASS when every step is declared, and FAIL
+  `undeclared_change` with N = 3171 when nothing is (the review's real-sprint
+  trial, `i1.py`).
