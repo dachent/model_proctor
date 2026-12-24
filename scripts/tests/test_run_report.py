@@ -202,6 +202,45 @@ class Shared(unittest.TestCase):
 USES = '''import unittest
 from helper_mod import Shared
 '''
+KIT_MODULE = '''import unittest
+
+
+def setUpModule():
+    raise unittest.SkipTest("no tool here")
+
+
+class Kit(unittest.TestCase):
+    def test_one(self):
+        pass
+
+    def test_two(self):
+        pass
+'''
+KIT_USES = '''from kit_module import Kit
+'''
+TWINS = '''import unittest
+
+
+def make(skips):
+    class Named(unittest.TestCase):
+        @classmethod
+        def setUpClass(cls):
+            if skips:
+                raise unittest.SkipTest("no")
+
+        def test_one(self):
+            pass
+    return Named
+
+
+P = make(True)
+Q = make(False)
+
+
+def load_tests(loader, tests, pattern):
+    case = Q("test_one")
+    return unittest.TestSuite([P("test_one"), case, case])
+'''
 MADE = '''import unittest
 
 
@@ -560,6 +599,21 @@ class Crash(unittest.TestCase):
                                 "tests/test_made.py::make.<locals>.Named.setUpClass":
                                     "error"})
 
+    def test_a_helper_s_setUpModule_skip_covers_the_imported_class(self):
+        base = tree({"tests/kit_module.py": KIT_MODULE, "tests/test_uses.py": KIT_USES})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "complete", document.get("note"))
+        self.assertEqual(results(document),
+                         {"tests/kit_module.py::kit_module.setUpModule": "skipped"})
+
+    def test_a_class_hook_covers_by_object_not_by_name(self):
+        base = tree({"tests/test_twins.py": TWINS})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "failed", "one row for two collected tests")
+        self.assertIn("1 have no row", document["note"])
+
     def test_a_ship_to_a_junction_and_a_short_root_is_the_same_tree(self):
         base = tree({"tests/test_a.py": SAME})
         link = Path(tempfile.mkdtemp(prefix="run-report-link-")) / "tree"
@@ -818,6 +872,23 @@ class Join(unittest.TestCase):
         self.assertEqual(status, 2, document)
         self.assertEqual(document["refused"], code)
         self.assertEqual(document["code"], code)
+
+    def test_a_root_through_a_junction_and_a_short_name_is_the_same_tree(self):
+        link = Path(tempfile.mkdtemp(prefix="run-report-join-link-")) / "tree"
+        junction(link, self.case)
+        try:
+            for root in (str(link), short_path(self.case)):
+                if not root:
+                    continue
+                outcome = program(["join", "--root", root, "--manifest",
+                                   "docs/ab/m.json", "--suites", "reports",
+                                   "--outputs", "out", "--run-id", "9",
+                                   "--attempt", "1", "--sha", "HEAD",
+                                   "--out", "via.json"], self.case)
+                self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+                self.assertEqual(report(self.case / "via.json")["tree_sha"], self.tree_sha)
+        finally:
+            os.rmdir(link)
 
     def test_the_report_has_the_page_s_fields_and_computed_hashes(self):
         status, _ = self.answer("--out", "rep.json")

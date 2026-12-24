@@ -246,7 +246,14 @@ class _Record(unittest.TextTestResult):
         if self.paths.foreign(key):
             return
         if getattr(test, "description", None) and not hasattr(test, "_testMethodName"):
-            self.hooks.append(_hook_owner(test.description))
+            hook, module, owner, text = _hook_owner(test.description)
+            previous = getattr(self, "_previousTestClass", None)
+            if (hook != "setUpModule" and previous is not None
+                    and text == "%s.%s" % (previous.__module__, previous.__qualname__)):
+                # unittest set this class's fixture up, so the row is that class's
+                # however many classes a factory made with one name.
+                hook, module, owner = hook, sys.modules.get(previous.__module__), previous
+            self.hooks.append((hook, module, owner, text))
         row = self.rows.setdefault(key, {"result": "pass", "seconds": 0.0})
         if RANK[result] > RANK[row["result"]]:
             row["result"] = result
@@ -422,46 +429,73 @@ def _hook_owner(description):
     return hook, None, None, name
 
 
-def _cover(hook, owner):
-    """A setUp hook's row accounts for the tests it took away, by object, never by text."""
-    name, module, covered, text = hook
-    klass, collected_from = owner
-    qualified = "%s.%s" % (getattr(collected_from, "__name__", ""),
-                           getattr(klass, "__qualname__", ""))
-    if name == "setUpClass":
-        return (covered is not None and covered is klass) or text == qualified
-    if name == "setUpModule":
-        return ((module is not None and module is collected_from)
-                or text == getattr(collected_from, "__name__", None))
-    return False                               # a tearDown row accounts for nothing
+def _covers_module(hook, klass, collected_from):
+    """A setUpModule row covers the module unittest called: the class's, not only the file's."""
+    name, module, _covered, text = hook
+    if name != "setUpModule" or module is None:
+        return False
+    return module in (collected_from, sys.modules.get(getattr(klass, "__module__", "")))
 
 
 def _shortfall(result, planned):
     """(note or None): every planned test has a row, or a setUp hook's row says why.
 
     `planned` holds one (id, class, module) per collected test, duplicates and all,
-    so a plan of two with one row is short by one even when the row exists.
+    so a plan of two with one row is short by one even when the row exists. A class
+    hook covers one class: by its object when its own setUpClass ran, else — a class
+    a factory made, so only its name is in the row — the class of that name with the
+    most to answer for, and never two classes with one row.
     """
     rows = result.case_rows()
     seen = Counter(rows)
-    wanted = Counter(key for key, _klass, _module in planned)
-    extra = [key for key in rows if key not in wanted]
+    collected = {one[0] for one in planned}
+    extra = [key for key in rows if key not in collected]
     if extra:
         return "%d rows name no collected test: %s" % (len(extra), extra[:2])
-    short, named = 0, []
-    for key, count in wanted.items():
-        deficit = count - seen.get(key, 0)
-        if deficit <= 0:
+    classes, order = {}, []
+    for key, klass, module in planned:
+        text = "%s.%s" % (getattr(module, "__name__", ""), getattr(klass, "__qualname__", ""))
+        tag = (text, id(klass))
+        if tag not in classes:
+            classes[tag] = {"klass": klass, "module": module, "text": text,
+                            "planned": 0, "rows": 0}
+            order.append(tag)
+        classes[tag]["planned"] += 1
+    for tag in order:
+        entry = classes[tag]
+        keys = {one[0] for one in planned
+                if (one[1], one[2]) == (entry["klass"], entry["module"])}
+        entry["rows"] = sum(min(seen.get(key, 0), 1) for key in keys)
+    for entry in classes.values():
+        entry["deficit"] = entry["planned"] - entry["rows"]
+        entry["claimed"] = False
+    for hook in result.hooks:
+        name, _module, covered, text = hook
+        if name == "setUpModule":
+            for entry in classes.values():
+                if _covers_module(hook, entry["klass"], entry["module"]):
+                    entry["deficit"] = 0
             continue
-        owners = [one[1:] for one in planned if one[0] == key]
-        covered = sum(1 for owner in owners
-                      if any(_cover(hook, owner) for hook in result.hooks))
-        if deficit - covered > 0:
-            short += deficit - covered
-            named.append(key)
+        if name != "setUpClass":
+            continue                            # a tearDown row accounts for nothing
+        if covered is not None:
+            for entry in classes.values():
+                if entry["klass"] is covered:
+                    entry["deficit"] = 0
+            continue
+        open_ones = [tag for tag in order
+                     if classes[tag]["text"] == text and classes[tag]["deficit"] > 0
+                     and not classes[tag]["claimed"]]
+        if open_ones:
+            best = max(open_ones, key=lambda tag: (classes[tag]["deficit"],
+                                                   -order.index(tag)))
+            classes[best]["deficit"] = 0
+            classes[best]["claimed"] = True
+    short = sum(entry["deficit"] for entry in classes.values())
     if short:
         return "%d tests collected, %d have no row and no setUp hook: %s" % (
-            len(planned), short, named[:2])
+            len(planned), short, [entry["text"] for entry in classes.values()
+                                  if entry["deficit"]][:2])
     if result.shouldStop:
         return "the run stopped after %d of %d collected tests" % (
             len(result.case_rows()), len(planned))
