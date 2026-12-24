@@ -550,6 +550,10 @@ class RunView:
     status: str
     log: str = ""
     jobs: Tuple[str, ...] = ()
+    # The host's own start time of the run, UTC with `Z`. `None` means the host
+    # does not say, and a consumer that needs an order refuses rather than
+    # guessing (MRG-1); a time without `Z` is not a time this interface carries.
+    started_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -851,7 +855,22 @@ class TrackerAdapter(Protocol):
         """
 
     def read_plan(self, key: str) -> PlanView:
-        """The plan as the tracker holds it (PLN-3 read-back)."""
+        """The plan as the tracker holds it (PLN-1, PLN-3 read-back).
+
+        A plan the tracker does not hold is an **answer, not a refusal**:
+        `PlanView(locator="", digest="", version=<the value a first
+        publish_plan takes as expected_version>, body=None)`. The empty locator
+        and digest mean "the home was read and holds no plan", so a planner lane
+        may draft, and a first publish passes that `version` as its
+        expected_version.
+
+        Every other outcome is "not known": `ADAPTER_UNKNOWN` (an unknown ticket,
+        or a home that cannot be read) and `ADAPTER_REFUSED` (a read the
+        principal may not make) mean no draft and no dispatch — drafting over a
+        plan that exists but could not be read is the fault PLN-2 forbids. A
+        half-empty view (a locator without a digest, or the reverse) is a
+        refusal, not a plan.
+        """
 
     def set_field(self, key: str, field: str, value: str,
                   intent_key: str) -> Delivery:
@@ -877,6 +896,15 @@ class TrackerAdapter(Protocol):
         empty or short list is never "all present": a consumer names the
         setting it did not get rather than reading a quiet board. ADAPTER_UNKNOWN
         when the tracker cannot be read at all.
+
+        The done category is named **status by status**, because one name for
+        all of them hides a transition nobody restricted: `done_statuses` is
+        `present` with `value` the names of every status of the done category,
+        one per line, and each named status carries its own `owner_only:<status>`
+        `present` with the platform's words for the restriction. A named status
+        without its `owner_only:<status>` is a transition left open. A rule that
+        has no effect (zero approvals, an empty list) is stated `absent`, not
+        `present`, with its value beside it.
         """
 
     def validate_delivery(self, key: str, expected: Delivery) -> Delivery:
@@ -961,7 +989,13 @@ class CodeHost(Protocol):
         """Every run for exactly this commit; [] is legitimate and is not a pass."""
 
     def read_run(self, run_id: str) -> RunView:
-        """One run by id, with its status and job list."""
+        """One run by id, with its status and job list.
+
+        `RunView.started_at` is the host's own start time in UTC with `Z`;
+        `None` means the host does not say, and a consumer that needs an order
+        refuses rather than guessing (MRG-1). A time without `Z` is not a time
+        this interface carries.
+        """
 
     def validate_delivery(self, repo: str, number: int,
                           expected: Delivery) -> Delivery:

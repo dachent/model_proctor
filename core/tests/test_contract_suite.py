@@ -654,9 +654,12 @@ class BenchTracker:
         `unknown` so R22's middle answer is exercised.
         """
         return {"ticket_key": "PROJ-1",
+                "planless_key": "PROJ-8",
                 "ready_keys": ("PROJ-1", "PROJ-7", "PROJ-8"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
-                "tracker_settings": {"owner_only_done": "present",
+                "tracker_settings": {"done_statuses": "present",
+                                     "owner_only:Done": "present",
+                                     "owner_only:Won't Do": "present",
                                      "transition_automations_off": "present",
                                      "smart_commits_off": "unknown"}}
 
@@ -671,7 +674,9 @@ class BenchTracker:
             "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 1,
                                      dependencies=("PROJ-4",)),
         }
-        self.settings = {"owner_only_done": ("present", "owner only"),
+        self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
+                         "owner_only:Done": ("present", "owner only"),
+                         "owner_only:Won't Do": ("present", "owner only"),
                          "transition_automations_off": ("present", None),
                          "smart_commits_off": ("unknown", None)}
         self.comments = {}
@@ -775,10 +780,11 @@ class BenchTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.INTENT_KEY_REQUIRED)
         current = self.plans.get(key)
-        if current is not None and expected_version != current.version:
+        version = suite.FIRST_VERSION if current is None else current.version
+        if expected_version != version:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
-                                       f"the tracker is at {current.version}")
+                                       f"the tracker is at {version!r}")
         self.plans[key] = plan
         self.keys[intent_key] = ifc.Found(intent_key, "p-1", "plan")
         return ifc.Delivery("read_back", key=intent_key, read_back=plan.digest)
@@ -787,10 +793,13 @@ class BenchTracker:
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
                                        ifc.ARGUMENT_MISSING)
-        if key not in self.plans:
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, key)
-        return self.plans[key]
+        plan = self.plans.get(key)
+        if plan is not None:
+            return plan
+        if key in self.tickets:
+            return ifc.PlanView("", "", suite.FIRST_VERSION, None)
+        raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                   ifc.ADAPTER_UNKNOWN, key)
 
     def validate_delivery(self, key, expected):
         if not key or expected is None:
@@ -804,6 +813,7 @@ class BenchCodeHost:
         return {"base_ref": "integration/s1", "base_sha": "1" * 40,
                 "head_sha": "2" * 40, "blob_path": "AGENTS.md",
                 "run_id": "run-1", "repo": "example/repo",
+                "run_ids": ("run-1", "run-2"), "run_commit": "0" * 40,
                 "host_settings": {
                     "main": {"no_direct_push": "present",
                              "owner_only_merge": "present"},
@@ -830,8 +840,14 @@ class BenchCodeHost:
                                   True)}
         self.comments = {1: []}
         self.keys = {}
-        self.runs = {"run-1": ifc.RunView("run-1", "0" * 40, "success",
-                                          jobs=("suites",))}
+        self.runs = {
+            "run-1": ifc.RunView("run-1", "0" * 40, "success",
+                                 jobs=("suites",),
+                                 started_at="2026-12-24T09:00:00Z"),
+            "run-2": ifc.RunView("run-2", "0" * 40, "failure",
+                                 jobs=("suites",),
+                                 started_at="2026-12-24T10:00:00Z"),
+        }
 
     def read_settings(self, ref):
         if not ref:
@@ -1212,6 +1228,90 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
 
         self.fails(NoCycle(), "TrackerAdapter", "a cycle is never offered as ready",
                    "cycle_keys")
+
+    def test_a_planless_home_that_is_refused_fails(self):
+        class Refuses(BenchTracker):
+            """Reads a plan and refuses when there is none: "not known" for "none"."""
+
+            def read_plan(self, key):
+                if key not in self.plans:
+                    raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                               ifc.ADAPTER_UNKNOWN, key)
+                return super().read_plan(key)
+
+        self.fails(Refuses(), "TrackerAdapter",
+                   "a planless home is answered, and a first publish uses its "
+                   "version", "is an answer")
+
+    def test_a_first_publish_that_ignores_the_version_fails(self):
+        class AnyVersion(BenchTracker):
+            def publish_plan(self, key, plan, expected_version, intent_key):
+                self.plans[key] = plan
+                return ifc.Delivery("read_back", key=intent_key,
+                                    read_back=plan.digest)
+
+        self.fails(AnyVersion(), "TrackerAdapter",
+                   "a planless home is answered, and a first publish uses its "
+                   "version", "two plans were published")
+
+    def test_a_done_status_without_its_restriction_fails(self):
+        class HalfRestricted(BenchTracker):
+            """Names two done statuses and restricts one: the twin the ruling asks for."""
+
+            def contract_seed(self):
+                seeds = dict(super().contract_seed())
+                seeds["tracker_settings"] = {name: state for name, state
+                                             in seeds["tracker_settings"].items()
+                                             if name != "owner_only:Won't Do"}
+                return seeds
+
+            def read_settings(self):
+                return [one for one in super().read_settings()
+                        if one.name != "owner_only:Won't Do"]
+
+        self.fails(HalfRestricted(), "TrackerAdapter",
+                   "the tracker conditions are read with their state",
+                   "has no owner_only:Won't Do")
+
+    def test_a_done_category_stated_as_one_name_fails(self):
+        class OneName(BenchTracker):
+            """States the done category as one name: a transition nobody restricted."""
+
+            def contract_seed(self):
+                seeds = dict(super().contract_seed())
+                seeds["tracker_settings"] = {
+                    "owner_only_done": "present",
+                    "transition_automations_off": "present",
+                    "smart_commits_off": "unknown"}
+                return seeds
+
+            def read_settings(self):
+                return [ifc.SettingView("owner_only_done", "present", "owner"),
+                        ifc.SettingView("transition_automations_off", "present"),
+                        ifc.SettingView("smart_commits_off", "unknown")]
+
+        self.fails(OneName(), "TrackerAdapter",
+                   "the tracker conditions are read with their state",
+                   "states no `done_statuses`")
+
+    def test_a_run_time_without_z_fails(self):
+        class Local(BenchCodeHost):
+            def read_run(self, run_id):
+                run = super().read_run(run_id)
+                return dataclasses.replace(run, started_at="2026-12-24T09:00:00")
+
+        self.fails(Local(), "CodeHost",
+                   "a run states its time, and two runs keep their order",
+                   "UTC with Z")
+
+    def test_runs_whose_order_moved_back_fail(self):
+        class Backwards(BenchCodeHost):
+            def runs_for_commit(self, repo, sha):
+                return list(reversed(super().runs_for_commit(repo, sha)))
+
+        self.fails(Backwards(), "CodeHost",
+                   "a run states its time, and two runs keep their order",
+                   "keep the host's order")
 
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):
