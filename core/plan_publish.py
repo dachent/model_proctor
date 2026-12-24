@@ -296,7 +296,10 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
     digest = plan_home.digest_of(body)
     new_version = version or next_version(base_version)
     intent_key = _intent_key(ticket, digest, base_version)
-    outbound = ifc.PlanView(locator=intent_key, digest=digest,
+    # The tracker gives the published plan its own locator (the interface's
+    # words, and finding 13 of the review): an outbound view carries none, and
+    # the read-back below is where the locator comes from.
+    outbound = ifc.PlanView(locator="", digest=digest,
                             version=new_version, body=body)
     gate = gate_module.OutboundGate(conn=store.connection(), lane=lane,
                                     policy=config["data_policy"])
@@ -443,11 +446,16 @@ def dispatchable(conn, adapter, ticket, *, store=None):
 # touches it.
 
 class _DocumentHome(object):
-    """A home a seed document holds: read, and written as the adapter would."""
+    """A home a seed document holds: read, and written as the adapter would.
+
+    Like the platform (the interface's words, and A's fake), it gives the plan
+    it stores its own locator, so an outbound view with none reads back named.
+    """
 
     def __init__(self, plan):
         self.plan = plan
         self.keys = {}
+        self.written = 0
 
     def read_ticket(self, key):
         return ifc.TicketView(key=key, state="CODING", revision=1)
@@ -465,7 +473,9 @@ class _DocumentHome(object):
         if current != expected_version:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT, current)
-        self.plan = plan
+        self.written += 1
+        locator = plan.locator or "comment:%s-%d" % (key.lower(), self.written)
+        self.plan = ifc.PlanView(locator, plan.digest, plan.version, plan.body)
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key, read_back=plan.digest)
 
