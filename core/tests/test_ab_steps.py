@@ -10,6 +10,7 @@ import hashlib
 import json
 import random
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -1359,3 +1360,252 @@ class Coverage(unittest.TestCase):
                                                           row(QUAY, "changed")]})
         self.assertEqual((verdict, reason), (FAIL, "undeclared_change"))
         self.assertEqual(undeclared, [other])
+
+
+class IntakeRule(Base):
+    """Rule 5: an intake takes over main's own changes and nothing else.
+
+    Its merge base decides what main changed; a path the intake differs on must
+    be one main changed, one the sprint left alone, and carry main's blob; every
+    such path must be taken over. Anything else is a commit outside every PR.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        repo = cls.repo
+        scenes = {}
+
+        def sprint():
+            line = Line(repo)
+            line.pr(21, {BUOY: source("Buoy", "test_ring")},
+                    [row(BUOY, "changed"), row(LIGHT, "dropped")])
+            return line
+
+        line = Line(repo)
+        line.pr(21, {lib.SOURCE: b"LEVEL = 7\n"})
+        scenes["stale_source"] = cls.intake(
+            repo, line,
+            repo.commit({**line.tree(), lib.SOURCE: b"LEVEL = 3\n"},
+                        line.head, line.base), line.base)
+
+        fresh = Line(repo)
+        fresh.pr(21, {PIER: source("Pier", "test_a")}, [row(PIER, "added")])
+        scenes["dropped_file"] = cls.intake(
+            repo, fresh, repo.commit({path: value for path, value in fresh.tree().items()
+                                      if path != PIER}, fresh.head, fresh.base),
+            fresh.base)
+
+        left = sprint()
+        main = repo.commit({**repo.trees[left.base], lib.SOURCE: b"LEVEL = 9\n",
+                            "tools/rope.py": b"LENGTH = 12\n"}, left.base)
+        scenes["left_out"] = cls.intake(
+            repo, left,
+            repo.commit({**left.tree(), lib.SOURCE: b"LEVEL = 9\n"}, left.head, main),
+            main)
+
+        both = Line(repo)
+        both.pr(21, {BUOY: source("Buoy", "test_ring"), "wf.yml": b"y\n"},
+                [row(BUOY, "changed"), row(LIGHT, "dropped")])
+        main = repo.commit({**repo.trees[both.base], "wf.yml": b"x\n",
+                            lib.SOURCE: b"LEVEL = 9\n"}, both.base)
+        scenes["both_changed"] = cls.intake(
+            repo, both,
+            repo.commit({**both.tree(), lib.SOURCE: b"LEVEL = 9\n"}, both.head, main),
+            main)
+
+        blob = sprint()
+        main = repo.commit({**repo.trees[blob.base], lib.SOURCE: b"LEVEL = 9\n"},
+                           blob.base)
+        scenes["wrong_blob"] = cls.intake(
+            repo, blob,
+            repo.commit({**blob.tree(), lib.SOURCE: b"LEVEL = 5\n"}, blob.head, main),
+            main)
+
+        crossed = Line(repo)
+        low = crossed.base
+        one = repo.commit({**repo.trees[low], "wf.yml": b"x\n"}, low)
+        other = repo.commit({**repo.trees[low], lib.SOURCE: b"LEVEL = 9\n"}, low)
+        branch = repo.commit({**repo.trees[one], lib.SOURCE: b"LEVEL = 9\n"}, one, other)
+        crossed.pr(21, {}, head=branch)
+        main = repo.commit(repo.trees[branch], other, one)
+        scenes["two_bases"] = cls.intake(
+            repo, crossed, repo.commit(repo.trees[branch], crossed.head, main), main)
+
+        twice = sprint()
+        one = repo.commit({**repo.trees[twice.base], "wf.yml": b"x\n"}, twice.base)
+        second = repo.commit({**repo.trees[one], lib.SOURCE: b"LEVEL = 9\n"}, one)
+        first_merge = repo.commit({**twice.tree(), "wf.yml": b"x\n"}, twice.head, one)
+        last = repo.commit({**repo.trees[first_merge], lib.SOURCE: b"LEVEL = 9\n"},
+                           first_merge, second)
+        scenes["two_intakes"] = cls.intake(repo, twice, last, second)
+        repo.flush()
+        cls.scenes = scenes
+        cls.running = {name: repo.pool.submit(one_.go) for name, one_ in scenes.items()}
+
+    @staticmethod
+    def intake(repo, line, merge, main):
+        repo.flush()
+        other = Line(repo, base=main)
+        other.head = merge
+        other.prs = list(line.prs)
+        scene = Scene(other)
+        scene.pin_base = main
+        return scene
+
+    def out(self, name):
+        return self.running[name].result()
+
+    def test_a1_a_blob_main_never_changed_is_no_intake(self):
+        out = self.out("stale_source")
+        self.assertEqual((out.verdict, out.reason),
+                         ("NOT_MEASURED", "unattributed_commit"), str(out))
+        self.assertIn(lib.SOURCE, out.text)
+
+    def test_a2_a_test_file_the_intake_drops_is_no_intake(self):
+        out = self.out("dropped_file")
+        self.assertEqual(out.reason, "unattributed_commit", str(out))
+        self.assertIn(PIER, out.text)
+
+    def test_a3_a_change_of_main_the_intake_leaves_out_is_no_intake(self):
+        out = self.out("left_out")
+        self.assertEqual(out.reason, "unattributed_commit", str(out))
+        self.assertIn("tools/rope.py", out.text)
+
+    def test_a4_a_path_both_sides_changed_is_no_intake(self):
+        out = self.out("both_changed")
+        self.assertEqual(out.reason, "unattributed_commit", str(out))
+        self.assertIn("wf.yml", out.text)
+
+    def test_a6_a_blob_that_is_neither_sides_is_no_intake(self):
+        out = self.out("wrong_blob")
+        self.assertEqual(out.reason, "unattributed_commit", str(out))
+        self.assertIn(lib.SOURCE, out.text)
+
+    def test_a7_two_merge_bases_are_no_intake(self):
+        out = self.out("two_bases")
+        self.assertEqual(out.reason, "unattributed_commit", str(out))
+        self.assertIn("2 merge bases", out.text)
+
+    def test_a5_two_intakes_of_a_main_that_moved_twice_are_both_taken(self):
+        out = self.out("two_intakes")
+        self.assertEqual(out.verdict, "PASS", str(out))
+        self.assertEqual(len(out.data.get("intakes") or []), 2, str(out))
+
+
+class IdsBinding(unittest.TestCase):
+    """The last binding of a name in the class body decides (ab_ids, unittest's list)."""
+
+    TEXT = (
+        "import unittest\n"
+        "def mk():\n"
+        "    def t(self): pass\n"
+        "    return t\n"
+        "class A(unittest.TestCase):\n"
+        "    def test_a(self): pass\n"
+        "    test_alias = test_a\n"
+        "    test_made = mk()\n"
+        "    def test_wrapped(self): pass\n"
+        "    test_wrapped = unittest.skip('x')(test_wrapped)\n"
+        "    test_early = None\n"
+        "    def test_early(self): pass\n"
+        "    test_gone = 3\n"
+        "class B(A):\n"
+        "    test_a = None\n"
+        "class C(B):\n"
+        "    pass\n")
+
+    def both(self):
+        module = types.ModuleType("bind_module")
+        exec(compile(self.TEXT, "tests/test_bind.py", "exec"), module.__dict__)
+        loader = unittest.TestLoader()
+        want = sorted("%s.%s" % (case.__name__, name)
+                      for case in (module.A, module.B, module.C)
+                      for name in loader.getTestCaseNames(case))
+        got = sorted(one.split("::", 1)[1]
+                     for one in ab_ids.analyse(self.TEXT, "tests/test_bind.py")[0])
+        return want, got
+
+    def test_ids_unittest_collects_are_all_read(self):
+        want, got = self.both()
+        self.assertEqual([one for one in want if one not in got], [])
+
+    def test_ids_the_reader_invents(self):
+        want, got = self.both()
+        self.assertEqual([one for one in got if one not in want], [])
+
+
+class HostMain(Base):
+    """Point C: `admission.main_source` is the host's own answer about main."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.line = Line(cls.repo).pr(21, {BUOY: source("Buoy", "test_ring")},
+                                     [row(BUOY, "changed"), row(LIGHT, "dropped")])
+        cls.repo.flush()
+
+    def answer(self, how):
+        repo, scene = self.repo, Scene(self.line)
+        spec_path = Path(scene.write())
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        if how in ("same", "other"):
+            answer = scene.dir / "main.json"
+            sha = repo.shas[scene.base] if how == "same" else repo.shas[scene.head]
+            answer.write_text(json.dumps({"commit": {"sha": sha}}), encoding="utf-8")
+            spec["admission"]["main_source"] = str(answer)
+        elif how == "absent":
+            spec["admission"]["main_source"] = str(scene.dir / "nowhere.json")
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        record, out = scene.dir / "record.json", scene.dir / "verdict.json"
+        brief = scene.dir / "brief.md"
+        done = repo.tool("collect", spec_path, "--out", record)
+        if done[0] == 0:
+            done = repo.tool("compare", record, "--brief-out", brief, "--json-out", out)
+        text = brief.read_text(encoding="utf-8") if brief.is_file() else ""
+        return lib.Answer(done, out if out.is_file() else None), text
+
+    def test_c1_the_hosts_answer_that_agrees_is_the_same_verdict(self):
+        out, _brief = self.answer("same")
+        self.assertEqual(out.verdict, "PASS", str(out))
+        self.assertEqual(out.data.get("main_source"), self.repo.shas[self.line.base])
+
+    def test_c2_an_answer_that_names_another_commit_is_stale_a(self):
+        out, _brief = self.answer("other")
+        self.assertEqual((out.verdict, out.reason), ("NOT_MEASURED", "stale_a"), str(out))
+        self.assertIn(self.repo.shas[self.line.base], out.text)
+        self.assertIn(self.repo.shas[self.line.head], out.text)
+
+    def test_c3_without_the_hosts_answer_the_verdict_says_none(self):
+        out, brief = self.answer("none")
+        self.assertEqual(out.verdict, "PASS", str(out))
+        self.assertEqual(out.data.get("main_source"), "none")
+        self.assertIn("main_source: none", brief)
+
+    def test_c4_a_named_answer_that_is_not_there_is_refused(self):
+        out, _brief = self.answer("absent")
+        self.assertEqual((out.exit, out.reason), (2, "spec_invalid"), str(out))
+
+
+class KnownLimit(Base):
+    """A limit named in docs/steps/S11-inc-B.md, pinned to the answer of today."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        line = Line(cls.repo, {BUOY: source("Buoy", "test_a", "test_b!skipped",
+                                            "test_z")})
+        line.pr(21, {BUOY: source("Buoy", "test_t", "test_b!skipped", "test_z")},
+                [row(BUOY, "changed"),
+                 ren(BUOY + "::Buoy.test_a", BUOY + "::Buoy.test_t")])
+        line.pr(22, {BUOY: source("Buoy", "test_t!skipped", "test_a!skipped",
+                                  "test_z")},
+                [row(BUOY, "changed"),
+                 ren(BUOY + "::Buoy.test_b", BUOY + "::Buoy.test_a")])
+        cls.repo.flush()
+        cls.scene = Scene(line)
+        cls.running = cls.repo.pool.submit(cls.scene.go)
+
+    def test_a_renamed_name_skipped_in_silence_still_reads_as_a_pass(self):
+        out = self.running.result()
+        self.assertEqual(out.verdict, "PASS", str(out))
