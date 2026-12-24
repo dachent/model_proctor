@@ -381,7 +381,7 @@
       "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
       "codes": [],
       "raises": "exit status",
-      "reason": "the plan's S7a row does not name this hook: the link is mine \u00e2\u20ac\u201d the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
+      "reason": "the plan's S7a row does not name this hook: the link is mine \u2014 the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
     },
     {
       "id": "ctl-definitional-adjudication-open",
@@ -759,7 +759,7 @@
       "module": "core/incidents_store.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_row_with_another_lane_than_its_source_refuses",
-      "reason": "plan 4.3 S7a: an imported incident row must agree with its source \u00e2\u20ac\u201d its lane, its target, its status \u00e2\u20ac\u201d or import_row_invalid refuses it",
+      "reason": "plan 4.3 S7a: an imported incident row must agree with its source \u2014 its lane, its target, its status \u2014 or import_row_invalid refuses it",
       "codes": [
         "import_row_mismatch"
       ]
@@ -1244,7 +1244,7 @@
       "module": "core/state_service.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
-      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative \u00e2\u20ac\u201d one the register never had \u00e2\u20ac\u201d as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
+      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative \u2014 one the register never had \u2014 as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
       "codes": [
         "stale_revision"
       ]
@@ -1327,50 +1327,6 @@
       ],
       "acceptance_test": "core/tests/test_outbound_gate.py::GatedContractTest::test_the_busy_store_is_refused_with_the_interfaces_code",
       "reason": "plan 4.3 S5: the path that ships this control refuses lock_held through outbound_gate.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-empty",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_empty"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_an_empty_log_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_empty through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-missing",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_missing"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_missing_log_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_missing through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-refused",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_refused"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Reparse::test_a_log_reached_through_a_junction_is_refused",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_refused through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-owner-coverage-log-unreadable",
-      "module": "core/owner_coverage.py",
-      "owner_step": "S7a",
-      "requirement": "LED-1",
-      "codes": [
-        "log_unreadable"
-      ],
-      "acceptance_test": "core/tests/test_owner_coverage.py::Inputs::test_a_line_that_is_not_an_object_refuses",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses log_unreadable through owner_coverage.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
       "id": "ctl-owner-coverage-record-invalid",
@@ -2588,7 +2544,7 @@
       "codes": [
         "test_unreadable"
       ],
-      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable \u00e2\u20ac\u201d the report never claims a test it cannot hash"
+      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable \u2014 the report never claims a test it cannot hash"
     },
     {
       "id": "ctl-usage-argument-missing",
@@ -2629,7 +2585,7 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_busy_store_is_lock_held",
-      "reason": "plan 4.3 S7a: a busy store is lock_held \u00e2\u20ac\u201d a refusal to retry, never a write taken as landed",
+      "reason": "plan 4.3 S7a: a busy store is lock_held \u2014 a refusal to retry, never a write taken as landed",
       "codes": [
         "lock_held"
       ]
@@ -2709,35 +2665,10 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_an_absent_row_is_usage_unknown",
-      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero \u00e2\u20ac\u201d a missing reading is not a free call",
+      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero \u2014 a missing reading is not a free call",
       "codes": [
         "usage_unknown"
       ]
-    },
-    {
-      "id": "ctl-loop-state-store-refusals",
-      "requirement": "LED-1",
-      "module": "core/loop_state.py",
-      "owner_step": "S7a",
-      "codes": [
-        "argument_missing",
-        "lock_held",
-        "request_invalid",
-        "schema_refused"
-      ],
-      "acceptance_test": "core/tests/test_loop_state.py::ModeTest::test_a_root_without_a_marker_is_files_mode",
-      "reason": "plan 4.3 S7a: the governor's tick is the production caller of StateCommands with the loop's handlers; until it lands the handlers are a library whose store, argument, request and import-busy refusals have tests and no shipped entry point"
-    },
-    {
-      "id": "ctl-loop-clear-is-the-owners",
-      "requirement": "LED-1",
-      "module": "core/loop_state.py",
-      "owner_step": "S7a",
-      "codes": [
-        "policy_refused"
-      ],
-      "acceptance_test": "core/tests/test_loop_state.py::Job0AndGateTest::test_a_worker_or_the_governor_may_not_clear",
-      "reason": "plan 3.1/R20: one Windows login, so the role in the request and the path rule are the control, and a direct write is possible; the refusal runs only where a governor answers"
     },
     {
       "id": "ctl-owner-input-request-invalid",
@@ -3068,6 +2999,75 @@
       "codes": [
         "log_refused"
       ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-empty",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-missing",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-refused",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_unreadable"
+      ]
+    },
+    {
+      "id": "ctl-loop-state-store-refusals",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "argument_missing",
+        "lock_held",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::ModeTest::test_a_root_without_a_marker_is_files_mode",
+      "reason": "plan 4.3 S7a: the governor's tick is the production caller of StateCommands with the loop's handlers; until it lands the handlers are a library whose store, argument, request and import-busy refusals have tests and no shipped entry point"
+    },
+    {
+      "id": "ctl-loop-clear-is-the-owners",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "policy_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::Job0AndGateTest::test_a_worker_or_the_governor_may_not_clear",
+      "reason": "plan 3.1/R20: one Windows login, so the role in the request and the path rule are the control, and a direct write is possible; the refusal runs only where a governor answers"
     }
   ]
 }
