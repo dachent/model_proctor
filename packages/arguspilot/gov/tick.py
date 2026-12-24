@@ -438,6 +438,7 @@ class Governor:
                    len(comparison.failed), len(comparison.extra)))
         entry = self._page("release_changed", digest, body, report,
                            at=report.at)
+        report.pages.append(entry)
         report.conditions.append({"state": "open",
                                   "code": "release_changed",
                                   "key": entry.get("key")})

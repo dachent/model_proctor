@@ -218,6 +218,55 @@ class Conditions(GovCase):
         self.assertIn("moved_aside", report.drain)
 
 
+class ReleaseStop(GovCase):
+    """n2 (a): a changed release stops dispatch in the tick, and pages once."""
+
+    def test_a_changed_release_stops_dispatch_and_pages_once(self):
+        governor = self.governor()
+        clean = self.tick(governor)
+        self.assertEqual([row["target"] for row in clean.dispatch["started"]],
+                         ["t-1"])
+        (self.roots.release / "gov" / "tick.py").write_text(
+            "changed\n", encoding="utf-8")
+        stopped = self.tick(governor)
+        self.assertFalse(stopped.release["ok"])
+        self.assertEqual(stopped.dispatch["state"], "stopped", stopped.dispatch)
+        self.assertEqual(stopped.dispatch["started"], [])
+        self.assertEqual(stopped.dispatch["woken"], [])
+        self.assertEqual(len(stopped.pages), 1, stopped.pages)
+        self.assertEqual(stopped.pages[0]["state"], "delivered")
+        self.assertTrue(gov_kit.events(self.conn, "tick"),
+                        "the record is written on a stopped tick")
+        bodies = [one.body for one in
+                  governor._raw_tracker.comments.get(adapter_doubles.TICKET, [])]
+        self.assertEqual(len(bodies), 1)
+        stopped_again = self.tick(governor)
+        self.assertEqual(len(governor._raw_tracker.comments.get(
+            adapter_doubles.TICKET, [])), 1,
+            "one page per condition, however many ticks")
+
+    def test_an_unauthorized_revision_is_json_on_the_cli(self):
+        """Red when the CLI prints a traceback instead of a typed refusal."""
+        import subprocess
+        self.roots.authorize("another-revision")
+        config = self.roots.config()
+        path = self.roots.tmp / "governor.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        env = dict(os.environ)
+        env.pop("PYTHONPYCACHEPREFIX", None)
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", str(gov_kit.GOV / "tick.py"),
+             "--config", str(path), "--once"],
+            capture_output=True, text=True, timeout=180, env=env, cwd=str(gov_kit.REPO))
+        self.assertEqual(done.returncode, tick.EXIT_REFUSED,
+                         done.stderr[-600:])
+        self.assertNotIn("Traceback", done.stderr)
+        body = json.loads(done.stdout)
+        self.assertEqual(body["state"], "refused")
+        self.assertEqual(body["code"], ifc.POLICY_REFUSED)
+        self.assertIn("authorized", body["detail"])
+
+
 class Unreadable(GovCase):
     """AC11 through the shipped path: a store of another version refuses and pages."""
 
