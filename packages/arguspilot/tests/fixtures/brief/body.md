@@ -1,9 +1,3 @@
-# brief 0123456789abcdef
-schema: bvh.brief/1
-session: relay-one
-output: report.json
-limits: timeout_s=600
-
 line 001: the worker reads this and writes its report
 line 002: the worker reads this and writes its report
 line 003: the worker reads this and writes its report

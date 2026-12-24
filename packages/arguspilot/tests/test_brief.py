@@ -18,7 +18,27 @@ import brief  # noqa: E402
 import interface_freeze  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "brief"
-TEXT = (FIXTURES / "plain.md").read_text(encoding="utf-8")
+TEXT = (FIXTURES / "body.md").read_text(encoding="utf-8")
+HEADER = ("# brief 0123456789abcdef\n"
+          "schema: bvh.brief/1\n"
+          "session: relay-one\n"
+          "output: report.json\n"
+          "limits: timeout_s=600\n"
+          "\n")
+
+
+def shapes(folder):
+    """One brief in three byte shapes; the fixtures keep no line endings of their own."""
+    folder = Path(folder)
+    document = HEADER + TEXT
+    plain = folder / "plain.md"
+    plain.write_bytes(document.encode("utf-8"))
+    bom = folder / "bom.md"
+    bom.write_bytes(brief.BOM + document.encode("utf-8"))
+    crlf = folder / "crlf.md"
+    crlf.write_bytes(document.replace("\n", "\r\n").encode("utf-8"))
+    return plain, bom, crlf
+
 
 
 def cli(*args):
@@ -44,8 +64,9 @@ class Wrapper(unittest.TestCase):
             self.assertNotIn(b"\r\n", raw, "the brief was written with CRLF")
 
             # A BOM'd input is read and stripped: same body, same digest.
-            from_bom = brief.read(FIXTURES / "bom.md")
-            from_plain = brief.read(FIXTURES / "plain.md")
+            plain, bom, _crlf = shapes(tmp)
+            from_bom = brief.read(bom)
+            from_plain = brief.read(plain)
             self.assertEqual(from_bom["body"], from_plain["body"])
             self.assertEqual(from_bom["digest"], from_plain["digest"])
 
@@ -99,16 +120,19 @@ class Digest(unittest.TestCase):
                              written.digest)
 
     def test_crlf_and_lf_give_one_digest(self):
-        plain = brief.digest_of(FIXTURES / "plain.md")
-        crlf = brief.digest_of(FIXTURES / "crlf.md")
-        bom = brief.digest_of(FIXTURES / "bom.md")
-        self.assertEqual(plain, crlf, "one brief, two digests")
-        self.assertEqual(plain, bom, "a BOM changed the digest")
-        # The rule is the frozen one, not a second implementation.
-        self.assertEqual(plain, interface_freeze.canonical_hash(FIXTURES / "plain.md"))
-        self.assertNotEqual(plain,
-                            __import__("hashlib").sha256(
-                                (FIXTURES / "crlf.md").read_bytes()).hexdigest())
+        with tempfile.TemporaryDirectory(prefix="brief-eol-") as tmp:
+            plain, bom, crlf = shapes(tmp)
+            plain_digest = brief.digest_of(plain)
+            crlf_digest = brief.digest_of(crlf)
+            bom_digest = brief.digest_of(bom)
+            self.assertNotEqual(crlf.read_bytes(), plain.read_bytes())
+            self.assertEqual(plain_digest, crlf_digest, "one brief, two digests")
+            self.assertEqual(plain_digest, bom_digest, "a BOM changed the digest")
+            # The rule is the frozen one, not a second implementation.
+            self.assertEqual(plain_digest, interface_freeze.canonical_hash(plain))
+            self.assertNotEqual(plain_digest,
+                                __import__("hashlib").sha256(
+                                    crlf.read_bytes()).hexdigest())
 
     def test_one_changed_byte_is_found(self):
         with tempfile.TemporaryDirectory(prefix="brief-byte-") as tmp:
