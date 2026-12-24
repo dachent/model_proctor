@@ -147,7 +147,9 @@ class Tracker(_Base):
     def test_two_providers_are_refused(self):
         config = valid()
         config["tracker"]["kind"] = ["jira", "bitbucket"]
-        self.assertIn("tracker.kind", str(self.refused(config)))
+        error = self.refused(config)
+        self.assertIn("tracker.kind", str(error))
+        self.assertIn("exactly one provider", str(error))
 
     def test_a_second_tracker_block_is_refused(self):
         config = valid()
@@ -186,6 +188,7 @@ class Commands(_Base):
         config["verification"]["trusted_commands"] = ["python -m unittest"]
         error = self.refused(config)
         self.assertIn("trusted_commands", str(error))
+        self.assertIn("is a command string", str(error))
 
     def test_an_argv_list_validates(self):
         config = valid()
@@ -336,7 +339,9 @@ class Publish(_Base):
     def test_auto_publish_true_without_a_profile_is_refused(self):
         config = valid()
         config["publish"] = {"auto_publish_generated": True}
-        self.assertIn("credential_profile", str(self.refused(config)))
+        error = self.refused(config)
+        self.assertIn("credential_profile", str(error))
+        self.assertIn("issue-edit scope", str(error))
 
     def test_auto_publish_true_with_a_profile_is_accepted(self):
         config = valid()
@@ -354,6 +359,8 @@ class Publish(_Base):
 class Blocks(_Base):
     def test_the_default_direction_is_the_inward_link(self):
         normalised = self.accepted(valid())
+        self.assertEqual(normalised["tracker"]["blocks_link"],
+                         project_config.DEFAULT_BLOCKS_LINK)
         self.assertEqual(project_config.blocks_link(normalised),
                          project_config.DEFAULT_BLOCKS_LINK)
         self.assertEqual(project_config.DEFAULT_BLOCKS_LINK, "is blocked by")
