@@ -75,11 +75,14 @@ class Suite(unittest.TestCase):
 
     def test_the_fake_fills_the_seed_the_scenarios_read(self):
         seeds = tracker().contract_seed()
-        for key in ("ticket_key", "ready_keys", "cycle_keys",
-                    "tracker_settings", "field_name"):
+        for key in ("ticket_key", "planless_key", "board_keys", "open_keys",
+                    "cycle_keys", "tracker_settings", "field_name"):
             self.assertIn(key, seeds)
-        self.assertGreater(len(seeds["ready_keys"]), 2,
+        self.assertGreater(len(seeds["board_keys"]), 4,
                            "a board of one page cannot show a dropped page")
+        self.assertLess(len(seeds["open_keys"]), len(seeds["board_keys"]),
+                        "a board with nothing finished cannot show that the "
+                        "filter runs before the paging")
         self.assertEqual(len(seeds["cycle_keys"]), 2)
         self.assertIn("unknown", set(seeds["tracker_settings"].values()),
                       "the middle answer (readable, outcome not shown) is not "
@@ -88,11 +91,11 @@ class Suite(unittest.TestCase):
             self.assertIn(ref, host().contract_seed()["host_settings"])
 
 
-class Pagination(unittest.TestCase):
-    def test_every_page_is_read_until_an_empty_one(self):
+class Board(unittest.TestCase):
+    def test_every_page_of_the_board_is_read_until_an_empty_one(self):
         fake = tracker()
         seeds = fake.contract_seed()
-        selection = list(seeds["ready_keys"]) + list(seeds["cycle_keys"])
+        selection = list(seeds["board_keys"])
         seen = []
         for page in range(1, 20):
             answer = fake.list_ready({"keys": selection, "page": page,
@@ -101,22 +104,37 @@ class Pagination(unittest.TestCase):
                 break
             seen.extend(answer)
         self.assertEqual([ticket.key for ticket in seen],
-                         list(seeds["ready_keys"]))
+                         list(seeds["open_keys"]))
         self.assertGreater(fake.pages_read, 1,
                            "one page is not a paged read")
 
-    def test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end(self):
-        """Three ready keys, a cap of two, a reader that asked for three."""
+    def test_the_filter_runs_before_the_paging(self):
+        """A finished ticket between two open ones is filtered out, not paged."""
         fake = tracker()
-        self.assertEqual(fake.list_ready({"keys": list(READY), "page": 1,
-                                          "page_size": 3})[0].key, "PROJ-1")
+        seeds = fake.contract_seed()
+        first = fake.list_ready({"keys": list(seeds["board_keys"]), "page": 1,
+                                 "page_size": 2})
+        self.assertEqual([ticket.key for ticket in first], ["PROJ-1", "PROJ-7"],
+                         "the finished PROJ-2 and PROJ-3 were paged, not filtered")
+        self.assertNotIn("PROJ-2",
+                         [page for served in fake.pages_served for page in served])
+
+    def test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end(self):
+        """Four open keys, a cap of two, a reader that asked for three."""
+        fake = tracker()
+        seeds = fake.contract_seed()
+        selection = list(seeds["board_keys"])
+        self.assertEqual(
+            [ticket.key for ticket in fake.list_ready(
+                {"keys": selection, "page": 1, "page_size": 3})],
+            ["PROJ-1", "PROJ-7"])
         self.assertEqual([len(page) for page in fake.pages_served], [2],
                          "the fixture served a page wider than its cap")
-        second = fake.list_ready({"keys": list(READY), "page": 2, "page_size": 3})
-        self.assertEqual([ticket.key for ticket in second], ["PROJ-8"],
+        second = fake.list_ready({"keys": selection, "page": 2, "page_size": 3})
+        self.assertEqual([ticket.key for ticket in second], ["PROJ-4", "PROJ-8"],
                          "the rest of the board is on the next page, and a "
                          "reader that stopped at the short first page lost it")
-        self.assertEqual(fake.list_ready({"keys": list(READY), "page": 3,
+        self.assertEqual(fake.list_ready({"keys": selection, "page": 3,
                                           "page_size": 3}), [],
                          "the read ends on an empty page")
 
@@ -130,12 +148,16 @@ class Pagination(unittest.TestCase):
 
 
 class Cycle(unittest.TestCase):
-    def test_the_link_is_in_both_directions_and_nothing_in_it_is_ready(self):
+    def test_the_link_is_in_both_directions_and_both_are_offered(self):
         fake = tracker()
         first, second = fake.contract_seed()["cycle_keys"]
         self.assertIn(second, fake.read_ticket(first).dependencies)
         self.assertIn(first, fake.read_ticket(second).dependencies)
-        self.assertEqual(fake.list_ready({"keys": [first, second]}), [])
+        offered = [ticket.key for ticket in fake.list_ready(
+            {"keys": [first, second]})]
+        self.assertEqual(offered, [first, second],
+                         "the adapter offers the board and judges nothing: a "
+                         "cycle is core/readiness.py's to refuse")
 
 
 class Settings(unittest.TestCase):
