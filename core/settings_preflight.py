@@ -477,6 +477,10 @@ def _declared(not_wanted):
     """The project's stated preferences, as {name: 'not wanted'}."""
     if isinstance(not_wanted, str):
         not_wanted = (not_wanted,)
+    if isinstance(not_wanted, dict) or not hasattr(not_wanted, "__iter__"):
+        _refuse("judge", ifc.ARGUMENT_MISSING,
+                "not_wanted is a list of setting names the project states as "
+                "not wanted")
     out = {}
     for name in list(not_wanted or ()):
         _text("judge", "not_wanted", name)

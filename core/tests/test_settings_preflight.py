@@ -175,9 +175,26 @@ class Refs(unittest.TestCase):
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
     def test_a_baseline_of_the_wrong_shape_is_refused(self):
+        for baseline in ({"main": "not a mapping"},
+                         {"main": {"no_deletion": ["present"]}},
+                         {"main": {"no_deletion": ["nu", None]}},
+                         ["main"]):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                run(*complete(), baseline=baseline)
+            self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED, baseline)
+
+    def test_a_declaration_of_the_wrong_shape_is_refused(self):
+        for declared in (5, {"head_up_to_date": True}, [""], [7]):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                run(*complete(), not_wanted=declared)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING,
+                             declared)
+
+    def test_an_unknown_declaration_is_refused_by_name(self):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            run(*complete(), baseline={"main": "not a mapping"})
+            run(*complete(), not_wanted=("not_a_setting",))
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("not_a_setting", str(caught.exception))
 
     def test_every_configured_ref_is_read(self):
         counted = CountingHost()
@@ -509,6 +526,22 @@ class Record(unittest.TestCase):
         self.assertTrue(rows[0].payload["ok"])
         self.assertEqual(rows[1].payload["baseline"], rows[0].payload["baseline"])
         self.assertEqual(rows[2].payload["baseline"], rows[0].payload["baseline"])
+
+    def test_the_baseline_survives_a_restart(self):
+        # a second governor process on the same store reads the baseline from the
+        # ledger, so a change made across the restart is still drift
+        host, tracker = complete()
+        first = self.commands(host, tracker)
+        self.assertTrue(first.apply(self.request()).payload["ok"])
+        first.close()
+        host.settings[MAIN]["owner_only_merge"] = ("present", "owner and admins")
+        second = self.commands(host, tracker)
+        answer = second.apply(self.request(rid="00000000000000000009-r009"))
+        self.assertTrue(answer.ok, answer)
+        self.assertFalse(answer.payload["ok"])
+        self.assertEqual([(one["setting"], one["reason"])
+                          for one in answer.payload["refused"]],
+                         [("owner_only_merge", "drifted")])
 
     def test_a_request_without_a_project_is_refused(self):
         commands = self.commands(*complete())

@@ -222,6 +222,16 @@ def mint(plan, *, ticket_key, nonce, key, ttl_s=DEFAULT_TTL_S, clock=None):
                       intent_key=body["intent_key"])
 
 
+def _adapter(adapter, call, names):
+    """A tracker the caller holds: every call this path makes must be there."""
+    for name in names:
+        if not callable(getattr(adapter, name, None)):
+            _refuse(call, ifc.ARGUMENT_MISSING,
+                    "the adapter has no %s: pass the tracker this call needs, "
+                    "not %r" % (name, type(adapter).__name__))
+    return adapter
+
+
 def _check(one, call):
     if not isinstance(one, Assignment):
         _refuse(call, ifc.ARGUMENT_MISSING,
@@ -240,6 +250,7 @@ def settle(adapter, one, *, field=FIELD):
     nothing about the write, and a guess is what this function exists to avoid.
     """
     _check(one, "settle")
+    _adapter(adapter, "settle", ("lookup_by_key",))
     try:
         found = adapter.lookup_by_key(one.intent_key)
     except ifc.InterfaceRefused as exc:
@@ -269,6 +280,7 @@ def write(adapter, one, *, field=FIELD):
     refusal (`schema_refused`), never a success with a `mismatch` nobody reads.
     """
     _check(one, "write")
+    _adapter(adapter, "write", ("set_field", "lookup_by_key"))
     _text("write", "field", field)
     value = one.text()
     try:
@@ -317,6 +329,7 @@ def verify(adapter, one, *, key, now=None, plan=None):
     there, which is the only read surface a ticket field has.
     """
     _check(one, "verify")
+    _adapter(adapter, "verify", ("lookup_by_key",))
     _text("verify", "key", key)
     expected = _sign(key, one.body())
     if not hmac.compare_digest(expected, one.signature):
@@ -324,6 +337,9 @@ def verify(adapter, one, *, key, now=None, plan=None):
                 "%s does not carry this governor's signature: a forged or "
                 "edited assignment" % one.assignment_id)
     moment = now if now is not None else time.time()
+    if isinstance(moment, bool) or not isinstance(moment, (int, float)):
+        _refuse("verify", ifc.ARGUMENT_MISSING,
+                "now is seconds since the epoch, or None for the clock")
     if float(moment) >= parse_time(one.expires_at):
         _refuse("verify", ifc.GRANT_EXPIRED,
                 "%s expired at %s" % (one.assignment_id, one.expires_at))

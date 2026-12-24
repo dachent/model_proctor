@@ -133,6 +133,36 @@ class Mint(unittest.TestCase):
                 minted(**kwargs)
             self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
+    def test_a_thing_that_is_not_a_tracker_is_refused(self):
+        class NotATracker(object):
+            def set_field(self, *args):
+                return None
+
+        one = minted()
+        for adapter, call in ((None, "write"), (NotATracker(), "write"),
+                              (object(), "verify")):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                if call == "write":
+                    assignment.write(adapter, one, field=ASSIGNMENT_FIELD)
+                else:
+                    assignment.verify(adapter, one, key=KEY)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_a_now_that_is_not_a_time_is_refused(self):
+        tracker = FakeTracker()
+        one = minted()
+        assignment.write(tracker, one, field=ASSIGNMENT_FIELD)
+        for moment in ("soon", True, None if False else [1]):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                assignment.verify(tracker, one, key=KEY, now=moment)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_an_assignment_that_is_not_one_is_refused(self):
+        for value in (None, "asg-1", {"assignment_id": "asg-1"}):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                assignment.write(FakeTracker(), value, field=ASSIGNMENT_FIELD)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
     def test_two_signers_make_two_assignments(self):
         one = minted()
         two = minted(key=KEY + "-other")
