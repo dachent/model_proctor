@@ -1,0 +1,31 @@
+{
+  "schema": "bvh.publish.run/1",
+  "run_id": "run-108",
+  "trigger": "push",
+  "ref": "refs/heads/main",
+  "at": "2026-12-20T01:10:00Z",
+  "target": "staging",
+  "gates": {
+    "suite": {"status": "pass"},
+    "counts": {"status": "pass"},
+    "replay": {"status": "pass"}
+  },
+  "artifact": {
+    "path": "dist/staging.json",
+    "sha256": "9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f",
+    "bytes": 42,
+    "written": true,
+    "complete": true,
+    "label": "the staging report of run-108"
+  },
+  "ticket": {"key": "PROJ-11", "state": "open"},
+  "claim": {
+    "kind": "cannot_publish",
+    "probe": {
+      "attempted": true,
+      "refused": true,
+      "reason": "the account holds no deploy right on the target"
+    },
+    "control": {"record": "control.record.json"}
+  }
+}

@@ -1,0 +1,272 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/publish_gate.py",
+  "controls": [
+    {
+      "id": "s10-publish-config-not-main",
+      "requirement": "RUN-3",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/publish_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/publish_gate.py",
+        "--pipeline",
+        "{tree}/pipeline.json",
+        "--run",
+        "{tree}/run.json",
+        "--out",
+        "{tree}/out",
+        "--scan-policy",
+        "{tree}/scan.json"
+      ],
+      "seed": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"pr-head\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "publish_config_not_main"
+      },
+      "twin": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Credential::test_a_pipeline_config_read_from_the_pr_head_is_refused",
+      "note": "a pipeline config read from a pull request's head is refused; a publish reads merged main"
+    },
+    {
+      "id": "s10-publish-credential-on-pr",
+      "requirement": "RUN-3",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/publish_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/publish_gate.py",
+        "--pipeline",
+        "{tree}/pipeline.json",
+        "--run",
+        "{tree}/run.json",
+        "--out",
+        "{tree}/out",
+        "--scan-policy",
+        "{tree}/scan.json"
+      ],
+      "seed": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"pull_request\",\n  \"ref\": \"refs/pull/7/merge\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "publish_credential_on_pr"
+      },
+      "twin": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Credential::test_a_pr_branch_pipeline_gets_no_publish_credential",
+      "note": "a publish step triggered from a pull request branch gets no publish credential"
+    },
+    {
+      "id": "s10-publish-gate-failed",
+      "requirement": "PUB-1a",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/publish_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/publish_gate.py",
+        "--pipeline",
+        "{tree}/pipeline.json",
+        "--run",
+        "{tree}/run.json",
+        "--out",
+        "{tree}/out",
+        "--scan-policy",
+        "{tree}/scan.json"
+      ],
+      "seed": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-102\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"fail\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "publish_gate_failed"
+      },
+      "twin": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Gate::test_a_seeded_failed_run_publishes_nothing",
+      "note": "a failed gate publishes nothing; the clean twin publishes"
+    },
+    {
+      "id": "s10-publish-output-corrupt",
+      "requirement": "RUN-3",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/publish_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/publish_gate.py",
+        "--pipeline",
+        "{tree}/pipeline.json",
+        "--run",
+        "{tree}/run.json",
+        "--out",
+        "{tree}/out",
+        "--scan-policy",
+        "{tree}/scan.json"
+      ],
+      "seed": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-105\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"warn\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 12,\n    \"written\": true,\n    \"complete\": false,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "publish_output_corrupt"
+      },
+      "twin": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-104\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"warn\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Warnings::test_a_warn_that_corrupts_the_output_fails",
+      "note": "a WARN beside a truncated artifact is a failed publish; the complete artifact under the same warning publishes"
+    },
+    {
+      "id": "s10-publish-ticket-closed",
+      "requirement": "CLO-3",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/publish_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/publish_gate.py",
+        "--pipeline",
+        "{tree}/pipeline.json",
+        "--run",
+        "{tree}/run.json",
+        "--out",
+        "{tree}/out",
+        "--scan-policy",
+        "{tree}/scan.json"
+      ],
+      "seed": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-106\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"closed\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "publish_ticket_closed"
+      },
+      "twin": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Ticket::test_a_closed_ticket_publishes_nothing",
+      "note": "a closed ticket publishes nothing"
+    },
+    {
+      "id": "s10-publish-claim-unproven",
+      "requirement": "COU-3",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/publish_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/publish_gate.py",
+        "--pipeline",
+        "{tree}/pipeline.json",
+        "--run",
+        "{tree}/run.json",
+        "--out",
+        "{tree}/out",
+        "--scan-policy",
+        "{tree}/scan.json"
+      ],
+      "seed": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-107\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"staging\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  },\n  \"claim\": {\n    \"kind\": \"cannot_publish\",\n    \"probe\": {\n      \"attempted\": true,\n      \"refused\": true,\n      \"reason\": \"no deploy right\"\n    }\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "publish_claim_unproven"
+      },
+      "twin": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-108\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"staging\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::PositiveControl::test_a_park_claim_without_a_positive_control_is_refused",
+      "note": "a cannot-publish claim with a probe and no positive control is refused, and the same run without a claim publishes"
+    },
+    {
+      "id": "s10-publish-scan-refused",
+      "requirement": "STO-6",
+      "owner_step": "S10",
+      "module": "packages/arguspilot/publish_gate.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/publish_gate.py",
+        "--pipeline",
+        "{tree}/pipeline.json",
+        "--run",
+        "{tree}/run.json",
+        "--out",
+        "{tree}/out",
+        "--scan-policy",
+        "{tree}/scan.json"
+      ],
+      "seed": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"example-engine/v9\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "publish_scan_refused"
+      },
+      "twin": {
+        "files": {
+          "pipeline.json": "{\n  \"schema\": \"bvh.publish.pipeline/1\",\n  \"config_ref\": \"main\",\n  \"publish\": {\n    \"stage\": \"publish\",\n    \"credential\": \"PUBLISH_TOKEN\",\n    \"gates\": [\n      \"suite\",\n      \"counts\",\n      \"replay\"\n    ]\n  }\n}\n",
+          "run.json": "{\n  \"schema\": \"bvh.publish.run/1\",\n  \"run_id\": \"run-101\",\n  \"trigger\": \"push\",\n  \"ref\": \"refs/heads/main\",\n  \"at\": \"2026-12-20T00:00:00Z\",\n  \"target\": \"docs-site\",\n  \"gates\": {\n    \"suite\": {\n      \"status\": \"pass\"\n    },\n    \"counts\": {\n      \"status\": \"pass\"\n    },\n    \"replay\": {\n      \"status\": \"pass\"\n    }\n  },\n  \"artifact\": {\n    \"path\": \"dist/report.json\",\n    \"sha256\": \"9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f\",\n    \"bytes\": 42,\n    \"written\": true,\n    \"complete\": true,\n    \"label\": \"the sprint report of run-101\"\n  },\n  \"ticket\": {\n    \"key\": \"PROJ-11\",\n    \"state\": \"open\"\n  }\n}\n",
+          "scan.json": "{\n  \"scan\": \"secret-engine/v1\",\n  \"fail_closed\": true\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Scan::test_an_unwired_scan_refuses_the_publish",
+      "note": "the outbound write a publish makes passes the scan first; a policy naming an unwired engine refuses it"
+    }
+  ]
+}
