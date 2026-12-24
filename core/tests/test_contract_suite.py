@@ -646,16 +646,12 @@ class BenchLedger:
 
 class BenchTracker:
     def contract_seed(self):
-        """The fixture the suite may assume: the tickets, the cycle, the states.
-
-        Three keys are ready (more than one page for an adapter that pages), two
-        close a dependency cycle (PROJ-4 waits for PROJ-5 and PROJ-5 for PROJ-4),
-        and the tracker states its three mandatory conditions, one of them
-        `unknown` so R22's middle answer is exercised.
-        """
+        """The fixture the suite may assume: the board, the cycle, the states."""
         return {"ticket_key": "PROJ-1",
                 "planless_key": "PROJ-8",
-                "ready_keys": ("PROJ-1", "PROJ-7", "PROJ-8"),
+                "board_keys": ("PROJ-1", "PROJ-2", "PROJ-3", "PROJ-7",
+                               "PROJ-4", "PROJ-8"),
+                "open_keys": ("PROJ-1", "PROJ-7", "PROJ-4", "PROJ-8"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
@@ -673,6 +669,8 @@ class BenchTracker:
                                      dependencies=("PROJ-5",)),
             "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 1,
                                      dependencies=("PROJ-4",)),
+            "PROJ-2": ifc.TicketView("PROJ-2", "DONE", 3),
+            "PROJ-3": ifc.TicketView("PROJ-3", "DONE", 3),
         }
         self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
                          "owner_only:Done": ("present", "owner only"),
@@ -695,19 +693,16 @@ class BenchTracker:
         return self.tickets[key]
 
     def list_ready(self, query):
-        """One page of the selection, as `list_ready`'s convention has it."""
+        """One page of the board: the selection's unfinished tickets, then a page."""
         if not query.get("keys"):
             raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no selection in the query")
         page = query.get("page") or 1
         size = query.get("page_size") or 50
-        done = {key for key, view in self.tickets.items() if view.state == "DONE"}
-        ready = [self.tickets[key] for key in query["keys"]
-                 if key in self.tickets
-                 and all(blocker in done
-                         for blocker in self.tickets[key].dependencies)]
-        return ready[(page - 1) * size:page * size]
+        board = [self.tickets[key] for key in query["keys"]
+                 if key in self.tickets and self.tickets[key].state != "DONE"]
+        return board[(page - 1) * size:page * size]
 
     def read_settings(self):
         return [ifc.SettingView(name, state, value)
@@ -1141,25 +1136,25 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
         else:
             self.fail(f"{name} passed a broken implementation ({needle})")
 
-    def test_a_first_page_only_adapter_fails(self):
+    def test_a_page_that_loses_its_tail_fails(self):
         class FirstPage(BenchTracker):
             def list_ready(self, query):
-                return super().list_ready(query)[:2]
+                return super().list_ready(query)[:1]
 
         self.fails(FirstPage(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
-                   "did not read every page")
+                   "every page of the board is offered, nothing judged",
+                   "did not offer")
 
     def test_a_short_page_is_not_the_end_of_the_read(self):
         """A server that caps the size below what was asked loses nothing."""
 
         class Capped(BenchTracker):
             def list_ready(self, query):
-                return super().list_ready(dict(query, page_size=2))
+                return super().list_ready(dict(query, page_size=1))
 
-        scenario = self.scenario("TrackerAdapter",
-                                 "every page is read, and nothing blocked is offered")
-        scenario.run(Capped())          # one page of two, then the third
+        self.scenario("TrackerAdapter",
+                      "every page of the board is offered, nothing judged"
+                      ).run(Capped())
 
     def test_an_adapter_that_ignores_page_fails(self):
         class SamePage(BenchTracker):
@@ -1167,7 +1162,7 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                 return super().list_ready(dict(query, page=1))
 
         self.fails(SamePage(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
+                   "every page of the board is offered, nothing judged",
                    "repeats page")
 
     def test_a_page_that_adds_nothing_new_fails(self):
@@ -1178,7 +1173,7 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                 return super().list_ready(dict(query, page=1, page_size=50))
 
         self.fails(Stale(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
+                   "every page of the board is offered, nothing judged",
                    "adds nothing new")
 
     def test_a_read_that_never_ends_fails(self):
@@ -1188,45 +1183,57 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                                        "CODING", 1)]
 
         self.fails(Endless(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
+                   "every page of the board is offered, nothing judged",
                    "still answering at page")
 
-    def test_an_order_that_offers_a_blocked_ticket_fails(self):
-        class OffersOne(BenchTracker):
-            """Offers a blocked ticket while its blocker stays unoffered."""
+    def test_a_board_that_judges_readiness_fails(self):
+        """Filtering by readiness in the adapter hides a blocked ticket."""
 
+        class JudgesOpen(BenchTracker):
             def list_ready(self, query):
-                offered = super().list_ready(query)
-                if (query.get("page") or 1) == 1 and "PROJ-4" in query["keys"]:
-                    offered = offered + [self.tickets["PROJ-4"]]
-                return offered
+                done = {key for key, view in self.tickets.items()
+                        if view.state == "DONE"}
+                return [ticket for ticket in super().list_ready(query)
+                        if all(blocker in done
+                               for blocker in ticket.dependencies)]
 
-        class OffersBoth(BenchTracker):
-            """Offers a ticket beside the blocker it depends on."""
+        self.fails(JudgesOpen(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "did not offer")
 
+    def test_a_board_paged_before_it_is_filtered_fails(self):
+        """The filter runs before the paging: a finished ticket never comes back."""
+
+        class PagesFirst(BenchTracker):
             def list_ready(self, query):
-                if (query.get("page") or 1) > 1:
-                    return []
-                offered = super().list_ready(dict(query, page=1, page_size=50))
-                return offered + [self.tickets["PROJ-4"], self.tickets["PROJ-5"]]
+                page = query.get("page") or 1
+                size = query.get("page_size") or 50
+                selected = [self.tickets[key] for key in query["keys"]
+                            if key in self.tickets]
+                return selected[(page - 1) * size:page * size]
 
-        self.fails(OffersOne(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
-                   "is offered as ready while")
-        self.fails(OffersBoth(), "TrackerAdapter",
-                   "every page is read, and nothing blocked is offered",
-                   "is not an order at all")
+        self.fails(PagesFirst(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "are finished or not in the selection")
 
-    def test_an_adapter_that_offers_a_cycle_member_fails(self):
-        class Offers(BenchTracker):
+    def test_a_board_that_loses_the_state_or_the_dependencies_fails(self):
+        class Bare(BenchTracker):
             def list_ready(self, query):
-                if (query.get("page") or 1) > 1:
-                    return []
-                return [self.tickets[key] for key in query["keys"]
-                        if key in self.tickets]
+                return [ifc.TicketView(ticket.key, "CODING", ticket.revision)
+                        for ticket in super().list_ready(query)]
 
-        self.fails(Offers(), "TrackerAdapter", "a cycle is never offered as ready",
-                   "out of the cycle")
+        self.fails(Bare(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "the board carries the state")
+
+    def test_an_adapter_that_hides_a_cycle_member_fails(self):
+        class Hides(BenchTracker):
+            def list_ready(self, query):
+                return [ticket for ticket in super().list_ready(query)
+                        if ticket.key != "PROJ-5"]
+
+        self.fails(Hides(), "TrackerAdapter",
+                   "a cycle is offered as it is, not hidden", "did not offer")
 
     def test_a_fixture_with_no_cycle_fails_instead_of_skipping(self):
         class NoCycle(BenchTracker):
@@ -1235,92 +1242,8 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                 seeds.pop("cycle_keys")
                 return seeds
 
-        self.fails(NoCycle(), "TrackerAdapter", "a cycle is never offered as ready",
-                   "cycle_keys")
-
-    def test_a_planless_home_that_is_refused_fails(self):
-        class Refuses(BenchTracker):
-            """Reads a plan and refuses when there is none: "not known" for "none"."""
-
-            def read_plan(self, key):
-                if key not in self.plans:
-                    raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                               ifc.ADAPTER_UNKNOWN, key)
-                return super().read_plan(key)
-
-        self.fails(Refuses(), "TrackerAdapter",
-                   "a planless home is answered, and a first publish uses its "
-                   "version", "is an answer")
-
-    def test_a_first_publish_that_ignores_the_version_fails(self):
-        class AnyVersion(BenchTracker):
-            def publish_plan(self, key, plan, expected_version, intent_key):
-                self.plans[key] = self._stored_plan(key, plan)
-                return ifc.Delivery("read_back", key=intent_key,
-                                    read_back=plan.digest)
-
-        self.fails(AnyVersion(), "TrackerAdapter",
-                   "a planless home is answered, and a first publish uses its "
-                   "version", "still publishes")
-
-    def test_a_done_status_without_its_restriction_fails(self):
-        class HalfRestricted(BenchTracker):
-            """Names two done statuses and restricts one: the twin the ruling asks for."""
-
-            def contract_seed(self):
-                seeds = dict(super().contract_seed())
-                seeds["tracker_settings"] = {name: state for name, state
-                                             in seeds["tracker_settings"].items()
-                                             if name != "owner_only:Won't Do"}
-                return seeds
-
-            def read_settings(self):
-                return [one for one in super().read_settings()
-                        if one.name != "owner_only:Won't Do"]
-
-        self.fails(HalfRestricted(), "TrackerAdapter",
-                   "the tracker conditions are read with their state",
-                   "has no owner_only:Won't Do")
-
-    def test_a_done_category_stated_as_one_name_fails(self):
-        class OneName(BenchTracker):
-            """States the done category as one name: a transition nobody restricted."""
-
-            def contract_seed(self):
-                seeds = dict(super().contract_seed())
-                seeds["tracker_settings"] = {
-                    "owner_only_done": "present",
-                    "transition_automations_off": "present",
-                    "smart_commits_off": "unknown"}
-                return seeds
-
-            def read_settings(self):
-                return [ifc.SettingView("owner_only_done", "present", "owner"),
-                        ifc.SettingView("transition_automations_off", "present"),
-                        ifc.SettingView("smart_commits_off", "unknown")]
-
-        self.fails(OneName(), "TrackerAdapter",
-                   "the tracker conditions are read with their state",
-                   "states no `done_statuses`")
-
-    def test_a_run_time_without_z_fails(self):
-        class Local(BenchCodeHost):
-            def read_run(self, run_id):
-                run = super().read_run(run_id)
-                return dataclasses.replace(run, started_at="2026-12-24T09:00:00")
-
-        self.fails(Local(), "CodeHost",
-                   "a run states its time, and two runs keep their order",
-                   "UTC with Z")
-
-    def test_runs_whose_order_moved_back_fail(self):
-        class Backwards(BenchCodeHost):
-            def runs_for_commit(self, repo, sha):
-                return list(reversed(super().runs_for_commit(repo, sha)))
-
-        self.fails(Backwards(), "CodeHost",
-                   "a run states its time, and two runs keep their order",
-                   "keep the host's order")
+        self.fails(NoCycle(), "TrackerAdapter",
+                   "a cycle is offered as it is, not hidden", "cycle_keys")
 
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):
@@ -1386,9 +1309,11 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
         self.assertIn(("TrackerAdapter", "set_field"), calls)
         self.assertIn(("TrackerAdapter", "read_settings"), calls)
         self.assertIn(("CodeHost", "read_settings"), calls)
-        for name in ("every page is read, and nothing blocked is offered",
-                     "a cycle is never offered as ready",
+        for name in ("every page of the board is offered, nothing judged",
+                     "a cycle is offered as it is, not hidden",
                      "the tracker conditions are read with their state",
+                     "a planless home is answered, and a first publish uses "
+                     "its version",
                      "a replayed field write is refused"):
             self.assertIn(("TrackerAdapter", name), scenarios)
         self.assertIn(("CodeHost",

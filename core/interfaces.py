@@ -823,14 +823,19 @@ class TrackerAdapter(Protocol):
         """ARGUMENT_MISSING on an empty key; ADAPTER_UNKNOWN is a refusal."""
 
     def list_ready(self, query: Dict[str, Any]) -> List[TicketView]:
-        """Readiness from the dependency graph; a 403/404 is blocked, not ready.
+        """The board: every ticket of the selection that is **not finished**.
+
+        The adapter offers and judges nothing. A ticket that is not finished
+        comes back with its state and its dependencies, and a member of a
+        dependency cycle is offered like any other: whether a ticket is ready,
+        blocked or in a cycle is `core/readiness.py`'s call (TRK-1), made on the
+        whole board. A finished ticket is left out, and the filter runs **before**
+        the paging, so a page before the last one is never empty.
 
         The query carries the selection (`keys`), and pages with `page` (from 1)
-        and `page_size`. One call answers **one** page, and an empty list ends
-        the read: a short page is not the end, because a server may cap the size
-        below what was asked. A member of a dependency cycle is never ready. The
-        reader goes on until the empty page; a part of the board is never an
-        order (TRK-1).
+        and `page_size`. One call answers **one** page, and an empty list ends the
+        read: a short page is not the end, because a server may cap the size below
+        what was asked.
         """
 
     def comment(self, key: str, body: str, intent_key: str) -> Delivery:
