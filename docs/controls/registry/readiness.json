@@ -1,0 +1,34 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/readiness.py",
+  "controls": [
+    {
+      "id": "ctl-trk-1-readiness",
+      "requirement": "TRK-1",
+      "owner_step": "S-PLN",
+      "module": "core/readiness.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/readiness.py",
+        "--graph",
+        "{tree}/graph.json"
+      ],
+      "seed": {
+        "files": {
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"tickets\": [\n    {\"key\": \"DEMO-1\", \"dependencies\": [\"DEMO-2\"]},\n    {\"key\": \"DEMO-2\", \"dependencies\": [\"DEMO-1\"]}\n  ]\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "schema_refused"
+      },
+      "twin": {
+        "files": {
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"tickets\": [\n    {\"key\": \"DEMO-2\", \"dependencies\": [\"DEMO-1\"]},\n    {\"key\": \"DEMO-1\", \"dependencies\": []}\n  ]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_readiness.py::Cli::test_a_cycle_exits_one_with_its_code",
+      "note": "TRK-1: a dependency cycle is refused with schema_refused and the cycle named; the twin is the same two tickets with the edge the right way round, which the same entry point orders DEMO-1 then DEMO-2."
+    }
+  ]
+}
