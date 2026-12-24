@@ -1,111 +1,88 @@
 # S7a-A: the SessionHost adapter (P3) and liveness, retry, stop, dead-man (P4)
 
-Lane S7a-A of the S7a step, packages P3 then P4, per the step draft
-(`lanes/s1/S7a-plan-draft.md`, rows P3 and P4) with the lead's rulings of
-2026-12-24 (`briefs/sprint2-rulings.md`). Paths are R-S2-4's: `packages/arguspilot/`
-in place of `core/`, tests in `packages/arguspilot/tests/`.
+Lane S7a-A of the S7a step, packages P3 then P4 (draft rows P3 and P4), under
+the lead's rulings of 2026-12-24 and the review of `c5846fd` (12 blockers, all
+accepted). Paths are R-S2-4's: `packages/arguspilot/` in place of `core/`.
 
-## What the lane ships, and where
+## What the lane ships
 
 | File | What it is |
 |---|---|
-| `packages/arguspilot/session_host.py` | the one adapter to the host's session API: the endpoint table of record, the records a caller codes against, create-and-bind, lost-reply reconciliation by lease id, prompts and steers by governor id, abort/cancel, activity and turns, the bootstrap handover |
-| `packages/arguspilot/host_instances.py` | the one reader of the host's own instance files: pid plus creation time is alive, one retry on a failed read, no unreadable file reads as empty |
-| `packages/arguspilot/gov/liveness.py` | progress and the five-minute flag, wrapper-versus-child completion, the artifact rule, the resume-once rule and watch deadlines |
-| `packages/arguspilot/gov/retry.py` | one classified retry, in the same session; unclassified and permanent failures are not retried |
-| `packages/arguspilot/gov/stop.py` | observe, abort each queued prompt, cancel children first, read back; the job helpers are `core/hooks_check.py`'s, shared |
-| `packages/arguspilot/gov/deadman.py` | the heartbeat reader, the 15-minute verdict, the page and its read-back by id |
-| `packages/arguspilot/tests/fake_host.py` | the fake host S7a-B codes against: the same table, its own copy of it, and the knobs a test needs (a lost reply, a late create, an outage, a swallowed prompt) |
+| `packages/arguspilot/host_api_table.py` + `host_api_table.json` | the one table of the calls used, made by the script from the host's own API description (Kimi Code Server API 2.10.2) and committed: method, concrete path, body keys, query, envelope `{code,msg,data,request_id}` with `ok_code` 0, `data` keys and whether the document or S3's receipt supplies them |
+| `packages/arguspilot/session_host.py` | the adapter: `title_for`, `bind`, `reconcile`, `ensure`, `prompt`, `steer`, `abort`, `cancel`, `session`, `prompts`, `turns`, `list_sessions`, `rename`, `meta`, `bootstrap`, `wake`, `release`, `row`; `HTTPTransport` (one overall limit per call), `SlotGate`; the outcome model `done` / `not_done` / `unknown` |
+| `packages/arguspilot/host_instances.py` | the one reader of the host's instance records (server_id, host, port, pid, started_at, heartbeat_at), the live one chosen as the host's selector does; the bearer read stripped from `server.token` |
+| `packages/arguspilot/gov/liveness.py` | the five-minute flag, wrapper-versus-child completion (unknown without a child list), the artifact rule, resume-once, watch deadlines |
+| `packages/arguspilot/gov/retry.py` | one classified retry in the same session; the status decides first, the words only where there is no status |
+| `packages/arguspilot/gov/stop.py` | observe, abort each queued prompt by id, cancel children first, read back; quiet from a read that succeeded and no process left of any started tree; a stop goes on after a failure; suspended, joined, proven, resumed starts |
+| `packages/arguspilot/gov/deadman.py` | the heartbeat reader, the 15-minute verdict, an UNKNOWN page, the page and its read-back by id |
+| `packages/arguspilot/tests/fake_host.py` | a real loopback HTTP server serving the table, checking every request against it and answering in the envelope; the shipped transport talks to it in every adapter test |
 
-No file outside these and this document is changed. `docs/controls/pending.json`
-is the merge turn's (this lane needs no new row: the modules live under
-`packages/`, which `core/tests/test_control_codes.py` does not walk, and every
-code they raise is one of the closed list of `core/interfaces.py`).
+No file outside these, the tests and this document is changed; `docs/baseline`
+and `docs/controls/pending.json` are the merge turn's.
 
-## The first commit is the seam, and S7a-B builds on it
+## The seam
 
-`5f57ca8` carries `session_host.py`, `host_instances.py`, `tests/fake_host.py`
-and the first nine tests of `test_session_host.py`. The endpoint table
-(`session_host.ENDPOINTS`) and the fake's own copy (`fake_host.SHAPES`) are
-compared by `Contract::test_the_fake_host_and_the_adapter_carry_one_table`: a
-changed shape on either side fails, which is the "contract test against a fake
-host that fails on a changed endpoint shape" of the owner's row.
+`6ee176e` carries the table and the adapter's signatures, and
+`lanes/s1/S7a-A-seam.md` is what S7a-B and S7a-C build on. The row's `lane` is
+the full `sprint/lane`; the title is `">> "` plus it, made only by `title_for`;
+nothing compares a part of a name. `create` states the model through
+`agent_config.model`.
 
-## Decisions this lane took, with the ruling that allowed it
+## Acceptance: row, test, and what is not met here
 
-- **Q1, no frozen change.** No protocol was added to `core/interfaces.py`. The
-  adapter's protocol lives in `session_host.py`, and its refusals use existing
-  codes: `adapter_unknown` for an unresolved create or an unreachable host,
-  `check_refused` for a stale instance or a wrong bearer, `key_lookup_missing`
-  for an instance or session the host does not have, `adapter_refused`,
-  `request_invalid`, `policy_refused`, `lease_not_held`, `lease_invalid`,
-  `receipt_incomplete`, `illegal_transition`.
-- **Q3, one job helper.** `gov/stop.py` calls `core/hooks_check.py`'s
-  `_join_job` / `_job_kill_tree`, the pair `core/definitional.py` already uses;
-  no third copy. A stop names a `ProcessIdentity` only: an image name
-  (`policy_refused`) and a bare number, which may be a reused pid or a Git Bash
-  job number (`request_invalid`), reach no kill.
-- **The dead-man's delivery is not shown.** Ruling Q8: the delivery rule is the
-  tracker's own scheduled task and is switched on in W1. `gov/deadman.py` posts
-  and reads its page back **on a fixture** and records `assured: False`; the
-  page's `restart` is recorded as `scheduled_task`, and the restart itself is
-  P6's (`scripts/install_governor.py`).
-- **The delegate heartbeat is not imported.** The governor loads nothing from
-  `harnesses/` (STO-1), and the dead-man's window (15 minutes) is not the
-  delegate's 60 s; `gov/deadman.py` reads its own heartbeat with
-  `core/half_line.py`, the one rule for a half last line.
-- **The cap is P2's.** The adapter takes its slot through a gate
-  (`session_host.SlotGate` calls the store's `acquire_slot`); the dynamic cap
-  decision is `gov/caps.py`'s (P2). A last-slot race is proven with a one-slot
-  gate in the tests, which is the cap's stand-in, not its second implementation.
-- **A wake is a start.** `SessionHost.wake` takes a slot before its prompt
-  (AC21); a refused wake gives it back.
-
-## Acceptance: the row, its test, what is not covered
-
-| Item | Test | Note |
+| Item | Test | Verdict |
 |---|---|---|
-| AC12 | `test_session_host.Bind::test_every_start_records_instance_session_and_name` | `read_back` is the host's own answer, and the test counts the read |
-| AC13 | `test_session_host.Names::test_a_child_is_the_parent_name_prefixed` | |
-| AC14 | `test_session_host.Recover::test_a_lost_create_reply_makes_no_second_session`, `::test_a_governor_stop_between_create_and_commit_reconciles_the_same_one` | the wait is observed before the second look-up |
-| AC15 | `test_session_host.Recover::test_an_unresolved_create_holds_the_slot` | the store still holds the slot |
-| AC16 | `test_session_host.Guard::test_a_stale_instance_or_wrong_bearer_sends_nothing` | no request is made, and no bearer is in the error, the row or the host's own text |
-| AC17 | `test_session_host.Race::test_two_children_one_slot_one_starts` | |
-| AC19 | `test_session_host.Outage::test_unreachable_refuses_and_rereads_on_return` | the page is recorded, and the prompt after the return goes to the new instance |
-| AC21 | `test_session_host.Race::test_a_wake_and_a_create_one_slot_one_starts` | |
-| AC22 | `test_session_host.Bootstrap::test_a_late_create_makes_no_second_session` | |
-| AC23 | `test_session_host.Bootstrap::test_a_session_in_neither_list_is_named` | three differences, each named |
-| AC29 | not in CI | S3's receipt re-run once through the adapter on the real host; **not run by this lane** (no live host call is allowed here), so it is NOT_DONE until the owner's host or S11f carries it |
-| row 662 (SES-1) | `test_session_host.Row662::test_retry_swallowed_prompt_deleted_session_and_model` | the model sentence is P5's and is not claimed |
-| row 667 (SES-1) | `test_session_host.Row667::test_each_owner_sentence` | wake-takes-slot is P2's, the stop is P4's |
-| AC2 | `test_gov_stop.ReadBack::test_a_lane_and_a_started_process_leave_nothing` | the lane's helper and the job's child are dead; a bystander still runs |
-| row 609 (GOV-1) | `test_gov_deadman.Page::test_a_stale_governor_pages_and_restarts` | delivery `read_back` on the fixture, `assured: False`; the restart is P6's |
-| row 617 (GOV-2) | `test_gov_liveness.Artifact::test_done_without_its_artifact_is_refused` | |
-| row 621 (GOV-2) | `test_gov_liveness.Counter::test_in_progress_without_progress_is_flagged_in_five_minutes` | 299.9 s no flag, 300 s a flag |
-| row 627 (GOV-3) | `test_gov_retry.Retry::test_rq5_28_stops_after_one_retry` | |
-| row 628 (GOV-4) | `test_gov_stop.Host::test_a_lane_and_its_child_are_quiet_and_a_bystander_runs` | the three observations are asserted before the cancel |
-| row 640 (GOV-4) | `test_gov_stop.Job::test_a_started_tree_is_killed_and_breakaway_is_refused` | a real tree and a real job object; breakaway is refused by the job |
-| row 657 (GOV-2/4/5/6) | `test_gov_liveness.Row657::test_each_sentence_has_its_own_case` | the sentences P1, P2, P3 and P5 own are named there, not claimed here |
-| row 689 (R096) | `test_gov_retry.R096::test_a_classified_retry_and_a_kill_of_a_lane_turn_resume` | |
-| D-table 1 | `test_session_host.Recover::test_a_lost_create_reply_makes_no_second_session` | the fake lands the first create late |
-| D-table 3 | `test_gov_stop.ReadBack::test_a_queued_prompt_left_behind_fails_the_stop` | a cancel that leaves a queued prompt fails the stop |
-| D-table 2 | `test_gov_liveness.Turn::test_a_wrapper_that_exits_while_its_child_runs_is_not_complete` | |
+| AC12 | `test_session_host.Bind::test_every_start_records_instance_session_and_name` | PASS |
+| AC13 | `test_session_host.Titles::test_a_child_names_its_parent_by_id_and_title` | PASS |
+| AC14 | `Bind::test_an_unknown_create_keeps_the_slot_and_creates_no_second_session`, `::test_a_second_bind_on_one_lease_adopts_and_creates_nothing`, `::test_two_sessions_on_one_lease_are_refused_not_adopted` | PASS |
+| AC15 | `Bind::test_a_create_that_never_lands_is_unknown_and_holds_its_slot` | PASS (unknown keeps the slot; the lane's completion is S7a-B's read) |
+| AC16 | `Guard::test_a_wrong_bearer_sends_nothing_and_leaks_nothing`, `::test_a_token_of_the_wrong_shape_is_refused_typed`, `::test_a_session_bound_to_another_instance_is_refused`, `Contract::test_the_deadline_is_one_limit_for_the_whole_call` | PASS |
+| AC17, AC21 | `Race::test_two_children_one_slot_one_starts`, `Race::test_a_wake_takes_a_slot_first` | PASS |
+| AC19 | `Outage::test_unreachable_is_unknown_and_the_return_needs_the_row` | PASS (unknown + page; the row guards the return) |
+| AC22 | `Bind::test_a_second_bind_on_one_lease_adopts_and_creates_nothing`, `Row662` | PASS |
+| AC23 | `Bootstrap::test_a_session_in_neither_list_is_named_even_without_a_lease` | PASS |
+| AC29 | none | **NOT_DONE**: the S3 receipt re-run on the real host; no live call is allowed here |
+| 662 SES-1 | `Row662::test_swallowed_prompt_and_deleted_session` | PARTIAL: its model sentence is P5's; the steer's arrival in the running turn is the host's own failure (S3 finding 2) and is not claimed |
+| 667 SES-1 | `Row667::test_each_owner_sentence` | PARTIAL: wake-takes-slot is P2's, the stop is P4's; the steer sentence stays UNPROVEN on host 2.10.x (S3) |
+| AC2 | `test_gov_stop.ReadBack::test_a_lane_and_a_started_process_leave_nothing` | PASS |
+| 609 GOV-1 | `test_gov_deadman.Page::test_a_stale_governor_pages_and_restarts` | PASS on the fixture; delivery **NOT shown** until W1 (Q8), restart is P6's |
+| 617 GOV-2 | `test_gov_liveness.Artifact::test_done_without_its_artifact_is_refused` | PASS |
+| 621 GOV-2 | `test_gov_liveness.Counter::test_in_progress_without_progress_is_flagged_in_five_minutes` | PASS |
+| 627 GOV-3 | `test_gov_retry.Retry::test_rq5_28_stops_after_one_retry` | PASS |
+| 628 GOV-4 | `test_gov_stop.ReadBack::test_an_unreadable_session_is_never_quiet`, `::test_a_failed_cancel_does_not_abandon_the_rest`, `::test_a_confirmed_gone_session_counts_as_stopped`, `::test_a_failed_job_kill_is_never_quiet`, `::test_children_first_and_a_stranger_untouched` | PASS |
+| 640 GOV-4 | `test_gov_stop.Job::test_a_started_tree_is_killed_and_breakaway_is_refused`, `::test_a_process_that_cannot_be_joined_is_ended_and_refused`, `::test_a_suspended_start_puts_the_child_in_the_job` | PASS |
+| 657 GOV-2/4/5/6 | `test_gov_liveness.Row657::test_each_sentence_has_its_own_case` | PARTIAL: P1's, P2's and P3's sentences are named there |
+| 689 R096 | `test_gov_retry.R096::test_a_classified_retry_and_a_kill_of_a_lane_turn_resume` | PASS |
+| D1/D2/D3 | `Bind::test_an_unknown_create…`, `test_gov_liveness.Turn::test_a_wrapper_that_exits_while_its_child_runs_is_not_complete`, `Prompts::test_a_cancel_alone_leaves_the_queue_running` | PASS |
 
-Proposed in the draft and not built here: `test_gov_liveness.Row657`'s P1/P2
-cases, `test_gov_caps.*`, `test_gov_targets.*`, `test_gov_dispatch.*`,
-`test_gov_holds.*` (P2), `test_gov_tick.*` (P1), `test_gov_seats.*` (P5).
+Every row that names a `session_host` or `gov/*` module is **PARTIAL until
+P1/P2 wire a production caller**: nothing outside the tests imports these
+modules yet, and the packages that will are S7a-B (dispatch, caps, stop, the
+tick) and S7a-P1 (the tick and the page path).
 
-## What each test fails on: the mutants
+## What the review found and what changed
 
-Each guard was broken once and the named test went red; the runs and their
-output are in `lanes/s1/S7a-A-mutants/p3-mutants.txt` and `p4-mutants.txt`, 31
-mutants, all red, the tree restored green after each. They cover: two sessions
-on one lease, the bound instance, the caller's bearer, the published instance,
-a child's name, the read-back, the slot before the start, a slot gate's
-refusal, the lease inside the row's transaction, the lost prompt reply, the
-re-created session, the handover difference, the stated wait, the retry of an
-unreadable file, a reused pid, two live instances, the five-minute window, a
-live child, the artifact, the resume-once, a seen watch, the second retry, an
-unclassified failure, children-first order, the image name, the abort before
-the cancel, a killed helper, the job kill, the dead-man window, an edited body,
-and a half last line.
+Twelve blockers, all fixed in `6ee176e` and `53d2be0`: the host's own API and
+envelope (not an invented table), quiet from a read plus job and tree, a stop
+that goes on, no resend while the question is open, no second create on one
+lease, no slot kept by a start that never reached the host, a wake that keeps
+its slot while the outcome is unknown, a named difference even without a lease
+id, a bearer that cannot reach an error, an UNKNOWN page, a status-first retry,
+and PARTIAL rows where no production caller exists. The notes are done too: the
+parent id is passed on, the guard reads the row, an empty instance file beside a
+live one is skipped, `create` states the model, the stop waits before its
+read-back, `complete` without a child list is unknown, and an unreadable
+creation time is not alive.
+
+The mutant that was a MISS (a half last line) is not claimed any more: the
+reader tolerates a half line through its own JSON loop, so `half_line.split` is
+belt and braces there and has no mutant of its own.
+
+## Not done, not checked
+
+- AC29 and the S3 receipt re-run: no live call here.
+- The S3 receipt's own open line: `delivery: "steer"` makes a new turn on this
+  host version, so "the steer reaches the running turn" stays UNPROVEN; the
+  adapter sends what the host documents, and the seam note says so.
+- The dead-man's delivery: the rule is the tracker's and is switched on in W1.
+- The cap decision is P2's; the race tests use a one-slot gate as its stand-in.

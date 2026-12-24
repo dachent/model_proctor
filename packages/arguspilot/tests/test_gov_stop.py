@@ -118,10 +118,10 @@ class LaneHost:
         self.cancelled.append(sid)
         if sid in self.fail_cancel:
             return Outcome("not_done", "the host refused the cancel")
+        one["activity"] = "idle"
         hook = self.on_cancel.get(sid)
         if hook is not None:
             hook()
-        one["activity"] = "idle"
         return Outcome("done")
 
 
@@ -229,6 +229,18 @@ class ReadBack(Base):
                                    "parent_sid": "hs-lane"}],
                            wait=lambda seconds: None)
         self.assertTrue(report["quiet"])
+
+    def test_a_session_still_busy_after_the_cancel_is_not_quiet(self):
+        host = LaneHost()
+        host.add("hs-lane", activity="turn")
+
+        def keep_running():
+            host.sessions["hs-lane"]["activity"] = "turn"
+
+        host.on_cancel["hs-lane"] = keep_running
+        with self.assertRaises(stop.StopRefused) as caught:
+            stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None)
+        self.assertIn("activity 'turn'", str(caught.exception))
 
     def test_a_failed_job_kill_is_never_quiet(self):
         host = LaneHost()

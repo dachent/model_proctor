@@ -11,6 +11,7 @@ Run: python -m unittest discover -s packages/arguspilot/tests -v
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -31,6 +32,7 @@ import state_schema as schema  # noqa: E402
 from lease_store import LeaseStore  # noqa: E402
 
 TOKEN = "testbearer-zzzzzzzzzzzzzzzz"
+PY = sys.executable
 
 
 class Base(unittest.TestCase):
@@ -191,11 +193,19 @@ class Bind(Base):
 
     def test_a_host_that_is_down_before_the_start_holds_no_slot(self):
         self.fake.stop()
-        (self.root / "host.json").unlink()
+        dead = subprocess.Popen([PY, "-c", "pass"])
+        dead.wait(timeout=30)
+        self.publish(self.fake, pid=dead.pid)
+        self.assertFalse(self.instances.alive(self.instances.read()
+                                              if False else
+                                              host_instances.Instance(
+                                                  server_id="srv-a",
+                                                  host="127.0.0.1", port=1,
+                                                  pid=dead.pid)))
         with self.assertRaises(session_host.SessionHostRefused) as caught:
             self.bind(lane="s1/lane")
-        self.assertIn(caught.exception.code,
-                      (ifc.ADAPTER_UNKNOWN, ifc.KEY_LOOKUP_MISSING))
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                         "a dead host pid was read as alive")
         self.assertEqual(self.leases.held_slots("s1/lane"), [],
                          "a host that never got the create kept the slot")
         self.assertEqual(self.fake.creates, 0)
@@ -267,7 +277,10 @@ class Guard(Base):
     def test_a_token_of_the_wrong_shape_is_refused_typed(self):
         bound = self.bind()
         self.token_path.write_text(TOKEN + " tail", encoding="utf-8")
+        before = len(self.fake.requests)
         sent = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(len(self.fake.requests), before,
+                         "a token of the wrong shape was sent anyway")
         self.assertEqual(sent.state, "not_done")
         self.assertEqual(sent.code, ifc.CHECK_REFUSED)
         self.assertNotIn(TOKEN, sent.detail or "")
@@ -494,3 +507,37 @@ class Row667(Base):
         self.assertEqual(steered.state, "done")
         self.assertEqual(session_host.API_VERSION,
                          host_api_table.load()["api"]["version"])
+
+
+class Instances(Base):
+    def test_an_empty_or_foreign_record_beside_a_live_one_is_skipped(self):
+        (self.root / "empty.json").write_text("", encoding="utf-8")
+        (self.root / "foreign.json").write_text(json.dumps(
+            {"server_id": "srv-x", "product": "another-product",
+             "host": "127.0.0.1", "port": 1, "pid": os.getpid()}),
+            encoding="utf-8")
+        (self.root / "tmp.json.tmp").write_text("{}", encoding="utf-8")
+        instance = self.instances.read()
+        self.assertEqual(instance.server_id, "srv-a")
+        self.assertIn("empty.json: empty", self.instances.skipped,
+                      "an empty record was not named empty")
+
+    def test_no_live_record_refuses_and_a_second_live_one_refuses(self):
+        (self.root / "host.json").unlink()
+        with self.assertRaises(host_instances.HostRefused) as caught:
+            self.instances.read()
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
+        record = {"server_id": "srv-a", "host_version": "2.10.2",
+                  "product": "kimi-code-desktop", "host": "127.0.0.1",
+                  "port": self.fake.port, "pid": os.getpid(),
+                  "started_at": 1, "heartbeat_at": int(time.time() * 1000)}
+        (self.root / "a.json").write_text(json.dumps(record), encoding="utf-8")
+        (self.root / "b.json").write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaises(host_instances.HostRefused) as caught:
+            self.instances.read()
+        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
+        record["server_id"] = "srv-b"
+        record["heartbeat_at"] = int(time.time() * 1000) + 5
+        record["heartbeat_at"] = int(time.time() * 1000) - 1000
+        (self.root / "b.json").write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(self.instances.read().server_id, "srv-a")
