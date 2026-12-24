@@ -491,6 +491,9 @@ def _intake(objs: Objects, graph: Dict[str, Dict[str, Any]], first: str,
     at_base = objs.flat(middle["tree"])
     at_main = objs.flat(theirs["tree"])
     differences = change_map(before, after)
+    if not differences:
+        # git makes no empty merge of an ancestor; one is a commit by hand
+        return False, "the merge takes nothing over: no intake"
     wrong: List[str] = []
     for path in sorted(set(before) | set(after) | set(at_base) | set(at_main)):
         main_moved = at_main.get(path) != at_base.get(path)

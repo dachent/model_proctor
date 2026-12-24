@@ -84,10 +84,11 @@ Each rule sits in one place in the code: say it there, not twice.
    changed between M and the second parent, one the sprint left as M had it, and
    carry the second parent's blob; and every path main changed that the sprint
    left alone must be taken over, so nothing of main is left out. A path both
-   sides changed is no intake unless both have the same blob. Anything else is
-   `unattributed_commit`, and the brief names the wrong paths, the first one
-   first. An intake is no step and needs no declaration; it is named in the
-   brief and in the JSON (`intakes`).
+   sides changed is no intake unless both have the same blob. A merge that takes
+   nothing over is no intake either: git makes no empty merge of an ancestor, so
+   one is a commit by hand. Anything else is `unattributed_commit`, and the
+   brief names the wrong paths, the first one first. An intake is no step and
+   needs no declaration; it is named in the brief and in the JSON (`intakes`).
 6. **Store stores what compare said (G6).** Every verdict compare can give is
    storable in full: every item (the manifest's outputs too, missing and waived),
    the runs, the declarations, the waivers with their source ids. "already" only
