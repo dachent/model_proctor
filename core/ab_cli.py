@@ -60,9 +60,9 @@ def render(result: "Result") -> str:
     lines += ["- none"] if not intakes else ["- `%s`" % sha for sha in intakes]
     if not admission.get("main_source"):
         lines += ["- main_source: none — the spec names no saved answer from the "
-                  "host, so a PASS from this record cannot be traced to main. Its "
-                  "store is documented as refused in docs/steps/S11-inc-B.md, and "
-                  "not enforced while the acceptance files give no main_source."]
+                  "host, so a PASS from this record cannot be traced to main; the "
+                  "admission step (S11f) enforces the store's refusal of it, see "
+                  "docs/steps/S11-inc-B.md for the three tests that store one today."]
     lines += ["", "## Commits outside every pull request"]
     if not out:
         lines.append("- none")

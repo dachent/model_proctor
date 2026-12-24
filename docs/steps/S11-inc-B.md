@@ -268,9 +268,12 @@ the alias row `<sprint>:A=<run id>#<attempt>` with arm A.
   sent). The answer's sha must equal `main_ref`, otherwise the verdict is
   NOT_MEASURED `stale_a` and names both numbers; a named source that cannot be
   read is `spec_invalid`. Without one the brief and the JSON say
-  `main_source: none`, and nothing ties A to main: the store is meant to refuse
-  a PASS from such a record, and that refusal is not enforced while the two
-  acceptance files give no `main_source` (S11-inc-E).
+  `main_source: none`, and nothing ties A to main: the admission step (S11f)
+  enforces the store's refusal of a PASS without it, and that refusal is not
+  enforced here while three tests store a PASS without one —
+  `test_ab_acceptance.Store.test_a_good_verdict_is_stored_with_the_items_of_both_arms`,
+  `test_ab_acceptance2.G6Store.test_g6_every_verdict_of_this_class_is_stored_as_compare_said_it`,
+  `test_ab_steps.Store.test_a_waived_undeclared_pass_is_stored`.
 -  **The host's run list.** `ghx` prints a table, not JSON: fetch with
   `ghx <path>` (or `-Paged`) and keep the JSON body; a table is not an input.
 - **The store.** It is one SQLite file made by the repository's own code:
