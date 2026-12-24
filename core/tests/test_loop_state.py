@@ -352,7 +352,8 @@ class Job0AndGateTest(_Base):
         self.assertEqual(gate["allowed"], 0)
         self.assertIn("job0_unknown", gate["reason"])
 
-    def test_an_older_clear_is_superseded_and_clears_nothing(self):
+    def test_a_clear_applies_whatever_its_number(self):
+        """Rule Q (review B1): a clear is not an edit the order can lose."""
         commands = self.commands()
         self.bind(commands)
         self.job0(commands)                      # order ~102
@@ -361,13 +362,8 @@ class Job0AndGateTest(_Base):
             "reason": "x", "expected_revision": 0, "actor_role": "owner"},
             rid="c-old", order=50))
         self.assertTrue(older.ok, older.payload)
-        self.assertFalse(older.payload["cleared"])
-        self.assertTrue(older.payload.get("superseded"))
-        later = commands.apply(self.request("loop_clear", {
-            "loop_id": loop_state.loop_id_of(self.state_dir), "key": "k1",
-            "reason": "x", "expected_revision": 0, "actor_role": "owner"},
-            rid="c-new", order=200))
-        self.assertTrue(later.payload["cleared"], later.payload)
+        self.assertTrue(older.payload["cleared"], older.payload)
+        self.assertFalse(older.payload.get("superseded"))
 
 
 class FactsNotEdits(_Base):
@@ -840,8 +836,10 @@ class TickOrder(_Base):
         self.assertEqual(row["session_id"], "session-new")
         self.assertEqual(row["job_seq"], 202)
 
-    def test_a_one_shot_tick_reaches_a_loop_behind_the_tried_failures(self):
-        """Review N6: every tick a new process, and the bind is still reached."""
+    def test_a_one_shot_tick_waits_behind_its_folders_front(self):
+        """Rule Q2 (review B1): 201 failing requests cost one place a tick, the
+        bind behind them waits, and the way out names the front; a loop in
+        another folder goes on."""
         import sqlite3
         store = self.create()
         handlers = loop_state.LoopHandlers()
@@ -865,21 +863,36 @@ class TickOrder(_Base):
                 payload={"source": "runner", "journal_id": "bad",
                          "record": {"event": "e"}, "actor_role": "governor"},
                 requested_at=loop_state.utc_now(time.time() + 1)))
-        target = "%020d-z" % 999          # written last, for another loop
         state_service.write_request(commands().spool_root, ifc.StateRequest(
-            request_id=target, sid="s1", verb="loop_bind", register_revision=0,
+            request_id="%020d-z" % 999, sid="s1", verb="loop_bind",
+            register_revision=0,
             payload={"loop_id": "C:/one-shot",
                      "installed": installed(self.state_dir, "session-loop"),
                      "expected_revision": 0, "actor_role": "owner"},
             requested_at=loop_state.utc_now(time.time() + 1)))
-        self.assertEqual(commands().take()[0], [])   # every attempt fails
-        found = []
+        # one place a tick, spent on the same front: nothing behind it runs
         for _tick in range(2):
-            answers, _named = commands().take()
-            found += [one.request_id for one in answers if one.ok]
-        self.assertIn(target, found)
+            self.assertEqual(commands().take()[0], [])
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          session="session-loop")
+        self.assertFalse(allowed)
+        self.assertTrue(str(reason).startswith("pending:"), reason)
+        self.assertIn("req-a000.json", str(reason))
+        # another loop, its own folder, is not held back by that folder
+        other = "C:/other-loop"
+        state_service.write_request(commands().spool_root, ifc.StateRequest(
+            request_id="%020d-b" % 500, sid=loop_state.sid_for(other),
+            verb="loop_bind", register_revision=0,
+            payload={"loop_id": other,
+                     "installed": installed(self.state_dir, "session-two"),
+                     "expected_revision": 0, "actor_role": "owner"},
+            requested_at=loop_state.utc_now(time.time() + 1)))
+        answers, _named = commands().take()
+        self.assertIn("00000000000000000500-b",
+                      [one.request_id for one in answers if one.ok])
 
-    def test_a_pending_bind_makes_its_row_pending_for_every_session(self):
+    def test_a_pending_bind_binds_the_new_session_and_frees_the_old(self):
+        """Rule G: the loop's binding is the newest bind in its queue."""
         commands = self.commands()
         self.bind(commands)
         commands.take()
@@ -891,9 +904,12 @@ class TickOrder(_Base):
         self._spool(commands, "loop_bind", self._bind_payload("session-new"),
                     300)
         allowed, reason = loop_state.gate(store=self.state / "control.db",
-                                          session="session-loop")
+                                          session="session-new")
         self.assertFalse(allowed)
         self.assertTrue(str(reason).startswith("pending:loop_bind:"), reason)
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          session="session-loop")
+        self.assertTrue(allowed, reason)        # the binding moved: files mode
         allowed, reason = loop_state.gate(store=self.state / "control.db",
                                           state_dir=self.state_dir)
         self.assertFalse(allowed)
@@ -1652,18 +1668,19 @@ class ImportTakesOver(_Sources, _Base):
 
     def test_a_different_store_answer_refuses_the_import(self):
         self.write_sources()
-        original = loop_state._files_row
-        loop_state._files_row = lambda state_dir: (
-            {"finished_at": now_ms(), "job0_max_age_ms": 600_000,
-             "job0_verdict": "ESCALATED", "job0_reason": None,
-             "stop_keys": ["ONLY-IN-FILES"]}, set())
+        # I1: the import asks files_decision itself, and a store that would
+        # answer differently makes it refuse whole
+        module = loop_state._loopctl_module()
+        original = module.files_decision
+        module.files_decision = lambda state_dir: (
+            False, "stops_unresolved:1:ONLY-IN-FILES")
         try:
             with self.assertRaises(ifc.InterfaceRefused) as caught:
                 loop_state.import_files(self.loop_root,
                                         state_dirs=[self.state_dir],
                                         db=self.state / "control.db")
         finally:
-            loop_state._files_row = original
+            module.files_decision = original
         self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
         self.assertIn("files mode answered", str(caught.exception))
         self.assertFalse((self.loop_root / "store.json").exists())
@@ -1705,7 +1722,7 @@ class AnswersAfterBoard(_Base):
         allowed, reason = loop_state.gate(store=self.state / "control.db",
                                           state_dir=self.state_dir)
         self.assertFalse(allowed)
-        self.assertIn("pending:loop_job0", reason)
+        self.assertTrue(str(reason).startswith("pending:"), reason)
         # the next tick answers from the stored result, no second effect
         fresh = self.commands(store)
         fresh.take()

@@ -893,9 +893,8 @@ class Round2(_Case):
         self.assertIn("job0_never_ran", reason)   # bound, no run: never refused
         self.assertNotIn("bind_refused", reason)
 
-    def test_a_refused_bind_blocks_until_a_later_one_applies(self):
-        """N3: a bind refused for its own reason blocks its session, and a
-        later bind to the same dir settles it."""
+    def test_a_refused_bind_is_finished_and_the_row_decides(self):
+        """Rule G: a refusal with an answer is finished; the row answers."""
         self.imported()
         self.tick()
         stalled = loop_state.LoopClient(self.store())
@@ -907,8 +906,8 @@ class Round2(_Case):
         self.tick()
         allowed, reason = loopctl.advancement_for_session(self.root,
                                                           "sess-new")
-        self.assertFalse(allowed, reason)
-        self.assertIn("bind_refused", reason)
+        self.assertTrue(allowed, reason)       # the row's clean run decides
+        self.assertNotIn("bind_refused", reason)
         fixed = loop_state.LoopClient(self.store())
         fixed.submit("loop_bind", {
             "loop_id": loopctl.loop_id_of(self.state_dir),
@@ -919,7 +918,7 @@ class Round2(_Case):
         self.tick()
         allowed, reason = loopctl.advancement_for_session(self.root,
                                                           "sess-new")
-        self.assertFalse(allowed, reason)
+        self.assertFalse(allowed, reason)       # bound, and no run for it yet
         self.assertNotIn("bind_refused", reason)
 
     def test_the_stale_hint_names_a_tick_that_runs_literally(self):

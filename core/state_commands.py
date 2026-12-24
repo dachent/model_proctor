@@ -46,6 +46,7 @@ VERBS = ("init", "reconcile", "next")
 ALLOWED_UNACCEPTED = ("init", "reconcile")
 #: `apply`'s answer when a request is held for the restore's sake.
 _HELD = object()
+_WAIT = object()          # an entry that did not finish this tick (Q2)
 GOVERNOR_ROLE = "governor"
 GOVERNOR_ACTOR = "governor"
 OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
@@ -56,8 +57,8 @@ WORK_STATES = tuple(ACTION_OF)
 ACTIONS = tuple(sorted(set(ACTION_OF.values())))
 LANE_SHAPE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SETTLE_BATCH = 200
-#: Of a tick's places, at least these belong to the new files (r9, e1).
-NEW_PLACES = 50
+#: A writer's reserve is live this long by its file time (rule Q3).
+RESERVE_SECONDS = 60
 TICK_SECONDS = 20.0
 #: The write kinds a comment listing cannot show. They are named once, on the
 #: board and in the restore refusal, so nobody reads "complete" as "checked".
@@ -66,22 +67,16 @@ NOT_CHECKED_TEXT = ("push, PR, status and label objects are not checked: a "
                     "comment listing cannot show them")
 
 
+def _read_json_file(path):
+    try:
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
 def _utc(at=None):
     return str(at) if at is not None else grant_register.utc_now()
-
-
-def _written_order(key):
-    """(loop folder, number, name): the writer's order, per loop (rule 2).
-
-    A loop's requests are written under its own folder and their ids start with
-    the number the writer took (max of the clock and the folder's newest + 1),
-    so sorting by that number restores the written order inside a loop. An id
-    without a number sorts by its name, its folder keeping the two apart.
-    """
-    sid, request_id = key
-    prefix = str(request_id).split("-", 1)[0]
-    number = int(prefix) if prefix.isdigit() else 0
-    return (str(sid), number, str(request_id))
 
 
 class CommandsRefused(RuntimeError):
@@ -219,6 +214,8 @@ class StateCommands:
         #: tick with 4,000 answered requests costs one scan and no per-file stat
         self._answers = set()
         self._present = {}
+        #: live writer reserves per folder, number -> file name (rule Q1, Q3)
+        self._reserves = {}
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -271,11 +268,16 @@ class StateCommands:
 
     # -- the entrance ------------------------------------------------------
     def take(self):
-        """One tick: held first, new files, retries, one board, then answers.
+        """One tick: every loop folder's queue from the front, one round each.
 
-        A request held for a restore's sake runs before the tick's new ones, in
-        rowid order (r8, point 4). A request is attempted at most once a tick;
-        the answers are written only after the board is published (B4).
+        RULE Q (review r6): a spool folder is a queue. Everything unfinished in
+        it — a `received` row, a file without a row, a live reserve — is ordered
+        by the writer's number and nothing else. The first entry not finished in
+        this tick, for any reason, ends that folder's queue for the tick; the
+        folders take their front in turns, so a folder of failing requests costs
+        one place and never shuts another loop out. The answers are written only
+        after the board is published (B4), and a refusal with an answer is
+        finished.
         """
         self._require_governor("take")
         answers, named = [], []
@@ -287,51 +289,10 @@ class StateCommands:
             # an unreadable marker stops nothing: every request is refused by
             # name in `_claim`, and the board is still published (r9, c1)
             unaccepted = False
-        # one already named stays where it is until the act: the tick's cap is
-        # spent on the ones not yet named, and the order is the claim's
-        # (r8, point 4). A row whose file is away is never "waiting": it has to
-        # be seen, so that its one naming happens (r10, g1)
-        waiting = {one for one in self._held_named if one in self._paths} \
-            if unaccepted else set()
-        held = [one for one in self._held_todo() if one not in waiting]
-        # a row already final needs its answer file only, never a place among
-        # the requests: a one-shot tick starts with every old file unsettled
         final = {(row[0], row[1]) for row in self._conn.execute(
             "SELECT sid, request_id FROM spool_requests "
             "WHERE state<>'received'")}
-        # at least NEW_PLACES of the tick belong to the files without a row, so
-        # rows that wait or fail cannot shut a new request out (r9, e1; 179.7)
-        tried_first = held[:SETTLE_BATCH - NEW_PLACES]
-        have = set(held) | waiting | final
-        seen = set(self._new)
-        # Rule 2 (per loop, never out of order): a request the last tick left
-        # untouched behind a repeatable failure must run before its loop's newer
-        # ones, or it is applied out of written order and answers "superseded".
-        # `unsettled` is a set, so the merge is ordered by the writer's number.
-        fresh = []
-        taken = set()
-        for one in list(self._new) + [one for one in self.unsettled
-                                      if one not in seen]:
-            if one in have or one in taken:
-                continue
-            taken.add(one)
-            fresh.append(one)
-        fresh.sort(key=_written_order)
-        # A request tried in an earlier process (its row is here, still
-        # `received`) comes after the ones never tried, so a one-shot tick —
-        # every `loopctl tick` a new process — reaches what it can instead of
-        # spending its places on the same failures for ever. A request behind a
-        # tried one of its own loop keeps the written order (rule 2), so only a
-        # loop with a tried request moves back.
-        queue = tried_first + fresh
-        if tried_first:
-            tried_loops = {self._loop_of(one) for one in tried_first}
-            looked = fresh[:4 * SETTLE_BATCH]
-            ahead, behind = [], []
-            for one in looked:
-                (behind if self._loop_of(one) in tried_loops
-                 else ahead).append(one)
-            queue = ahead + tried_first + behind + fresh[4 * SETTLE_BATCH:]
+        queues = self._queues(final)
         # answers a failed publish or a kill left out: the missing ones first,
         # from the tick's own listing rather than a stat per request. A correct
         # file is only compared, never rewritten; a wrong one is replaced by the
@@ -347,34 +308,63 @@ class StateCommands:
                 late.append(one)
         started = time.monotonic()
         attempted = []
-        blocked = set()           # a loop whose request failed must not be
-        # overtaken (r4, B1). The cap is on what is attempted, so a loop whose
-        # place is spent on failures cannot shut the requests behind it out
-        # (r10: 201 failing ones, then a good one in another loop).
-        for sid, request_id in queue:
-            if sid in blocked:
-                continue        # later requests of this loop wait, unanswered
-            if len(attempted) >= SETTLE_BATCH:
-                break           # the rest stays queued, in its order (3)
+        stuck = set()             # a folder whose front did not finish (Q2)
+        position = {sid: 0 for sid in queues}
+        while len(attempted) < SETTLE_BATCH:
             if attempted and time.monotonic() - started > TICK_SECONDS:
-                break
-            attempted.append((sid, request_id))     # a gone file is named too
-            path = self._paths.get((sid, request_id))
-            if path is None:
-                continue
-            try:
-                answer = self._apply_file(sid, request_id, path, named)
+                break             # the rest stays queued, in its order
+            moved = False
+            for sid in sorted(queues):
+                if sid in stuck or position[sid] >= len(queues[sid]):
+                    continue
+                entry = queues[sid][position[sid]]
+                if entry[0] == "reserve":
+                    # a live reserve: its writer is mid-write, so the queue
+                    # ends here and nothing behind it is touched (Q2, Q3)
+                    named.append({"path": "%s/%s" % (sid, entry[2]),
+                                  "why": "a writer holds the number; the queue "
+                                         "waits for it (60 s)"})
+                    stuck.add(sid)
+                    continue
+                key = (sid, entry[1])
+                attempted.append(key)
+                moved = True
+                path = self._paths.get(key)
+                if path is None:
+                    # a `received` row whose file is away: applied from the
+                    # row only if the row carried the request; it does not, so
+                    # it waits and is named (the way out names the file)
+                    position[sid] += 1
+                    stuck.add(sid)
+                    continue
+                try:
+                    answer = self._apply_file(sid, entry[1], path, named)
+                except CommandsRefused as exc:
+                    stuck.add(sid)
+                    if exc.code != ifc.LOCK_HELD:
+                        named.append({"path": str(path), "why": exc.code})
+                    continue
+                except Exception as exc:
+                    # any exception ends the queue for this tick (Q2)
+                    stuck.add(sid)
+                    named.append({"path": str(path),
+                                  "why": "%s: %s" % (type(exc).__name__, exc)})
+                    continue
+                if answer is _WAIT:
+                    stuck.add(sid)      # unreadable, or its file is away
+                    continue
+                if answer is None and key in self._held:
+                    # a restore is not accepted: the folder waits (Q2), and
+                    # every held fact behind it is named once, so the owner sees
+                    # all of them (r8, point 4)
+                    self._name_held(sid, position[sid] + 1, queues[sid], named)
+                    stuck.add(sid)
+                    continue
                 if answer is not None:
                     answers.append(answer)
-            except CommandsRefused as exc:
-                # a refusal that reaches here is a repeatable one: its loop
-                # waits for the next tick, and nothing behind it is applied
-                blocked.add(sid)
-                if exc.code != ifc.LOCK_HELD:
-                    named.append({"path": str(path), "why": exc.code})
-            except Exception as exc:
-                named.append({"path": str(path),
-                              "why": "%s: %s" % (type(exc).__name__, exc)})
+                position[sid] += 1      # finished (an answer, or nothing to do)
+            if not moved:
+                break
         published = True
         try:
             self.publish()
@@ -387,30 +377,71 @@ class StateCommands:
             self._settle_all(named, attempted + late)
         return answers, named
 
-    def _held_todo(self):
-        """Rows still 'received', in the order they were claimed.
+    def _queues(self, final):
+        """{sid: [(kind, request_id, name)]} — each folder's queue, in order.
 
-        `rowid` is that order; `received_at` counts whole seconds, so several
-        ticks inside one second would fall back to a name order that is nobody's
-        arrival (r8, point 2). A row whose request file is gone comes too: it is
-        named and closed, never left waiting for good (r9, b1).
+        RULE Q1: everything not finished — a file without a settled row, a
+        `received` row, a live reserve — ordered by the writer's number and
+        nothing else (not rowid, not held before fresh). A folder whose listing
+        failed is left out: nothing is known about it.
         """
+        folders = {}
+        for sid, request_id in self._paths:
+            if (sid, request_id) in final:
+                continue
+            name = "req-%s.json" % request_id
+            folders.setdefault(sid, {})[(self._number(request_id), name)] = (
+                "file", request_id, name)
+        for sid, request_id in self._held_rows():
+            if (sid, request_id) in self._paths:
+                continue              # the same entry, seen as its file
+            name = "req-%s.json" % request_id
+            folders.setdefault(sid, {})[(self._number(request_id), name)] = (
+                "row", request_id, name)
+        for sid, numbers in self._reserves.items():
+            for number, name in numbers.items():
+                folders.setdefault(sid, {}).setdefault(
+                    (number, name), ("reserve", None, name))
+        return {sid: [entries[name] for name in sorted(entries)]
+                for sid, entries in folders.items()}
+
+    def _name_held(self, sid, start, entries, named):
+        """Name every held fact behind the front once (the restore's queue)."""
+        for entry in entries[start:]:
+            if entry[0] != "file":
+                continue
+            key = (sid, entry[1])
+            if key in self._held_named:
+                continue
+            path = self._paths.get(key)
+            body = _read_json_file(path) if path is not None else None
+            if body is None or body.get("verb") not in self._handlers:
+                continue
+            self._held_named.add(key)
+            self.held.append(key)
+            named.append({"sid": sid, "request_id": entry[1],
+                          "why": "held: the store holds a restore that is not "
+                                 "accepted; it runs after accept_restored"})
+
+    def _held_rows(self):
+        """(sid, request_id) of every row still `received`."""
         try:
             rows = self._conn.execute(
                 "SELECT sid, request_id FROM spool_requests "
-                "WHERE state='received' ORDER BY rowid").fetchall()
+                "WHERE state='received'").fetchall()
         except sqlite3.Error as exc:
             raise CommandsRefused("take", ifc.SCHEMA_REFUSED,
-                                  f"the claimed rows cannot be read: {exc}") \
-                from None
-        out = []
-        for row in rows:
-            out.append((row["sid"], row["request_id"]))
-        # a row whose file is away (a folder not mounted, a synced one caught
-        # mid-sync) keeps its place in the claim's order but takes none from a
-        # row that is there: the sort is stable, so rowid still decides (r10)
-        out.sort(key=lambda one: one not in self._paths)
-        return out
+                                  f"the claimed rows cannot be read: {exc}")                 from None
+        return [(row["sid"], row["request_id"]) for row in rows]
+
+    @staticmethod
+    def _number(request_id):
+        """The writer's number a request id starts with (rule 1)."""
+        prefix = str(request_id).split("-", 1)[0]
+        if prefix.isdigit():
+            return int(prefix)
+        digits = "".join(ch for ch in str(request_id) if ch.isdigit())
+        return int(digits) if digits else 0
 
     def _scan(self, named):
         """One listing pass: new files, odd names, case twins (N2, N5, E)."""
@@ -418,6 +449,8 @@ class StateCommands:
         self._answers = set()
         self._present = {}
         self._unreadable = set()
+        self._reserves = {}
+        now = time.time()
         if not self.spool_root.is_dir():
             return
         try:
@@ -456,6 +489,26 @@ class StateCommands:
                 continue
             self._present[folder.name] = {path.name[len("req-"):-len(".json")]
                                           for path in files}
+            for path in sorted(folder.glob(".reserve-*")):
+                part = path.name[len(".reserve-"):]
+                if not part.isdigit():
+                    continue
+                try:
+                    when = path.stat().st_mtime
+                except OSError:
+                    continue
+                if when > now or now - when > RESERVE_SECONDS:
+                    # a writer that crashed, or a clock in the future: the
+                    # number is free again, and the file is named once (Q3)
+                    try:
+                        path.unlink()
+                    except OSError:
+                        continue
+                    named.append({"path": str(path),
+                                  "why": "a crashed writer's reserve (older "
+                                         "than %d s): removed" % RESERVE_SECONDS})
+                    continue
+                self._reserves.setdefault(folder.name, {})[int(part)] = path.name
             self._answers.update((folder.name, name[len("ans-"):-len(".json")])
                                  for name in answered)
             for path in files:
@@ -482,24 +535,6 @@ class StateCommands:
             self._paths.pop(key, None)
             self._seen.discard(key)
 
-    def _loop_of(self, key):
-        """The loop a queued request is written for; a journal is its own sid.
-
-        The one loop identity the spool can read without its handler's help is
-        the payload's `loop_id`, which every loop verb carries; a request that
-        has none (a journal line) is its sid's own, so a journal's failure never
-        moves a loop's request behind it (one-shot ticks, review N6).
-        """
-        path = self._paths.get(key)
-        try:
-            body = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError, AttributeError):
-            return key[0]
-        payload = body.get("payload") if isinstance(body, dict) else None
-        if isinstance(payload, dict) and payload.get("loop_id"):
-            return str(payload["loop_id"])
-        return key[0]
-
     def _row(self, sid, request_id):
         return self._conn.execute(
             "SELECT * FROM spool_requests WHERE sid=? AND request_id=?",
@@ -522,9 +557,10 @@ class StateCommands:
         try:
             raw = Path(path).read_bytes()
         except FileNotFoundError:
-            # a vanished file without a row leaves the queue (B2)
+            # a vanished file without a row leaves the queue; with a row the
+            # row is unfinished and the queue waits (Q1, Q2)
             self.unsettled.discard((sid, request_id))
-            return
+            return _WAIT if row is not None else None
         except OSError as exc:
             misses = self._misses.get((sid, request_id), 0) + 1
             self._misses[(sid, request_id)] = misses
@@ -532,7 +568,7 @@ class StateCommands:
                 named.append({"path": str(path),
                               "why": "not readable after %d ticks: %s"
                                      % (misses, exc)})
-            return
+            return _WAIT
         self._misses.pop((sid, request_id), None)
         digest = hashlib.sha256(raw).hexdigest()
         try:
@@ -1063,7 +1099,7 @@ class StateCommands:
 
         A request that was held and has now run is settled like any other: it is
         the answer file the sender waits for (r9, a1). Its place in the order is
-        its claim's (`_held_todo`), so nothing here re-orders it.
+        the queue's (rule Q, one round each), so nothing re-orders it.
         """
         for sid, request_id in order:
             try:

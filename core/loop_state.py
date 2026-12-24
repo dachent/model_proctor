@@ -62,6 +62,8 @@ STORE_NAME = "control.db"
 STORE_MARKER = "store.json"
 MARKER_SCHEMA = "bvh.loop-store/1"
 ANSWER_WAIT_S = 2.0
+#: A writer's reserve is live this long by its file time (rule Q3).
+RESERVE_SECONDS = 60
 IMPORT_SUFFIX = ".imported"
 JOURNAL_TAIL = 200
 OWNER = "owner"
@@ -510,7 +512,14 @@ class LoopHandlers:
                     "the installed document names no session_id")
         self._expected(payload, "loop_bind")          # a whole number, if given
         row = self._row(conn, loop_id)
-        current, order, superseded = self._order_guard(row, request)
+        current = int(row["revision"] or 0) if row is not None else 0
+        order = _order_of(request)
+        # RULE Q (review B1): a bind is compared with the last BIND of its
+        # folder, never with a run's number; only a writer that came back after
+        # its reserve expired is superseded, and the row it would write is the
+        # older one.
+        last_bind = self._last_bind(conn, request.sid)
+        superseded = bool(last_bind and order <= last_bind)
         if superseded:
             self._append(conn, ledger, request, "bind", "state", "loop",
                          loop_id, {"verb": "loop_bind", "order": order,
@@ -654,14 +663,9 @@ class LoopHandlers:
             _refuse("loop_clear", ifc.REQUEST_INVALID,
                     f"loop {loop_id} is not bound in this store")
         self._expected(payload, "loop_clear")        # a whole number, if given
-        current, order, superseded = self._order_guard(row, request)
-        if superseded:
-            self._append(conn, ledger, request, "clear", "decision", "loop",
-                         loop_id, {"verb": "loop_clear", "key": key,
-                                   "order": order, "applied": False,
-                                   "superseded": True})
-            return {"verb": "loop_clear", "loop_id": loop_id, "cleared": False,
-                    "superseded": True, "revision": current}
+        current = int(row["revision"] or 0) if row is not None else 0
+        order = _order_of(request)
+        # a clear applies whatever its number (rule Q, review B1)
         known = {one["key"] for one in conn.execute(
             "SELECT DISTINCT key FROM loop_findings WHERE loop_id=?",
             (loop_id,))}
@@ -859,6 +863,17 @@ class LoopHandlers:
             _refuse(call, ifc.REQUEST_INVALID,
                     "expected_revision is a whole number a store can hold")
         return value
+
+    def _last_bind(self, conn, sid):
+        """The newest number applied in this folder by a bind (rule Q)."""
+        try:
+            rows = conn.execute(
+                "SELECT request_id FROM spool_requests WHERE sid=? AND "
+                "verb='loop_bind' AND state<>'received'",
+                (sid,)).fetchall()
+        except sqlite3.Error:
+            return 0
+        return max((_rid_order(row[0]) for row in rows), default=0)
 
     @staticmethod
     def _order_guard(row, request):
@@ -1306,12 +1321,13 @@ def _decide_entry(entry, at_ms):
     return _decide(row, set(cleared), at_ms)
 
 
-def _store_answers(db):
-    """(answered {request_id: (ok, code, verb)}, None) from the store, read-only.
+def _store_rows(db):
+    """({request_id: (state, ok, code, verb, sid)}, None) from the store.
 
-    This is "what the board knows": an answered request whose answer file is
-    there is settled without opening it (the 10,000 case), and its verb says
-    whether anything more (a bind's session and dir) has to be read.
+    This is "what the board knows", and it is the one record the gate reads:
+    a settled request whose answer file is there is settled without opening
+    anything (the 10,000 case); a `received` row is a request that was tried and
+    did not finish. A store that cannot be read is a block, never an empty set.
     """
     import state_schema
     try:
@@ -1320,13 +1336,12 @@ def _store_answers(db):
         return None, "store_unreadable: %s" % type(exc).__name__
     try:
         out = {}
-        for row in conn.execute("SELECT request_id, state, answer, verb FROM "
-                                "spool_requests"):
-            if row["state"] == "received":
-                continue
+        for row in conn.execute("SELECT request_id, sid, state, answer, verb "
+                                "FROM spool_requests"):
             body = _loads(row["answer"]) or {}
-            out[str(row["request_id"])] = (bool(body.get("ok")),
-                                           body.get("code"), row["verb"])
+            out[str(row["request_id"])] = (row["state"], bool(body.get("ok")),
+                                           body.get("code"), row["verb"],
+                                           row["sid"])
         return out, None
     except Exception as exc:
         return None, "store_unreadable: %s" % type(exc).__name__
@@ -1384,137 +1399,197 @@ def _tiny(entry):
         return False
 
 
-def _pending_reason(spool_root, session, loop_ids, known=None, wanted_dir=None):
-    """(ok, reason): an unanswered or refused edit is never a clear.
+def _loop_of(body):
+    """The loop a request names: its payload's loop_id, else the bind's dir."""
+    payload = body.get("payload") if isinstance(body.get("payload"),
+                                                dict) else {}
+    installed = payload.get("installed") if isinstance(
+        payload.get("installed"), dict) else {}
+    return str(payload.get("loop_id") or installed.get("state_dir") or "")
 
-    A request whose answer file is there and whose result the store knows is
-    settled without opening anything. Anything else is read: an answer that
-    does not parse or does not carry the request's id does not count, and a
-    request applied without an answer file is pending. The newest written
-    `loop_bind` for the session decides whether it is unbound; a refused bind
-    blocks only while no later bind has settled the same directory (N3).
+
+def _same_loop(one, other):
+    return os.path.normcase(str(one)) == os.path.normcase(str(other))
+
+
+def _spool_entries(spool_root, rows):
+    """(entries, None) or (None, refusal): every folder's entries, in order.
+
+    RULE G/Q: an entry is one request of a folder — a settled one (its answer
+    file is there and the store says so), a file nobody finished, a `received`
+    row whose file is away, an unreadable file, or a live reserve. Order is the
+    writer's number inside the folder and nothing else. A settled entry is
+    named for the store's verb, so only a settled bind is ever opened.
     """
     root = Path(spool_root)
+    out = []
     if not root.is_dir():
-        return True, None                 # nothing was ever submitted
+        return out, None
     try:
         folders = sorted(root.iterdir())
     except OSError as exc:
-        return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
-    wanted_loops = {os.path.normcase(str(one)) for one in loop_ids if one}
-    wanted_norm = os.path.normcase(str(wanted_dir)) if wanted_dir else None
-    last_bind = None                      # (order, path, answer, known, dir)
-    settled = {}                          # dir -> max order of an applied bind
+        return None, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
+    now = time.time()
+    seen = set()
     for folder in folders:
         if not folder.is_dir():
             continue
         try:
             with os.scandir(folder) as scan:
-                entries = {one.name: one for one in scan}
+                names = {one.name: one for one in scan}
         except OSError as exc:
-            return False, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
-        answers = {name[4:-5] for name in entries
+            return None, "spool_unreadable: %s: %s" % (type(exc).__name__, exc)
+        answers = {name[4:-5] for name in names
                    if name.startswith("ans-") and name.endswith(".json")}
-        for name in sorted(name for name in entries
-                           if name.startswith("req-") and name.endswith(".json")):
+        for name in sorted(name for name in names
+                           if name.startswith("req-")
+                           and name.endswith(".json")):
             rid = name[4:-5]
-            path = folder / name
-            answer_exists = rid in answers
-            known_state = known.get(rid) if known is not None else None
-            if known_state is not None and answer_exists:
-                if known_state[2] != "loop_bind":
-                    continue              # settled, and not a bind: nothing more
-                body = _read_request(path)
+            seen.add((folder.name, rid))
+            row = rows.get(rid) if rows is not None else None
+            entry = {"sid": folder.name, "number": _rid_order(rid),
+                     "name": name, "path": str(folder / name), "verb": None,
+                     "session": None, "loop_id": None, "ok": None,
+                     "kind": "file"}
+            if row is not None and row[0] != "received" and rid in answers:
+                entry["kind"] = "settled"
+                entry["ok"] = row[1]
+                entry["verb"] = row[3]
+                if row[3] == "loop_bind":
+                    body = _read_request(folder / name)
+                    if body is None:
+                        entry["kind"] = "unreadable"
+                    else:
+                        entry["session"] = _bind_session(body)
+                        entry["loop_id"] = _loop_of(body)
+            else:
+                body = _read_request(folder / name)
                 if body is None:
-                    continue              # settled, and only a bind needs more
-                if body.get("verb") == "loop_bind":
-                    order = _rid_order(rid)
-                    directory = _bind_dir(body)
-                    if known_state[0]:
-                        settled[directory] = max(settled.get(directory, -1),
-                                                 order)
-                    if _bind_matches(_bind_session(body), body, session,
-                                     wanted_norm) and (last_bind is None
-                                                       or order > last_bind[0]):
-                        last_bind = (order, path, True, known_state, directory)
+                    entry["kind"] = "unreadable"
+                else:
+                    entry["verb"] = body.get("verb")
+                    entry["loop_id"] = _loop_of(body) or None
+                    if entry["verb"] == "loop_bind":
+                        entry["session"] = _bind_session(body)
+            out.append(entry)
+        for name in sorted(one for one in names
+                           if one.startswith(".reserve-")
+                           and one[len(".reserve-"):].isdigit()):
+            try:
+                when = names[name].stat(follow_symlinks=False).st_mtime
+            except OSError:
                 continue
-            if known_state is None and _tiny(entries.get(name)):
-                continue                  # not a request body (the 10,000 case)
-            body = _read_request(path)
-            if body is None:
-                return False, "spool_unreadable: %s" % path
-            verb = body.get("verb")
-            if answer_exists and known_state is None and verb in (
-                    "loop_bind", "loop_job0", "loop_clear"):
-                answer = _read_answer(path.with_name("ans-" + name[4:]))
-                if answer is not None and answer.get("request_id") == rid:
-                    known_state = (bool(answer.get("ok")), answer.get("code"))
-            if verb == "loop_bind":
-                order = _rid_order(rid)
-                directory = _bind_dir(body)
-                if answer_exists and known_state is not None and known_state[0]:
-                    settled[directory] = max(settled.get(directory, -1), order)
-                if (not answer_exists or known_state is None) and \
-                        _loop_of(body) in wanted_loops:
-                    # the row a bind would move is not the record yet: any
-                    # session judged by that row reads "pending", never a
-                    # stale answer (rule 2: the loop's later requests wait)
-                    return False, "pending:loop_bind:%s" % name
-                if _bind_matches(_bind_session(body), body, session,
-                                 wanted_norm) and (last_bind is None
-                                                   or order > last_bind[0]):
-                    last_bind = (order, path, answer_exists, known_state,
-                                 directory)
-                continue
-            if answer_exists and known_state is not None:
-                continue
-            payload = body.get("payload") if isinstance(body.get("payload"),
-                                                         dict) else {}
-            if verb == "loop_job0":
-                loop_id = os.path.normcase(str(payload.get("loop_id") or ""))
-                if loop_id and loop_id in wanted_loops:
-                    return False, "pending:loop_job0:%s" % name
-                continue
-            if verb == "loop_clear" and os.path.normcase(
-                    str(payload.get("loop_id") or "")) in wanted_loops:
-                return False, "pending:loop_clear:%s" % name
-    if last_bind is not None:
-        order, path, answer_exists, known_state, directory = last_bind
-        later = settled.get(directory, -1) > order
-        if not answer_exists or known_state is None:
-            return (True, None) if later else (False,
-                                               "pending:loop_bind:%s"
-                                               % path.name)
-        if not known_state[0]:
-            return (True, None) if later else (
-                False, "bind_refused:%s:%s" % (session or "",
-                                               known_state[1] or "refused"))
-    return True, None
+            if when > now or now - when > RESERVE_SECONDS:
+                continue                    # a crashed writer is not a queue
+            out.append({"sid": folder.name,
+                        "number": int(name[len(".reserve-"):]), "name": name,
+                        "path": str(folder / name), "verb": None,
+                        "session": None, "loop_id": None, "ok": None,
+                        "kind": "reserve"})
+    if rows is not None:
+        for rid, row in rows.items():
+            if row[0] == "received" and (row[4], rid) not in seen:
+                out.append({"sid": row[4], "number": _rid_order(rid),
+                            "name": "req-%s.json" % rid, "path": None,
+                            "verb": row[3], "session": None, "loop_id": None,
+                            "ok": None, "kind": "row"})
+    out.sort(key=lambda one: (one["sid"], one["number"], one["name"]))
+    return out, None
 
 
-def _bind_matches(who, body, session, wanted_norm):
-    if session and who.casefold() == str(session).casefold():
-        return True
-    if wanted_norm is not None:
-        payload = body.get("payload") if isinstance(body.get("payload"),
-                                                     dict) else {}
-        installed = payload.get("installed") if isinstance(
-            payload.get("installed"), dict) else {}
-        state_dir = installed.get("state_dir") or payload.get("loop_id")
-        if state_dir and os.path.normcase(str(state_dir)) == wanted_norm:
-            return True
-    return False
+def _gate_loops(spool_root, loops, session, wanted, rows, at_ms):
+    """(bound, ok, reason) — RULE G: per loop, its binding and its queue.
+
+    A loop's binding is the newest bind in its queue that is applied, else the
+    row's session. If that binding is the asking session, every unfinished entry
+    of that loop's queue is pending (the text names it); otherwise the row's
+    facts decide. The gate opens only when every loop bound to the session is
+    open, and numbers are compared inside one folder only.
+    """
+    entries, error = _spool_entries(spool_root, rows)
+    if error:
+        return False, False, error
+    for one in entries:
+        if one["kind"] == "unreadable":
+            # a file nobody can read could be any loop's bind: it blocks, and
+            # its path is the way out (round 2's B7, kept)
+            return True, False, "spool_unreadable: %s" % one["path"]
+    wanted_norm = os.path.normcase(str(wanted)) if wanted else None
+    bound = False
+    reason = "ok"
+    for key, entry in sorted((loops or {}).items()):
+        if not isinstance(entry, dict):
+            continue
+        loop_id = str(entry.get("loop_id") or key)
+        side = os.path.normcase(str(entry.get("state_dir") or loop_id))
+        folders = {sid_for(loop_id)}
+        for one in entries:
+            if one["loop_id"] and _same_loop(one["loop_id"], loop_id):
+                folders.add(one["sid"])
+        if wanted_norm is not None:
+            folders.add(sid_for(str(side)))
+        mine = [one for one in entries if one["sid"] in folders]
+        binds = [one for one in mine if one["verb"] == "loop_bind"]
+        binding = None
+        for one in sorted(binds, key=lambda one: (one["number"], one["sid"]),
+                          reverse=True):
+            if one["kind"] == "settled" and one["ok"]:
+                binding = one
+                break
+            if one["kind"] != "settled":
+                binding = one
+                break
+        who = (binding["session"] if binding is not None
+               and binding.get("session") else entry.get("session_id"))
+        asks = False
+        if session:
+            asks = str(who or "").casefold() == str(session).casefold()
+        elif wanted_norm is not None:
+            asks = side == wanted_norm or _same_loop(loop_id, wanted)
+        if not asks:
+            continue
+        bound = True
+        if binding is not None and binding["kind"] != "settled":
+            return True, False, _unfinished(binding)
+        for one in mine:
+            if one["kind"] != "settled":
+                return True, False, _unfinished(one)
+        allowed, why = _decide_entry(entry, at_ms)
+        if not allowed:
+            return True, False, why
+        if len(loops) == 1:
+            reason = why           # one loop answers with its own words
+    if not bound:
+        # a request in the asked session's or dir's queue whose loop the board
+        # does not name yet: the newest bind it will land is still unanswered
+        for one in entries:
+            if one["kind"] == "settled":
+                continue
+            matched = (
+                (session and one.get("session")
+                 and str(one["session"]).casefold() == str(session).casefold())
+                or (wanted_norm is not None and one.get("loop_id")
+                    and _same_loop(one["loop_id"], wanted)))
+            if not matched:
+                continue
+            # the queue's front is what stops the loop, never the later bind
+            mine = [other for other in entries if other["sid"] == one["sid"]]
+            return True, False, _unfinished(mine[0] if mine else one)
+    return bound, True, reason
+
+
+def _unfinished(entry):
+    """The pending text for one unfinished entry: the entry and its way out."""
+    verb = entry.get("verb") or ("a writer's reserve"
+                                 if entry["kind"] == "reserve" else "a request")
+    if entry["kind"] == "unreadable":
+        return "spool_unreadable: %s" % entry["path"]
+    if entry["kind"] == "row":
+        return "pending:away:%s/%s" % (entry["sid"], entry["name"])
+    return "pending:%s:%s" % (verb, entry["name"])
 
 
 def _read_request(path):
-    try:
-        body = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-    return body if isinstance(body, dict) else None
-
-
-def _read_answer(path):
     try:
         body = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
@@ -1626,12 +1701,12 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
 
     # Rule 5: the spool first, then the board; if the board's tick moved in
     # between (a governor published), ask once more; after three tries the
-    # answer is "ask again", never a guess.
+    # answer is "ask again", never a guess. Rule G decides inside one attempt:
+    # per loop, its binding and its queue, numbers inside one folder only.
     wanted = (os.path.normcase(str(Path(state_dir).expanduser().resolve()))
               if state_dir else None)
     snapshot = None
-    matches = []
-    pending = (True, None)
+    verdict = None
     for _attempt in range(3):
         try:
             first = state_service.read_snapshot(found.state_root)
@@ -1651,57 +1726,36 @@ def gate(root=None, session=None, state_dir=None, *, store=None):
         loops = part.get("loops")
         if not isinstance(loops, dict):
             return False, "loop_part_malformed"
-        matches = []
-        for loop_id, entry in sorted(loops.items()):
-            if not isinstance(entry, dict):
-                return False, "loop_part_malformed"
-            bound = str(entry.get("session_id") or "")
-            entry_dir = os.path.normcase(str(entry.get("state_dir")
-                                             or entry.get("loop_id")
-                                             or loop_id))
-            if session and bound.casefold() == str(session).casefold():
-                matches.append(entry)
-                continue
-            if wanted and (os.path.normcase(str(loop_id)) == wanted
-                           or entry_dir == wanted):
-                matches.append(entry)
-        known, why = _store_answers(found.db)
-        if known is None:
+        rows, why = _store_rows(found.db)
+        if rows is None:
             return False, why
-        pending = _pending_reason(
-            found.spool, session,
-            [entry.get("loop_id") for entry in matches] or [state_dir],
-            known=known, wanted_dir=state_dir)
+        bound, ok, reason = _gate_loops(found.spool, loops, session,
+                                        wanted if not session else None,
+                                        rows, now_ms())
         try:
             second = state_service.read_snapshot(found.state_root)
         except Exception as exc:
             return False, "snapshot_unreadable: %s" % type(exc).__name__
         if second.tick == first.tick and second.tick_at == first.tick_at:
             snapshot = second
+            verdict = (bound, ok, reason)
             break
     if snapshot is None:
         return False, "ask_again"
-    if not pending[0]:
-        return False, pending[1]
+    bound, ok, reason = verdict
+    if not ok:
+        return False, reason
     part = ((snapshot.payload or {}).get("parts") or {}).get("loop")
     blocked = restore_block(snapshot=part)
     if blocked:
         return False, blocked
-    if not matches:
+    if not bound:
         if wanted is not None:
             # an explicit dir the store does not know is not "unbound": it is a
             # question the store cannot answer, and an unanswered gate blocks
             return False, "loop_unknown:%s" % state_dir
         return True, "not_bound"
-    at_ms = now_ms()
-    allowed_reason = "ok"
-    for entry in matches:
-        allowed, reason = _decide_entry(entry, at_ms)
-        if not allowed:
-            return False, reason
-        if len(matches) == 1:
-            allowed_reason = reason      # one loop answers with its own words
-    return True, allowed_reason
+    return True, reason
 
 
 def _loopctl_module():
@@ -1715,8 +1769,23 @@ def _loopctl_module():
     try:
         import importlib
         return importlib.import_module("loopctl")
-    except Exception:                      # no loopctl on the path: never an allow
-        return None
+    except Exception:
+        pass
+    # the flat layout: loopctl lives beside this file in the repository
+    here = Path(__file__).resolve()
+    for base in (here.parents[1] if len(here.parents) > 1 else here.parent,
+                 here.parent):
+        lit = base / "harnesses" / "kimi-code" / "loop"
+        if not (lit / "loopctl.py").is_file():
+            continue
+        if str(lit) not in sys.path:
+            sys.path.insert(0, str(lit))
+        try:
+            import importlib
+            return importlib.import_module("loopctl")
+        except Exception:                  # no loopctl on the path: never an allow
+            return None
+    return None
 
 
 def _gate_files(root, session, state_dir=None):
@@ -2111,14 +2180,22 @@ class _Importer:
                 self._same_answer(loop_id, Path(directories[loop_id]))
 
     def _same_answer(self, loop_id, state_dir):
-        """The import must not change the answer files_decision gave (B2)."""
+        """I1: files_decision itself before, the store's answer after."""
         row = self._h._row(self._conn, loop_id)
         if row is None:
             return
+        module = _loopctl_module()
+        if module is None:
+            _refuse("import", ifc.SCHEMA_REFUSED,
+                    "core/loop_state.py cannot find loopctl.py, so files mode "
+                    "cannot be asked; an unasked crossing is refused")
+        try:
+            was = module.files_decision(state_dir)
+        except Exception as exc:            # an exception there is blocked
+            was = (False, "files_decision raised %s: %s"
+                   % (type(exc).__name__, exc))
         cleared = set(self._h._cleared_keys(self._conn, loop_id))
         at_ms = now_ms()
-        files_row, files_cleared = _files_row(state_dir)
-        was = _decide(files_row, files_cleared, at_ms)
         now = _decide(row, cleared, at_ms)
         if was[0] != now[0] or _reason_head(was[1]) != _reason_head(now[1]):
             _refuse("import", ifc.REQUEST_INVALID,
@@ -2214,6 +2291,19 @@ def _import_installed(self, conn, loop_id, installed, current):
                 columns[name] = _json_text(value)
             else:
                 columns[name] = value
+    age = columns.get("job0_max_age_ms")
+    if isinstance(age, int) and not isinstance(age, bool) and age < 0:
+        # I3: the row's CHECK would say it in SQL; the import says it by name
+        _refuse("import", ifc.REQUEST_INVALID,
+                f"{loop_id}: job0_max_age_ms {age} is negative; files mode "
+                f"reads it as an age, and an age is never below zero")
+    keys = columns.get("stop_keys")
+    if keys is not None:
+        _keys = _as_list(_loads(keys) if isinstance(keys, str) else keys)
+        if any(not isinstance(one, str) or not one for one in _keys):
+            _refuse("import", ifc.REQUEST_INVALID,
+                    f"{loop_id}: stop_keys carries a value that is not a key "
+                    f"({_keys!r}); a finding key is text")
     spec_hash = installed.get("spec_sha256") or state_hash(
         installed.get("spec") or {})
     columns.update({"loop_id": loop_id, "spec_hash": spec_hash,
@@ -2452,6 +2542,25 @@ def _import_job0(self, conn, loop_id, run, current, state_dir=None):
     if not stop_keys_given and state_dir is not None:
         # what files_decision would have used: the escalations file's stops
         columns["stop_keys"] = _json_text(_files_stop_keys(state_dir, run))
+    keys = _as_list(_loads(columns["stop_keys"])) if "stop_keys" in columns \
+        else []
+    if any(not isinstance(one, str) or not one for one in keys):
+        _refuse("import", ifc.REQUEST_INVALID,
+                f"{loop_id}: stop_keys carries a value that is not a key "
+                f"({keys!r}); a finding key is text")
+    row = self._row(conn, loop_id)
+    if row is not None and row["finished_at"] is not None:
+        incoming = columns.get("finished_at")
+        if not isinstance(incoming, (int, float)) \
+                or isinstance(incoming, bool) \
+                or incoming <= int(row["finished_at"]):
+            # I2: the store's run is newer; an older or equal file is not a
+            # second run but a stale copy, and the import refuses by name
+            _refuse("import", ifc.REQUEST_INVALID,
+                    f"{loop_id}: the store holds a run finished at "
+                    f"{row['finished_at']}, and this last_run.json is not "
+                    f"newer ({incoming!r}); an import never turns a newer run "
+                    f"back")
     finished = columns.get("finished_at")
     if isinstance(finished, (int, float)) and not isinstance(finished, bool):
         columns["finished_at"] = int(min(finished, now_ms()))
