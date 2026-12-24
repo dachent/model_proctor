@@ -5,33 +5,48 @@ The plan's rule (RUN-3, table 5 #8 and #27): a project publishes only after ever
 gate has passed **on the final artifact**, only from a `main` pipeline whose
 config was read from merged `main` (never from a pull request's head), with a
 credential scoped to that deployment. `docs/PUBLISH-GATE.md` is the spec this
-module implements; where the two disagree, the document is the intent and this
-file is the code under review.
+module implements.
 
-What this module is not: it mints no credential and performs no deployment. It
-answers one question — may this run publish? — and on `yes` it writes the one
-artifact a publish leaves behind here, `publish.json`, a record naming the config
-document it read, every gate's answer, the artifact's digest and the credential
-*name*. A credential's value is never read, held or printed.
+What it does not take on trust:
 
-The write the record makes is an outbound write, so it passes
-`core/outbound_scan.py` first (STO-6): without a policy naming a wired engine the
+* **The config.** The gate reads it itself, with git, from the commit the named
+  remote-tracking ref points at (`git show <commit>:<path>`), never from the work
+  tree and never from a word inside the document. The run must also declare the
+  sha256 of the config it loaded, and that hash must be the one the gate read: a
+  pipeline that read a doctored copy on a pull request's head is refused.
+* **The artifact.** The gate opens the file, counts its bytes and hashes them,
+  and compares both with what the run declares.
+* **Each gate result.** A gate result is only a result *for this artifact* when
+  it carries the artifact's sha256; one that names another artifact, or none, is
+  no result at all.
+
+Two records, and only two:
+
+* the **permission** — `publish.json`, written by this gate when the answer is
+  yes, naming the config commit, every gate's answer, the artifact digest and the
+  credential *name*. It is written atomically, and a refused run leaves none
+  behind (a stale one is removed), so an empty folder is the evidence of refusal.
+* the **receipt** — `receipt.json`, written by the publish step itself *after* the
+  deploy, with what it read back from the target. A "we cannot publish" claim
+  needs a receipt of **another** run, with the same credential name and the same
+  target and a read-back: a probe alone is a claim (COU-3, table 5 #37).
+
+The write the permission makes is an outbound write, so it passes
+`core/outbound_scan.py` first (STO-6): with no policy naming a wired engine the
 fail-closed stub refuses, and so does this gate.
 
-A "we cannot publish" claim (COU-3, table 5 #37) is a park, and a park needs a
-**probe** (the attempt, and that it was refused) plus a **positive control** (a
-publish record showing the same stage and credential working on this target).
-A probe alone is a claim, not evidence, and is refused.
+A credential's value is never read, held or printed; only its name.
 
-Inputs are read through `core/gate_base.py` (CTL-2): a missing, empty, unreadable,
-duplicated or wrongly shaped input is a counted refusal, never an empty document.
+Every wrong shape is one typed refusal (`publish_invalid`), and the handler reads
+nothing it has not validated.
 
 Exit status: 0 publish allowed, 1 refused, 3 the park claim was accepted.
 
 Stdlib only, Python 3.10.
 
 CLI:
-  python packages/arguspilot/publish_gate.py --pipeline p.json --run r.json \\
+  python packages/arguspilot/publish_gate.py --repo <checkout> --main-ref \\
+      refs/remotes/origin/main --pipeline <path in the repo> --run <run.json> \\
       --out <folder> [--scan-policy <policy.json>]
 """
 import argparse
@@ -39,7 +54,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -50,22 +67,17 @@ if str(_CORE) not in sys.path:
 import gate_base  # noqa: E402
 import outbound_scan  # noqa: E402
 
-# The controls this module ships; core/control_registry.py scans it.
-CONTROLS = (
-    "s10-publish-config-not-main",
-    "s10-publish-credential-on-pr",
-    "s10-publish-gate-failed",
-    "s10-publish-output-corrupt",
-    "s10-publish-ticket-closed",
-    "s10-publish-claim-unproven",
-    "s10-publish-scan-refused",
-)
-
+# No `CONTROLS` marker: every refusal of this gate needs a seed with a git commit
+# (the config is read from a commit, the artifact from disk), which
+# `core/seed_runner.build_tree` cannot build. The controls are pending rows, listed
+# in the lane report; when a seed can make a commit they become live entries.
 CODES = (
+    "publish_config_unreadable",
     "publish_config_not_main",
     "publish_credential_on_pr",
     "publish_gate_missing",
     "publish_gate_failed",
+    "publish_gate_elsewhere",
     "publish_output_corrupt",
     "publish_ticket_closed",
     "publish_claim_unproven",
@@ -76,6 +88,7 @@ CODES = (
 PIPELINE_SCHEMA = "bvh.publish.pipeline/1"
 RUN_SCHEMA = "bvh.publish.run/1"
 RECORD_SCHEMA = "bvh.publish.record/1"
+RECEIPT_SCHEMA = "bvh.publish.receipt/1"
 RECORD_NAME = "publish.json"
 MAIN_TRIGGER = "push"
 MAIN_REF = "refs/heads/main"
@@ -84,8 +97,8 @@ EXIT_PUBLISHED, EXIT_REFUSED, EXIT_PARKED = 0, 1, 3
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
-class PublishRefused(RuntimeError):
-    """A publish the gate will not allow; the code is the report's answer."""
+class Refused(RuntimeError):
+    """One typed refusal; `code` is the report's answer and the seed's code."""
 
     def __init__(self, code, detail=""):
         self.code = code
@@ -93,280 +106,411 @@ class PublishRefused(RuntimeError):
         super().__init__("%s: %s" % (code, detail) if detail else code)
 
 
-class Decision(object):
-    """One answer: whether to publish, under which credential, and why not."""
-
-    def __init__(self):
-        self.publish = False
-        self.credential = None
-        self.code = None
-        self.detail = ""
-        self.warnings = []
-        self.parked = False
-        self.record = None
-        self.run_id = ""
-        self.target = ""
-        self.stage = ""
-
-    def as_dict(self):
-        return {"ok": self.publish or self.parked, "publish": self.publish,
-                "parked": self.parked, "code": self.code, "detail": self.detail,
-                "credential": self.credential, "warnings": list(self.warnings),
-                "run_id": self.run_id, "target": self.target, "stage": self.stage,
-                "record": self.record}
-
-
-def _require(condition, code, detail):
-    if not condition:
-        raise PublishRefused(code, detail)
+def _hex64(value):
+    return isinstance(value, str) and bool(HEX64.match(value))
 
 
 def _string(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def publish_shape(pipeline, run):
-    """Every field this gate reads is present, of its type, before anything is judged."""
-    _require(isinstance(pipeline, dict), "publish_invalid", "the pipeline config is not an object")
-    _require(pipeline.get("schema") == PIPELINE_SCHEMA, "publish_invalid",
-             "the pipeline config is not a %s document" % PIPELINE_SCHEMA)
-    publish = pipeline.get("publish")
-    _require(isinstance(publish, dict), "publish_invalid", "the config names no publish stage")
-    for key in ("stage", "credential"):
-        _require(_string(publish.get(key)), "publish_invalid",
-                 "publish.%s is not named" % key)
-    gates = publish.get("gates")
-    _require(isinstance(gates, list) and gates
-             and all(_string(name) for name in gates), "publish_invalid",
-             "publish.gates is not a non-empty list of gate names")
-    _require(len(set(gates)) == len(gates), "publish_invalid",
-             "publish.gates names a gate twice")
-    _require(isinstance(run, dict) and run.get("schema") == RUN_SCHEMA,
-             "publish_invalid", "the run is not a %s document" % RUN_SCHEMA)
-    _require(_string(run.get("run_id")), "publish_invalid", "the run names no run_id")
-    _require(_string(run.get("target")), "publish_invalid", "the run names no target")
-    _require(_string(run.get("trigger")), "publish_invalid", "the run names no trigger")
-    _require(_string(run.get("ref")), "publish_invalid", "the run names no ref")
-    results = run.get("gates")
-    _require(isinstance(results, dict), "publish_invalid", "the run reports no gate")
-    for name, row in results.items():
-        _require(isinstance(row, dict) and row.get("status") in GATE_STATUSES,
-                 "publish_invalid",
-                 "the run's result for %r is not one of %s" % (name, list(GATE_STATUSES)))
-    artifact = run.get("artifact")
-    _require(isinstance(artifact, dict), "publish_invalid", "the run names no artifact")
-    _require(_string(artifact.get("path")), "publish_invalid", "the artifact has no path")
-    _require(isinstance(artifact.get("written"), bool), "publish_invalid",
-             "artifact.written is not a boolean")
-    _require(isinstance(artifact.get("complete"), bool), "publish_invalid",
-             "artifact.complete is not a boolean")
-    ticket = run.get("ticket")
-    _require(isinstance(ticket, dict) and _string(ticket.get("state")),
-             "publish_invalid", "the run names no ticket state")
+def _no_duplicate_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key %r" % (key,))
+        out[key] = value
+    return out
 
 
-def _claim(claim, run, run_path, publish, decision):
-    """A park is accepted only with a probe and a control that shows a good publish."""
-    _require(isinstance(claim, dict) and claim.get("kind") == "cannot_publish",
-             "publish_invalid", "the claim is not a cannot_publish claim")
-    probe = claim.get("probe")
-    _require(isinstance(probe, dict) and probe.get("attempted") is True
-             and probe.get("refused") is True, "publish_claim_unproven",
-             "the claim carries no probe that was refused")
-    control = claim.get("control")
-    _require(isinstance(control, dict) and _string(control.get("record")),
-             "publish_claim_unproven",
-             "the claim carries no positive control: a probe alone proves nothing")
-    path = Path(str(control["record"]))
-    if not path.is_absolute():
-        path = Path(run_path).parent / path
+# ---------------------------------------------------------------------------
+# git: the config is read by this gate, from the commit, never from the tree
+
+
+def _git(repo, args, binary=False):
     try:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
+        done = subprocess.run(["git", "-C", str(repo), *args],
+                              capture_output=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused("publish_config_unreadable",
+                      "git %s failed: %s" % (" ".join(args), type(exc).__name__)) \
+            from None
+    if done.returncode != 0:
+        raise Refused("publish_config_unreadable",
+                      "git %s: %s" % (" ".join(args),
+                                      (done.stderr or b"").decode("utf-8", "replace")
+                                      .strip()[-200:]))
+    return done.stdout if binary else (done.stdout or b"").decode("utf-8", "replace")
+
+
+def read_config(repo, main_ref, path):
+    """(commit sha, bytes, document) of the config at `main_ref`'s commit."""
+    sha = _git(repo, ["rev-parse", "--verify", "%s^{commit}" % main_ref]).strip()
+    if not re.match(r"^[0-9a-f]{40}$", sha):
+        raise Refused("publish_config_unreadable",
+                      "%s does not name a commit" % (main_ref,))
+    raw = _git(repo, ["show", "%s:%s" % (sha, path)], binary=True)
+    if not raw:
+        raise Refused("publish_config_unreadable",
+                      "%s:%s is empty, which configures nothing" % (sha[:7], path))
+    try:
+        text = raw.decode("utf-8-sig")
+        document = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise Refused("publish_config_unreadable",
+                      "%s:%s is not a UTF-8 JSON document: %s"
+                      % (sha[:7], path, exc)) from None
+    return sha, raw, document
+
+
+# ---------------------------------------------------------------------------
+# shapes: every field read, typed, before anything is judged
+
+
+def validate_config(document):
+    if not isinstance(document, dict):
+        raise Refused("publish_invalid", "the pipeline config is not an object")
+    if document.get("schema") != PIPELINE_SCHEMA:
+        raise Refused("publish_invalid",
+                      "the pipeline config is not a %s document" % PIPELINE_SCHEMA)
+    publish = document.get("publish")
+    if not isinstance(publish, dict):
+        raise Refused("publish_invalid", "the config names no publish stage")
+    extra = sorted(set(document) - {"schema", "publish"})
+    if extra:
+        raise Refused("publish_invalid",
+                      "the config carries %s, which no rule reads; the config's "
+                      "origin is the git read, not a word in the file"
+                      % ", ".join(extra))
+    for key in ("stage", "credential"):
+        if not _string(publish.get(key)):
+            raise Refused("publish_invalid", "publish.%s is not named" % key)
+    gates = publish.get("gates")
+    if not isinstance(gates, list) or not gates or not all(_string(one) for one in gates):
+        raise Refused("publish_invalid",
+                      "publish.gates is not a non-empty list of gate names")
+    if len(set(gates)) != len(gates):
+        raise Refused("publish_invalid", "publish.gates names a gate twice")
+    unknown = sorted(set(publish) - {"stage", "credential", "gates"})
+    if unknown:
+        raise Refused("publish_invalid",
+                      "publish carries %s, which no rule reads" % ", ".join(unknown))
+    return {"stage": publish["stage"], "credential": publish["credential"],
+            "gates": list(gates)}
+
+
+def validate_run(document):
+    """The run as this gate reads it: every field typed, nothing left raw."""
+    if not isinstance(document, dict):
+        raise Refused("publish_invalid", "the run is not an object")
+    if document.get("schema") != RUN_SCHEMA:
+        raise Refused("publish_invalid", "the run is not a %s document" % RUN_SCHEMA)
+    for key in ("run_id", "target", "trigger", "ref"):
+        if not _string(document.get(key)):
+            raise Refused("publish_invalid", "the run names no %s" % key)
+    if not _hex64(document.get("config_sha256")):
+        raise Refused("publish_invalid",
+                      "the run names no sha256 of the config it loaded")
+    rows = document.get("gates")
+    if not isinstance(rows, dict):
+        raise Refused("publish_invalid", "the run reports no gate")
+    gates = {}
+    for name, row in rows.items():
+        if not _string(name) or not isinstance(row, dict):
+            raise Refused("publish_invalid", "a gate result is not an object")
+        if row.get("status") not in GATE_STATUSES:
+            raise Refused("publish_invalid",
+                          "the run's result for %r is not one of %s"
+                          % (name, list(GATE_STATUSES)))
+        if not _hex64(row.get("artifact_sha256")):
+            raise Refused("publish_invalid",
+                          "the run's result for %r names no artifact sha256, so it "
+                          "is no result" % name)
+        gates[name] = {"status": row["status"],
+                       "artifact_sha256": row["artifact_sha256"]}
+    artifact = document.get("artifact")
+    if not isinstance(artifact, dict):
+        raise Refused("publish_invalid", "the run names no artifact")
+    if not _string(artifact.get("path")):
+        raise Refused("publish_invalid", "the artifact has no path")
+    if not isinstance(artifact.get("bytes"), int) or isinstance(artifact["bytes"], bool) \
+            or artifact["bytes"] < 0:
+        raise Refused("publish_invalid", "artifact.bytes is not a byte count")
+    if not _hex64(artifact.get("sha256")):
+        raise Refused("publish_invalid", "artifact.sha256 is not a sha256")
+    for key in ("written", "complete"):
+        if not isinstance(artifact.get(key), bool):
+            raise Refused("publish_invalid", "artifact.%s is not a boolean" % key)
+    ticket = document.get("ticket")
+    if not isinstance(ticket, dict) or not _string(ticket.get("state")):
+        raise Refused("publish_invalid", "the run names no ticket state")
+    claim = document.get("claim")
+    if claim is not None:
+        if not isinstance(claim, dict) or claim.get("kind") != "cannot_publish":
+            raise Refused("publish_invalid",
+                          "the claim is not a cannot_publish claim")
+        probe = claim.get("probe")
+        if not isinstance(probe, dict) or not isinstance(probe.get("attempted"), bool) \
+                or not isinstance(probe.get("refused"), bool):
+            raise Refused("publish_invalid", "the claim names no probe")
+    return {"run_id": document["run_id"], "target": document["target"],
+            "trigger": document["trigger"], "ref": document["ref"],
+            "at": document["at"] if _string(document.get("at")) else None,
+            "config_sha256": document["config_sha256"], "gates": gates,
+            "artifact": {"path": artifact["path"], "bytes": artifact["bytes"],
+                         "sha256": artifact["sha256"],
+                         "written": artifact["written"],
+                         "complete": artifact["complete"]},
+            "ticket": {"key": ticket.get("key"), "state": ticket["state"]},
+            "claim": claim}
+
+
+# ---------------------------------------------------------------------------
+# the claim: a receipt of another run, on the same target, with a read-back
+
+
+def _receipt(path, run_path, credential, target, run_id):
+    candidate = Path(str(path))
+    if not candidate.is_absolute():
+        candidate = Path(run_path).parent / candidate
+    document = gate_base.read_json_file(candidate, kind="json-object",
+                                        name="receipt")
+    problems = []
+    if document.get("schema") != RECEIPT_SCHEMA:
+        problems.append("it is not a %s document" % RECEIPT_SCHEMA)
+    if document.get("run_id") == run_id:
+        problems.append("it is this run's own record, not another run's")
+    if document.get("credential") != credential:
+        problems.append("its credential is %r, not %r"
+                        % (document.get("credential"), credential))
+    if document.get("target") != target:
+        problems.append("its target is %r, not %r" % (document.get("target"), target))
+    read_back = document.get("read_back")
+    if not isinstance(read_back, dict) or not _hex64(read_back.get("sha256")) \
+            or not isinstance(read_back.get("bytes"), int):
+        problems.append("it carries no read-back of what the target holds")
+    if not _string(document.get("at")):
+        problems.append("it names no time")
+    if problems:
+        raise Refused("publish_claim_unproven",
+                      "the control is no positive control: %s" % "; ".join(problems))
+    return document
+
+
+# ---------------------------------------------------------------------------
+# the answer
+
+
+def _warned(gates, names):
+    return sorted(name for name in names if gates.get(name, {}).get("status") == "warn")
+
+
+def _artifact_digest(path, run_path):
+    """(bytes, sha256) of the artifact as it is on disk, or a typed refusal."""
+    target = Path(str(path))
+    if not target.is_absolute():
+        target = Path(run_path).parent / target
+    try:
+        raw = target.read_bytes()
     except (OSError, ValueError) as exc:
-        raise PublishRefused("publish_claim_unproven",
-                             "the control record cannot be read: %s: %s"
-                             % (type(exc).__name__, exc)) from None
-    for key, wanted in (("schema", RECORD_SCHEMA), ("stage", publish["stage"]),
-                        ("credential", publish["credential"]),
-                        ("target", run["target"])):
-        if record.get(key) != wanted:
-            raise PublishRefused(
-                "publish_claim_unproven",
-                "the control record's %s is %r, not %r" % (key, record.get(key), wanted))
-    decision.parked = True
-    decision.code = "publish_parked"
-    decision.detail = ("the claim is proven: %s of %s cannot publish to %s, and %s "
-                       "did through the same stage and credential"
-                       % (run["run_id"], run["ref"], run["target"],
-                          record.get("run_id")))
-    return decision
+        raise Refused("publish_output_corrupt",
+                      "the artifact %s cannot be read: %s: %s"
+                      % (path, type(exc).__name__, exc)) from None
+    return len(raw), hashlib.sha256(raw).hexdigest()
 
 
-def _warned(gates, results):
-    """The gates that answered `warn`: tolerated only while the output survives."""
-    return sorted(name for name in gates
-                  if isinstance(results.get(name), dict)
-                  and results[name].get("status") == "warn")
-
-
-def decide(pipeline, run, run_path, scan_policy=None):
-    """The answer for one run. Raises PublishRefused; never writes anything."""
-    publish = pipeline["publish"]
-    decision = Decision()
-    decision.run_id = run["run_id"]
-    decision.target = run["target"]
-    decision.stage = publish["stage"]
-    decision.warnings = _warned(publish["gates"], run["gates"])
-
-    # RUN-3: the config that counts is the merged main branch's.
-    if pipeline.get("config_ref") != "main":
-        raise PublishRefused("publish_config_not_main",
-                             "the pipeline config was read from %r; a publish reads "
-                             "merged main" % (pipeline.get("config_ref"),))
+def decide(config, config_commit, config_sha, run, run_path, scan_policy):
+    """(publish, parked, code, detail, record) for one run; raises Refused."""
+    # RUN-3: the config the run loaded is the one this gate read from main.
+    if run["config_sha256"] != config_sha:
+        raise Refused("publish_config_not_main",
+                      "the run was built on config %s; the config at main is %s, so "
+                      "the rules that admitted it are not merged main's"
+                      % (run["config_sha256"][:7], config_sha[:7]))
     # RUN-3: the credential is scoped to a deployment from main.
     if run["trigger"] != MAIN_TRIGGER or run["ref"] != MAIN_REF:
-        raise PublishRefused("publish_credential_on_pr",
-                             "a publish credential is granted to a push on %s; this "
-                             "run is %r on %r"
-                             % (MAIN_REF, run["trigger"], run["ref"]))
+        raise Refused("publish_credential_on_pr",
+                      "a publish credential is granted to a push on %s; this run is "
+                      "%r on %r" % (MAIN_REF, run["trigger"], run["ref"]))
 
+    artifact = run["artifact"]
     # PUB-1, RUN-3: every gate the config names passed on this artifact.
-    for name in publish["gates"]:
+    for name in config["gates"]:
         row = run["gates"].get(name)
         if row is None:
-            raise PublishRefused("publish_gate_missing",
-                                 "the config names gate %r and the run reports no "
-                                 "result for it" % name)
+            raise Refused("publish_gate_missing",
+                          "the config names gate %r and the run reports no result "
+                          "for it" % name)
         if row["status"] == "fail":
-            raise PublishRefused("publish_gate_failed",
-                                 "gate %r failed on %s" % (name,
-                                                           run["artifact"]["path"]))
-
-    # RUN-3, table 5 #27: a WARN that corrupts the output is not a warning.
-    artifact = run["artifact"]
-    if not artifact["written"]:
-        raise PublishRefused("publish_output_corrupt",
-                             "the artifact %s was never written" % artifact["path"])
-    if not artifact["complete"]:
-        raise PublishRefused("publish_output_corrupt",
-                             "the artifact %s is not complete: a truncated or "
-                             "partially written file is not publishable"
-                             % artifact["path"])
-    if not (isinstance(artifact.get("sha256"), str)
-            and HEX64.match(artifact["sha256"])):
-        raise PublishRefused("publish_output_corrupt",
-                             "the artifact %s carries no sha256 of its final bytes"
-                             % artifact["path"])
+            raise Refused("publish_gate_failed",
+                          "gate %r failed on %s" % (name, artifact["path"]))
+        if row["artifact_sha256"] != artifact["sha256"]:
+            raise Refused("publish_gate_elsewhere",
+                          "gate %r passed on artifact %s, not on %s"
+                          % (name, row["artifact_sha256"][:7], artifact["sha256"][:7]))
+    for name, row in sorted(run["gates"].items()):
+        if name not in config["gates"] and row["status"] == "fail":
+            raise Refused("publish_gate_failed",
+                          "gate %r, which the config does not name, failed; a failed "
+                          "gate the config forgets is still a failed gate" % name)
 
     # table 5 #27: a closed ticket publishes nothing.
     if run["ticket"]["state"] != "open":
-        raise PublishRefused("publish_ticket_closed",
-                             "ticket %r is %r" % (run["ticket"].get("key"),
-                                                  run["ticket"]["state"]))
+        raise Refused("publish_ticket_closed",
+                      "ticket %r is %r" % (run["ticket"].get("key"),
+                                           run["ticket"]["state"]))
 
-    # COU-3, table 5 #37: a park needs a probe and a positive control.
-    if run.get("claim") is not None:
-        return _claim(run["claim"], run, run_path, publish, decision)
+    # COU-3, table 5 #37: a park is accepted on a probe and a receipt, nothing else.
+    if run["claim"] is not None:
+        probe = run["claim"]["probe"]
+        if probe.get("attempted") is not True or probe.get("refused") is not True:
+            raise Refused("publish_claim_unproven",
+                          "the claim carries no probe that was attempted and refused")
+        control = run["claim"].get("control")
+        receipt_path = control.get("receipt") if isinstance(control, dict) else None
+        if not _string(receipt_path):
+            raise Refused("publish_claim_unproven",
+                          "the claim carries no positive control: a probe alone "
+                          "proves nothing")
+        receipt = _receipt(receipt_path, run_path, config["credential"],
+                           run["target"], run["run_id"])
+        return (False, True, "publish_parked",
+                "%s cannot publish to %s: the probe was refused, and run %s did "
+                "publish there through the same credential"
+                % (run["run_id"], run["target"], receipt.get("run_id")), None)
+
+    # RUN-3, table 5 #27: the artifact on disk is the artifact the gates passed.
+    if not artifact["written"]:
+        raise Refused("publish_output_corrupt",
+                      "the artifact %s was never written" % artifact["path"])
+    if not artifact["complete"]:
+        raise Refused("publish_output_corrupt",
+                      "the artifact %s is not complete: a truncated or partially "
+                      "written file is not publishable" % artifact["path"])
+    found_bytes, found_sha = _artifact_digest(artifact["path"], run_path)
+    if found_sha != artifact["sha256"]:
+        raise Refused("publish_output_corrupt",
+                      "the artifact at %s hashes to %s, not to the %s the gates "
+                      "passed" % (artifact["path"], found_sha[:7],
+                                  artifact["sha256"][:7]))
+    if found_bytes != artifact["bytes"]:
+        raise Refused("publish_output_corrupt",
+                      "the artifact at %s is %d bytes, not the %d the run declares"
+                      % (artifact["path"], found_bytes, artifact["bytes"]))
 
     record = {
         "schema": RECORD_SCHEMA,
         "run_id": run["run_id"],
         "target": run["target"],
-        "stage": publish["stage"],
-        "artifact": {"path": artifact["path"], "sha256": artifact["sha256"]},
-        "gates": {name: run["gates"][name]["status"] for name in publish["gates"]},
-        "credential": publish["credential"],
-        "config_ref": pipeline.get("config_ref"),
-        "config_sha256": hashlib.sha256(
-            json.dumps(pipeline, sort_keys=True).encode("utf-8")).hexdigest(),
+        "stage": config["stage"],
+        "artifact": {"path": artifact["path"], "sha256": found_sha,
+                     "bytes": found_bytes},
+        "gates": {name: run["gates"][name]["status"] for name in config["gates"]},
+        "credential": config["credential"],
+        "config": {"commit": config_commit, "document_sha256": config_sha},
     }
-    if _string(run.get("at")):
+    if run["at"]:
         record["decided_at"] = run["at"]
 
-    # STO-6: the record is an outbound write and passes the scan first.
+    # STO-6: the permission is an outbound write and passes the scan first.
     body = json.dumps(record, sort_keys=True)
     try:
         outbound_scan.require_allowed("write", run["target"], body=body,
                                       policy=scan_policy)
     except outbound_scan.OutboundRefused as exc:
-        raise PublishRefused("publish_scan_refused",
-                             "the outbound scan refused the record: %s"
-                             % exc.reason) from None
-
-    decision.publish = True
-    decision.credential = publish["credential"]
-    decision.record = record
-    decision.code = "publish_allowed"
-    return decision
+        raise Refused("publish_scan_refused",
+                      "the outbound scan refused the permission: %s"
+                      % exc.reason) from None
+    return True, False, "publish_allowed", "", record
 
 
-def read_inputs(pipeline_path, run_path, policy_path=None):
-    """The three named files, through the one input reader (CTL-2)."""
-    sources = [gate_base.Source("pipeline", str(pipeline_path), kind="json-object"),
-               gate_base.Source("run", str(run_path), kind="json-object")]
-    if policy_path is not None:
-        sources.append(gate_base.Source("scan_policy", str(policy_path),
-                                        kind="json-object"))
-    inputs = gate_base.read_required(sources)
-    policy = inputs.value("scan_policy") if policy_path is not None else None
-    return inputs.value("pipeline"), inputs.value("run"), policy
-
-
-def write_record(out, decision):
-    """Write the one artifact a publish leaves here; return its path."""
+def write_record(out, record):
+    """Write the permission atomically; return its path."""
     folder = Path(out)
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / RECORD_NAME
-    path.write_text(json.dumps(decision.record, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8", newline="\n")
-    return str(path)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if not folder.is_dir():
+            raise OSError("the output is not a folder")
+        handle, temp = tempfile.mkstemp(prefix=".publish-", dir=str(folder))
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+                stream.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, folder / RECORD_NAME)
+        except OSError:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        raise Refused("publish_invalid",
+                      "the output folder %s cannot be written: %s: %s"
+                      % (out, type(exc).__name__, exc)) from None
+    return str(folder / RECORD_NAME)
+
+
+def clear_record(out):
+    """A refused run leaves no permission behind; a stale one is removed."""
+    try:
+        stale = Path(out) / RECORD_NAME
+        if stale.is_file():
+            stale.unlink()
+    except OSError:
+        pass
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="May this run publish? (RUN-3) Prints one JSON report.")
-    parser.add_argument("--pipeline", required=True, help="the config read from main")
+    parser.add_argument("--repo", required=True, help="the project's checkout")
+    parser.add_argument("--main-ref", required=True,
+                        help="the remote-tracking ref of merged main, e.g. "
+                             "refs/remotes/origin/main")
+    parser.add_argument("--pipeline", required=True,
+                        help="the config's path inside that commit")
     parser.add_argument("--run", required=True, help="this run's own report")
     parser.add_argument("--out", required=True, help="where publish.json goes")
     parser.add_argument("--scan-policy", default=None,
                         help="the project's data_policy for the outbound scan")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
 
+    report = {"ok": False, "publish": False, "parked": False, "code": None,
+              "detail": "", "credential": None, "warnings": [], "run_id": "",
+              "target": "", "stage": "", "record": None, "config_commit": None,
+              "config_sha256": None}
     try:
-        pipeline, run, policy = read_inputs(args.pipeline, args.run,
-                                            args.scan_policy)
-    except gate_base.InputRefused as exc:
-        print(json.dumps({"ok": False, "publish": False, "code": exc.code,
-                          "detail": str(exc), "counts": exc.counts,
-                          "credential": None}, indent=2))
-        return EXIT_REFUSED
-
-    decision = Decision()
-    try:
-        publish_shape(pipeline, run)
-        decision = decide(pipeline, run, args.run, policy)
-    except PublishRefused as exc:
-        decision.code = exc.code
-        decision.detail = exc.detail
-        if isinstance(run, dict):
-            decision.run_id = str(run.get("run_id") or "")
-            decision.target = str(run.get("target") or "")
-            publish = pipeline.get("publish") if isinstance(pipeline, dict) else None
-            if isinstance(publish, dict):
-                decision.stage = str(publish.get("stage") or "")
-                decision.warnings = _warned(publish.get("gates") or [],
-                                            run.get("gates") or {})
-        report = decision.as_dict()
-        report.update(ok=False, publish=False, parked=False)
+        config_commit, config_raw, config_document = read_config(
+            args.repo, args.main_ref, args.pipeline)
+        config = validate_config(config_document)
+        run = validate_run(gate_base.read_json_file(args.run, kind="json-object",
+                                                    name="run"))
+        policy = (gate_base.read_json_file(args.scan_policy, kind="json-object",
+                                           name="scan_policy")
+                  if args.scan_policy else None)
+        report.update(run_id=run["run_id"], target=run["target"],
+                      stage=config["stage"], config_commit=config_commit,
+                      config_sha256=hashlib.sha256(config_raw).hexdigest(),
+                      warnings=_warned(run["gates"], config["gates"]))
+        publish, parked, code, detail, record = decide(
+            config, config_commit, hashlib.sha256(config_raw).hexdigest(), run,
+            args.run, policy)
+        if publish:
+            report["record"] = write_record(args.out, record)
+            report["credential"] = config["credential"]
+        report.update(ok=True, publish=publish, parked=parked, code=code,
+                      detail=detail)
+        print(json.dumps(report, indent=2))
+        return EXIT_PARKED if parked else EXIT_PUBLISHED
+    except (Refused, gate_base.InputRefused) as exc:
+        clear_record(args.out)
+        report.update(ok=False, publish=False, parked=False, code=exc.code,
+                      detail=exc.detail if isinstance(exc, Refused) else str(exc))
+        if isinstance(exc, gate_base.InputRefused):
+            report["counts"] = exc.counts
         print(json.dumps(report, indent=2))
         return EXIT_REFUSED
-
-    status = EXIT_PARKED if decision.parked else EXIT_PUBLISHED
-    if decision.publish:
-        decision.record = write_record(args.out, decision)
-    print(json.dumps(decision.as_dict(), indent=2))
-    return status
-
 
 if __name__ == "__main__":
     sys.exit(main())

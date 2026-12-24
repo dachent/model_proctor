@@ -1,13 +1,12 @@
 """The A/B SOP gate that runs before the compare (AB-1; plan 4.3 S10, 5.1 rows).
 
-The fixture is the sprint 1 evidence kit `core/tests/ab_acceptance_lib.py`: the
-same repository, reports and spec the real `core/sprint_ab.py collect` reads. So
-these tests also show that this module reads the spec the compare reads, and
-judges nothing the compare does not judge.
+The fixture is sprint 1's evidence kit `core/tests/ab_acceptance_lib.py`: the same
+repository, reports and spec the real `core/sprint_ab.py collect` reads. So these
+tests also show that this module reads the spec the compare reads, and judges
+nothing the compare does not judge.
 """
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,14 +38,6 @@ _HONEST = None
 _HEALTHY = {}
 
 
-def healthy(stage):
-    """The gate's answer for the honest spec, once per stage."""
-    if stage not in _HEALTHY:
-        _line, spec = honest_spec()
-        _HEALTHY[stage] = ab_spec.check(spec, stage=stage)
-    return _HEALTHY[stage]
-
-
 def shop():
     global _SHOP
     if _SHOP is None:
@@ -63,11 +54,7 @@ def tearDownModule():
 
 
 def honest_spec():
-    """(line, spec) for one honest sprint with a clean tree, built once.
-
-    The repository and its evidence files are the expensive part; each test gets
-    its own deep copy of the spec document, so one fixture answers many questions.
-    """
+    """(line, spec) for one honest sprint with a clean tree, built once."""
     global _HONEST
     if _HONEST is None:
         line = shop().line()
@@ -80,10 +67,18 @@ def honest_spec():
     return line, json.loads(json.dumps(spec))
 
 
-def write_spec(spec):
+def healthy(stage):
+    """The gate's answer for the honest spec, once per stage."""
+    if stage not in _HEALTHY:
+        _line, spec = honest_spec()
+        _HEALTHY[stage] = ab_spec.check(spec, stage=stage)
+    return _HEALTHY[stage]
+
+
+def write_json(document, name="spec.json"):
     folder = Path(tempfile.mkdtemp(prefix="ab-spec-", dir=shop().dir))
-    path = folder / "spec.json"
-    path.write_text(json.dumps(spec, indent=1), encoding="utf-8")
+    path = folder / name
+    path.write_text(json.dumps(document, indent=1), encoding="utf-8")
     return path
 
 
@@ -105,7 +100,7 @@ def report(completed):
 
 
 class Policy(unittest.TestCase):
-    def _loosen(self, change):
+    def _change(self, change):
         loose = json.loads(POLICY.read_text(encoding="utf-8"))
         for key, value in change.items():
             if isinstance(value, dict):
@@ -122,39 +117,54 @@ class Policy(unittest.TestCase):
     def test_a_config_that_disables_ab_is_refused(self):
         # #7: `enabled: false` through the command line, and a loosened key.
         answer = run_cli("--check-policy",
-                         write_spec(self._loosen({"enabled": False})))
+                         write_json(self._change({"enabled": False})))
         self.assertEqual(answer.returncode, 1, answer.stdout + answer.stderr)
         self.assertEqual(report(answer)["code"], "ab_policy_disabled")
-        for name, change in (("floor", {"noise_floor": {"repeats": 0}}),
-                             ("waiver", {"waiver": {"auto": True}}),
-                             ("arms", {"arms": 2}),
-                             ("tree", {"comparability": {"dirty_tree": "ignore"}})):
+        for name, change in (
+                ("floor", {"last_runs": {"window": 0}}),
+                ("waiver", {"waiver": {"owner_source": False}}),
+                ("tree", {"comparability": {"dirty_tree": "ignore"}}),
+                ("status", {"comparability": {"a_status": "any"}})):
             with self.subTest(case=name):
                 codes = [code for code, _detail
-                         in ab_spec.check_policy(self._loosen(change))]
+                         in ab_spec.check_policy(self._change(change))]
                 self.assertEqual(codes, ["ab_policy_loosened"], change)
 
     def test_a_tightened_policy_is_accepted(self):
         self.assertEqual(ab_spec.check_policy(
-            self._loosen({"arms": 4, "noise_floor": {"repeats": 2},
-                          "last_runs": {"window": 3}})), [])
+            self._change({"last_runs": {"window": 3}})), [])
 
-    def test_an_unknown_key_is_refused(self):
-        codes = [code for code, _detail
-                 in ab_spec.check_policy(self._loosen({"relax": True}))]
-        self.assertEqual(codes, ["ab_policy_unknown_key"])
+    def test_an_unknown_key_is_refused_at_every_depth(self):
+        # B12: a typo must not silently relax a rule, at any level.
+        for change in ({"relax": True},
+                       {"comparability": {"dirty_trees": "ignore"}},
+                       {"waiver": {"automatic": True}},
+                       {"last_runs": {"windows": 3}}):
+            with self.subTest(change=change):
+                codes = [code for code, _detail
+                         in ab_spec.check_policy(self._change(change))]
+                self.assertEqual(codes, ["ab_policy_unknown_key"], change)
+
+    def test_a_wrong_type_at_any_depth_is_a_shape_refusal(self):
+        for change in ({"comparability": "ignore"}, {"last_runs": None},
+                       {"last_runs": {"window": "3"}}, {"enabled": "yes"},
+                       {"waiver": ["owner_source"]},
+                       {"last_runs": {"window": True}}):
+            with self.subTest(change=change):
+                codes = [code for code, _detail
+                         in ab_spec.check_policy(self._change(change))]
+                self.assertEqual(codes, ["ab_policy_shape"], change)
 
 
 class Comparability(unittest.TestCase):
     def test_a_dirty_tree_is_refused_as_non_comparable(self):
-        # #5: the verdict is neither FAIL nor NOT_MEASURED; the run is not comparable.
+        # #5: the answer is neither FAIL nor NOT_MEASURED; nothing was measured.
         line, spec = honest_spec()
-        tracked = "pear/tests/test_basket.py"
         lib.git(shop().repo, "checkout", "-f", line.base)
         try:
             self.assertTrue(healthy("before_b").ok,
                             "the bar must pass a clean tree or it refuses everything")
-            target = Path(shop().repo) / tracked
+            target = Path(shop().repo) / "pear/tests/test_basket.py"
             original = target.read_text(encoding="utf-8")
             target.write_text(original + "\n# a local edit\n", encoding="utf-8")
             answer = ab_spec.check(spec, stage="before_b")
@@ -168,11 +178,51 @@ class Comparability(unittest.TestCase):
         # #17: A's tree is not main's tree at admission.
         line, spec = honest_spec()
         spec["admission"] = {"main_ref": line.head}
-        answer = run_cli("--spec", str(write_spec(spec)), "--stage", "before_b")
+        answer = run_cli("--spec", str(write_json(spec)), "--stage", "before_b")
         self.assertEqual(answer.returncode, 1, answer.stdout + answer.stderr)
         got = report(answer)
         self.assertEqual(got["code"], "ab_stale_a")
         self.assertNotIn(got["code"], VERDICTS)
+
+    def test_an_a_that_ran_on_another_tree_gives_no_verdict(self):
+        # B9: A must have run on the base tree, before B starts.
+        _line, spec = honest_spec()
+        report_path = Path(spec["runs"]["reference"]["report"])
+        document = json.loads(report_path.read_text(encoding="utf-8"))
+        document["tree_sha"] = spec["repo"]["head_ref"]
+        folder = Path(tempfile.mkdtemp(prefix="ab-elsewhere-", dir=shop().dir))
+        elsewhere = folder / "report.json"
+        elsewhere.write_text(json.dumps(document), encoding="utf-8")
+        spec["runs"]["reference"]["report"] = str(elsewhere)
+        answer = ab_spec.check(spec, stage="before_b")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_stale_a"])
+        self.assertFalse(answer.may_start_b)
+        # the compare's own rule says the same thing about the same spec
+        refused = self._collect(spec)
+        self.assertIn("run_elsewhere", refused)
+
+    def _collect(self, spec):
+        try:
+            sprint_ab.collect(spec)
+        except Exception as exc:                    # noqa: BLE001 - the compare's refusal
+            return str(exc)
+        return ""
+
+    def test_an_a_that_did_not_end_complete_gives_no_verdict(self):
+        # B10: a run that did not end is not an A.
+        _line, spec = honest_spec()
+        report_path = Path(spec["runs"]["repeat"]["report"])
+        document = json.loads(report_path.read_text(encoding="utf-8"))
+        document["status"] = "incomplete"
+        folder = Path(tempfile.mkdtemp(prefix="ab-incomplete-", dir=shop().dir))
+        broken = folder / "report.json"
+        broken.write_text(json.dumps(document), encoding="utf-8")
+        spec["runs"]["repeat"]["report"] = str(broken)
+        answer = ab_spec.check(spec, stage="before_b")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_a_not_complete"])
+        self.assertFalse(answer.may_start_b)
 
 
 class SharedState(unittest.TestCase):
@@ -201,23 +251,29 @@ class Preregistration(unittest.TestCase):
         answer = ab_spec.check(missing_arm, stage="before_compare")
         self.assertFalse(answer.ok)
         self.assertEqual(answer.codes(), ["ab_preregistration_missing"])
-        for change in ({"outputs": None},):
-            with self.subTest(change=change):
-                line = shop().line(**change)
-                line.pr(9, {lib.TEXT: '{"label": 3}\n'})
-                shop().flush()
-                evidence = lib.Evidence(line)
-                broken = json.loads(Path(evidence.write()).read_text(encoding="utf-8"))
-                answer = ab_spec.check(broken, stage="before_compare")
-                self.assertFalse(answer.ok)
-                self.assertEqual(answer.codes(), ["ab_preregistration_missing"])
-                self.assertNotIn("PASS", answer.detail())
+        line = shop().line(outputs=None)
+        line.pr(9, {lib.TEXT: '{"label": 3}\n'})
+        shop().flush()
+        evidence = lib.Evidence(line)
+        broken = json.loads(Path(evidence.write()).read_text(encoding="utf-8"))
+        answer = ab_spec.check(broken, stage="before_compare")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_preregistration_missing"])
+        self.assertNotIn("PASS", answer.detail())
 
     def test_the_spec_it_accepts_is_the_one_the_compare_reads(self):
         _line, spec = honest_spec()
         self.assertTrue(healthy("before_compare").ok)
         record = sprint_ab.collect(spec)
         self.assertEqual(record["schema"], "bvh.ab.record/1")
+
+    def test_one_report_named_as_a_and_as_its_repeat_is_refused(self):
+        # the notes: A and its repeat are two runs, not one file named twice.
+        _line, spec = honest_spec()
+        spec["runs"]["repeat"]["report"] = spec["runs"]["reference"]["report"]
+        answer = ab_spec.check(spec, stage="before_b")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_preregistration_missing"])
 
     def test_the_answer_carries_no_verdict(self):
         text = json.dumps(healthy("before_compare").as_dict())
@@ -227,59 +283,109 @@ class Preregistration(unittest.TestCase):
 
 
 class Shapes(unittest.TestCase):
-    def test_a_policy_or_a_spec_of_the_wrong_shape_is_refused_by_name(self):
-        for document in ({"arms": "three"}, {"schema": "bvh.ab.policy/9"}):
-            with self.subTest(document=document):
-                codes = [code for code, _detail
-                         in ab_spec.check_policy(document)]
-                self.assertEqual(codes, ["ab_policy_shape"])
-        answer = ab_spec.check({"repo": {}, "admission": {}, "shared_state": {}},
-                               stage="before_b")
-        self.assertFalse(answer.ok)
-        self.assertEqual(answer.codes(), ["ab_spec_invalid"])
+    def test_a_spec_of_the_wrong_shape_is_refused_by_name(self):
+        # B11: `runs` as a list, `host` as a string, a spec that is not an object.
+        for spec in ({"repo": {}, "admission": {}, "shared_state": {}},
+                     {"repo": {"path": str(shop().repo)}, "admission": {},
+                      "shared_state": {}},
+                     {"repo": {"path": str(shop().repo)},
+                      "admission": {"main_ref": "HEAD"}, "shared_state": {"ok": True},
+                      "runs": []},
+                     {"repo": {"path": str(shop().repo)},
+                      "admission": {"main_ref": "HEAD"}, "shared_state": {"ok": True},
+                      "runs": {}, "host": "no"}):
+            with self.subTest(spec=list(spec)):
+                answer = ab_spec.check(spec, stage="before_b")
+                self.assertFalse(answer.ok)
+                self.assertEqual(answer.codes(), ["ab_spec_invalid"])
 
     def test_a_host_file_that_cannot_be_read_is_a_counted_refusal(self):
         # CTL-2 through one reader: an unreadable input is refused, not raised.
         _line, spec = honest_spec()
-        gone = Path(shop().dir, "no-such-pulls.json")
-        spec["host"]["pull_requests"] = str(gone)
+        spec["host"]["pull_requests"] = str(Path(shop().dir, "no-such-pulls.json"))
         answer = ab_spec.check(spec, stage="before_b")
         self.assertFalse(answer.ok)
         self.assertEqual(answer.codes(), ["inputs_incomplete"])
 
+    def test_a_waiver_without_an_owner_source_is_refused(self):
+        # `waiver.owner_source` has its effect: the owner's per-item waiver.
+        _line, spec = honest_spec()
+        spec["waivers"] = [{"item": "pear/tests/test_label.py::Label::test_print",
+                            "source_id": "the lane said so"}]
+        answer = ab_spec.check(spec, stage="before_b")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_spec_invalid"])
+        self.assertIn("owner source", answer.detail())
+
 
 class LastRuns(unittest.TestCase):
+    def _report(self, run_id, status="complete", result="pass", finished=None):
+        document = {"run_id": run_id, "attempt": 1, "sha": "1" * 40,
+                    "tree_sha": "2" * 40, "manifest_sha256": "3" * 64,
+                    "status": status,
+                    "tests": {"pear/tests/test_basket.py::Basket::test_add": result},
+                    "outputs": "out-%s" % run_id}
+        if finished:
+            document["finished_at"] = finished
+        folder = Path(tempfile.mkdtemp(prefix="ab-last-", dir=shop().dir))
+        path = folder / ("run-%s.json" % run_id)
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return str(path)
+
     def test_last_runs_never_ended_well_is_named_before_the_sprint(self):
         # #27: named before the sprint starts, from reports that exist by then.
-        _line, spec = honest_spec()
-        good = spec["runs"]["reference"]["report"]
-        folder = Path(tempfile.mkdtemp(prefix="ab-last-", dir=shop().dir))
-        bad = json.loads(Path(good).read_text(encoding="utf-8"))
-        bad["status"] = "incomplete"
-        bad_path = folder / "bad.json"
-        bad_path.write_text(json.dumps(bad), encoding="utf-8")
-        red = json.loads(json.dumps(bad))
-        red["status"] = "complete"
-        red["tests"] = dict(list(red["tests"].items())[:1], **{"x/tests/test_x.py::X::test_y": "fail"})
-        red_path = folder / "red.json"
-        red_path.write_text(json.dumps(red), encoding="utf-8")
-        got = run_cli("--pre-sprint", "--project", "orchard",
-                      "--report", str(good))
+        good = self._report("8001", finished="2026-12-01T00:00:00Z")
+        bad = self._report("8002", status="incomplete",
+                           finished="2026-12-02T00:00:00Z")
+        red = self._report("8003", result="fail", finished="2026-12-03T00:00:00Z")
+        got = run_cli("--pre-sprint", "--project", "orchard", "--report", good)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertEqual(report(got)["project"], "orchard")
         got = run_cli("--pre-sprint", "--project", "orchard",
-                      "--report", str(good), "--report", str(bad_path))
+                      "--report", good, "--report", bad)
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         answer = report(got)
         self.assertEqual(answer["code"], "ab_last_runs_bad")
-        self.assertEqual(answer["project"], "orchard")
         self.assertEqual(answer["named"], ["orchard"])
-        for broken in (bad_path, red_path):
-            with self.subTest(report=broken.name):
-                decision = ab_spec.pre_sprint("orchard", [good, str(broken)])
+        for broken in (bad, red):
+            decision = ab_spec.pre_sprint("orchard", [good, broken])
+            self.assertFalse(decision.ok)
+            self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
+            self.assertEqual(decision.named, ["orchard"])
+
+    def test_a_report_that_cannot_be_read_is_a_named_project(self):
+        # B11: a missing or empty report is a run that did not end well, never a crash.
+        good = self._report("8101", finished="2026-12-01T00:00:00Z")
+        folder = Path(tempfile.mkdtemp(prefix="ab-last-", dir=shop().dir))
+        empty = folder / "empty.json"
+        empty.write_text("", encoding="utf-8")
+        for broken in (str(folder / "absent.json"), str(empty)):
+            with self.subTest(broken=Path(broken).name):
+                decision = ab_spec.pre_sprint("orchard", [good, broken])
                 self.assertFalse(decision.ok)
                 self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
                 self.assertEqual(decision.named, ["orchard"])
+    def test_a_window_shorter_than_asked_is_named_as_short(self):
+        # B13: fewer runs than the window is not evidence either way.
+        good = self._report("8201", finished="2026-12-01T00:00:00Z")
+        policy = write_json({"schema": "bvh.ab.policy/1",
+                             "last_runs": {"window": 3}})
+        decision = ab_spec.pre_sprint("orchard", [good], str(policy))
+        self.assertFalse(decision.ok)
+        self.assertEqual(decision.codes(), ["ab_last_runs_short"])
+        self.assertEqual(decision.named, ["orchard"])
+
+    def test_the_window_is_ordered_by_each_runs_own_finish_time(self):
+        # B13: "last" is by finish time, and one good run in the window is enough.
+        old_bad = self._report("8301", status="incomplete",
+                               finished="2026-12-01T00:00:00Z")
+        newer_good = self._report("8302", finished="2026-12-02T00:00:00Z")
+        newest_good = self._report("8303", finished="2026-12-03T00:00:00Z")
+        # given oldest-last on purpose: the order of the arguments means nothing
+        decision = ab_spec.pre_sprint("orchard", [newer_good, old_bad, newest_good])
+        self.assertTrue(decision.ok, decision.detail())
+        decision = ab_spec.pre_sprint("orchard", [old_bad, newer_good, newest_good])
+        self.assertTrue(decision.ok, decision.detail())
 
 
 if __name__ == "__main__":

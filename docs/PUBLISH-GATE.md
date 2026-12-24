@@ -2,46 +2,52 @@
 
 What this document is: the spec `packages/arguspilot/publish_gate.py` implements,
 and the answer to "may this run publish?" for one project's publish path. It is
-the S10 leg of RUN-3 (plan table 5 #8, #27, #37) and it is written before a
-target project is onboarded, because RUN-3's live publish on a real target is that
-target's onboarding (`docs/ONBOARDING.md`), not this build.
+the S10 leg of RUN-3 (plan table 5 #8, #27, #37). The live publish on a real
+target — with the target's own credential and its own read-back — is that
+target's onboarding (the plan's `docs/ONBOARDING.md`, written by S-E2Ea; it is not
+in this tree yet), not this build.
 
 ## The rule
 
 A project publishes an artifact only when **all** of these hold:
 
-1. **The config is merged `main`'s.** The pipeline document was read from `main`,
-   never from a pull request's head. A publish step whose config came from the
-   pull request it is testing is the failure RUN-3 names: the PR would carry the
-   rules that admit it.
+1. **The config is merged `main`'s.** The gate reads the config itself, with git,
+   from the commit the named remote-tracking ref points at
+   (`git show <commit>:<path>`) — never from the work tree, and never from a word
+   inside the document. The run must also declare the sha256 of the config it
+   loaded, and that must be the hash of the bytes the gate read. A pipeline that
+   read a doctored copy from a pull request's head is refused, and so is one that
+   drops a gate there and says `config_ref: main`.
 2. **The run is a push on `main`.** A publish credential is scoped to a
-   deployment from `main`. A run triggered by a pull request, a merge request, a
-   tag or a branch other than `main` is granted no credential and publishes
-   nothing.
-3. **Every gate the config names passed on this artifact.** Not on an earlier
-   artifact, not on the previous run: the run's own report names a result per
-   gate, for the artifact it is about to publish.
-4. **The artifact is complete.** A partially written or truncated file is not
-   publishable. A `warn` is tolerated only while the output survives it: a WARN
-   that corrupts the output is a failed publish (table 5 #27).
+   deployment from `main`. A run triggered by a pull request, or a push on any
+   other ref, is granted no credential and publishes nothing.
+3. **Every gate the config names passed on *this* artifact.** A gate result is a
+   result only when it carries the artifact's sha256; one that names another
+   artifact, or none, is no result. A gate the config names and the run omits is
+   refused, and a failure in a gate the config does *not* name is refused too: a
+   failed gate the config forgets is still a failed gate.
+4. **The artifact on disk is the artifact the gates passed.** The gate opens the
+   file, counts its bytes, hashes them, and compares both with the run's
+   declaration. A partially written or truncated file is not publishable, and a
+   `warn` is tolerated only while the output survives it (table 5 #27).
 5. **The ticket is open.** A closed ticket publishes nothing (table 5 #27,
    CLO-3).
-6. **The write passes the scan.** The record the publish leaves behind is an
-   outbound write and passes `core/outbound_scan.py` (STO-6) first. With no
-   policy naming a wired engine the fail-closed stub refuses, and so does this
-   gate.
+6. **The write passes the scan.** The permission the gate writes is an outbound
+   write and passes `core/outbound_scan.py` (STO-6) first. With no policy naming
+   a wired engine the fail-closed stub refuses, and so does this gate.
 7. **A "cannot publish" claim is proven, not asserted.** A park needs a *probe*
-   (the attempt, and that it was refused) **and** a *positive control*: a publish
-   record showing the same stage and the same credential working on the same
-   target. A probe alone is a claim (table 5 #37, COU-3).
+   (the attempt, and that it was refused) **and** a *positive control*: the
+   receipt of **another** run, with the same credential name and the same target
+   and a read-back of what the target holds. A probe alone, this run's own
+   record, or a hand-typed file is refused (table 5 #37, COU-3).
 
-## The two documents
+## The two documents it reads
 
-`--pipeline` — the config, as read from merged `main`:
+`--pipeline` — the config's path *inside the repository* (the gate reads the
+document from the commit; the path is only where to look):
 
 ```json
 {"schema": "bvh.publish.pipeline/1",
- "config_ref": "main",
  "publish": {"stage": "publish", "credential": "PUBLISH_TOKEN",
              "gates": ["suite", "counts", "replay"]}}
 ```
@@ -51,58 +57,66 @@ A project publishes an artifact only when **all** of these hold:
 ```json
 {"schema": "bvh.publish.run/1",
  "run_id": "run-101", "trigger": "push", "ref": "refs/heads/main",
- "target": "docs-site",
- "gates": {"suite": {"status": "pass"}, "counts": {"status": "warn"},
-           "replay": {"status": "pass"}},
- "artifact": {"path": "dist/report.json", "sha256": "<64 hex>", "bytes": 42,
+ "target": "docs-site", "config_sha256": "<64 hex>",
+ "gates": {"suite": {"status": "pass", "artifact_sha256": "<64 hex>"},
+           "counts": {"status": "warn", "artifact_sha256": "<64 hex>"},
+           "replay": {"status": "pass", "artifact_sha256": "<64 hex>"}},
+ "artifact": {"path": "dist/report.json", "bytes": 42, "sha256": "<64 hex>",
               "written": true, "complete": true},
  "ticket": {"key": "PROJ-11", "state": "open"},
  "claim": {"kind": "cannot_publish",
            "probe": {"attempted": true, "refused": true, "reason": "..."},
-           "control": {"record": "control.record.json"}}}
+           "control": {"receipt": "receipts/run-77.json"}}}
 ```
 
-`claim` is present only when the run parks. `control.record` is a path, absolute
-or relative to the run document's folder.
+`artifact.path` is absolute, or relative to the run document's own folder.
+`claim` is present only when the run parks. The credential is a **name**: its
+value is never read, held, written or printed by this gate; minting and scoping it
+is the pipeline's job.
 
-The credential is a **name**. Its value is never read, held, written or printed
-by this gate; minting and scoping it is the pipeline's job, and the name in the
-record is the scope the pipeline must use.
+## The two records, and what is refused
 
-## The record, and what is refused
+On `publish yes` the gate writes `<out>/publish.json`, atomically — the
+**permission**: one `bvh.publish.record/1` naming the run, the target, the stage,
+the artifact and its sha256 and byte count, every gate's answer, the credential
+name, and the config's commit and document hash. On a refusal nothing is written,
+and a stale `publish.json` left in `--out` is removed: an empty folder is the
+evidence of refusal.
 
-On `publish yes` the gate writes `<out>/publish.json` — one
-`bvh.publish.record/1` document naming the run, the target, the stage, the
-artifact and its sha256, every gate's answer, the credential name, the config's
-ref and the sha256 of the config document it read. On a refusal nothing is
-written: an empty output folder is the evidence that no artifact and no
-credential left the gate.
+The **receipt** is not written here. The publish step writes `receipt.json` after
+the deploy, with what it read back from the target:
+
+```json
+{"schema": "bvh.publish.receipt/1", "run_id": "run-77",
+ "credential": "PUBLISH_TOKEN", "target": "docs-site",
+ "artifact": {"path": "dist/report.json", "sha256": "<64 hex>"},
+ "read_back": {"sha256": "<64 hex>", "bytes": 42},
+ "at": "2026-12-19T23:00:00Z"}
+```
 
 | code | when |
 |---|---|
-| `publish_config_not_main` | the config's `config_ref` is not `main` |
-| `publish_credential_on_pr` | the run is not a push on `refs/heads/main` (a pull request is the named case) |
+| `publish_config_unreadable` | the ref names no commit, or the config is not a UTF-8 JSON object at that commit |
+| `publish_config_not_main` | the run declares another config than the one at `main` |
+| `publish_credential_on_pr` | the run is not a push on `refs/heads/main` |
 | `publish_gate_missing` | the config names a gate the run reports nothing for |
-| `publish_gate_failed` | a named gate answered `fail` |
-| `publish_output_corrupt` | the artifact was not written, is not complete, or carries no sha256 |
+| `publish_gate_failed` | a named gate failed, or a gate the config does not name failed |
+| `publish_gate_elsewhere` | a gate passed on another artifact, or names none |
+| `publish_output_corrupt` | the artifact is not written, not complete, unreadable, or its bytes or sha256 differ from the declaration |
 | `publish_ticket_closed` | the ticket's state is not `open` |
-| `publish_claim_unproven` | a park claim with no probe, or no positive control that shows a good publish |
-| `publish_scan_refused` | the outbound scan refused the record (STO-6) |
-| `publish_invalid` | either document is not of its schema, or misses a field this gate reads |
+| `publish_claim_unproven` | a park without a probe, without a control, or with a control that is no other run's receipt on that target |
+| `publish_scan_refused` | the outbound scan refused the permission (STO-6) |
+| `publish_invalid` | either document is not of its schema, or carries a field this gate does not read |
 | `inputs_incomplete`, `inputs_none`, `input_*` | an input file is missing, empty, unreadable or duplicated — `core/gate_base.py`'s counted refusal (CTL-2) |
 
-Exit status: `0` publish allowed, `1` refused, `3` the park claim was accepted
-and there is nothing to publish.
+Exit status: `0` publish allowed, `1` refused, `3` the park claim was accepted.
 
 ## What this gate takes on trust, and what it does not show
 
-It trusts the run's own report: the gate results, the artifact's `complete` flag
-and its sha256, and the ticket's state. Whoever can write those files can write
-the answer — the same limit `core/sprint_ab.py` states for its arms. What is
-*not* taken on trust is the config's origin: `config_ref` is read from the
-document, and a pipeline that read its config from a PR head says so or lies;
-the pinned check and the required CI on `main` are what make the lie detectable.
+It trusts the run's own report for the gate *statuses* and the ticket state, and
+it reads the artifact and the config itself: whoever writes the run document can
+still claim a gate passed, but not that a file is what it is not. The pinned
+check and the required CI on `main` are what make a doctored pipeline visible.
 
-This gate mints no credential and performs no deployment. The live publish on a
-real target, with the target's own credential and its own read-back, is that
-target's onboarding; RUN-3's live leg is deferred there (`docs/ONBOARDING.md`).
+This gate mints no credential and performs no deployment. The live publish, and
+the receipt that proves it, are the target's onboarding.

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """count_rows — the counting script a project registers (PUB-1a).
 
-usage: python count_rows.py <corpus folder>
+usage: python count_rows.py <rows.jsonl> <classes.txt>
 
-The folder holds `rows.jsonl` (one JSON object per line) and `expected.json`,
-whose `classes` are the declared classes. One JSON object on stdout, exit 0:
-`rows`, `per_class`, `duplicate`, `contrary`, `unclassifiable`, `total`.
+`classes.txt` holds one declared class per line. One JSON object on stdout, exit
+0: `rows`, `per_class`, `duplicate`, `contrary`, `unclassifiable`, `total`.
 
 Each row is accounted exactly once, in this order:
 
@@ -15,15 +14,13 @@ Each row is accounted exactly once, in this order:
     its representative);
   * a representative whose id carries two different `result` values across its
     rows is `contrary`, and is in no class total;
-  * a representative whose `class` is not one of the declared classes is
-    `unclassifiable`;
+  * a representative whose `class` is not a declared class is `unclassifiable`;
   * every other representative counts once, in its class.
 
 So `rows == duplicate + contrary + unclassifiable + total`, always: a script that
 drops a row it does not like breaks that sum, and the registration check says so.
 """
 import json
-import os
 import sys
 
 
@@ -67,21 +64,12 @@ def tally(rows_path, classes):
 
 
 def main(argv):
-    if len(argv) != 2:
-        print("usage: count_rows.py <corpus folder>", file=sys.stderr)
+    if len(argv) != 3:
+        print("usage: count_rows.py <rows.jsonl> <classes.txt>", file=sys.stderr)
         return 2
-    folder = argv[1]
-    try:
-        with open(os.path.join(folder, "expected.json"), encoding="utf-8") as handle:
-            classes = json.load(handle)["classes"]
-    except (OSError, ValueError, KeyError) as exc:
-        print("the corpus declares no classes: %s" % (exc,), file=sys.stderr)
-        return 2
-    if not isinstance(classes, list):
-        print("the corpus declares no classes", file=sys.stderr)
-        return 2
-    print(json.dumps(tally(os.path.join(folder, "rows.jsonl"), classes),
-                     sort_keys=True))
+    classes = [line.strip() for line in open(argv[2], encoding="utf-8")
+               if line.strip()]
+    print(json.dumps(tally(argv[1], classes), sort_keys=True))
     return 0
 
 

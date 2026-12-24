@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 """A count script that counts rows, not ids: the duplicate row twice (PUB-1a).
 
-Kept as the red twin of the registration check. It answers with a total that is
-too high and a per-class split that counts the duplicate, so it must never be
-registered.
+usage: python wrong_duplicate.py <rows.jsonl> <classes.txt>
+
+Kept as the red twin of the registration check: the total is too high and the
+per-class split counts the duplicate, so it must never be registered.
 """
 import json
-import os
 import sys
 
 
 def main(argv):
-    folder = argv[1]
-    with open(os.path.join(folder, "expected.json"), encoding="utf-8") as handle:
-        classes = json.load(handle)["classes"]
+    classes = [line.strip() for line in open(argv[2], encoding="utf-8")
+               if line.strip()]
     per_class = {}
     unclassifiable = 0
     rows = 0
-    for line in open(os.path.join(folder, "rows.jsonl"), encoding="utf-8"):
+    for line in open(argv[1], encoding="utf-8"):
         if not line.strip():
             continue
         rows += 1

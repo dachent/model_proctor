@@ -1,12 +1,8 @@
 {
   "schema": "bvh.ab.policy/1",
-  "note": "Shipped defaults for every project's A/B (AB-1: standard procedure, config may tighten, never disable; validation refuses a loosening). A project's own policy file names only the keys it changes, and every change must go in the tightening direction: enabled stays true, arms and repeats may only rise, the waiver may only become less automatic, the dirty tree may only be refused, and the last-runs window may only widen.",
+  "note": "Shipped defaults for every project's A/B (AB-1: standard procedure, the config may tighten and never disable; validation refuses a loosening and an unknown key at any depth). Every key here has an effect in packages/arguspilot/ab_spec.py: enabled gates the gate itself, waiver.owner_source makes every waiver carry an owner source id, comparability.dirty_tree refuses a working tree that is not the commit, comparability.a_status refuses an A that did not end complete, and last_runs.window is how many of the most recent runs must have ended well.",
   "enabled": true,
-  "arms": 3,
-  "repeat_runs": 1,
-  "planted_outputs": "every",
-  "waiver": {"auto": false, "owner_source": true},
-  "noise_floor": {"repeats": 1},
-  "comparability": {"dirty_tree": "refuse"},
+  "waiver": {"owner_source": true},
+  "comparability": {"dirty_tree": "refuse", "a_status": "complete"},
   "last_runs": {"window": 1}
 }

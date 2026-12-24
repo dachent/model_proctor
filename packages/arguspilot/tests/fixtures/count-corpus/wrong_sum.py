@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """A count script whose parts do not add up: one more row than it accounts (PUB-1a).
 
-The per-class split and every accounting part are the correct answer, and the row
-count is not: `rows` says 9 where duplicate + contrary + unclassifiable + total
-is 8. A count whose own arithmetic fails is not a count, and must never be
-registered.
+usage: python wrong_sum.py <rows.jsonl> <classes.txt>
+
+The split and every accounting part are right and `rows` says one more than the
+parts add up to. A count whose own arithmetic fails is not a count.
 """
 import json
 import os
@@ -16,10 +16,9 @@ import count_rows  # noqa: E402
 
 
 def main(argv):
-    folder = argv[1]
-    with open(os.path.join(folder, "expected.json"), encoding="utf-8") as handle:
-        classes = json.load(handle)["classes"]
-    answer = count_rows.tally(os.path.join(folder, "rows.jsonl"), classes)
+    classes = [line.strip() for line in open(argv[2], encoding="utf-8")
+               if line.strip()]
+    answer = count_rows.tally(argv[1], classes)
     answer["rows"] = answer["rows"] + 1
     print(json.dumps(answer, sort_keys=True))
     return 0
