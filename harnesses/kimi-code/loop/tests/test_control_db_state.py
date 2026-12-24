@@ -871,15 +871,16 @@ class Round2(_Case):
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("import_id", run.stderr)
 
-    def test_a_refused_bind_blocks_until_a_later_one_applies(self):
+    def test_the_last_written_bind_wins_whatever_its_revision(self):
+        """Rule 4: the written order decides a bind; there is no CAS to lose."""
         self.imported()
         self.tick()
         loop_id = loopctl.loop_id_of(self.state_dir)
         entry = loopctl._snapshot_loop(loop_state.LoopClient(self.store()),
                                        loop_id) or {}
         current = int(entry.get("revision") or 0)
-        stalled = loop_state.LoopClient(self.store())
-        stalled.submit("loop_bind", {
+        older = loop_state.LoopClient(self.store())
+        older.submit("loop_bind", {
             "loop_id": loop_id,
             "installed": {"session_id": "sess-new",
                           "state_dir": str(self.state_dir)},
@@ -889,13 +890,31 @@ class Round2(_Case):
         allowed, reason = loopctl.advancement_for_session(self.root,
                                                           "sess-new")
         self.assertFalse(allowed, reason)
+        self.assertIn("job0_never_ran", reason)   # bound, no run: never refused
+        self.assertNotIn("bind_refused", reason)
+
+    def test_a_refused_bind_blocks_until_a_later_one_applies(self):
+        """N3: a bind refused for its own reason blocks its session, and a
+        later bind to the same dir settles it."""
+        self.imported()
+        self.tick()
+        stalled = loop_state.LoopClient(self.store())
+        stalled.submit("loop_bind", {          # no loop_id: the handler refuses
+            "installed": {"session_id": "sess-new",
+                          "state_dir": str(self.state_dir)},
+            "expected_revision": 0, "actor_role": "owner"},
+            sid="another-caller", timeout=0)
+        self.tick()
+        allowed, reason = loopctl.advancement_for_session(self.root,
+                                                          "sess-new")
+        self.assertFalse(allowed, reason)
         self.assertIn("bind_refused", reason)
         fixed = loop_state.LoopClient(self.store())
         fixed.submit("loop_bind", {
-            "loop_id": loop_id,
+            "loop_id": loopctl.loop_id_of(self.state_dir),
             "installed": {"session_id": "sess-new",
                           "state_dir": str(self.state_dir)},
-            "expected_revision": current, "actor_role": "owner"},
+            "expected_revision": 0, "actor_role": "owner"},
             sid="another-caller", timeout=0)
         self.tick()
         allowed, reason = loopctl.advancement_for_session(self.root,
