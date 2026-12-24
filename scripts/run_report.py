@@ -342,16 +342,17 @@ def _git(root, argv, code, binary=False):
 def _facts(root, suite):
     """What this run measured: the commit, its tree, and whether its own folder was dirty.
 
-    `git status --porcelain --untracked-files=all -- <suite>` compares the index
-    with the content it recorded — a touched time stamp is not a change — and sees
-    an untracked test file the suite folder would run; GIT_OPTIONAL_LOCKS=0 keeps
-    the call from writing a refreshed index.
+    `git status --porcelain --untracked-files=all -- <suite>` is git's answer for
+    the suite folder, with GIT_OPTIONAL_LOCKS=0 so the call writes nothing: a
+    touched time stamp is not a change, an untracked test file is, and the
+    `__pycache__` a run itself leaves is not.
     """
     resolved = _git(root, ["rev-parse", "HEAD", "HEAD^{tree}"], "not_a_repository").split()
     if len(resolved) != 2 or not all(HEX40.match(part) for part in resolved):
         _refuse("not_a_repository", "%s names no commit" % root)
     status = subprocess.run(["git", "-C", root, "status", "--porcelain",
-                             "--untracked-files=all", "--", suite],
+                             "--untracked-files=all", "--", suite,
+                             ":(exclude)**/__pycache__/**", ":(exclude)**/*.pyc"],
                             capture_output=True, timeout=300,
                             env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     return {"commit": resolved[0], "tree": resolved[1],
@@ -584,7 +585,12 @@ def cmd_join(args):
         _refuse("argument_invalid", "--run-id must name the host's run")
     _git(root, ["rev-parse", "--git-dir"], "not_a_repository")
     top = _git(root, ["rev-parse", "--show-toplevel"], "not_a_repository")
-    if os.path.normcase(os.path.abspath(top)) != os.path.normcase(root):
+    try:
+        same = os.path.samefile(top, root)
+    except OSError:
+        same = os.path.normcase(os.path.abspath(top)).replace("\\", "/") == \
+            os.path.normcase(os.path.abspath(root)).replace("\\", "/")
+    if not same:
         _refuse("root_not_top", "%s is not the top of its tree (%s)" % (root, top))
     resolved = _git(root, ["rev-parse", "%s^{commit}" % args.sha,
                            "%s^{commit}^{tree}" % args.sha], "sha_invalid").split()

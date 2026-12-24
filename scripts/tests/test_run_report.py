@@ -525,9 +525,13 @@ class Measured(unittest.TestCase):
         os.utime(base / "tests/test_a.py", None)       # a time stamp, not a change
         program(["run", "--suite", "tests", "--out", "r2.json"], base)
         self.assertIs(report(base / "r2.json")["dirty"], False)
-        (base / "tests/test_new.py").write_text(SAME, encoding="utf-8")
+        (base / "tests/__pycache__").mkdir()           # what a run itself leaves
+        (base / "tests/__pycache__/test_a.cpython-310.pyc").write_bytes(b"x")
         program(["run", "--suite", "tests", "--out", "r3.json"], base)
-        self.assertIs(report(base / "r3.json")["dirty"], True)
+        self.assertIs(report(base / "r3.json")["dirty"], False)
+        (base / "tests/test_new.py").write_text(SAME, encoding="utf-8")
+        program(["run", "--suite", "tests", "--out", "r4.json"], base)
+        self.assertIs(report(base / "r4.json")["dirty"], True)
 
     def test_a_tree_that_is_no_repository_is_refused(self):
         base = tree({"tests/test_a.py": SAME}, repo=False)
