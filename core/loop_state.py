@@ -131,14 +131,20 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def _newest_order(folder):
-    """The newest number in one session folder: requests and live reserves."""
+def _newest_order(folder, skip=None):
+    """The newest number in one session folder: requests and live reserves.
+
+    `skip` leaves one name out — the caller's own reserve, so that the listing
+    after taking it shows only what other writers have (rule 1).
+    """
     best = 0
     try:
         names = [one.name for one in Path(folder).iterdir()]
     except OSError:
         return 0
     for name in names:
+        if skip is not None and name == skip:
+            continue
         if name.startswith("req-"):
             part = name[4:].split("-", 1)[0]
         elif name.startswith(".reserve-"):
@@ -1136,14 +1142,16 @@ class LoopClient:
             sid = sid_for(sid)
         # Rule 1: the order is the writer's. The number is max(the clock, the
         # newest number already in this session's folder + 1), taken by an
-        # exclusive reserve file that is repeated on collision — so two writers
-        # never get the same number and a clock set back does not matter.
+        # exclusive reserve file named for the number itself — so two writers
+        # never get the same number and a clock set back does not matter. The
+        # winner lists the folder once more without its own reserve: the other
+        # writer deletes its reserve only after writing the request, so a
+        # request (or a live reserve) at or above ours means take the next.
         folder = Path(self.store.spool) / str(sid)
         folder.mkdir(parents=True, exist_ok=True)
         for _attempt in range(50):
             candidate = max(time.time_ns(), _newest_order(folder) + 1)
-            reserve = folder / (".reserve-%d-%s"
-                                % (candidate, uuid.uuid4().hex[:8]))
+            reserve = folder / (".reserve-%d" % candidate)
             try:
                 handle = os.open(str(reserve),
                                  os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -1151,6 +1159,8 @@ class LoopClient:
             except FileExistsError:
                 continue
             try:
+                if _newest_order(folder, skip=reserve.name) >= candidate:
+                    continue        # another writer took this number first
                 request_id = "%020d-%s" % (candidate, uuid.uuid4().hex[:8])
                 # the spool's register revision is the tickets' and rulings'
                 # one; a loop has none, so the request carries 0 and its own

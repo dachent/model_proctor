@@ -25,6 +25,7 @@ import dataclasses
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1837,6 +1838,118 @@ class OrderNumbers(_Base):
             one.join(10)
         self.assertEqual(len(seen), 40)
         self.assertEqual(len(set(seen)), 40)
+
+    def test_a_coarse_frozen_clock_gives_every_writer_its_own_number(self):
+        """Rule 1: the number itself is exclusive — 8 threads, one clock step."""
+        self.create()
+        store = self.store()
+        seen = []
+        import threading
+        real = loop_state.time.time_ns
+        frozen = real() // 15_000_000 * 15_000_000    # Windows' 15.6 ms tick
+        barrier = threading.Barrier(8)
+
+        def writer():
+            client = loop_state.LoopClient(store)
+            for _ in range(20):
+                barrier.wait()
+                seen.append(client.submit("journal_append", {
+                    "source": "runner", "journal_id": "ord",
+                    "record": {"event": "e"}, "actor_role": "governor"},
+                    timeout=0)["request_id"])
+        try:
+            loop_state.time.time_ns = lambda: frozen
+            threads = [threading.Thread(target=writer) for _ in range(8)]
+            for one in threads:
+                one.start()
+            for one in threads:
+                one.join(30)
+        finally:
+            loop_state.time.time_ns = real
+        numbers = [int(one.split("-")[0]) for one in seen]
+        self.assertEqual(len(numbers), 160)
+        self.assertEqual(len(set(numbers)), 160, sorted(numbers)[:5])
+
+    def test_two_processes_frozen_on_the_same_clock_share_no_number(self):
+        """Rule 1 across processes: the same frozen number for both writers."""
+        self.create()
+        store = self.store()
+        folder = Path(store.spool)
+        code = (
+            "import sys; sys.path[:0]=[%r, %r]\n"
+            "import loop_state\n"
+            "loop_state.time.time_ns = lambda: 7_000_000_000_000_000_000\n"
+            "store = loop_state.Store(loop_state.MODE_CONTROL, %r, %r)\n"
+            "client = loop_state.LoopClient(store)\n"
+            "for _ in range(20):\n"
+            "    print(client.submit('journal_append', {'source': 'runner',\n"
+            "        'journal_id': 'ord', 'record': {'event': 'e'},\n"
+            "        'actor_role': 'governor'}, timeout=0)['request_id'])\n"
+            % (str(Path(loop_state.__file__).parent),
+               str(Path(loop_state.__file__).parent),
+               str(store.loop_root), str(store.db)))
+        runs = [subprocess.Popen([sys.executable, "-c", code],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, cwd=str(self.tmp))
+                for _ in range(2)]
+        numbers = []
+        for one in runs:
+            out, err = one.communicate(timeout=120)
+            self.assertEqual(one.returncode, 0, err)
+            numbers.extend(int(line.split("-")[0])
+                           for line in out.split() if line)
+        self.assertEqual(len(numbers), 40)
+        self.assertEqual(len(set(numbers)), 40, sorted(numbers)[:5])
+        self.assertTrue(folder.is_dir())
+
+    def test_the_reserve_is_named_for_the_number_itself(self):
+        """Rule 1: `.reserve-<number>`, one name per number, no random tail."""
+        self.create()
+        store = self.store()
+        seen = {}
+        real = state_service.write_request
+
+        def spy(spool, request):
+            folder = Path(spool) / request.sid
+            seen["reserves"] = sorted(one.name for one in folder.iterdir()
+                                      if one.name.startswith(".reserve-"))
+            return real(spool, request)
+        state_service.write_request = spy
+        try:
+            out = loop_state.LoopClient(store).submit(
+                "journal_append", {"source": "runner", "journal_id": "ord",
+                                   "record": {"event": "e"},
+                                   "actor_role": "governor"}, timeout=0)
+        finally:
+            state_service.write_request = real
+        number = int(out["request_id"].split("-")[0])
+        self.assertEqual(seen["reserves"], [".reserve-%d" % number])
+
+    def test_the_second_listing_backs_off_a_number_another_writer_took(self):
+        """Rule 1: after the reserve is ours, a request at our number wins."""
+        self.create()
+        store = self.store()
+        real = loop_state._newest_order
+        planted = 10 ** 20
+        calls = {"n": 0}
+
+        def newest(folder, skip=None):
+            calls["n"] += 1
+            seen = real(folder, skip=skip)
+            # the first look is the writer's own; the listing after the reserve
+            # shows another writer's request at a higher number
+            return seen if calls["n"] == 1 else max(seen, planted)
+
+        loop_state._newest_order = newest
+        try:
+            out = loop_state.LoopClient(store).submit(
+                "journal_append", {"source": "runner", "journal_id": "ord",
+                                   "record": {"event": "e"},
+                                   "actor_role": "governor"}, timeout=0)
+        finally:
+            loop_state._newest_order = real
+        self.assertGreaterEqual(calls["n"], 2, "the second listing never ran")
+        self.assertGreater(int(out["request_id"].split("-")[0]), planted)
 
 
 class StrictOrderEdits(_Base):
