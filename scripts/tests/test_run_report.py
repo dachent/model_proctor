@@ -202,6 +202,45 @@ class Shared(unittest.TestCase):
 USES = '''import unittest
 from helper_mod import Shared
 '''
+KIT_MODULE = '''import unittest
+
+
+def setUpModule():
+    raise unittest.SkipTest("no tool here")
+
+
+class Kit(unittest.TestCase):
+    def test_one(self):
+        pass
+
+    def test_two(self):
+        pass
+'''
+KIT_USES = '''from kit_module import Kit
+'''
+TWINS = '''import unittest
+
+
+def make(skips):
+    class Named(unittest.TestCase):
+        @classmethod
+        def setUpClass(cls):
+            if skips:
+                raise unittest.SkipTest("no")
+
+        def test_one(self):
+            pass
+    return Named
+
+
+P = make(True)
+Q = make(False)
+
+
+def load_tests(loader, tests, pattern):
+    case = Q("test_one")
+    return unittest.TestSuite([P("test_one"), case, case])
+'''
 MADE = '''import unittest
 
 
@@ -532,7 +571,7 @@ class Crash(unittest.TestCase):
         document = report(base / "r.json")
         self.assertEqual(document["status"], "failed")
         self.assertEqual(len(document["tests"]), 1)
-        self.assertIn("2 tests collected, 1 have no row", document["note"])
+        self.assertIn("1 ids are collected more than once", document["note"])
 
     def test_a_row_with_no_collected_test_is_failed(self):
         base = tree({"tests/test_ghost.py": GHOST})
@@ -559,6 +598,21 @@ class Crash(unittest.TestCase):
         self.assertEqual(rows, {"tests/helper_mod.py::Shared.setUpClass": "skipped",
                                 "tests/test_made.py::make.<locals>.Named.setUpClass":
                                     "error"})
+
+    def test_a_helper_s_setUpModule_skip_covers_the_imported_class(self):
+        base = tree({"tests/kit_module.py": KIT_MODULE, "tests/test_uses.py": KIT_USES})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "complete", document.get("note"))
+        self.assertEqual(results(document),
+                         {"tests/kit_module.py::kit_module.setUpModule": "skipped"})
+
+    def test_a_twins_plan_is_named_not_shared(self):
+        base = tree({"tests/test_twins.py": TWINS})
+        program(["run", "--suite", "tests", "--out", "r.json"], base)
+        document = report(base / "r.json")
+        self.assertEqual(document["status"], "failed")
+        self.assertIn("collected more than once", document["note"])
 
     def test_a_ship_to_a_junction_and_a_short_root_is_the_same_tree(self):
         base = tree({"tests/test_a.py": SAME})
@@ -819,6 +873,23 @@ class Join(unittest.TestCase):
         self.assertEqual(document["refused"], code)
         self.assertEqual(document["code"], code)
 
+    def test_a_root_through_a_junction_and_a_short_name_is_the_same_tree(self):
+        link = Path(tempfile.mkdtemp(prefix="run-report-join-link-")) / "tree"
+        junction(link, self.case)
+        try:
+            for root in (str(link), short_path(self.case)):
+                if not root:
+                    continue
+                outcome = program(["join", "--root", root, "--manifest",
+                                   "docs/ab/m.json", "--suites", "reports",
+                                   "--outputs", "out", "--run-id", "9",
+                                   "--attempt", "1", "--sha", "HEAD",
+                                   "--out", "via.json"], self.case)
+                self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+                self.assertEqual(report(self.case / "via.json")["tree_sha"], self.tree_sha)
+        finally:
+            os.rmdir(link)
+
     def test_the_report_has_the_page_s_fields_and_computed_hashes(self):
         status, _ = self.answer("--out", "rep.json")
         self.assertEqual(status, 0)
@@ -983,6 +1054,48 @@ class Join(unittest.TestCase):
                 self.assertNotEqual(digest, hashlib.sha256(first_blob).hexdigest())
             else:
                 self.assertEqual(digest, hashlib.sha256(expect).hexdigest())
+
+
+class Shortfall(unittest.TestCase):
+    """The five shapes a plan can take, as the reviewer's dup.py puts them."""
+
+    def test_the_five_shapes(self):
+        module = load_module()
+
+        class Named(unittest.TestCase):
+            def test_x(self):
+                pass
+
+            def test_y(self):
+                pass
+
+        Twin = type("Named", (unittest.TestCase,), {"test_x": lambda s: None,
+                                                    "test_y": lambda s: None})
+        here = sys.modules[__name__]
+        ids = ["%s.Named.test_x" % __name__, "%s.Named.test_y" % __name__]
+
+        class Rows:
+            shouldStop = False
+
+            def __init__(self, rows, hooks=()):
+                self._rows, self.hooks = rows, list(hooks)
+
+            def case_rows(self):
+                return self._rows
+
+        def plan(*classes):
+            return [(key, klass, here) for klass in classes for key in ids]
+
+        twice = module._shortfall(Rows(ids), plan(Named, Twin))
+        self.assertIn("2 ids are collected more than once", twice)
+        self.assertIn("test_x", twice)
+        self.assertIn("collected more than once", module._shortfall(Rows(ids), plan(Named, Named)))
+        self.assertIn("collected more than once", module._shortfall(Rows(ids + ids),
+                                                                    plan(Named, Twin)))
+        self.assertIsNone(module._shortfall(Rows(ids), plan(Named)))
+        lost = module._shortfall(Rows(ids[:1]), plan(Named))
+        self.assertIn("2 tests collected, 1 have no row", lost)
+        self.assertIn("%s.Named.test_y" % __name__, lost)
 
 
 class RealTree(unittest.TestCase):

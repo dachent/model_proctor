@@ -422,46 +422,54 @@ def _hook_owner(description):
     return hook, None, None, name
 
 
-def _cover(hook, owner):
-    """A setUp hook's row accounts for the tests it took away, by object, never by text."""
-    name, module, covered, text = hook
-    klass, collected_from = owner
-    qualified = "%s.%s" % (getattr(collected_from, "__name__", ""),
-                           getattr(klass, "__qualname__", ""))
-    if name == "setUpClass":
-        return (covered is not None and covered is klass) or text == qualified
-    if name == "setUpModule":
-        return ((module is not None and module is collected_from)
-                or text == getattr(collected_from, "__name__", None))
-    return False                               # a tearDown row accounts for nothing
+def _owner(klass, module):
+    """The name a class hook row carries for this class."""
+    return "%s.%s" % (getattr(module, "__name__", ""), getattr(klass, "__qualname__", ""))
+
+
+def _covers_class(hook, klass, module):
+    """A setUpClass row covers its own class: by object, else by the name it carries."""
+    name, _module, covered, text = hook
+    if name != "setUpClass":
+        return False
+    if covered is not None:
+        return covered is klass
+    return text == _owner(klass, module)
+
+
+def _covers_module(hook, klass, module):
+    """A setUpModule row covers the module unittest called: the class's, not only the file's."""
+    name, hook_module, _covered, _text = hook
+    if name != "setUpModule" or hook_module is None:
+        return False
+    return hook_module in (module, sys.modules.get(getattr(klass, "__module__", "")))
 
 
 def _shortfall(result, planned):
-    """(note or None): every planned test has a row, or a setUp hook's row says why.
+    """(note or None): one row per collected test, or a setUp hook's row says why.
 
-    `planned` holds one (id, class, module) per collected test, duplicates and all,
-    so a plan of two with one row is short by one even when the row exists.
+    `planned` holds one (id, class, module) per collected test. An id collected more
+    than once cannot be accounted for at all, so it is named and the run is short;
+    after that every id belongs to one class, and a missing one is covered by a
+    setUpClass row of its class or a setUpModule row of its module — a tearDown row
+    covers nothing.
     """
     rows = result.case_rows()
-    seen = Counter(rows)
-    wanted = Counter(key for key, _klass, _module in planned)
-    extra = [key for key in rows if key not in wanted]
+    counts = Counter(key for key, _klass, _module in planned)
+    twice = sorted(key for key, count in counts.items() if count > 1)
+    if twice:
+        return "%d ids are collected more than once: %s" % (len(twice), twice[:2])
+    extra = [key for key in rows if key not in counts]
     if extra:
         return "%d rows name no collected test: %s" % (len(extra), extra[:2])
-    short, named = 0, []
-    for key, count in wanted.items():
-        deficit = count - seen.get(key, 0)
-        if deficit <= 0:
-            continue
-        owners = [one[1:] for one in planned if one[0] == key]
-        covered = sum(1 for owner in owners
-                      if any(_cover(hook, owner) for hook in result.hooks))
-        if deficit - covered > 0:
-            short += deficit - covered
-            named.append(key)
-    if short:
+    seen = set(rows)
+    lost = [one for one in planned
+            if one[0] not in seen
+            and not any(_covers_class(hook, one[1], one[2])
+                        or _covers_module(hook, one[1], one[2]) for hook in result.hooks)]
+    if lost:
         return "%d tests collected, %d have no row and no setUp hook: %s" % (
-            len(planned), short, named[:2])
+            len(planned), len(lost), [one[0] for one in lost][:2])
     if result.shouldStop:
         return "the run stopped after %d of %d collected tests" % (
             len(result.case_rows()), len(planned))
