@@ -291,23 +291,10 @@ def _text(call, name, value):
 def _validated(config):
     """The project config, validated by P1's one validator.
 
-    `settings` is S-PLN-B's key to add (the lead's ruling of 2026-12-24 gives the
-    release refs there). Until that validator knows it, its refusal of the unknown
-    key is answered by validating the rest of the config and carrying the block
-    beside it; every other refusal comes back untouched, and the moment the
-    validator accepts the key the first call is the one that runs.
+    P1 owns the shape, `data_policy` and `settings.release_refs` (S-PLN-B, the
+    lead's ruling of 2026-12-24); a config it refuses is never read for settings.
     """
-    try:
-        return project_config.validate(config)
-    except ifc.InterfaceRefused as exc:
-        if "settings" not in str(exc) or "unknown key" not in str(exc):
-            raise
-        rest = {name: value for name, value in config.items()
-                if name != "settings"}
-        validated = project_config.validate(rest)
-        if "settings" in config:
-            validated["settings"] = config["settings"]
-        return validated
+    return project_config.validate(config)
 
 
 # -- the reads ----------------------------------------------------------------

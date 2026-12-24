@@ -83,14 +83,9 @@ def config(**over):
             "policy": {},
             "data_policy": dict(DATA_POLICY)}
     base.update(over)
-    try:
-        return project_config.validate(dict(base, settings=settings))
-    except ifc.InterfaceRefused:
-        # P1's validator does not know `settings` yet: the block is carried
-        # beside the validated config, exactly as this module tolerates it
-        validated = project_config.validate(base)
-        validated["settings"] = settings
-        return validated
+    # P1 owns `settings.release_refs`: the fixture config is the shipped shape,
+    # validated by the shipped validator and nothing else
+    return project_config.validate(dict(base, settings=settings))
 
 
 def complete(host=None, tracker=None):
@@ -172,9 +167,13 @@ class Refs(unittest.TestCase):
         self.assertEqual(sorted(set(counted.calls)), sorted([MAIN, INTEGRATION]))
 
     def test_a_ref_that_is_not_text_is_refused(self):
+        # the integration refs are this module's argument, so its own guard is the
+        # one the refusal comes from (P1 refuses a bad release ref even earlier)
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            settings_preflight.governed_refs(
-                config(settings={"release_refs": [""]}))
+            settings_preflight.governed_refs(config(), integration=("",))
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            settings_preflight.governed_refs(config(), integration=[7])
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
     def test_a_baseline_of_the_wrong_shape_is_refused(self):
