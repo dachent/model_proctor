@@ -962,10 +962,14 @@ def _declarations(objs: Objects, base_blobs: Dict[str, str], head_blobs: Dict[st
         later = [sha for sha, status in touches if sha not in after]
         own = _reachable(str(head_sha), graph) if head_sha and SHA40.match(str(head_sha)) \
             else set()
-        # positive evidence, never the absence of a touch: the file as it stands
-        # came with a commit of the PR's own branch or its own merge. A file that
-        # only main brought (an intake) is late for this PR.
-        brought = [sha for sha, status in touches if sha == str(merge) or sha in own]
+        # positive evidence, never the absence of a touch: the commit that left the
+        # file as it stands (head's blob) is on the PR's own branch or is its own
+        # merge. A file only main brought (an intake), or one the branch wrote and
+        # then removed, has no such commit and is late.
+        wanted = head_blobs[path]
+        brought = [sha for sha, status in touches
+                   if (sha == str(merge) or sha in own)
+                   and objs.flat(graph[sha]["tree"]).get(path) == wanted]
         if later or not brought:
             registered = "late"
         else:
