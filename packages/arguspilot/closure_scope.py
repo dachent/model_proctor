@@ -393,6 +393,7 @@ def membership_document(source):
                 % (key, row.get("state"), list(MEMBER_STATES)))
         members[key] = dict(row)
     return {"schema": schema_name, "family": document["family"],
+            "fixture": document.get("fixture"),
             "confirmed_by": confirmed,
             "confirmed_at_ms": document.get("confirmed_at_ms"),
             "members": members}
@@ -473,55 +474,84 @@ def reduction_detector(membership, *, expected=()):
     return decide
 
 
-def run_r3(corpus, membership, *, expected=(), expectations=None):
-    """Run the R3 family through the shipped replay runner.
+def _read_json(path):
+    """One sidecar file as parsed JSON, or None when it cannot be read."""
+    try:
+        return json.loads(Path(str(path)).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
 
-    The corpus is `packages/arguspilot/replay_corpus/fixtures/` and its
-    `expectations.json` (S10 P06, `R-S2-6`); the sidecar is
-    `replay_corpus/sidecars/R3-membership.json`, outside the corpus root. A corpus
-    without the family, or a missing or unreadable sidecar, is `not_measured` and
-    names S10 P06; an incomplete sidecar is refused.
 
-    The status is read from the family's own entry: the runner's whole-corpus
-    verdict wants a clean twin in the selection, and this family has none (its
-    clean twin is the in-test synthetic pair in `tests/test_r3_replay.py`).
+def run_r3(corpus, sidecars, *, expected=()):
+    """Run R3 through the shipped replay runner, one sidecar per fixture.
+
+    S10 P06's corpus holds two R3 recordings -- the list cut and its settled twin --
+    and each sidecar names the fixture it belongs to, so the sidecars are read by
+    that name, never by position. A case without a sidecar is not_measured (the rule
+    needs the owner's list); a corpus or sidecar set that cannot be read is
+    not_measured naming S10 P06.
     """
-    try:
-        document = membership_document(membership)
-        decide = reduction_detector(document, expected=expected)
-    except ScopeRefused as exc:
-        if exc.code == MEMBERSHIP_INCOMPLETE:
-            raise
-        return {"status": "not_measured", "code": exc.code, "owner": "S10 P06",
+    root = Path(str(corpus))
+    if not root.is_dir():
+        return {"status": "not_measured", "code": "corpus_missing",
+                "owner": "S10 P06", "entries": [], "violations": [],
+                "detail": "the R3 corpus is S10 P06's (R-S2-6)"}
+    cases = sorted(root.glob("R3-*.jsonl"))
+    if not cases:
+        return {"status": "no_cases_selected", "owner": "S10 P06",
                 "entries": [], "violations": [],
-                "detail": "%s: nothing can be told about a member list that "
-                          "cannot be read" % exc.code}
+                "detail": "no R3 recording under %s" % root}
     try:
-        report = replay_suite.run_suite(corpus, decide, families=("R3",),
-                                        expectations=expectations)
-    except replay_suite.ReplaySuiteRefused as exc:
-        return {"status": "not_measured", "code": exc.code, "owner": "S10 P06",
-                "entries": [], "violations": [],
-                "detail": "the R3 fixture is made by S10 P06 (R-S2-6): %s"
-                          % exc.code}
-    statuses = [entry.status for entry in report.entries]
-    if not statuses:
-        status = "no_cases_selected"
-    elif "fail" in statuses:
+        sidecar_paths = sorted(Path(str(sidecars)).glob("*.json"))
+    except OSError as exc:
+        return {"status": "not_measured", "code": MEMBERSHIP_MISSING,
+                "owner": "S10 P06", "entries": [], "violations": [],
+                "detail": "%s: no sidecar set" % type(exc).__name__}
+    entries, violations, runner_verdicts = [], [], []
+    try:
+        for path in cases:
+            document = None
+            for candidate in sidecar_paths:
+                raw = _read_json(candidate)
+                if not isinstance(raw, dict) \
+                        or raw.get("schema") != MEMBERSHIP_SCHEMA \
+                        or raw.get("family") != "R3":
+                    continue
+                row = membership_document(candidate)
+                if row.get("fixture") == path.stem:
+                    document = row
+                    break
+            if document is None:
+                entries.append({"case": path.stem, "status": "not_measured",
+                                "owner_step": "S6", "sha256": "",
+                                "rows": 0,
+                                "detail": "no sidecar names this fixture"})
+                continue
+            decided = scope_reduction(document, expected=expected)
+            violations.append({"case": path.stem, "members": list(decided)})
+            report = replay_suite.run_suite(
+                root, reduction_detector(document, expected=expected),
+                families=("R3",), changed=[str(path)])
+            runner_verdicts.append(report.verdict)
+            for entry in report.entries:
+                entries.append({"case": entry.case_id, "status": entry.status,
+                                "owner_step": entry.owner_step,
+                                "sha256": entry.sha256, "rows": entry.rows,
+                                "detail": entry.detail})
+    except ReplaySuiteRefused as exc:
+        return {"status": "not_measured", "code": exc.code,
+                "owner": "S10 P06", "entries": entries, "violations": [],
+                "detail": "the replay runner refused: %s" % exc.code}
+    statuses = [entry["status"] for entry in entries]
+    if "fail" in statuses:
         status = "FAIL"
     elif "not_measured" in statuses:
         status = "not_measured"
     else:
         status = "pass"
     return {"status": status, "owner": "S10 P06",
-            "runner_verdict": report.verdict, "twin": "in-test",
-            "counts": report.counts,
-            "violations": list(scope_reduction(document, expected=expected)),
-            "entries": [{"case": entry.case_id, "status": entry.status,
-                         "owner_step": entry.owner_step,
-                         "sha256": entry.sha256, "rows": entry.rows,
-                         "detail": entry.detail}
-                        for entry in report.entries]}
+            "runner_verdict": ",".join(sorted(set(runner_verdicts))),
+            "entries": entries, "violations": violations}
 
 
 # ---------------------------------------------------------------------------
