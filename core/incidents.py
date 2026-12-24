@@ -449,10 +449,12 @@ def _json_open(state_dir, incident_id, lane, target, rules, session, stamp):
     """Record one open incident in `incidents.json`, never doubling its pair.
 
     A repeat hit on a pair the JSON already holds open keeps that row, adds the
-    rules it lacks, and writes two fields into it: `hit_id` (this hit's own
-    incident id) and `last_hit_at`. They are what lets the store find the later
-    hit once the store comes back: the row's own id may be an incident the store
-    already closed. The call returns the row under the id the hit is found by.
+    rules it lacks, and writes a fresh `hit_id` into it. That `hit_id` is the
+    row's **effective id** — its `hit_id` if it has one, else its own `id` — and
+    it is what the store finds the later hit by once the store comes back, when
+    the row's own id may be an incident the store already closed. The call
+    returns the row under that effective id, so the id it returns is the one the
+    hit is found and closed under afterwards.
     """
     store = _store()
     data = _load(state_dir)

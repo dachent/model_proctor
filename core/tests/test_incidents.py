@@ -1344,6 +1344,49 @@ class OrphanTest(IncidentCase):
                 self.assertFalse((self.state / "incidents.json").exists())
                 self.assertEqual(self.incident_rows(), [])
 
+    def test_closing_an_open_row_the_store_cannot_hold_names_the_file(self):
+        row = {"id": "INC-bad", "lane": "s1/bad", "session": None,
+               "target": "a\udc80", "rules": ["k"], "status": "open",
+               "opened_at": "2026-12-21T00:00:00", "closed": None}
+        (self.state / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": [row]}),
+            encoding="utf-8")
+        with self.assertRaises(ValueError) as caught:
+            self.mod.close(self.state, "INC-bad", record="closed INC-bad",
+                           source_id="owner-1", role="owner")
+        message = str(caught.exception)
+        self.assertIn("incidents.json", message)
+        self.assertIn("INC-bad", message)
+        self.assertIn("cure", message)
+
+    def test_a_close_this_call_made_in_the_json_is_success_when_the_store_returns(self):
+        """The reviewer's r4.py part 3: the store comes back mid-close."""
+        migrate_store(self.db)
+        saved = {}
+        for suffix in ("", "-wal", "-shm"):
+            source = Path(str(self.db) + suffix)
+            if source.exists():
+                saved[suffix] = source.read_bytes()
+                source.unlink()
+        wire = self.transcript("w.txt", synthetic())
+        hit = self.mod.scan_transcript(self.state, wire, lane="s1/r")
+        self.assertFalse(self.db.exists())
+        real = incidents._json_close
+
+        def hooked(*args, **kwargs):
+            closed = real(*args, **kwargs)
+            for suffix, data in saved.items():
+                Path(str(self.db) + suffix).write_bytes(data)
+            return closed
+
+        with mock.patch.object(incidents, "_json_close", hooked):
+            closed = self.mod.close(self.state, hit["id"],
+                                    record=f"closed {hit['id']}",
+                                    source_id="owner-1", role="owner")
+        self.assertEqual(closed["status"], "closed")
+        self.assertEqual(closed["closed"]["source_id"], "owner-1")
+        self.assertFalse(self.mod.lane_blocked(self.state, "s1/r"))
+
     def test_an_interrupt_passes_through_after_the_rollback(self):
         real = incidents_store.open_incident
 

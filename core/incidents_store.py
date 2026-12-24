@@ -25,15 +25,17 @@ the target alone.
 The exceptions are S1b's own (`incidents.LaneBlocked`, `CustodyRefused`) so a
 caller that switches from the JSON store changes one import and nothing else.
 
-**Orphans.** An open row of the `incidents.json` beside the store whose id the
-store does not hold is an **orphan**, and with the marker `control.db` it *is* an
-open incident. `open_incidents` returns the store's open rows and the orphans, so
-every reader sees them and only their own lane is blocked; the two writers take
-them over first, id unchanged, each with its `open` event. A repeat hit recorded
-while the store was away merges into the JSON row of the same pair and carries
-`hit_id` and `last_hit_at`, so the later hit survives the store's return even when
-the row's own id is an incident the store already closed; those two stamps are
-compared as UTC instants (the store's `closed_at` is the close's own time).
+**A JSON row is found by its effective id.** A repeat hit recorded while the
+store was away merges into the JSON row of its pair and writes a fresh `hit_id`
+into it; the row's **effective id** is that `hit_id` if it has one, else its own
+`id`. It is an orphan exactly when it is open and the store does not hold that
+effective id — whatever the store says about the row's own `id` — so the id
+`open_incident` returned is the id the hit is found and closed under, before and
+after the import, and one close settles it. No clock is compared. The two writers
+take orphans over first, id unchanged (the effective id), each with its `open`
+event; the import writes a row under its effective id too; and a JSON row the
+store holds **open** gains the rules it lacks on the takeover, with the usual
+event.
 
 P11's call sites are routed here (`incidents.py` asks this module for the gates
 and for the two writers), so one store is in force at any moment. The writers,
@@ -819,23 +821,43 @@ def _waiting_on(conn, incident_id):
     return None
 
 
-def _old_id_note(conn, incident_id):
-    """A refusal that names the effective id, or says the row is already closed."""
+def _old_id_match(conn, incident_id):
+    """The refusal that names the effective id when the caller passed an old one."""
     rows, _held = _look(conn)
     for row in rows:
         key = effective_id(row)
-        if key == incident_id:
-            if row.get("status") == "closed":
-                raise ValueError(f"incident {incident_id} is already closed")
-            return ValueError(
-                f"incident {incident_id} is open in the JSON store and not "
-                f"taken over yet; a writer takes it over before it can be closed")
-        if incident_id in (str(row.get("id")), str(row.get("hit_id") or "")):
+        if key != incident_id and incident_id in (str(row.get("id")),
+                                                 str(row.get("hit_id") or "")):
             return ValueError(
                 f"incident {incident_id} is the row of {key!r}: a repeat hit has "
                 f"its own id, and {key} is the one this row is found and closed "
                 f"by; close {key}")
     return None
+
+
+def _json_row(conn, key):
+    """(row, path) for the JSON row whose effective id is `key`, or (None, path)."""
+    directory = _control_dir(conn)
+    if directory is None:
+        return None, None
+    path = directory / incidents.STORE_NAME
+    for row in json_rows(path):
+        if effective_id(row) == key:
+            return row, path
+    return None, path
+
+
+def _store_shape(row):
+    """A JSON row in the shape the `incidents` table and `_row_dict` hold."""
+    closed = row.get("closed") if isinstance(row.get("closed"), dict) else {}
+    return {"id": effective_id(row), "lane": str(row.get("lane")),
+            "session": row.get("session"), "target": str(row.get("target")),
+            "rules": json.dumps(rules_list(row.get("rules"))),
+            "status": row.get("status") or "open",
+            "opened_at": str(row.get("opened_at")),
+            "closed_at": closed.get("at"), "close_record": closed.get("record"),
+            "close_source_id": closed.get("source_id"),
+            "close_channel": closed.get("channel")}
 
 
 def incident(conn, incident_id):
@@ -866,9 +888,28 @@ def close_incident(conn, incident_id, record, source_id, at=None):
             raise ValueError(
                 f"incident {incident_id} waits for {waiting} on the same lane "
                 f"and target, which is open in the store; close {waiting} first")
-        old = _old_id_note(conn, key)
-        if old is not None:
-            raise old
+        held, held_path = _json_row(conn, key)
+        if held is not None:
+            if held.get("status") == "closed":
+                closed = held.get("closed") or {}
+                if (closed.get("record") == str(record)
+                        and closed.get("source_id") == str(source_id)):
+                    # this very close, recorded in the JSON before the store came
+                    # back and never carried in: it is this close, not a second
+                    return _store_shape(held)
+                raise ValueError(f"incident {key} is already closed")
+            if not _storable(held):
+                raise ValueError(
+                    f"incident {key} is an open row of {held_path} that this "
+                    f"store cannot hold; correct or remove that row in "
+                    f"{held_path} — that is the cure — and close it after a "
+                    f"writer has taken it over")
+            raise ValueError(
+                f"incident {key} is open in {held_path} and not taken over yet; "
+                f"a writer takes it over before it can be closed")
+        match = _old_id_match(conn, key)
+        if match is not None:
+            raise match
         raise KeyError(f"unknown incident {incident_id!r}")
     if row["status"] == "closed":
         raise ValueError(f"incident {incident_id} is already closed")
