@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+"""done_ask — the batched Done ask, and the closure wrapper (CLO-1, CLO-4, AUT-1).
+
+Two acts, and one rule that holds both: **nothing is Done before the owner's own
+tracker comment**.
+
+1. **The ask.** One command asks for Done on a batch of tickets, and each ticket
+   gets one comment of its own carrying the hash of its current closure record
+   (P05). Every ticket is read *before* anything is written: a batch with one
+   ticket that has no current record or no closing verdict writes nothing at all
+   and says which ticket stopped it — a partial batch reported as a batch is the
+   failure this step must not have. Each comment carries a key derived from the
+   ticket and the record hash, so the same ask twice is one comment and a new
+   record is a new ask.
+2. **The close.** One ticket at a time, through P01's transition wrapper: a
+   second ticket in the same request is `batch_refused` and writes nothing
+   (CLO-4, twelve or two alike). The close then needs, in this order: a current
+   record (`record_unissued`, `record_stale`), a verdict that still closes for
+   the record and is still the sprint's latest (AB-1), no open finding without
+   an owning ticket (CLO-3), the ticket in `INTEGRATE`, and a grant for the
+   `done` scope — read by `require_grant`, consumed by `consume_grant`, never
+   re-implemented here (AUT-1: one grant is one act). A source that is a merge
+   of the ticket's own PR is `close_at_own_merge`: a merge never closes (CLO-1).
+   Only then is the tracker written, by P01, and the ledger advanced inside one
+   unit with the grant's consumption.
+
+A lost reply is a state, not a refusal: the wrapper returns `IN_DOUBT`, nothing
+is written to the ledger, and `observe` settles it later by the intent key.
+`observe` is also where a **Done the governor did not send** is told apart from
+ours: a Done whose intent key is not found is `unattributed` — never "ours" — and
+a Done with no current record is flagged `done_without_record`.
+
+The two close replays (`close_at_own_merge`, `AR1-17`) are recorded event rows:
+the same rules, replayed, and the refused Done is never applied (`replay_close`).
+Their fixtures are the synthetic seeds this lane makes (R-S2-6: the recorded
+family has no fixture in the repository, and a family without one is
+`not_measured`, never a pass).
+
+Stdlib only, Python 3.10.
+"""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(_HERE))
+_CORE = os.path.join(_REPO, "core")
+for _path in (_CORE, _HERE):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import closure_record  # noqa: E402
+import closure_store  # noqa: E402
+import closure_verdict  # noqa: E402
+import grant_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import remote_writes  # noqa: E402
+import state_schema as schema  # noqa: E402
+import transition_wrapper  # noqa: E402
+
+INTERFACE = "DoneAsk"
+#: The controls this module ships (CTL-1); core/control_registry.py scans it.
+CONTROLS = ("ctl-s6-batch-refused", "ctl-s6-done-grant", "ctl-s6-done-record",
+            "ctl-s6-close-at-own-merge")
+#: The register's scope for one Done; a grant of it authorises one act.
+SCOPE = "done"
+KEY_PREFIX = "bvh:"
+#: A source id whose head is a merge, a branch or a commit is the ticket's own
+#: merge talking, and a merge never closes (CLO-1).
+MERGE_FORMS = ("merge", "pr", "pull", "commit", "sha", "branch", "change")
+#: The states a close can end in. Doubt is a state; only these two refuse.
+CONFIRMED, IN_DOUBT, NOT_CONFIRMED, PARTIAL = ("CONFIRMED", "IN_DOUBT",
+                                               "NOT_CONFIRMED", "PARTIAL")
+
+BATCH_REFUSED = "batch_refused"
+RECORD_UNISSUED = "record_unissued"
+RECORD_STALE = "record_stale"
+VERDICT_NOT_USABLE = "verdict_not_usable"
+FINDINGS_UNREADABLE = "findings_unreadable"
+RESIDUAL_NOT_GIVEN = "residual_not_given"
+RESIDUAL_UNOWNED = "residual_unowned"
+CLOSE_AT_OWN_MERGE = "close_at_own_merge"
+DONE_WITHOUT_PR = "done_without_pr"
+ASK_NOT_DELIVERED = "ask_not_delivered"
+TICKET_NOT_READY = "ticket_not_ready"
+
+CODES = (BATCH_REFUSED, RECORD_UNISSUED, RECORD_STALE, VERDICT_NOT_USABLE,
+         FINDINGS_UNREADABLE, RESIDUAL_NOT_GIVEN, RESIDUAL_UNOWNED,
+         CLOSE_AT_OWN_MERGE, DONE_WITHOUT_PR, ASK_NOT_DELIVERED,
+         TICKET_NOT_READY)
+REFUSALS = set(ifc.CODES) | set(CODES) | set(transition_wrapper.REFUSALS)
+#: Codes the stores and the register raise, which travel unchanged.
+STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
+
+
+class DoneRefused(RuntimeError):
+    """A named refusal: a code a consumer switches on, the call, the detail."""
+
+    def __init__(self, call, code, detail=None, counts=None):
+        if code not in REFUSALS:
+            raise ValueError("%r is not a documented refusal code of %s"
+                             % (code, INTERFACE))
+        self.call = str(call)
+        self.code = code
+        self.detail = detail
+        self.counts = dict(counts or {})
+        parts = ["%s.%s refused: %s" % (INTERFACE, self.call, code)]
+        if self.counts:
+            parts.append("found %d, read %d, failed %d"
+                         % tuple(self.counts.get(name, 0)
+                                 for name in ("found", "read", "failed")))
+        if detail:
+            parts.append(str(detail))
+        super().__init__(": ".join(parts))
+
+
+def _text(call, name, value, required=False):
+    if value is None:
+        if required:
+            raise DoneRefused(call, ifc.ARGUMENT_MISSING, "%s is required"
+                              % name)
+        return None
+    if not isinstance(value, str):
+        raise DoneRefused(call, ifc.ARGUMENT_MISSING,
+                          "%s must be a str, not %s"
+                          % (name, type(value).__name__))
+    if required and not value.strip():
+        raise DoneRefused(call, ifc.ARGUMENT_MISSING, "no %s given" % name)
+    return value
+
+
+def _merge_form(source_id):
+    """The head of a source id, when it names a change and not a comment."""
+    head = str(source_id or "").split(":", 1)[0].strip().lower()
+    return head in MERGE_FORMS
+
+
+def _takes_git(source):
+    """Does the residual source take the git read-back as its own argument?"""
+    try:
+        parameters = __import__("inspect").signature(source).parameters
+    except (TypeError, ValueError):
+        return False
+    if "git" in parameters:
+        return True
+    return any(one.kind is __import__("inspect").Parameter.VAR_KEYWORD
+               for one in parameters.values())
+
+
+def _tickets(value, call, batch=False):
+    """One ticket, or a batch where the act allows one (the ask does, a Done does not)."""
+    if isinstance(value, str):
+        _text(call, "ticket", value, required=True)
+        return [value]
+    if isinstance(value, (list, tuple)):
+        keys = []
+        for one in value:
+            keys.append(_text(call, "ticket", one, required=True))
+        if len(keys) > 1 and not batch:
+            raise DoneRefused(
+                call, BATCH_REFUSED,
+                "%d tickets in one request: one Done is one ticket, each on the "
+                "owner's own comment for that ticket, and a batch writes nothing "
+                "(CLO-4)" % len(keys))
+        if not keys:
+            raise DoneRefused(call, ifc.ARGUMENT_MISSING, "no ticket given")
+        return keys
+    raise DoneRefused(call, ifc.ARGUMENT_MISSING,
+                      "a ticket key or a list of them is required")
+
+
+def ask_key(ticket, record_hash):
+    """One ask per ticket and record: the same record is not asked twice."""
+    return "%ss6-ask:%s:%s" % (KEY_PREFIX, ticket,
+                               (record_hash or "")[:12])
+
+
+def done_key(ticket, record_hash):
+    """One Done per ticket and record; a retry of one is one write (LED-4)."""
+    return "%ss6-done:%s:%s" % (KEY_PREFIX, ticket,
+                                (record_hash or "")[:12])
+
+
+def ask_body(ticket, record, verdict, items):
+    """One ask: the ticket, its record hash, its verdict and its items."""
+    lines = ["Done ask for %s" % ticket, "",
+             "record: %s" % (record.record_hash if record else "-"),
+             "verdict: %s" % (verdict.verdict if verdict else "-"),
+             "acceptance items:"]
+    for one in items or ():
+        lines.append("- %s" % one)
+    lines.extend(["",
+                  "This ask is for Done on %s only. Answer on this ticket, from "
+                  "the owner account, and the harness closes on that comment."
+                  % ticket])
+    return "\n".join(lines)
+
+
+class Ask:
+    """What one ask command delivered, per ticket, and what stopped it."""
+
+    __slots__ = ("ask_id", "rows", "state", "code", "detail")
+
+    def __init__(self, ask_id=None, rows=(), state=CONFIRMED, code=None,
+                 detail=None):
+        self.ask_id = ask_id
+        self.rows = tuple(rows)
+        self.state = state
+        self.code = code
+        self.detail = detail
+
+    @property
+    def delivered(self):
+        return self.state == CONFIRMED
+
+    def as_dict(self):
+        return {"ask_id": self.ask_id, "state": self.state,
+                "code": self.code, "detail": self.detail,
+                "tickets": [dict(one) for one in self.rows]}
+
+
+class Closed:
+    """What one close did: the state it read, the grant it spent, its record."""
+
+    __slots__ = ("ticket", "state", "observed", "why", "record_hash",
+                 "grant_id", "source_id", "intent_key", "evidence", "revision")
+
+    def __init__(self, **values):
+        for name in self.__slots__:
+            setattr(self, name, values.get(name))
+
+    @property
+    def confirmed(self):
+        return self.state == CONFIRMED
+
+    def as_dict(self):
+        return {name: getattr(self, name) for name in self.__slots__}
+
+
+class Observed:
+    """What the tracker says now, whose act it was, and what it flags."""
+
+    __slots__ = ("ticket", "state", "attribution", "flagged", "record_hash",
+                 "why")
+
+    def __init__(self, **values):
+        for name in self.__slots__:
+            setattr(self, name, values.get(name))
+
+    def as_dict(self):
+        return {name: getattr(self, name) for name in self.__slots__}
+
+
+class DoneGate:
+    """The ask, the close and the observation, on one ledger and one tracker."""
+
+    def __init__(self, ledger, adapter, register, writer=None, *,
+                 owner_account=None, records=None, wrapper=None):
+        if ledger is None or not hasattr(ledger, "connection"):
+            raise DoneRefused("start", ifc.ARGUMENT_MISSING,
+                              "a Done gate is built on the ledger")
+        if adapter is None or not hasattr(adapter, "read_ticket"):
+            raise DoneRefused("start", ifc.ARGUMENT_MISSING,
+                              "a tracker adapter is required")
+        if register is None or not hasattr(register, "require_grant"):
+            raise DoneRefused("start", ifc.ARGUMENT_MISSING,
+                              "the ruling register is required: a Done is an "
+                              "approval's act (AUT-1)")
+        self._ledger = ledger
+        self._conn = ledger.connection()
+        self._adapter = adapter
+        self._register = register
+        self._writer = writer
+        self._records = records or closure_record.ClosureRecord(
+            ledger, adapter, register)
+        self._wrapper = wrapper
+        if self._wrapper is None:
+            if writer is None:
+                raise DoneRefused("start", ifc.ARGUMENT_MISSING,
+                                  "a RemoteWriter and the owner's account are "
+                                  "required: the Done is a keyed write")
+            self._wrapper = transition_wrapper.TransitionWrapper(
+                writer, adapter, owner_account=owner_account,
+                register=register)
+
+    # -- reads -------------------------------------------------------------
+    def record(self, ticket):
+        """The ticket's current record, or None; an unreadable one refuses."""
+        return self._records.current(ticket)
+
+    def _closing_verdict(self, record, call):
+        """The record's verdict, read now through the one reader (AB-1)."""
+        if not record.verdict_id:
+            raise DoneRefused(
+                call, VERDICT_NOT_USABLE,
+                "record %r names no verdict: no Done without a comparable A/B "
+                "verdict or the owner's per-item waivers (AB-1)"
+                % (record.record_hash,))
+        try:
+            answer = closure_verdict.assess(self._conn, record.verdict_id)
+        except closure_verdict.VerdictRefused as exc:
+            raise DoneRefused(
+                call, VERDICT_NOT_USABLE,
+                "%s: %s" % (exc.code, exc.detail)) from None
+        if not answer.usable:
+            raise DoneRefused(
+                call, VERDICT_NOT_USABLE,
+                "verdict %r does not close: %s"
+                % (record.verdict_id,
+                   "; ".join(detail for _code, detail in answer.reasons)
+                   or "no verdict"), counts=answer.counts)
+        latest = closure_verdict.latest_verdict(self._conn, answer.sprint)
+        if latest is None or latest["id"] != record.verdict_id:
+            raise DoneRefused(
+                call, RECORD_STALE,
+                "the record carries verdict %r; the sprint's latest is %r, so "
+                "the record was issued for a verdict that has moved (CLO-1 R11)"
+                % (record.verdict_id, latest["id"] if latest else None))
+        return answer
+
+    def _findings(self, ticket, call):
+        reading = self._records._store.findings(self._conn, ticket)
+        if not reading.ok:
+            raise DoneRefused(
+                call, FINDINGS_UNREADABLE,
+                "the findings of %r cannot be read (%s): a failed read is not "
+                "no findings" % (ticket, reading.code), counts=reading.counts)
+        unowned = [one for one in reading.rows
+                   if one.open and not (one.owner_ticket or "").strip()]
+        if unowned:
+            raise DoneRefused(
+                call, RESIDUAL_UNOWNED,
+                "open finding(s) with no owning ticket hold %r: %s"
+                % (ticket, [one.finding_id for one in unowned]),
+                counts=reading.counts)
+
+    # -- the residual set --------------------------------------------------
+    @staticmethod
+    def residual_source():
+        """P03's `check`, when its module is here; None says it is not (CTL-2)."""
+        try:
+            import closure_residual
+        except ImportError:
+            return None
+        return getattr(closure_residual, "check", None)
+
+    def _residuals(self, ticket, residual, git, call, inside=None):
+        """The ticket's residual set, from its own source; the ticket owns none.
+
+        The git read-back is done before the unit and handed in (`git`), and the
+        check runs where the write happens: with `inside` it runs in that unit.
+        A residual whose owning ticket is this ticket is unowned for this
+        purpose (the closing ticket owns nothing), and a set that cannot be read
+        is not an empty one.
+        """
+        source = residual if callable(residual) else self.residual_source()
+        if source is None:
+            raise DoneRefused(
+                call, RESIDUAL_NOT_GIVEN,
+                "the residual set is read from the store's own residual source "
+                "(P03's check); without it a close would rest on the closer's "
+                "list (CLO-3)")
+        try:
+            answer = (source(self._conn, ticket, git=git)
+                      if _takes_git(source) else source(self._conn, ticket))
+        except ifc.InterfaceRefused as exc:
+            raise DoneRefused(call, RESIDUAL_UNOWNED,
+                              "the residual source refused: %s: %s"
+                              % (exc.code, exc.detail)) from None
+        if isinstance(answer, dict):
+            rows = tuple(answer.get("rows") or ())
+            counts = dict(answer.get("counts") or {})
+            ok = bool(answer.get("ok", answer.get("code") is None))
+        elif hasattr(answer, "ok") and hasattr(answer, "rows"):
+            rows = tuple(answer.rows)
+            counts = dict(getattr(answer, "counts", None) or {})
+            ok = bool(answer.ok)
+        else:
+            rows, counts, ok = tuple(answer or ()), {}, True
+        if not ok:
+            raise DoneRefused(
+                call, RESIDUAL_UNOWNED,
+                "the residual set of %r could not be read; a failed read is "
+                "not an empty set" % (ticket,), counts=counts)
+        unowned = []
+        for row in rows:
+            if hasattr(row, "as_dict"):
+                row = row.as_dict()
+            if isinstance(row, dict):
+                owner = row.get("owner_ticket") or row.get("owner")
+                what = row.get("what") or row.get("summary") or row.get("id")
+            else:
+                owner = getattr(row, "owner_ticket", None)
+                what = getattr(row, "summary", None)
+            if not owner or str(owner).strip() == ticket:
+                unowned.append(str(what or "?"))
+        if unowned:
+            raise DoneRefused(
+                call, RESIDUAL_UNOWNED,
+                "residual(s) with no open owning ticket other than %r refuse "
+                "the close: %s" % (ticket, unowned[:3]), counts=counts)
+        return {"rows": len(rows), "counts": counts}
+
+    # -- the ask -----------------------------------------------------------
+    def ask(self, tickets, *, ask_id=None):
+        """One ask command for the batch: one comment per ticket, all or none."""
+        keys = _tickets(tickets, "ask", batch=True)
+        plan = []
+        for ticket in keys:
+            record = self.record(ticket)
+            if record is None:
+                raise DoneRefused(
+                    "ask", RECORD_UNISSUED,
+                    "ticket %r has no current closure record, so there is "
+                    "nothing to ask Done on (CLO-1)" % (ticket,))
+            verdict = self._closing_verdict(record, "ask")
+            items = [one.get("text") for one in (record.items or ())
+                     if isinstance(one, dict)]
+            plan.append({"ticket": ticket, "record_hash": record.record_hash,
+                         "intent_key": ask_key(ticket, record.record_hash),
+                         "body": ask_body(ticket, record, verdict, items)})
+        if self._writer is None:
+            raise DoneRefused("ask", ifc.ARGUMENT_MISSING,
+                              "an ask is a keyed write: no writer")
+        rows = []
+        for one in plan:
+            # the body carries its own intent key, as every LED-4 write does: the
+            # settle looks the key up in the ticket's text
+            body = "%s\n%s" % (one["body"], one["intent_key"])
+            out = self._writer.send(
+                self._adapter,
+                lambda gated, intent, key=one["ticket"], body=body:
+                gated.comment(key, body, intent),
+                kind="comment", target=one["ticket"], body=body,
+                key=one["intent_key"], ticket_key=one["ticket"])
+            state = out.intent.state
+            rows.append({"ticket": one["ticket"],
+                         "record_hash": one["record_hash"],
+                         "intent_key": one["intent_key"],
+                         "comment_id": (out.result.remote_id if out.result
+                                        else None),
+                         "state": state, "why": out.why})
+        states = [one["state"] for one in rows]
+        if all(state == "CONFIRMED" for state in states):
+            final = CONFIRMED
+        elif any(state == "CONFIRMED" for state in states):
+            final = PARTIAL
+        else:
+            final = IN_DOUBT
+        result = Ask(ask_id=ask_id or "ask-%s" % rows[0]["record_hash"][:12]
+                     if rows else None, rows=rows, state=final)
+        if final == PARTIAL:
+            result.code = ASK_NOT_DELIVERED
+            result.detail = ("%d of %d asks landed; the rest are not delivered"
+                             % (sum(1 for s in states if s == "CONFIRMED"),
+                                len(states)))
+        return result
+
+    def withdraw(self, ask, reason):
+        """Withdraw an ask: one comment per ticket of it, keyed to the ask."""
+        _text("withdraw", "reason", reason, required=True)
+        if ask is None or not ask.rows:
+            raise DoneRefused("withdraw", ifc.ARGUMENT_MISSING,
+                              "the ask to withdraw is required")
+        if self._writer is None:
+            raise DoneRefused("withdraw", ifc.ARGUMENT_MISSING,
+                              "a withdrawal is a keyed write: no writer")
+        rows = []
+        for one in ask.rows:
+            key = "%swithdraw:%s:%s" % (KEY_PREFIX, one["ticket"],
+                                        one["record_hash"][:12])
+            body = ("The Done ask for %s is withdrawn: %s\nrecord: %s\n%s"
+                    % (one["ticket"], reason, one["record_hash"], key))
+            out = self._writer.send(
+                self._adapter,
+                lambda gated, intent, ticket=one["ticket"], body=body:
+                gated.comment(ticket, body, intent),
+                kind="comment", target=one["ticket"], body=body, key=key,
+                ticket_key=one["ticket"])
+            rows.append({"ticket": one["ticket"], "state": out.intent.state,
+                         "comment_id": (out.result.remote_id
+                                        if out.result else None)})
+        return {"ask_id": ask.ask_id, "tickets": rows,
+                "state": CONFIRMED if all(one["state"] == "CONFIRMED"
+                                          for one in rows) else IN_DOUBT}
+
+    # -- the close ---------------------------------------------------------
+    def close(self, tickets, source_id, *, ruling_id, intent_key=None,
+              evidence=None, residual=None, git=None, at=""):
+        """One Done, for one ticket, on the owner's own comment.
+
+        `git` is the git read-back of the ticket's branch, read before the unit
+        and handed in; the residual source reads it where the write happens
+        (N2). A residual whose owner is this ticket is unowned: the closing
+        ticket owns nothing (B1).
+        """
+        keys = _tickets(tickets, "close")
+        ticket = keys[0]
+        source = _text("close", "source_id", source_id, required=True)
+        _text("close", "ruling_id", ruling_id, required=True)
+        if _merge_form(source):
+            raise DoneRefused(
+                "close", CLOSE_AT_OWN_MERGE,
+                "%r is the ticket's own change (a merge, a branch or a commit), "
+                "and a merge never closes a ticket (CLO-1)" % (source,))
+        record = self.record(ticket)
+        if record is None:
+            raise DoneRefused(
+                "close", RECORD_UNISSUED,
+                "ticket %r has no current closure record: nothing proves what "
+                "its Done would close on (CLO-1)" % (ticket,))
+        verdict = self._closing_verdict(record, "close")
+        rule, _owner_source = self._records.verbatim_rule(ruling_id)
+        body = self._adapter.read_ticket(ticket).body
+        current, why = closure_record.is_current(record, body, verdict, rule)
+        if not current:
+            raise DoneRefused("close", RECORD_STALE,
+                              "%s: the record is not current" % why)
+        self._findings(ticket, "close")
+        self._residuals(ticket, residual, git, "close")
+        state = self._ledger.current_state(self._conn, "ticket", ticket)
+        if state != "INTEGRATE":
+            raise DoneRefused(
+                "close", TICKET_NOT_READY,
+                "ticket %r is %r in the ledger; a Done is the step out of "
+                "INTEGRATE, and nothing is written from anywhere else"
+                % (ticket, state))
+        try:
+            grant = self._register.require_grant(SCOPE)  # the register's own rule
+        except ifc.InterfaceRefused as exc:
+            raise DoneRefused("close", exc.code, exc.detail) from None
+        key = intent_key or done_key(ticket, record.record_hash)
+        try:
+            outcome = self._wrapper.transition(
+                ticket, "DONE", source_id=source, intent_key=key,
+                ticket_key=ticket, evidence=evidence)
+        except transition_wrapper.WrapperRefused as exc:
+            # the wrapper's own code travels unchanged: the approval is missing
+            # or another author's, or the ticket does not carry the comment
+            raise DoneRefused("close", exc.code, exc.detail) from None
+        if not outcome.confirmed:
+            return Closed(ticket=ticket, state=IN_DOUBT if outcome.state
+                          == transition_wrapper.IN_DOUBT else NOT_CONFIRMED,
+                          observed=outcome.observed, why=outcome.why,
+                          record_hash=record.record_hash, grant_id=grant.grant_id,
+                          source_id=source, intent_key=key,
+                          evidence=outcome.evidence)
+        with self._ledger.unit(self._conn):
+            # the residual set is read where the Done is recorded, with the git
+            # read-back the caller took before this unit (N2)
+            self._residuals(ticket, residual, git, "close", inside=True)
+            self._register.consume_grant(
+                grant.grant_id, action_id="done:%s" % ticket,
+                event_id="grant:%s:done:%s" % (grant.grant_id, ticket))
+            expected = self._ledger.current_revision(self._conn, "ticket",
+                                                     ticket)
+            made = self._ledger.advance_ticket(self._conn, ticket, "DONE",
+                                              expected, at=at or "")
+        return Closed(ticket=ticket, state=CONFIRMED,
+                      observed=outcome.observed, why=outcome.why,
+                      record_hash=record.record_hash, grant_id=grant.grant_id,
+                      source_id=source, intent_key=key,
+                      evidence=outcome.evidence,
+                      revision=getattr(made, "revision_after", None))
+
+    # -- what the tracker says now ----------------------------------------
+    def observe(self, ticket, intent_key=None, *, at=""):
+        """The tracker's state, whose act it was, and what it flags."""
+        _text("observe", "ticket", ticket, required=True)
+        view = self._adapter.read_ticket(ticket)
+        if view.state != "DONE":
+            return Observed(ticket=ticket, state=view.state, attribution=None,
+                            flagged=None, record_hash=None,
+                            why="not Done yet")
+        record = self.record(ticket)
+        flagged = None
+        if record is None:
+            flagged = "done_without_record"
+        attribution = "unattributed"
+        why = ("no intent key of ours: the Done is the owner's act, and this "
+               "harness did not send it")
+        if intent_key:
+            try:
+                found = self._adapter.lookup_by_key(intent_key)
+            except ifc.InterfaceRefused as exc:
+                if exc.code == ifc.KEY_LOOKUP_MISSING:
+                    attribution = "unattributed"
+                    why = ("our intent carries no object on the tracker, so "
+                           "the Done is not ours (LED-4): it is the owner's, "
+                           "and it is reported as such")
+                else:
+                    attribution = "unknown"
+                    why = ("the key lookup said %s: whether this Done is ours "
+                           "is not known" % exc.code)
+            else:
+                if found is not None:
+                    attribution = "ours"
+                    why = ("the key %r is on the tracker" % intent_key)
+        return Observed(ticket=ticket, state=view.state,
+                        attribution=attribution, flagged=flagged,
+                        record_hash=record.record_hash if record else None,
+                        why=why)
+
+
+# ---------------------------------------------------------------------------
+# The two close replays: the same rules over recorded rows (R-S2-6).
+# ---------------------------------------------------------------------------
+
+def replay_close(rows):
+    """Replay recorded close events; return what was refused and what landed.
+
+    A Done read from the ticket's own merge never closes it: a source that is a
+    merge, a branch or a commit is `close_at_own_merge`, and a Done that carries
+    no source of its own while the ticket's own PR was just merged is the same
+    event with the merge left implicit. A Done with no open pull request at all
+    is `done_without_pr` (AR1-17). Neither refusal lands; only the owner's own
+    comment on a ticket with an open PR does.
+    """
+    state = {}
+    opened = {}
+    merged = {}
+    applied = []
+    refused = []
+    for row in rows:
+        kind = row.get("type")
+        ticket = row.get("ticket")
+        if kind in ("pr.open", "pr.opened"):
+            opened.setdefault(ticket, []).append(row.get("pr"))
+            continue
+        if kind in ("pr.merge", "pr.merged"):
+            merged.setdefault(ticket, []).append(row)
+            continue
+        if kind not in ("ticket.done", "ticket.DONE", "done"):
+            continue
+        source = str(row.get("source") or "").strip()
+        own = [one for one in merged.get(ticket, ())
+               if one.get("pr") is not None and one.get("pr") == row.get("pr")]
+        if _merge_form(source) or (own and not source):
+            refused.append({"code": CLOSE_AT_OWN_MERGE, "ticket": ticket,
+                            "row": row,
+                            "why": "the ticket's own merge is not its Done"})
+            continue
+        if not opened.get(ticket):
+            refused.append({"code": DONE_WITHOUT_PR, "ticket": ticket,
+                            "row": row,
+                            "why": "a Done with no open pull request (AR1-17)"})
+            continue
+        state[ticket] = "DONE"
+        applied.append({"ticket": ticket, "row": row})
+    return {"applied": applied, "refused": refused, "state": dict(state)}
+
+
+# ---------------------------------------------------------------------------
+# The shipped check (CTL-1): one scene, a real store, the real path.
+# ---------------------------------------------------------------------------
+
+LANE = "s6/p06-scene"
+SCENE_REPO = "example/repo"
+POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
+SCENE_NOW = "2026-12-24T10:00:00"
+SCENE_TICKET = closure_record.SCENE_TICKET
+SCENE_OWNER = "owner-account-1"
+SCENE_COMMENT = "1001"
+SCENE_TREE = closure_record.SCENE_TREE
+SCENE_COMMIT = closure_record.SCENE_COMMIT
+
+
+def scene_world(scene, path=None):
+    """A real store from P05's scene builder, plus the gate, writer and grant."""
+    import tempfile
+
+    import jira_adapter
+    import lease_store as leases_module
+    import outbound_gate
+    import selftest_gate
+
+    if path is None:
+        root = tempfile.mkdtemp(prefix="bvh-s6-p06-scene-")
+        path = Path(root) / "control.db"
+    scene = dict(scene)
+    comments = [{"id": SCENE_COMMENT, "author": {"accountId": SCENE_OWNER},
+                 "created": "2026-12-20T09:00:00", "body": "yes, close it"}]
+    comments.extend(scene.get("comments") or ())
+    scene.setdefault("comments", comments)
+    saved = os.environ.get(selftest_gate.ENV)
+    os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+    try:
+        base = closure_record.scene_world(scene, path)
+        transport = base["adapter"]._transport
+        transport.scene["comments"] = comments
+        gate = outbound_gate.OutboundGate(conn=base["conn"], lane=LANE,
+                                         policy=POLICY)
+        adapter = gate.gated_tracker(base["adapter"])
+    finally:
+        if saved is None:
+            os.environ.pop(selftest_gate.ENV, None)
+        else:
+            os.environ[selftest_gate.ENV] = saved
+    path = Path(base["path"])
+    leases = leases_module.LeaseStore(
+        path, clock=lambda: remote_writes._iso(__import__("time").time()))
+    writer = remote_writes.RemoteWriter(
+        path, lane=LANE, policy=POLICY, repo=SCENE_REPO, settle_seconds=30,
+        sleep=lambda _seconds: None, lease_store=leases)
+    register = base["register"]
+    grant = scene.get("grant")
+    if grant:
+        register.record_grant(ifc.Grant(
+            grant_id=grant.get("id") or "G-DONE", scope=grant.get("scope")
+            or SCOPE, state="pending", source_id=grant.get("source")
+            or "jira:comment:%s" % SCENE_COMMENT,
+            source_kind=grant.get("kind") or "owner_comment"))
+        register.activate_grant(grant.get("id") or "G-DONE")
+    records = closure_record.ClosureRecord(
+        base["ledger"], adapter, register, store=base["store"])
+    gate_object = DoneGate(base["ledger"], adapter, register, writer,
+                          owner_account=SCENE_OWNER, records=records)
+    return dict(base, path=path, adapter=adapter, writer=writer, gate=gate,
+                register=register, done=gate_object, transport=transport)
+
+
+def _scene_issue(world, scene):
+    """Issue the record the close and the ask need, through P05's own path."""
+    return world["done"]._records.issue(
+        scene.get("ticket") or SCENE_TICKET,
+        scene.get("landed_commit") or SCENE_COMMIT,
+        scene.get("landed_tree") or SCENE_TREE,
+        world["ruling_id"], sprint="s2",
+        residual=closure_record.scene_residual(scene.get("residual") or ()),
+        at=SCENE_NOW)
+
+
+def run_scene(scene):
+    """Run one scene through the shipped path; return what it answered."""
+    world = scene_world(scene)
+    try:
+        case = scene.get("case") or "close"
+        if case == "issue":
+            return {"case": case, "issued": _scene_issue(world, scene).as_dict()}
+        if case == "replay":
+            return dict(case=case, **replay_close(scene.get("rows") or ()))
+        if scene.get("record", True):
+            _scene_issue(world, scene)
+        if case == "ask":
+            tickets = scene.get("batch") or [scene.get("ticket")
+                                            or SCENE_TICKET]
+            return {"case": case, "ask": world["done"].ask(tickets).as_dict()}
+        if case == "close":
+            closed = world["done"].close(
+                scene.get("batch") or [scene.get("ticket") or SCENE_TICKET],
+                scene.get("source") or "jira:comment:%s" % SCENE_COMMENT,
+                ruling_id=world["ruling_id"],
+                intent_key=scene.get("intent"),
+                evidence=scene.get("evidence"),
+                residual=closure_record.scene_residual(
+                    scene.get("residual") or ()),
+                git=scene.get("git"), at=SCENE_NOW)
+            return {"case": case, "closed": closed.as_dict()}
+        if case == "observe":
+            return {"case": case, "observed": world["done"].observe(
+                scene.get("ticket") or SCENE_TICKET,
+                scene.get("intent")).as_dict()}
+        raise DoneRefused("scene", ifc.ARGUMENT_MISSING,
+                          "%r is not a scene case" % (case,))
+    finally:
+        try:
+            world["writer"].close()
+        except Exception:
+            pass
+        try:
+            world["conn"].close()
+        except Exception:
+            pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--scene", help="a JSON scene the offline check runs")
+    parser.add_argument("--db", help="a control.db to read a record from")
+    parser.add_argument("--ticket")
+    args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    if bool(args.scene) == bool(args.db):
+        parser.error("name exactly one of --scene and --db")
+    if args.db:
+        if not args.ticket:
+            parser.error("--db needs --ticket")
+        ledger = None
+        try:
+            ledger = ledger_module.Ledger.open(args.db)
+            store = closure_store.ClosureStore(ledger)
+            record = store.current(ledger.connection(), args.ticket)
+        except (closure_store.ClosureRefused, ifc.InterfaceRefused,
+                schema.SchemaRefused) as exc:
+            print(json.dumps({"ok": False, "code": exc.code,
+                              "detail": exc.detail}, indent=2, sort_keys=True))
+            return 2
+        finally:
+            if ledger is not None:
+                ledger.close()
+        print(json.dumps({"ok": record is not None,
+                          "ticket": args.ticket,
+                          "record_hash": record.record_hash if record else None},
+                         indent=2, sort_keys=True))
+        return 0 if record is not None else 1
+    try:
+        scene = json.loads(Path(args.scene).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"code": "scene_unreadable",
+                          "detail": "%s: %s" % (type(exc).__name__, exc)}))
+        return 2
+    try:
+        result = run_scene(scene)
+    except DoneRefused as exc:
+        print(json.dumps({"code": exc.code, "detail": exc.detail,
+                          "counts": exc.counts}))
+        return 1
+    except ifc.InterfaceRefused as exc:
+        print(json.dumps({"code": exc.code, "detail": exc.detail}))
+        return 1
+    except closure_record.RecordRefused as exc:
+        print(json.dumps({"code": exc.code, "detail": exc.detail,
+                          "counts": exc.counts}))
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

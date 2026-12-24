@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""S6 P06: the batched Done ask and the closure wrapper (CLO-1, CLO-4, AUT-1).
+
+What is proved here, and by which test:
+
+  * `Batch.test_twelve_tickets_in_one_command_write_nothing` — twelve tickets in
+    one request: one `batch_refused`, zero writes, no ledger row; the clean twin
+    of one ticket closes in the same run (D3: a partial batch is never reported
+    as a batch).
+  * `Batch.test_two_tickets_in_one_request_are_refused` — two tickets are enough
+    (CLO-4), and one ticket is the twin that closes.
+  * `Verdict.*` — a record that names no verdict is refused, a verdict that
+    moved after the record is `record_stale`, and the same Done with an item
+    waiver passes (AB-1, F4 as corrected).
+  * `Grant.*` — a Done with no grant is refused by the register's own code, and
+    one grant lets exactly one Done through and not a second (AUT-1).
+  * `Record.test_a_done_without_a_record_is_flagged` — a Done the tracker shows
+    with no current record is flagged, not accepted (CLO-1 P0-c).
+  * `Own.test_a_done_without_our_key_is_reported_unattributed_not_ours` — our
+    intent in doubt, the owner's Done on the tracker: it is reported as the
+    owner's, never as ours (D2).
+  * `Answer.test_a_done_before_the_owner_s_comment_is_refused` — no owner
+    comment on the ticket approves nothing, and nothing is written.
+  * `Ask.*` — one ask per ticket carrying its record hash, one keyed comment
+    read back; asking twice is one comment; one ticket without a record stops
+    the whole batch and is named.
+  * `Doubt.test_a_done_whose_reply_was_lost_is_in_doubt_and_not_recorded` — a
+    read-back that names another state is NOT_CONFIRMED, the ledger still says
+    INTEGRATE and the grant is not spent (LED-4).
+  * `Shapes.test_a_wrong_shaped_request_is_refused` — a number for a ticket key
+    is one typed refusal, never a traceback, for the ask and the close alike.
+  * `Ordinary.test_the_normal_way` — record, ask, close, and the ledger event.
+
+The tracker is `core/tests/adapter_doubles.StrictTracker` (the conformance
+suite's own double, not a copy), behind the real outbound gate and the real
+`RemoteWriter` on a real `control.db`. Fixtures are invented.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -v
+"""
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+REPO = HERE.parents[3]
+for _path in (str(REPO / "core"), str(REPO / "core" / "tests"),
+              str(REPO / "packages" / "arguspilot"), str(HERE.parent)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import adapter_doubles  # noqa: E402
+import closure_record  # noqa: E402
+import closure_store  # noqa: E402
+import closure_verdict  # noqa: E402
+import done_ask  # noqa: E402
+import grant_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import lease_store as leases_module  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import outbound_gate  # noqa: E402
+import remote_writes  # noqa: E402
+
+RULE = closure_record.SCENE_RULE
+GREEN = "the suite is green"
+TREE = closure_record.SCENE_TREE
+COMMIT = closure_record.SCENE_COMMIT
+TICKET = closure_record.SCENE_TICKET
+SECOND = "PROJ-8"
+OWNER = "owner-account-1"
+SOURCE = "jira:comment:1001"
+LANE = "s6/p06"
+POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
+REPO_ID = "example/repo"
+BODY = "## Acceptance\n- " + RULE + "\n- " + GREEN
+PASS = {"id": "V-1", "verdict": "PASS", "paths": ["pkg/a.py"],
+        "a_tree": "a" * 40, "b_tree": "b" * 40}
+_TEMPLATE = {}
+
+
+def template_store():
+    if "path" not in _TEMPLATE:
+        directory = Path(tempfile.mkdtemp(prefix="bvh-s6-p06-template-"))
+        path = directory / "control.db"
+        store = ledger_module.Ledger.create(path, at=closure_record.SCENE_NOW)
+        store.close()
+        _TEMPLATE["directory"] = directory
+        _TEMPLATE["path"] = path
+    return _TEMPLATE["path"]
+
+
+class Keeping(adapter_doubles.StrictTracker):
+    """A tracker that keeps its state after a transition (a read-back mismatch)."""
+
+    def transition(self, key, state, source_id, intent_key):
+        before = self.tickets[key]
+        delivery = super().transition(key, state, source_id, intent_key)
+        self.tickets[key] = before
+        return delivery
+
+
+class World:
+    """One real store, one real gate and writer, one StrictTracker."""
+
+    def __init__(self, *, state="INTEGRATE", comments=True, tickets=None,
+                 keep_state=False, verdict=None, receipts=None, grant=True):
+        self.directory = Path(tempfile.mkdtemp(prefix="bvh-s6-p06-"))
+        path = self.directory / "control.db"
+        shutil.copyfile(template_store(), path)
+        self.scene = {
+            "description": BODY,
+            "tickets": tickets or {TICKET: {"state": state}},
+            "receipts": receipts if receipts is not None else [
+                {"id": "R-1", "acceptance_item": RULE},
+                {"id": "R-2", "acceptance_item": GREEN}],
+            "verdict": verdict if verdict is not None else dict(PASS),
+            "residual": [],
+        }
+        self.base = closure_record.scene_world(self.scene, path)
+        self.path = Path(self.base["path"])
+        self.ledger = self.base["ledger"]
+        self.conn = self.base["conn"]
+        self.register = self.base["register"]
+        self.store = self.base["store"]
+        self.receipts = self.base["receipts"]
+        tracker_class = Keeping if keep_state else adapter_doubles.StrictTracker
+        self.tracker = tracker_class()
+        for key, row in (self.scene["tickets"]).items():
+            self.tracker.tickets[key] = ifc.TicketView(
+                key, row.get("state") or state, 0, title=key, body=BODY)
+        if comments:
+            self.tracker.comments.setdefault(TICKET, []).append(
+                ifc.Comment("1001", OWNER, "2026-12-20T09:00:00", body="close it",
+                            key=TICKET))
+        self.gate = outbound_gate.OutboundGate(conn=self.conn, lane=LANE,
+                                              policy=POLICY)
+        self.adapter = self.gate.gated_tracker(self.tracker)
+        leases = leases_module.LeaseStore(
+            self.path, clock=lambda: remote_writes._iso(
+                __import__("time").time()))
+        self.writer = remote_writes.RemoteWriter(
+            self.path, lane=LANE, policy=POLICY, repo=REPO_ID,
+            settle_seconds=30, sleep=lambda _seconds: None,
+            lease_store=leases)
+        if grant:
+            self.add_grant()
+        self.records = closure_record.ClosureRecord(
+            self.ledger, self.adapter, self.register,
+            receipts=self.receipts, store=self.store)
+        self.residual_rows = []
+        self.done = done_ask.DoneGate(
+            self.ledger, self.adapter, self.register, self.writer,
+            owner_account=OWNER, records=self.records)
+
+    def residual(self, conn, ticket, git=None):
+        """P03's shape: the rows the stores hold, with their owners."""
+        rows = [one for one in self.residual_rows
+                if one.get("ticket") in (None, ticket)]
+        return {"ok": True, "rows": rows,
+                "counts": {"found": len(rows), "read": len(rows), "failed": 0}}
+
+    def add_grant(self, grant_id="G-1"):
+        self.register.record_grant(ifc.Grant(
+            grant_id=grant_id, scope=done_ask.SCOPE, state="pending",
+            source_id=SOURCE, source_kind="owner_comment"))
+        self.register.activate_grant(grant_id)
+        return grant_id
+
+    def close(self):
+        try:
+            self.writer.close()
+        except Exception:
+            pass
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+    def issue(self, ticket=TICKET, **overrides):
+        values = dict(landed_commit=COMMIT, landed_tree=TREE,
+                      ruling_id=self.base["ruling_id"], sprint="s2",
+                      residual=closure_record.scene_residual([]),
+                      at=closure_record.SCENE_NOW)
+        values.update(overrides)
+        return self.records.issue(ticket, **values)
+
+    def do_close(self, ticket=TICKET, **overrides):
+        values = dict(source_id=SOURCE, ruling_id=self.base["ruling_id"],
+                      residual=self.residual, at=closure_record.SCENE_NOW)
+        values.update(overrides)
+        return self.done.close(ticket, **values)
+
+
+class Base(unittest.TestCase):
+    def world(self, **overrides):
+        built = World(**overrides)
+        self.addCleanup(built.close)
+        return built
+
+    def assertRefused(self, code, function, *args, **kwargs):
+        with self.assertRaises(done_ask.DoneRefused) as caught:
+            function(*args, **kwargs)
+        self.assertEqual(caught.exception.code, code, str(caught.exception))
+        return caught.exception
+
+    def writes(self, world):
+        return sum(1 for one in world.tracker.keys.values())
+
+
+class Batch(Base):
+    def test_twelve_tickets_in_one_command_write_nothing(self):
+        world = self.world()
+        world.issue()
+        twelve = ["PROJ-%d" % number for number in range(20, 32)]
+        refused = self.assertRefused(done_ask.BATCH_REFUSED, world.do_close,
+                                     twelve)
+        self.assertIn("12 tickets", refused.detail)
+        self.assertEqual(world.tracker.writes if hasattr(world.tracker, "writes")
+                         else world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+        # the clean twin, in the same run: one ticket closes
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "DONE")
+
+    def test_two_tickets_in_one_request_are_refused(self):
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
+                                    SECOND: {"state": "INTEGRATE"}})
+        world.issue()
+        self.assertRefused(done_ask.BATCH_REFUSED, world.do_close,
+                           [TICKET, SECOND])
+        self.assertEqual(world.tracker.keys, {})
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+
+
+class Verdict(Base):
+    def test_a_done_without_a_verdict_or_a_waiver_is_refused(self):
+        world = self.world(verdict=None)
+        # a record that names waivers but no verdict: AB-1 is about a verdict,
+        # and a waiver covers an item of one, never the run
+        world.store.issue_record(world.conn, TICKET, BODY, COMMIT, 0,
+                                 verdict_id=None, waiver_ids=("W-1",),
+                                 items=[("A1", RULE, "R-1", "art")],
+                                 at=closure_record.SCENE_NOW)
+        refused = self.assertRefused(done_ask.VERDICT_NOT_USABLE, world.do_close)
+        self.assertIn("names no verdict", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_a_verdict_that_moved_after_the_record_is_stale(self):
+        world = self.world()
+        world.issue()
+        world.ledger.record_ab_run(world.conn, "V2-A", "A", "a" * 40,
+                                   "n" * 64, sprint="s2", status="complete",
+                                   at=closure_record.SCENE_NOW)
+        world.ledger.record_ab_run(world.conn, "V2-B", "B", "b" * 40,
+                                   "n" * 64, sprint="s2", status="complete",
+                                   at=closure_record.SCENE_NOW)
+        world.ledger.record_verdict(
+            world.conn, verdict_id="V-2", sprint="s2", a_run="V2-A",
+            a_tree_sha="a" * 40, verdict="FAIL", compared_paths=["pkg/a.py"],
+            b_run="V2-B", b_tree_sha="b" * 40, planted_checked=1,
+            items=[("I-V2-1", "pkg/a.py", "changed")], at=closure_record.SCENE_NOW)
+        self.assertRefused(done_ask.RECORD_STALE, world.do_close)
+
+    def test_a_record_whose_verdict_does_not_close_is_refused(self):
+        # P05 refuses to issue on a non-closing verdict, so the record here is
+        # written by the store directly: the altered or hand-built record a
+        # reader must not trust
+        world = self.world(verdict={"id": "V-1", "verdict": "INCOMPLETE",
+                                    "paths": ["pkg/a.py"], "a_tree": "a" * 40,
+                                    "b_tree": None})
+        world.store.issue_record(world.conn, TICKET, BODY, COMMIT, 0,
+                                 verdict_id="V-1",
+                                 items=[("A1", RULE, "R-1", "art")],
+                                 at=closure_record.SCENE_NOW)
+        refused = self.assertRefused(done_ask.VERDICT_NOT_USABLE, world.do_close)
+        self.assertIn("no waiver reaches it", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_the_same_done_with_an_item_waiver_passes(self):
+        world = self.world(verdict={
+            "id": "V-3", "verdict": "FAIL", "paths": ["pkg/a.py"],
+            "items": [["pkg/a.py", "changed"]],
+            "waivers": [["pkg/a.py", "jira:comment:2002", "accepted"]]})
+        world.issue(sprint=None, verdict_id="V-3")
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "DONE")
+
+
+class Grant(Base):
+    def test_a_done_without_a_grant_is_refused(self):
+        world = self.world(grant=False)
+        world.issue()
+        self.assertRefused(ifc.GRANT_MISSING, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_one_grant_lets_one_done_through_not_two(self):
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
+                                    SECOND: {"state": "INTEGRATE"}},
+                           receipts=[{"id": "R-1", "acceptance_item": RULE,
+                                      "ticket": TICKET},
+                                     {"id": "R-2", "acceptance_item": GREEN,
+                                      "ticket": TICKET},
+                                     {"id": "R-3", "acceptance_item": RULE,
+                                      "ticket": SECOND},
+                                     {"id": "R-4", "acceptance_item": GREEN,
+                                      "ticket": SECOND}])
+        world.issue(TICKET)
+        world.issue(SECOND)
+        first = world.do_close(TICKET)
+        self.assertTrue(first.confirmed, first.as_dict())
+        self.assertIsNotNone(world.register.grant("G-1").consumed_at)
+        self.assertRefused(ifc.GRANT_CONSUMED, world.do_close, SECOND,
+                           source_id="jira:comment:1002")
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    SECOND), "INTEGRATE")
+
+
+class Record(Base):
+    def test_a_done_without_a_record_is_flagged(self):
+        world = self.world(state="DONE")
+        observed = world.done.observe(TICKET)
+        self.assertEqual(observed.state, "DONE")
+        self.assertEqual(observed.flagged, "done_without_record")
+        self.assertEqual(observed.attribution, "unattributed")
+
+    def test_a_done_with_no_record_refuses_the_close(self):
+        world = self.world()
+        self.assertRefused(done_ask.RECORD_UNISSUED, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+
+class Own(Base):
+    def test_a_done_without_our_key_is_reported_unattributed_not_ours(self):
+        world = self.world(state="DONE")
+        world.issue()
+        # our intent is in doubt: the lookup finds nothing of ours
+        observed = world.done.observe(TICKET, "bvh:s6-done:PROJ-7:doubt")
+        self.assertEqual(observed.attribution, "unattributed")
+        self.assertIn("not ours", observed.why)
+        self.assertIn("owner's", observed.why)
+        # the clean twin: our key is on the tracker, so the Done is ours
+        world.tracker.keys["bvh:s6-done:PROJ-7:ours"] = ifc.Found(
+            "bvh:s6-done:PROJ-7:ours", "transition-PROJ-7", "transition")
+        twin = world.done.observe(TICKET, "bvh:s6-done:PROJ-7:ours")
+        self.assertEqual(twin.attribution, "ours")
+
+    def test_an_unknown_lookup_is_neither_ours_nor_the_owner_s(self):
+        world = self.world(state="DONE")
+        world.issue()
+
+        class Down:
+            def read_ticket(self, key):
+                return world.adapter.read_ticket(key)
+
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.ADAPTER_UNKNOWN, intent_key)
+
+        world.done._adapter = Down()
+        observed = world.done.observe(TICKET, "bvh:s6-done:x")
+        self.assertEqual(observed.attribution, "unknown")
+
+
+class Answer(Base):
+    def test_a_done_before_the_owner_s_comment_is_refused(self):
+        world = self.world(comments=False)
+        world.issue()
+        refused = self.assertRefused("source_not_found", world.do_close)
+        self.assertIn("does not carry it", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_a_close_named_after_the_merge_is_refused(self):
+        world = self.world()
+        world.issue()
+        refused = self.assertRefused(done_ask.CLOSE_AT_OWN_MERGE, world.do_close,
+                                     source_id="merge:PR-12")
+        self.assertIn("merge never closes", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+
+class Ask(Base):
+    def test_one_ask_per_ticket_carries_its_record_hash(self):
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
+                                    SECOND: {"state": "INTEGRATE"}},
+                           receipts=[{"id": "R-1", "acceptance_item": RULE,
+                                      "ticket": TICKET},
+                                     {"id": "R-2", "acceptance_item": GREEN,
+                                      "ticket": TICKET},
+                                     {"id": "R-3", "acceptance_item": RULE,
+                                      "ticket": SECOND},
+                                     {"id": "R-4", "acceptance_item": GREEN,
+                                      "ticket": SECOND}])
+        first = world.issue(TICKET)
+        second = world.issue(SECOND)
+        ask = world.done.ask([TICKET, SECOND])
+        self.assertTrue(ask.delivered, ask.as_dict())
+        self.assertEqual([one["ticket"] for one in ask.rows], [TICKET, SECOND])
+        bodies = [one.body for one in world.tracker.comments["PROJ-8"]]
+        self.assertTrue(any(second.record.record_hash in one for one in bodies))
+        bodies = [one.body for one in world.tracker.comments[TICKET]]
+        self.assertTrue(any(first.record.record_hash in one for one in bodies))
+        # one ask per ticket, each with its own key
+        self.assertEqual(len({one["intent_key"] for one in ask.rows}), 2)
+        # asking again is one comment, not two (the key is the same)
+        again = world.done.ask([TICKET, SECOND])
+        self.assertTrue(again.delivered, again.as_dict())
+        asks = [one for one in world.tracker.comments[TICKET]
+                if "s6-ask:PROJ-7" in (one.body or "")]
+        self.assertEqual(len(asks), 1)
+
+    def test_a_batch_with_one_unrecorded_ticket_writes_nothing(self):
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
+                                    SECOND: {"state": "INTEGRATE"}})
+        world.issue(TICKET)
+        refused = self.assertRefused(done_ask.RECORD_UNISSUED, world.done.ask,
+                                     [TICKET, SECOND])
+        self.assertIn(SECOND, refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+
+
+class Doubt(Base):
+    def test_a_done_whose_reply_was_lost_is_in_doubt_and_not_recorded(self):
+        world = self.world(keep_state=True)
+        world.issue()
+        closed = world.do_close()
+        self.assertFalse(closed.confirmed)
+        self.assertEqual(closed.state, done_ask.NOT_CONFIRMED)
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+        self.assertIsNone(world.register.grant("G-1").consumed_at)
+
+
+class Shapes(Base):
+    def test_a_wrong_shaped_request_is_refused(self):
+        world = self.world()
+        world.issue()
+        self.assertRefused(ifc.ARGUMENT_MISSING, world.done.close, 5,
+                           SOURCE, ruling_id=world.base["ruling_id"],
+                           residual=world.residual)
+        self.assertRefused(ifc.ARGUMENT_MISSING, world.done.ask, [])
+        self.assertRefused(ifc.ARGUMENT_MISSING, world.done.ask, [7])
+        self.assertRefused(ifc.ARGUMENT_MISSING, world.done.close, TICKET,
+                           "  ", ruling_id=world.base["ruling_id"],
+                           residual=world.residual)
+        self.assertEqual(world.tracker.keys, {})
+
+
+class Residuals(Base):
+    """The closing ticket's own residuals refuse the close (B1, CLO-3)."""
+
+    def test_a_residual_with_no_open_owner_refuses_the_close(self):
+        world = self.world()
+        world.issue()
+        world.residual_rows = [{"ticket": TICKET, "what": "an unpushed commit"}]
+        refused = self.assertRefused(done_ask.RESIDUAL_UNOWNED, world.do_close)
+        self.assertIn("an unpushed commit", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_a_residual_owned_by_the_closing_ticket_is_unowned(self):
+        world = self.world()
+        world.issue()
+        world.residual_rows = [{"ticket": TICKET, "what": "a red check",
+                                "owner": TICKET}]
+        self.assertRefused(done_ask.RESIDUAL_UNOWNED, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_a_residual_owned_by_another_ticket_does_not_hold(self):
+        world = self.world()
+        world.issue()
+        world.residual_rows = [{"ticket": TICKET, "what": "an unpushed commit",
+                                "owner": "PROJ-9"}]
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+
+    def test_no_residual_source_at_all_refuses(self):
+        world = self.world()
+        world.issue()
+        refused = self.assertRefused(done_ask.RESIDUAL_NOT_GIVEN,
+                                     world.do_close, residual=False)
+        self.assertIn("P03", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+
+
+class Cli(Base):
+    def test_the_db_mode_reads_the_record_with_the_default_clock(self):
+        from _support import run_module
+        world = self.world()
+        issued = world.issue()
+        done = run_module("done_ask.py", "--db", str(world.path),
+                          "--ticket", TICKET)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["record_hash"],
+                         issued.record.record_hash)
+
+
+class Ordinary(Base):
+    def test_the_normal_way(self):
+        world = self.world()
+        issued = world.issue()
+        ask = world.done.ask(TICKET)
+        self.assertTrue(ask.delivered, ask.as_dict())
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(closed.record_hash, issued.record.record_hash)
+        self.assertEqual(closed.observed, "DONE")
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "DONE")
+        events = world.ledger.events("ticket", TICKET)
+        self.assertEqual(events[-1].state_to, "DONE")
+        # the Done is ours, by the key the close used
+        observed = world.done.observe(TICKET, closed.intent_key)
+        self.assertEqual(observed.attribution, "ours")
+        self.assertIsNone(observed.flagged)
+
+
+if __name__ == "__main__":
+    unittest.main()
