@@ -294,13 +294,16 @@ def _look(conn):
 
 #: One statement: the store's open rows, and the rows a JSON id names. The first
 #: branch is answered from `incidents_one_open_per_lane_target` (the partial index
-#: over open rows), the second by a primary-key search per id.
+#: over open rows), the second by a primary-key search per id. UNION ALL over
+#: disjoint branches: a plain UNION sorts, and SQLite 3.53 then walks the whole
+#: table in key order for the first branch.
 LOOK_SQL = ("SELECT id, lane, session, target, rules, status, opened_at, "
             "closed_at FROM incidents WHERE status='open' "
-            "UNION "
+            "UNION ALL "
             "SELECT id, lane, session, target, rules, status, opened_at, "
             "closed_at FROM incidents "
-            "WHERE id IN (SELECT value FROM json_each(?))")
+            "WHERE status IS NOT 'open' "
+            "AND id IN (SELECT value FROM json_each(?))")
 
 
 def _orphan_rows(rows, held):
