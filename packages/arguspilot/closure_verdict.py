@@ -278,7 +278,8 @@ def _load(conn, verdict_id):
         except (TypeError, ValueError) as exc:
             raise VerdictRefused(
                 "assess", "verdict_undecodable",
-                f"{verdict_id!r} does not name its declared changes: {exc}")                 from None
+                f"{verdict_id!r} does not name its declared changes: {exc}"
+            ) from None
         if not isinstance(declared, list):
             raise VerdictRefused(
                 "assess", "verdict_undecodable",
