@@ -21,24 +21,28 @@ done-status convention on the tracker, and "a rule with no effect is absent".
 nonce and an expiry, signed with the governor's key for the call. The three
 properties the acceptance row names:
 
-1. **One write of one field, read back.** `assignment.write()` calls
-   `TrackerAdapter.set_field` once — S-PLN-A's frozen addition — with the
-   intent key `bvh:<assignment id>` (plan 4.3a item 7) and compares the
-   delivery's read-back with the exact text written. A tracker that keeps
-   another text is refused `schema_refused`; `Delivery.state` alone is never
-   taken as the answer (D3).
+1. **One write of one field, through the one remote-write path.** The lead's
+   ruling of 2026-12-24 makes `set_field` a remote write like any other
+   (LED-4), so `assignment.write(writer, adapter, one)` goes through
+   `core/remote_writes.py` with kind `field_write` under the assignment's own
+   intent key `bvh:<assignment id>` (plan 4.3a item 7): the gate's scan, the
+   intent row, the attempt mark and the lookup that settles a lost reply are the
+   writer's, and this module keeps no settling code beside it. What it adds is
+   the text, the key, and the refusal when the write is not `CONFIRMED` — an
+   assignment in doubt is not on the ticket, so nothing is dispatched and
+   nothing is repeated. A confirmed write whose object carries another content
+   hash is refused `schema_refused` (D3: `Delivery.state` alone is never the
+   answer).
 2. **A replay is refused by the interface.** The id is one per
    (ticket, locator, digest, nonce), so a second mint under a spent nonce
    carries another body under the same key: the interface answers
    `DUPLICATE_EVENT`, which is also the frozen suite's own scenario
    (`a replayed field write is refused`). The same assignment written twice is
    the same object.
-3. **A lost reply is settled, never repeated blindly.** A transport failure is
-   answered by `lookup_by_key` under the same key: found means it landed and
-   nothing is repeated; missing means **one** repeat under the **same** key,
-   after the lookup. A second failure is `adapter_unknown` naming what is not
-   settled; no third attempt and no second identity. A lookup that cannot answer
-   either way refuses at once — the outcome is unknown, so nothing is repeated.
+3. **A lost reply is settled by the writer.** `RemoteWriter.send` looks the
+   intent's key up when the reply is lost: found and the same means it landed
+   and nothing is repeated; a second value under a spent key is refused
+   `REQUEST_ID_REUSED`; nothing that cannot be confirmed is sent again.
 
 `verify()` refuses a forged body (`grant_missing`), an expired one
 (`grant_expired`), one that is not on the ticket (`grant_missing`) and one whose

@@ -111,12 +111,10 @@ def complete(host=None, tracker=None):
     for ref in (INTEGRATION, RELEASE):
         host.settings[ref]["governor_approval"] = ("present", "required: 1")
     tracker = tracker or FakeTracker()
-    tracker.settings.update({
-        "done_statuses": ("present", STATUSES),
-        "owner_only:DONE": ("present", "owner only"),
-        "owner_only:CLOSED": ("present", "owner only"),
-        "transition_automations_off": ("present", None),
-        "smart_commits_off": ("present", None)})
+    # the shipped fake already states `done_statuses` and one `owner_only:<status>`
+    # per name (S-PLN-A's frozen convention); its smart-commits setting is the one
+    # it states as `unknown`
+    tracker.settings["smart_commits_off"] = ("present", None)
     return host, tracker
 
 
@@ -369,12 +367,12 @@ class Drift(unittest.TestCase):
 class Tracker(unittest.TestCase):
     def test_every_done_status_needs_its_own_restriction(self):
         host, tracker = complete()
-        del tracker.settings["owner_only:CLOSED"]
+        del tracker.settings["owner_only:Won't Do"]
         report = run(host, tracker)
         self.assertFalse(report.ok)
         self.assertEqual([(one.setting, one.reason, one.ref)
                           for one in report.refused],
-                         [("owner_only:CLOSED", "absent", "")])
+                         [("owner_only:Won't Do", "absent", "")])
 
     def test_done_statuses_that_name_nothing_is_absent(self):
         host, tracker = complete()
@@ -580,8 +578,8 @@ class Cli(unittest.TestCase):
                 "read": read,
                 "tracker": [
                     {"name": "done_statuses", "state": "present",
-                     "value": "DONE"},
-                    {"name": "owner_only:DONE", "state": "present",
+                     "value": "Done"},
+                    {"name": "owner_only:Done", "state": "present",
                      "value": "owner only"},
                     {"name": "transition_automations_off", "state": "present",
                      "value": None},

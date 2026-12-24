@@ -59,6 +59,11 @@ SCHEMA = "arguspilot.assignment/v1"
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = ("ctl-pln-4-assignment",)
 
+# LED-4's kind for one tracker field write (lead ruling 2026-12-24): the write
+# goes through core/remote_writes.py like every other remote write, so it has an
+# intent, the gate's scan, the back-off and the lookup that settles a lost reply.
+FIELD_WRITE = "field_write"
+
 # The field the assignment is written to by default: a tracker names its own,
 # and a field it will not write is refused by the adapter with the name in it.
 FIELD = "assignment"
@@ -127,8 +132,8 @@ class Assignment:
 
 @dataclass(frozen=True)
 class Written:
-    """The result of one field write: what was written and how it settled."""
-    state: str                       # read_back, settled
+    """The result of one field write: confirmed, and under which intent."""
+    state: str                       # confirmed
     assignment_id: str
     intent_key: str
     remote_id: str = ""
@@ -242,82 +247,48 @@ def _check(one, call):
     return one
 
 
-def settle(adapter, one, *, field=FIELD):
-    """Ask the tracker whether a write under this key landed.
+def write(writer, adapter, one, *, field=FIELD, run_id=None):
+    """One keyed field write through `core/remote_writes.py`, read back (LED-4).
 
-    Returns the `Written` for a landed write, or None when nothing is there.
-    Any other answer is refused: a lookup that fails for another reason says
-    nothing about the write, and a guess is what this function exists to avoid.
-    """
-    _check(one, "settle")
-    _adapter(adapter, "settle", ("lookup_by_key",))
-    try:
-        found = adapter.lookup_by_key(one.intent_key)
-    except ifc.InterfaceRefused as exc:
-        if exc.code == ifc.KEY_LOOKUP_MISSING:
-            return None
-        if exc.code == ifc.ADAPTER_UNKNOWN:
-            _refuse("settle", ifc.ADAPTER_UNKNOWN,
-                    "the tracker cannot say whether %s was written: %s"
-                    % (one.assignment_id, exc.detail or exc.code))
-        raise
-    remote_id = getattr(found, "remote_id", "") or ""
-    if not remote_id:
-        _refuse("settle", ifc.SCHEMA_REFUSED,
-                "the lookup for %s answered %r, not a remote object"
-                % (one.intent_key, found))
-    return Written("settled", one.assignment_id, one.intent_key,
-                   remote_id=remote_id, read_back=one.text(),
-                   detail="a lost reply, settled by a lookup under the same key")
+    `writer` is the `RemoteWriter` the governor holds and `adapter` its gated
+    tracker (`OutboundGate.gated_tracker`, which is the only adapter the writer
+    accepts). The write is one intent of kind `field_write` under the
+    assignment's own key: the gate's scan, the intent row, the attempt
+    mark and the lookup that settles a lost reply are the writer's, and this
+    module keeps none of them. What it adds is the assignment's text, its key,
+    and the refusal when the write is not confirmed: an assignment in doubt is
+    not on the ticket, so nothing is dispatched and nothing is repeated.
 
-
-def write(adapter, one, *, field=FIELD):
-    """The one keyed field write, read back; a lost reply settled, not repeated.
-
-    `adapter` is the tracker the caller already holds (pass the gate's); this
-    module makes no second one. The value written is `Assignment.text()`, so the
-    read-back is a byte comparison and a tracker that keeps another text is a
-    refusal (`schema_refused`), never a success with a `mismatch` nobody reads.
+    The content is the writer's own comparison (`look_at` refuses a
+    `Found.body_hash` that differs, and a write whose content was never compared
+    is confirmed without it, which the result records), so `Delivery.state` is
+    never read here — and never trusted (D3).
     """
     _check(one, "write")
-    _adapter(adapter, "write", ("set_field", "lookup_by_key"))
+    _adapter(writer, "write", ("send",))
+    _adapter(adapter, "write", ("set_field",))
     _text("write", "field", field)
     value = one.text()
-    try:
-        delivery = adapter.set_field(one.ticket_key, field, value,
-                                     one.intent_key)
-    except ifc.InterfaceRefused:
-        # an answer, not a lost reply: a spent key, a field the adapter will not
-        # write, a missing ticket. None of them is retried here.
-        raise
-    except Exception as exc:                      # noqa: BLE001 - any transport
-        landed = settle(adapter, one, field=field)
-        if landed is not None:
-            return landed
-        try:
-            delivery = adapter.set_field(one.ticket_key, field, value,
-                                         one.intent_key)
-        except ifc.InterfaceRefused:
-            # an answer, not a lost reply: a spent key, a field the adapter will
-            # not write, a missing ticket. The refusal is the answer.
-            raise
-        except Exception as again:                # noqa: BLE001
-            _refuse("write", ifc.ADAPTER_UNKNOWN,
-                    "%s is not settled: the first write failed (%s: %s), the "
-                    "lookup found nothing, and the one repeat under the same "
-                    "key failed too (%s: %s)"
-                    % (one.assignment_id, type(exc).__name__, exc,
-                       type(again).__name__, again))
-    if not isinstance(delivery, ifc.Delivery):
-        _refuse("write", ifc.SCHEMA_REFUSED,
-                "set_field answered %r, not a Delivery" % (delivery,))
-    if delivery.read_back != value:
-        _refuse("write", ifc.SCHEMA_REFUSED,
-                "the field on %s reads back %r, not the assignment that was "
-                "written: no assignment reached the ticket"
-                % (one.ticket_key, delivery.read_back))
-    return Written("read_back", one.assignment_id, one.intent_key,
-                   remote_id=delivery.remote_id or "", read_back=value)
+
+    def call(watched, key):
+        return watched.set_field(one.ticket_key, field, value, key)
+
+    outcome = writer.send(adapter, call, kind=FIELD_WRITE,
+                          target=one.ticket_key, body=value,
+                          key=one.intent_key, ticket_key=one.ticket_key,
+                          run_id=run_id)
+    intent = getattr(outcome, "intent", None)
+    state = str(getattr(intent, "state", "") or "")
+    result = getattr(outcome, "result", None)
+    if state != "CONFIRMED":
+        _refuse("write", ifc.ADAPTER_UNKNOWN,
+                "%s is not settled: intent %s is %s (%s); a write in doubt is "
+                "never repeated and never dispatched"
+                % (one.assignment_id, getattr(intent, "intent_id", ""),
+                   state or "unrecorded", getattr(outcome, "why", "")))
+    return Written("confirmed", one.assignment_id, one.intent_key,
+                   remote_id=(getattr(result, "remote_id", "") or ""),
+                   read_back=value)
 
 
 def verify(adapter, one, *, key, now=None, plan=None):
