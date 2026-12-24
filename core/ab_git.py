@@ -111,6 +111,9 @@ class Objects:
     def get(self, name) -> Optional[Tuple[str, str, bytes]]:
         """(object id, type, content) for a ref or a full id; None when absent."""
         key = _name(name)
+        if SHA40.match(key) and key in self._cache:
+            kind, data = self._cache[key]
+            return key, kind, data
         if self._process is None:
             self._start()
         try:
@@ -244,22 +247,35 @@ def change_map(left: Dict[str, str], right: Dict[str, str]) -> Dict[str, str]:
     return out
 
 
-_IDS: Dict[Tuple[str, str], List[str]] = {}
+def is_test_py(path: str) -> bool:
+    """A file unittest collects: under a tests folder, `test_*.py`."""
+    return (in_test_scope(path) and path.endswith(".py")
+            and path.rsplit("/", 1)[-1].startswith("test_"))
+
+
+def _loader(objs: Objects, blobs: Dict[str, str]):
+    """Read one tree's modules: a name is that tree's content, never the folder's."""
+
+    def load(path: str):
+        data = objs.content(path, blobs)
+        return None if data is None else text_of(data)
+    return load
+
+
+def read_at(objs: Objects, blobs: Dict[str, str], path: str):
+    """(ids, {class: modules it inherits from}) of one file at one tree.
+
+    The modules come from the same tree, so a mixin of an older revision is that
+    revision's mixin. `ab_ids` caches each parsed module by its own content, so a
+    changed mixin is parsed afresh and nothing else is.
+    """
+    text = text_of(objs.content(path, blobs) or b"")
+    return ab_ids.analyse(text, path, load=_loader(objs, blobs))
 
 
 def ids_at(objs: Objects, blobs: Dict[str, str], path: str) -> List[str]:
-    """The ids unittest would collect from one test file at one tree.
-
-    One content has one answer, so the parse is cached by the file's tree entry:
-    the same file in two revisions, or two steps, is read once.
-    """
-    key = (path, blobs.get(path) or "")
-    if key in _IDS:
-        return list(_IDS[key])
-    text = text_of(objs.content(path, blobs) or b"")
-    rows = ab_ids.test_ids(text, path, objs.path, {})
-    _IDS[key] = list(rows)
-    return rows
+    """The ids unittest would collect from one file at one tree."""
+    return list(read_at(objs, blobs, path)[0])
 
 
 def in_test_scope(path: str) -> bool:
@@ -318,15 +334,17 @@ def _range(objs: Objects, base: str, head: str):
 
 
 def _merges(order: Sequence[str], graph: Dict[str, Dict[str, Any]],
-            by_merge: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every commit with two parents, and the PR the host ties to it."""
+            prs_by_merge: Dict[str, List[Any]]) -> List[Dict[str, Any]]:
+    """Every commit with two parents, and the pull requests that name it."""
     merges = []
     for sha in order:
         heads = graph[sha]["parents"]
         if len(heads) < 2:
             continue
+        numbers = list(prs_by_merge.get(sha) or [])
         merges.append({"merge_sha": sha, "first_parent": heads[0],
-                       "head_sha": heads[1], "pr": by_merge.get(sha)})
+                       "head_sha": heads[1],
+                       "pr": numbers[-1] if numbers else None, "prs": numbers})
     return merges
 
 
@@ -352,6 +370,7 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
         in_range = set(order)
 
         by_merge: Dict[str, Any] = {}
+        prs_by_merge: Dict[str, List[Any]] = {}
         branches: List[Tuple[Any, set]] = []
         for pr in prs or []:
             if not isinstance(pr, dict):
@@ -359,14 +378,16 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
             merge = pr.get("merge_commit_sha") or pr.get("merge_sha")
             if not (isinstance(merge, str) and merge in in_range):
                 continue                       # not merged inside the range
-            by_merge[merge] = pr.get("number")
+            number = pr.get("number")
+            by_merge[merge] = number
+            prs_by_merge.setdefault(merge, []).append(number)
             head_sha = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) \
                 else pr.get("head_sha")
             if isinstance(head_sha, str) and SHA40.match(head_sha):
                 reached = _reachable(head_sha, graph) & in_range
                 if reached:
                     branches.append((pr.get("number"), reached))
-        merges = _merges(order, graph, by_merge)
+        merges = _merges(order, graph, prs_by_merge)
 
         changed_of: Dict[str, Dict[str, str]] = {}
         for sha in order:
@@ -418,6 +439,8 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
                        if in_pinned_scope(path)]
         declaration_rows = _declarations(objs, base_files, head_files, prs, order,
                                          graph, changed_of)
+        ids_base, _mods_base = _tree_ids(objs, base_files)
+        ids_head, _mods_head = _tree_ids(objs, head_files)
         return {
             "base_sha": base["sha"], "base_tree_sha": base["tree"],
             "head_sha": head["sha"], "head_tree_sha": head["tree"],
@@ -426,11 +449,14 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
             "commits": list(order),
             "merges": [{"merge_sha": one["merge_sha"],
                         "first_parent": one["first_parent"],
-                        "head_sha": one["head_sha"], "pr": one["pr"]}
+                        "head_sha": one["head_sha"], "pr": one["pr"],
+                        "prs": one["prs"]}
                        for one in merges],
             "attribution": attributed,
             "derived": {"paths": derived},
             "pinned_diff": pinned_diff,
+            "ids": {"base": {path: list(rows) for path, rows in sorted(ids_base.items())},
+                    "head": {path: list(rows) for path, rows in sorted(ids_head.items())}},
             "baseline": {"base": _baseline(objs, base_files, base["sha"]),
                          "head": _baseline(objs, head_files, head["sha"])},
             "manifest": _manifest(objs, base_files, head_files),
@@ -451,46 +477,94 @@ def facts(repo_path, base_ref, head_ref, prs: Sequence[Dict[str, Any]],
         objs.close()
 
 
+def _tree_ids(objs: Objects, blobs: Dict[str, str]):
+    """({file: [ids]}, {file: {class: modules}}) for every test file of one tree."""
+    ids: Dict[str, List[str]] = {}
+    modules: Dict[str, Dict[str, List[str]]] = {}
+    for path in sorted(blobs):
+        if not is_test_py(path):
+            continue
+        ids[path], modules[path] = read_at(objs, blobs, path)
+    return ids, modules
+
+
+def step_facts(before: Dict[str, str], after: Dict[str, str], read,
+               merge: str = "", first_parent: str = "",
+               numbers: Sequence[Any] = ()) -> Dict[str, Any]:
+    """One step's own change set, from its two trees (ruling 1, G3).
+
+    Pure but for `read(path, blobs) -> (ids, {class: modules})`: the test files
+    with A, D or M against the first parent; the ids that went (with their file)
+    or came (with their file) over *all* test files of the two trees, so a
+    changed mixin module counts; the identical file moves; and, for the ids a
+    `changed` row may name, the modules each test file's classes inherit from.
+    """
+    changed = {path: status for path, status in change_map(before, after).items()
+               if in_test_scope(path)}
+    renamed, gone, came = [], {}, {}
+    ids_before, mods_before, ids_after, mods_after = {}, {}, {}, {}
+    for path in sorted(before):
+        if is_test_py(path):
+            ids_before[path], mods_before[path] = read(path, before)
+    for path in sorted(after):
+        if is_test_py(path):
+            ids_after[path], mods_after[path] = read(path, after)
+    all_before = {one for rows in ids_before.values() for one in rows}
+    all_after = {one for rows in ids_after.values() for one in rows}
+    for one in all_before - all_after:
+        gone[one] = one.split("::", 1)[0]
+    for one in all_after - all_before:
+        came[one] = one.split("::", 1)[0]
+    by_entry: Dict[str, List[str]] = {}
+    for path, status in sorted(changed.items()):
+        if status == "D":
+            by_entry.setdefault(before[path], []).append(path)
+    for path, status in sorted(changed.items()):
+        if status != "A":
+            continue
+        partners = by_entry.get(after[path]) or []
+        if partners:
+            renamed.append([partners.pop(0), path])
+    sides = {one for pair in renamed for one in pair}
+    files_info: Dict[str, Dict[str, Any]] = {}
+    modules: Dict[str, List[str]] = {}
+    for path in sorted(set(ids_before) | set(ids_after)):
+        here = []
+        for table in (mods_before.get(path) or {}, mods_after.get(path) or {}):
+            for rows in table.values():
+                for one in rows:
+                    if one not in here:
+                        here.append(one)
+        if path in changed or any(one in changed or one in sides for one in here):
+            modules[path] = here
+    for path in sorted(changed):
+        files_info[path] = {"before": ids_before.get(path) or [],
+                            "after": ids_after.get(path) or []}
+    return {"pr": numbers[-1] if numbers else None, "prs": list(numbers),
+            "merge": merge, "first_parent": first_parent,
+            "renamed": renamed,
+            "files": {path: status for path, status in sorted(changed.items())},
+            "gone": {one: gone[one] for one in sorted(gone)},
+            "new": {one: came[one] for one in sorted(came)},
+            "changed_ids": files_info,
+            "modules": modules}
+
+
 def _steps(objs: Objects, order: Sequence[str],
            graph: Dict[str, Dict[str, Any]],
            merges: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """What each PR really changed, read from its merge and its first parent (G3)."""
+    """Each pull request's merge, checked against its first parent (see step_facts)."""
     out: List[Dict[str, Any]] = []
     for merge in merges:
+        numbers = merge.get("prs") or []
         heads = graph[merge["merge_sha"]]["parents"]
-        if len(heads) < 2:
+        if not numbers or len(heads) < 2:
             continue
         before = objs.flat(graph[heads[0]]["tree"])
         after = objs.flat(graph[merge["merge_sha"]]["tree"])
-        changed = {path: status for path, status in change_map(before, after).items()
-                   if in_test_scope(path)}
-        added, dropped, kept = [], [], []
-        for path, status in sorted(changed.items()):
-            if status == "A":
-                added.extend(ids_at(objs, after, path))
-            elif status == "D":
-                dropped.extend(ids_at(objs, before, path))
-            else:
-                old = set(ids_at(objs, before, path))
-                new = set(ids_at(objs, after, path))
-                kept.extend(sorted(old & new))
-                added.extend(sorted(new - old))
-                dropped.extend(sorted(old - new))
-        pairs, gone = [], {}
-        for path, status in changed.items():
-            if status == "D":
-                gone.setdefault(before[path], []).append(path)
-        for path, status in sorted(changed.items()):
-            if status != "A":
-                continue
-            partners = gone.get(after[path]) or []
-            if partners:
-                pairs.append([partners.pop(0), path])
-        out.append({"pr": merge["pr"], "merge": merge["merge_sha"],
-                    "renamed": pairs,
-                    "files": [[path, status] for path, status in sorted(changed.items())],
-                    "added": sorted(added), "dropped": sorted(dropped),
-                    "kept": sorted(kept)})
+        out.append(step_facts(before, after,
+                              lambda path, blobs: read_at(objs, blobs, path),
+                              merge["merge_sha"], heads[0], numbers))
     return out
 
 
@@ -572,6 +646,18 @@ def _manifest(objs: Objects, base_blobs: Dict[str, str],
             for key, value in steps.items()):
         raise AbRefused("manifest_invalid", "test_steps is not a name per workflow")
     steps = dict(steps)
+    head_suites = list(suites)
+    head_entry = head_blobs.get(MANIFEST_PATH)
+    if head_entry is not None:
+        other = objs.get(str(head_entry).split()[-1])
+        if other is not None:
+            try:
+                more = json.loads(text_of(other[2]))
+            except ValueError:
+                more = None
+            if isinstance(more, dict) and isinstance(more.get("suites"), list) \
+                    and all(isinstance(one, str) and one for one in more["suites"]):
+                head_suites = list(more["suites"])
     if source == "base":
         # A base manifest written before this field existed is completed by the
         # head's names, never by a guess: a wrong step name only turns every
@@ -590,7 +676,8 @@ def _manifest(objs: Objects, base_blobs: Dict[str, str],
                         steps[workflow] = more[workflow]
     return {"path": MANIFEST_PATH, "source": source,
             "sha256": hashlib.sha256(given[2]).hexdigest(),
-            "suites": list(suites), "workflows": list(workflows),
+            "suites": list(suites), "head_suites": head_suites,
+            "workflows": list(workflows),
             "test_steps": dict(steps), "outputs": list(outputs),
             "commands": data.get("commands") or []}
 
