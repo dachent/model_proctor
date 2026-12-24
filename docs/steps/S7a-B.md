@@ -36,8 +36,13 @@ every refusal is one of `interfaces.CODES` (R-S2-3, F7).
 | `packages/arguspilot/gov/targets.py` | P2 | the target's config: `data_policy` required and validated, a scan that is not wired refused, no default |
 | `packages/arguspilot/gov/dispatch.py` | P2 | ready work, gating, preflight refusal, red main, start and wake, completion read-back, the withdrawn ask |
 | `packages/arguspilot/tests/gov_kit.py` | P1 | the tests' shared temporary root, release writer, gated fake tracker, environment guard |
+| `packages/arguspilot/tests/target_docs.py` | P2 | the two invented target documents the dispatch tests share |
 | `packages/arguspilot/tests/test_gov_release.py` | P1 | AC27, the CTL-2 count sentence, the revision refusal |
 | `packages/arguspilot/tests/test_gov_tick.py` | P1 | AC11, AC26, row 664's page sentence, the session-end pair, the lock, the ordinary way |
+| `packages/arguspilot/tests/test_gov_caps.py` | P2 | AC4, AC18, rows 619, 630, 635, 675 |
+| `packages/arguspilot/tests/test_gov_holds.py` | P2 | AC10, rows 644 and the scope rule |
+| `packages/arguspilot/tests/test_gov_targets.py` | P2 | AC5, rows 604, 669 |
+| `packages/arguspilot/tests/test_gov_dispatch.py` | P2 | AC10's dispatch half, AC20, rows 573, 610, 624, 665 |
 
 ## P1 — which test proves which row
 
@@ -72,4 +77,53 @@ every refusal is one of `interfaces.CODES` (R-S2-3, F7).
 - The step's other rows (AC1, AC2, AC3, AC6-AC9, AC12-AC25, AC29 and rows 616,
   617, 628, 640, 642, 657, 662, 667, 689) belong to P3-P6 of this wave.
 
-## P2 — filled in with the second commit
+## P2 — which test proves which row
+
+| Row | Test | Red when |
+|---|---|---|
+| AC4 a start above the reading refused | `test_gov_caps.Start::test_a_start_above_the_reading_is_refused` | the start proceeds, or the refusal names no reading |
+| AC18 idle holds none, unreadable holds its own | `test_gov_caps.Slots::test_idle_holds_none_and_unreadable_holds_its_own` | the idle one keeps a slot, or the unreadable one loses it |
+| AC20 a recorded preflight refusal stops dispatch | `test_gov_dispatch.Preflight::test_a_recorded_refusal_stops_dispatch` | dispatch proceeds past the record |
+| AC10 a hold released in one tick; lead work runs | `test_gov_holds.Release::test_one_tick_releases_and_lead_work_still_runs`, `test_gov_dispatch.Hold::test_non_gated_lead_work_is_dispatched_during_a_hold` | release takes two ticks, gated work starts, or lead work waits |
+| row 573 (CLO-2) | `test_gov_dispatch.Complete::test_a_lane_without_its_branch_and_pr_is_not_complete` | a local-only lane reads complete |
+| row 604 (STO-4/6/7, clean twin) | `test_gov_targets.Policy::test_the_same_write_is_blocked_and_passes_under_a_permissive_fixture` | only one arm runs |
+| row 610 (GOV-7) | `test_gov_dispatch.RedMain::test_red_main_opens_a_lane_in_one_tick` | the lane appears on the second tick |
+| row 619 (GOV-6) | `test_gov_caps.Reading::test_the_cap_follows_an_injected_reading` | the cap does not move with the reading |
+| row 624 (STO-2) | `test_gov_dispatch.Land::test_a_leftover_worktree_fails_close` | close passes with a worktree left |
+| row 630 (STO-2) | `test_gov_caps.RemoteWrite::test_a_second_holder_is_refused` | two holders exist |
+| row 635 (STO-1/GOV-6) | `test_gov_caps.Floor::test_an_over_quota_write_and_the_disk_floor_pause_in_one_tick` | the pause lands on the second tick |
+| row 644 (AUT-1) | `test_gov_holds.Predicate::test_a_hold_without_a_predicate_is_refused_and_lead_work_runs` | the hold is accepted, or lead work waits |
+| row 665 (CLO-1/2/3, CTL-2) | `test_gov_dispatch.Stale::test_an_amended_acceptance_withdraws_the_ask` | the ask stands on an amended text |
+| row 669 (STO-7) | `test_gov_targets.Policy::test_an_invalid_data_policy_or_unwired_scan_refuses` | dispatch proceeds to a target whose scan cannot run |
+| row 675 (GOV-6) | `test_gov_caps.DeadTree::test_a_dead_tree_frees_its_slot` | the slot stays held past the next tick |
+
+Two notes on what the red proofs showed (kept in
+`C:/Dev/scratch/bvharness/lanes/s1/S7a-B-red-P2.log`):
+
+- rows **604** and **669** stay refused when only my module's own guard is
+  removed, because the refusal is also S1b's engine's (`scan_engine.py` refuses
+  an unwired scan and a hit under `fail_closed`). My module refuses first with
+  the same code and names the scan; the engine is the second line, so no single
+  break inside `packages/arguspilot/gov/targets.py` turns those two tests green.
+- row **630**'s refusal is the store's one-holder unique index; my function only
+  translates it. Breaking my wrapper would remove a message, not the refusal, so
+  there is no red proof of my own for it and the store's own test carries the
+  index.
+
+## Assumptions this lane made
+
+- `start`/`wake` go through the adapter the governor is given
+  (`session_for`, `is_idle`, `start`, `wake`); until lane S7a-A's first commit
+  pushes the protocol and its fake host, the dispatch tests use a local stand-in
+  (`FakeHost` in `test_gov_dispatch.py`) — it is named as a stand-in, and no CI
+  run claims it is the adapter.
+- The register's `now` is one spelling (UTC, no offset); the governor's stamp is
+  zoned, and `hold_eval.register_time` converts at that one boundary.
+- The meter's and the lease store's times are `Z`-zoned; a slot is therefore
+  taken with the meter's own clock, never with a foreign stamp.
+- `state/ended/<sid>.json` is the session-end marker P3 writes when its adapter
+  sees a session end; the tick finishes it (`capture(final=True)` then
+  `close_session`).
+- The incident source marker must have been migrated (S2-P11-B) before any page
+  can pass the gate; until then the gate refuses every outbound write, which is
+  STO-4 working, and the schema-refusal page runs the scan only.

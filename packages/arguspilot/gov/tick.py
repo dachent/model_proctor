@@ -250,6 +250,10 @@ class Governor:
             self._leases = leases_module.LeaseStore(self.db, clock=self._clock)
         return self._leases
 
+    def store(self):
+        """The ledger of this governor (the one store every write goes through)."""
+        return self._store()
+
     def register(self):
         if self._register is None:
             import grant_register
@@ -612,7 +616,7 @@ def _gated_tracker(adapter):
 
 
 def _default_dispatch():
-    for name in ("gov.dispatch", "dispatch"):
+    for name in ("dispatch", "gov.dispatch"):
         try:
             module = __import__(name, fromlist=["tick"])
         except ImportError:
