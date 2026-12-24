@@ -84,35 +84,11 @@
     "kind": "added"
   },
   {
-    "test": "core/tests/test_loop_state.py::EqualStamp.test_a_detached_job0_or_an_open_dispatch_is_refused",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::EqualStamp.test_a_rerun_finishes_what_a_kill_left",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::EqualStamp.test_a_root_at_work_is_refused_by_name",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::EqualStamp.test_a_state_dir_without_a_binding_refuses",
-    "kind": "added"
-  },
-  {
     "test": "core/tests/test_loop_state.py::EqualStamp.test_an_equal_stamp_with_another_record_is_refused",
     "kind": "added"
   },
   {
     "test": "core/tests/test_loop_state.py::EqualStamp.test_an_equal_stamp_with_the_same_record_is_applied",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::EqualStamp.test_every_field_of_the_files_is_a_row_or_a_named_key",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::EqualStamp.test_the_old_files_are_renamed_and_the_store_holds_the_loop",
     "kind": "added"
   },
   {
@@ -180,31 +156,7 @@
     "kind": "added"
   },
   {
-    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_detached_job0_or_an_open_dispatch_is_refused",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_rerun_finishes_what_a_kill_left",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_root_at_work_is_refused_by_name",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportBusy.test_a_state_dir_without_a_binding_refuses",
-    "kind": "added"
-  },
-  {
     "test": "core/tests/test_loop_state.py::ImportBusy.test_a_waiting_bind_blocks_the_import_until_it_is_ticked",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportBusy.test_every_field_of_the_files_is_a_row_or_a_named_key",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportBusy.test_the_old_files_are_renamed_and_the_store_holds_the_loop",
     "kind": "added"
   },
   {
@@ -212,23 +164,7 @@
     "kind": "added"
   },
   {
-    "test": "core/tests/test_loop_state.py::ImportN4.test_a_detached_job0_or_an_open_dispatch_is_refused",
-    "kind": "added"
-  },
-  {
     "test": "core/tests/test_loop_state.py::ImportN4.test_a_float_finished_at_is_taken_over",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportN4.test_a_rerun_finishes_what_a_kill_left",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportN4.test_a_root_at_work_is_refused_by_name",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportN4.test_a_state_dir_without_a_binding_refuses",
     "kind": "added"
   },
   {
@@ -236,19 +172,7 @@
     "kind": "added"
   },
   {
-    "test": "core/tests/test_loop_state.py::ImportN4.test_every_field_of_the_files_is_a_row_or_a_named_key",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportN4.test_the_old_files_are_renamed_and_the_store_holds_the_loop",
-    "kind": "added"
-  },
-  {
     "test": "core/tests/test_loop_state.py::ImportRules.test_a_cut_line_and_a_wrong_typed_value_are_kept_whole",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportRules.test_a_detached_job0_or_an_open_dispatch_is_refused",
     "kind": "added"
   },
   {
@@ -284,23 +208,11 @@
     "kind": "added"
   },
   {
-    "test": "core/tests/test_loop_state.py::ImportRules.test_a_rerun_finishes_what_a_kill_left",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportRules.test_a_root_at_work_is_refused_by_name",
-    "kind": "added"
-  },
-  {
     "test": "core/tests/test_loop_state.py::ImportRules.test_a_root_with_an_installed_json_not_named_refuses",
     "kind": "added"
   },
   {
     "test": "core/tests/test_loop_state.py::ImportRules.test_a_second_import_never_deletes_an_older_imported",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportRules.test_a_state_dir_without_a_binding_refuses",
     "kind": "added"
   },
   {
@@ -325,14 +237,6 @@
   },
   {
     "test": "core/tests/test_loop_state.py::ImportRules.test_an_unknown_finding_kind_keeps_its_kind_and_key",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportRules.test_every_field_of_the_files_is_a_row_or_a_named_key",
-    "kind": "added"
-  },
-  {
-    "test": "core/tests/test_loop_state.py::ImportRules.test_the_old_files_are_renamed_and_the_store_holds_the_loop",
     "kind": "added"
   },
   {
