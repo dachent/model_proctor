@@ -98,8 +98,69 @@ the revision compare, the failed-read refusal, the items requirement, the
 verdict-or-waiver requirement, the caller-hash agreement, the closed-finding rule,
 the close reason.
 
+## P04 — `packages/arguspilot/closure_verdict.py`
+
+One reader, three questions, and the F4 table in one place (`judge`):
+
+- **reportable** — the manifest both arms ran. A verdict whose A run carries no
+  manifest hash, whose B arm has none for the three two-armed verdicts, or whose
+  arms ran different manifests is `manifest_missing` and reports nothing (5 #17,
+  AR1-46's shape).
+- **usable** — `PASS` / `NO OUTPUT CHANGE` close by their items; `FAIL` /
+  `NOT_MEASURED` close only with the owner's waiver for exactly every item that
+  is not `same`; `INCOMPLETE` never closes and **no waiver reaches it** (a waiver
+  covers an item, never the run).
+- **per item** — path, result, whether the verdict declared it, the waiver that
+  covers it.
+
+The reader re-walks the items rather than trusting the writer, because the writer
+is another module and a verdict row is individually plausible: a changed item
+inside a `PASS` needs its declaration (or its waiver), a `NO OUTPUT CHANGE` with
+a changed item is refused, a `FAIL` whose every item is `same` explains nothing,
+and a waiver whose owner source is empty is nobody's act (AUT-2).
+
+What wave 2 may rely on (frozen for this sprint):
+
+```python
+closure_verdict.assess(conn, verdict_id) -> Answer   # usable, reportable, items, reasons
+closure_verdict.assess_sprint(conn, sprint)          # the sprint's latest, or verdict_missing
+closure_verdict.latest_verdict(conn, sprint)         # the row, or None
+closure_verdict.judge(verdict, items, waivers, declared)  # the table alone
+```
+
+`Answer` is a value, not a boolean: `usable`, `reportable`, `manifest`, `items`,
+`reasons` (code + detail each), `counts` (items found / read / failed) and
+`codes`. A question that cannot be answered from the store **refuses**
+(`VerdictRefused`) instead of returning an answer: a sprint with no verdict is
+`verdict_missing`, and a store that will not open is `store_unreadable`.
+
+**Acceptance (draft rows this package carries).** Row 3 (`Done` without a verdict
+or a waiver refused) and row 29 (`AG/SoT D32 I16`) are the Done gate's rows —
+P06's `test_done_ask.py` closes them and consumes this reader; the reader's own
+half is `Fail.*`, `NotMeasured.*` and `Incomplete.test_incomplete_cannot_be_waived`.
+Row 16 (5 #17: a verdict without a manifest is not reportable) is
+`Manifest.test_a_verdict_without_a_manifest_hash_is_not_reportable` with its
+clean twin.
+
+Tests (`packages/arguspilot/tests/test_closure_verdict.py`, 30 tests, 5.3 s):
+`Pass.*`, `NoChange.*`, `Manifest.*`, `Fail.*`, `NotMeasured.*`, `Incomplete.*`,
+`Items.*`, `Waiver.*`, `Latest.*`, `Cli.*`, `Ordinary.test_the_normal_way`.
+Verdicts are recorded through the real writer (`Ledger.record_verdict`); the
+shapes the writer refuses are written directly, which is the store the reader
+must not trust.
+
+Guard mutants (each broken once, each red on the named test; output kept in
+`C:/Dev/scratch/bvharness/lanes/s1/S6-A/probe/mutants-closure-verdict.txt`):
+INCOMPLETE never closes, the manifest is required, the two arms must share one
+manifest, a waiver covers exactly its item, an undeclared change refuses a PASS, a
+FAIL of all-`same` items explains nothing, a waiver needs its owner, every
+compared path has an item, an item names a compared path, the latest verdict of
+the sprint.
+
+
 ## Touch points
 
-- `packages/arguspilot/closure_store.py` (new)
-- `packages/arguspilot/tests/test_closure_store.py` (new)
+- `packages/arguspilot/closure_store.py` (new, S6-IF reduced)
+- `packages/arguspilot/closure_verdict.py` (new, P04)
+- `packages/arguspilot/tests/test_closure_store.py`, `test_closure_verdict.py` (new)
 - `docs/steps/S6-A.md` (this file)
