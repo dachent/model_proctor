@@ -26,6 +26,8 @@ Stdlib only, Python 3.10.
 """
 import re
 
+import tracker_text
+
 ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND")
 #: A ticket key as the tracker writes it; the ledger's row is the authority for
 #: whether the key exists, and this is the shape a line may name.
@@ -35,6 +37,8 @@ HASH_PATTERN = re.compile(r"[0-9a-f]{8,64}")
 _FENCE = re.compile(r"^[ \t]*(```|~~~)")
 _QUOTED = re.compile(r"^[ \t>]+")
 _LIST_OR_CODE = re.compile(r"^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+|`|#)")
+_STRUCK = re.compile(r"~~")
+_ESCAPED = re.compile(r"^\\")
 _ACT = {
     "DONE": re.compile(r"^DONE[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
                        r"[ \t]+(?P<value>[0-9a-f]{8,64})$"),
@@ -72,25 +76,34 @@ class Line:
 
 
 def _outside(body):
-    """The lines that may carry an act: no fence, no quote, no list, no code markup."""
+    """The lines that may carry an act: none of them is quoted, fenced, struck or marked.
+
+    A line the author wrote with a mark himself arrives escaped from
+    `tracker_text.flatten` (`\\> SCOPE: ...`), so it is text here as well.
+    """
     out = []
     in_fence = False
     for line in (body or "").splitlines():
         if _FENCE.match(line):
             in_fence = not in_fence
-            continue
-        if in_fence or _QUOTED.match(line) or _LIST_OR_CODE.match(line):
-            continue
+            return []
+        if in_fence:
+            return []
+        if _QUOTED.match(line) or _LIST_OR_CODE.match(line) or _ESCAPED.match(line) \
+                or _STRUCK.search(line):
+            return []
         out.append(line.rstrip())
     return out
 
 
 def acts_in(comment, *, author_id=None):
-    """The acts one comment carries; an author that is not an account id has none.
+    """The acts one comment carries, and only if **every** line of it is an act.
 
-    `comment` is an `interfaces.Comment`. `author_id` is the owner's account id
-    when the caller has one: a comment of another author carries no act for this
-    caller, and a comment with no author id carries none either.
+    `comment` is an `interfaces.Comment` whose body is already flattened by
+    `tracker_text.flatten`. `author_id` is the owner's account id when the caller
+    has one: a comment of another author carries no act, a comment with no author
+    id carries none, and a comment holding one line that is not an act carries
+    none either -- the owner's word is not a mood to be found among prose.
     """
     if author_id is not None:
         if not isinstance(comment.author_id, str) or \
@@ -98,8 +111,16 @@ def acts_in(comment, *, author_id=None):
             return []
     elif not isinstance(comment.author_id, str) or not comment.author_id.strip():
         return []
+    body = getattr(comment, "body", None)
+    try:
+        body = tracker_text.flatten(body)
+    except tracker_text.UnreadableText:
+        return []
+    lines = [line for line in _outside(body) if line.strip()]
+    if not lines:
+        return []
     found = []
-    for line in _outside(getattr(comment, "body", None)):
+    for line in lines:
         for kind in ACT_KINDS:
             match = _ACT[kind].match(line.strip())
             if not match:
@@ -108,6 +129,8 @@ def acts_in(comment, *, author_id=None):
             found.append(Line(kind, match.group("key"), value,
                               comment.comment_id, getattr(comment, "at", "")))
             break
+        else:
+            return []
     return found
 
 

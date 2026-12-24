@@ -49,6 +49,7 @@ for _path in (_HERE, os.path.abspath(_CORE)):
 import interfaces as ifc  # noqa: E402
 import jira_plan  # noqa: E402  (the port's one live read path)
 import selftest_gate  # noqa: E402
+import tracker_text  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 INTERFACE = "TrackerAdapter"
@@ -443,9 +444,13 @@ class JiraTrackerAdapter:
                      or author.get("displayName") or author.get("display_name")
                      or "")
         body = row.get("body")
-        if isinstance(body, dict):
-            body = jira_plan.body_of({"body": body})
-        text = body if isinstance(body, str) else None
+        try:
+            text = tracker_text.flatten(body) if body is not None else None
+        except tracker_text.UnreadableText as exc:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "read_comments", ifc.ADAPTER_UNKNOWN,
+                "a comment on %s holds a node that cannot be read (%s)"
+                % (key, exc.node_type)) from None
         return ifc.Comment(comment_id=_comment_id(row.get("id")),
                            author_id=_text(author_id),
                            at=_text(row.get("created") or row.get("updated")),
