@@ -916,6 +916,45 @@ class TickOrder(_Base):
         self.assertTrue(str(reason).startswith("pending:loop_bind:"), reason)
 
 
+class QueueGate(_Base):
+    """Rules Q/G (review r7): a live reserve, and folders that do not mix."""
+
+    def test_a_live_reserve_makes_the_loop_pending_and_is_named(self):
+        commands = self.commands()
+        self.bind(commands)
+        commands.take()
+        self.job0(commands, wire_benign=True)
+        commands.take()
+        self.assertEqual(loop_state.gate(store=self.state / "control.db",
+                                         session="session-loop"),
+                         (True, "ok"))
+        folder = loop_state.LoopClient(self.store()).store.spool /             loop_state.sid_for(loop_state.loop_id_of(self.state_dir))
+        folder.mkdir(parents=True, exist_ok=True)
+        reserve = folder / (".reserve-%d" % 123456789)
+        reserve.write_text("", encoding="utf-8")
+        allowed, reason = loop_state.gate(store=self.state / "control.db",
+                                          session="session-loop")
+        self.assertFalse(allowed)
+        self.assertTrue(str(reason).startswith("pending:"), reason)
+        self.assertIn(reserve.name, str(reason))
+        self.assertIn("reserve", str(reason))
+
+    def test_a_stuck_journal_folder_does_not_hold_a_loop(self):
+        commands = self.commands()
+        self.bind(commands)
+        commands.take()
+        self.job0(commands, wire_benign=True)
+        commands.take()
+        spool = loop_state.LoopClient(self.store()).store.spool
+        journal = spool / loop_state.sid_for("a journal that never writes")
+        journal.mkdir(parents=True, exist_ok=True)
+        (journal / (".reserve-%d" % 42)).write_text("", encoding="utf-8")
+        (journal / ("req-%020d-j" % 43)).write_text("{}", encoding="utf-8")
+        self.assertEqual(loop_state.gate(store=self.state / "control.db",
+                                         session="session-loop"),
+                         (True, "ok"))
+
+
 class PartUnreadable(_Base):
     """Review A.2: a part the governor could not read is a refusal, not empty."""
 
