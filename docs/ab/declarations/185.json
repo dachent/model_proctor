@@ -12,6 +12,10 @@
     "kind": "changed"
   },
   {
+    "test": "core/tests/test_loop_state.py",
+    "kind": "changed"
+  },
+  {
     "test": "core/tests/test_step_plan.py",
     "kind": "changed"
   },
@@ -329,6 +333,10 @@
   },
   {
     "test": "core/tests/test_incidents_store.py::WriterTest.test_the_writer_refuses_an_unmigrated_store",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_loop_state.py::RuleQ.test_a_reserve_taken_while_the_scan_runs_is_live",
     "kind": "added"
   },
   {
