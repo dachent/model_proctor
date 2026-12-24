@@ -348,6 +348,15 @@ class PositiveControl(Base):
         self.assertEqual(incomplete.returncode, 1, incomplete.stdout + incomplete.stderr)
         self.assertEqual(report(incomplete)["code"], "publish_claim_unproven")
 
+    def test_a_probe_that_was_not_refused_is_no_claim(self):
+        # B4: the probe is the attempt; one that was not refused proves nothing.
+        receipt = self.receipt()
+        answer = run_gate(self.shop, self.shop.run_file(**self.claim(
+            {"claim.probe": {"attempted": True, "refused": False},
+             "claim.control": {"receipt": str(receipt)}})), out=self.out())
+        self.assertEqual(answer.returncode, 1, answer.stdout + answer.stderr)
+        self.assertEqual(report(answer)["code"], "publish_claim_unproven")
+
     def test_another_runs_receipt_with_the_same_target_is_a_control(self):
         # #13: the positive control shows the publish working somewhere.
         receipt = self.receipt()
