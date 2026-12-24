@@ -1837,7 +1837,8 @@ class MergeTrain:
                                    KNOWN_LIMITS["shared_path"]]}
         eligible, rows, heads = self._eligible(entries, base_sha)
         record["prs"] = rows
-        ordered = self._order(eligible, heads, base_sha, record) if eligible else []
+        ordered = (self._order(eligible, heads, base_sha, record, rows)
+                   if eligible else [])
         if not ordered:
             record["note"] = "no eligible PR"
             record["idle"] = True
@@ -1974,6 +1975,7 @@ class MergeTrain:
                 head = _call(self.host, "read_head", entry.ref)
             except EntryGone as exc:
                 row["decision"] = f"not composed: {exc}"
+                row["head_gone"] = True
                 continue
             row["head_sha"] = head
             heads[entry.number] = head
@@ -2084,15 +2086,20 @@ class MergeTrain:
                     return item["head"]
         return None
 
-    def _order(self, eligible, heads, base_sha, record):
+    def _order(self, eligible, heads, base_sha, record, rows=None):
         """Dependency placement; anything not placed takes its dependents with it.
 
         A dependency is met when it is placed earlier in this batch or its head
         is an ancestor of the base (merged in this process or an earlier one).
         A dependency that is neither holds the PR, and so does a PR removed for
-        another reason; a cycle holds only the PRs in it.
+        another reason; a cycle holds only the PRs in it. The records answer a
+        dependency that is not in this queue entry set only when it is not in
+        the queue at all, or its branch is gone: a PR still in the queue has a
+        head of its own, and, not being composed, holds its dependents.
         """
         by_number = dict((entry.number, (entry, head)) for entry, head in eligible)
+        queued = {row.get("number") for row in rows or () if isinstance(row.get("number"), int)}
+        gone = {row.get("number") for row in rows or () if row.get("head_gone")}
         merged = {}
 
         def dep_merged(dep):
@@ -2103,8 +2110,11 @@ class MergeTrain:
                 return True
             head = heads.get(dep)
             if head is None:
-                # a dependency merged in an earlier process: the records name
-                # the head it landed with, so the same question can be asked
+                if dep in queued and dep not in gone:
+                    merged[dep] = False
+                    return False
+                # a dependency that left the queue, or whose branch is gone:
+                # the records name the head its change landed with
                 head = self._head_from_records(dep)
             answer = bool(head) and self._stands(dep, head, base_sha) == "standing"
             merged[dep] = answer
@@ -2128,9 +2138,13 @@ class MergeTrain:
                      if dep not in placed_numbers and not dep_merged(dep)]
             outside = [dep for dep in unmet if dep not in by_number]
             if outside:
+                dep = outside[0]
                 self._note(record, entry.number,
-                           f"not composed: dependency {outside[0]} is neither merged "
-                           f"nor in the batch")
+                           (f"not composed: dependency {dep} is in the queue and "
+                            f"not composed in this batch: held"
+                            if dep in queued and dep not in gone else
+                            f"not composed: dependency {dep} is neither merged "
+                            f"nor in the batch"))
             elif self._in_cycle(entry, by_number):
                 self._note(record, entry.number,
                            f"not composed: dependency cycle with {sorted(set(unmet))}")

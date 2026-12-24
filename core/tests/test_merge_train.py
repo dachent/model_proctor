@@ -2415,6 +2415,53 @@ class DependencyTest(TrainCase):
                      "would_merge": [1], "pr_heads": {"1": head}})
         self.assertEqual(train._head_from_records(1), head)
 
+    def test_a_dependency_in_the_queue_and_not_ready_holds_its_dependent(self):
+        # N1: PR 1 landed and was re-pushed; it is in the queue and not ready.
+        # The old record names the head it landed with, which is on the base,
+        # but that answer is about a head the queue has left behind: PR 2,
+        # which depends on it, is held, not composed on the stale head.
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "one" + NL})
+        fx.branch("pr/2", {"inputs/2.txt": "two" + NL})
+        first = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertEqual(first["landed"], [[1]])
+        fx.branch("pr/1", {"inputs/1b.txt": "the re-push" + NL})
+        report = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1", "ready_at": time.time() + 9999},
+                 {"number": 2, "ref": "pr/2", "depends_on": (1,)}]))
+        self.assertEqual(report["landed"], [], report)
+        rows = {row["number"]: row["decision"]
+                for batch in report["batches"] + report["idle"]
+                for row in batch["prs"]}
+        self.assertEqual(rows[1], "held: not ready")
+        self.assertIn("dependency 1", rows[2])
+        self.assertIsNone(fx.show(fx.head(BASE_REF), "inputs/2.txt"))
+
+    def test_a_dependency_whose_branch_is_gone_is_answered_from_its_record(self):
+        # N1's other half: PR 1 is still in the queue, its branch is gone, and
+        # a record names the head it landed with -- that answer stands, so PR 2
+        # lands; the gone entry is left out by name, not a refusal
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        fx.branch("pr/1", {"inputs/1.txt": "one" + NL})
+        fx.branch("pr/2", {"inputs/2.txt": "two" + NL})
+        first = self.train(fx).run(lambda: self.queue(
+            fx, [{"number": 1, "ref": "pr/1"}]))
+        self.assertEqual(first["landed"], [[1]])
+        fx.git_ok("update-ref", "-d", "refs/heads/pr/1", git_dir=fx.remote)
+        entries = self.queue(fx, [{"number": 2, "ref": "pr/2", "depends_on": (1,)}])
+        entries.insert(0, mt.QueueEntry(1, "pr/1", entry_run="run-gone-branch"))
+        report = self.train(fx).run(lambda: entries)
+        self.assertIsNone(report["refused"], report)
+        self.assertEqual(report["landed"], [[2]])
+        rows = {row["number"]: row["decision"]
+                for batch in report["batches"] + report["idle"]
+                for row in batch["prs"]}
+        self.assertIn("no head", rows[1])
+        self.assertIsNotNone(fx.show(fx.head(BASE_REF), "inputs/2.txt"))
+
     def test_a_lost_pr_holds_its_dependent_in_a_later_run(self):
         fx = self.fixture()
         host, runner, repo = self.setup(fx)
