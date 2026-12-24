@@ -13,6 +13,11 @@ Lane S-PLN-C of step S-PLN, sprint 2. Packages in order: P4, P5, P7 of
 | P5 | PLN-3 | `core/plan_publish.py` | `core/tests/test_plan_publish.py` | `ctl-pln-3-plan-publish` |
 | P7 | PLN-5 | `core/plan_watch.py` | `core/tests/test_plan_watch.py` | `ctl-pln-5-plan-watch` |
 
+The lead's rulings of 2026-12-24 also gave this lane one change in
+`core/ledger.py` (`advance_plan(..., locator=None)`, its test beside the
+ledger's own in `core/tests/test_ledger.py::Rows`) and took the two questions
+Q1 and Q3 of `S-PLN-C-q.md` away as decided.
+
 Each module also carries a CLI (`--plan` / `--plan` / `--watch|--resume`) so
 its control has a shipped entry point, a seeded violation and a clean twin, as
 `core/control_registry.py` requires.
@@ -29,12 +34,20 @@ its control has a shipped entry point, a seeded violation and a clean twin, as
    (`ledger.text_hash`) and is used only for a text whose digest the harness
    must mint (a draft) and for comparing two renderings of one plan on the
    publish read-back (`plan_home.same_text`).
-2. **"No plan" is `ADAPTER_REFUSED`, not `ADAPTER_UNKNOWN`.** The frozen
-   `read_plan` returns a `PlanView`, not an optional. A home that holds
-   nothing says `ADAPTER_REFUSED` (or returns an empty `PlanView`); a tracker
-   that cannot be read says `ADAPTER_UNKNOWN` and the ticket is refused
-   UNKNOWN, never drafted over. This is the one interface reading P4 needs and
-   it is named for S-PLN-A's fake and suite in `S-PLN-C-q.md`.
+2. **"No plan" is an answer, and every refusal is "not known".** Per the
+   lead's ruling of 2026-12-24, a home that was read and holds no plan answers
+   `PlanView(locator="", digest="", version=<the version a first publish takes
+   as `expected_version`>, body=None)`, and that one answer becomes a
+   planner-lane request. `ADAPTER_REFUSED`, `ADAPTER_UNKNOWN` and any other
+   refusal mean "not known": nothing is drafted and nothing is dispatched,
+   because a refusal can also mean "not allowed to read". Half an answer (a
+   digest without a locator, or the reverse) is refused the same way. Tests:
+   `Read::test_a_missing_plan_is_a_draft_request`,
+   `Read::test_a_refused_read_drafts_nothing`, `Read::test_half_a_plan_is_refused`;
+   in the publish, `Publish::test_the_first_publish_takes_the_version_the_empty_view_names`
+   and `Publish::test_a_refused_read_is_not_published`; in the watch,
+   `Watch::test_a_refused_read_is_not_a_removed_plan` and
+   `Pause::test_a_removed_plan_pauses`.
 3. **F-A02 as the two states the draft proposes.** Content-unusable — no
    approved marker, or an open `BLOCKED_CLARIFICATION` line — is
    `plan_not_actionable`; technical — unreadable tracker, no locator, no
@@ -48,14 +61,15 @@ its control has a shipped entry point, a seeded violation and a clean twin, as
    `Ledger.record_plan`/`advance_plan`/`append` and the plans/plan_rounds API
    in `core/ledger.py`. Readiness (P3) uses a `StateCommands` handler verb
    because its answer is driven by a spool request; P4/P5/P7 are called from
-   the governor's tick and their record belongs in the caller's unit. The code
-   wins, and the plans rows go through the ledger's own revision CAS.
+   the governor's tick and their record belongs in the caller's unit. The lead
+   accepted this on 2026-12-24.
 5. **One publish, one row.** `plans` has `UNIQUE (ticket_key, digest)`, so a
    draft row moves to VERIFIED in place when the platform states the same
    digest, and a platform digest of its own supersedes the draft with a new
-   row. The row's locator follows the plan to where it was published: an
-   `UPDATE` of that one column inside `store.unit`, because `advance_plan`
-   moves state and times, not the locator. That gap is named for the lead.
+   row. The row's locator follows the plan to where it was published through
+   `Ledger.advance_plan(..., locator=...)`, which takes a locator only on the
+   step to PUBLISHED and sets it in the same statement as the state; nothing
+   in this lane updates `plans` itself (the lead's ruling of 2026-12-24).
 6. **A failed read does not pause, and a changed plan is not adopted.** Watch
    answers `unreadable` (the run goes on, the next tick reads again) rather
    than pausing at the first network fault or passing on a lie. A material
@@ -86,9 +100,14 @@ The merge turn adds them; this lane does not edit that file.
 
 | id | module | codes | acceptance test |
 |---|---|---|---|
-| `ctl-pln-plan-home` | `core/plan_home.py` | `plan_home_refused`, `plan_not_actionable`, `plan_unknown` | `core/tests/test_plan_home.py::Usable::test_an_unusable_plan_is_refused_not_dispatched` |
-| `ctl-pln-plan-publish` | `core/plan_publish.py` | `plan_publish_refused` | `core/tests/test_plan_publish.py::Dispatch::test_a_plan_without_a_read_back_is_not_dispatchable` |
-| `ctl-pln-plan-watch` | `core/plan_watch.py` | `plan_watch_refused`, `plan_pause_owner_only` | `core/tests/test_plan_watch.py::Resume::test_a_pause_ends_only_by_the_owners_act` |
+| `ctl-pln-plan-home` | `core/plan_home.py` | `plan_home_refused`, `plan_not_actionable`, `plan_unknown`, `argument_missing`, `schema_refused` | `core/tests/test_plan_home.py::Usable::test_an_unusable_plan_is_refused_not_dispatched` |
+| `ctl-pln-plan-publish` | `core/plan_publish.py` | `plan_publish_refused`, `argument_missing`, `schema_refused` | `core/tests/test_plan_publish.py::Dispatch::test_a_plan_without_a_read_back_is_not_dispatchable` |
+| `ctl-pln-plan-watch` | `core/plan_watch.py` | `plan_watch_refused`, `plan_pause_owner_only`, `argument_missing`, `schema_refused` | `core/tests/test_plan_watch.py::Resume::test_a_pause_ends_only_by_the_owners_act` |
+
+The code lists are what `core/tests/test_control_codes.py`'s own walk reports
+for the three modules (the refusal codes are raised as literals so the walk
+sees them); a row that named one more or one less would fail the second half
+of that test.
 
 ## Not checked here
 

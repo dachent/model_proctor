@@ -16,10 +16,12 @@ now, and answers one of three things:
     when they were read — that read is the re-verification, and it never
     adopts the new plan: the published `plans` row is left exactly as it was
     published;
-  * **unreadable** — the tracker could not be read. That is neither a change
-    nor a pass: the run keeps running, nothing is recorded, and the next tick
-    tries again. Pausing on a failed read would stop every run at the first
-    network fault and recording "unchanged" would be a lie.
+  * **unreadable** — `read_plan` refused (any code). Under the lead's ruling of
+    2026-12-24 a home with no plan is an empty `PlanView`, not a refusal, so a
+    refusal means "not known": that is neither a change nor a pass. The run
+    keeps running, nothing is recorded, and the next tick reads again. Pausing
+    on a failed read would stop every run at the first network fault and
+    recording "unchanged" would be a lie.
 
 **The pause ends by the owner's act.** `resume` needs an owner source id and
 refuses without one (`plan_pause_owner_only`); the watcher never resumes on its
@@ -74,11 +76,11 @@ PLAN_REMOVED = "plan_removed"
 class PlanRefused(RuntimeError):
     """A watch or a resume this module will not do, with the reason found."""
 
-    def __init__(self, call, code, detail=None):
-        self.call = call
+    def __init__(self, code, detail=None, call=None):
         self.code = code
         self.detail = detail
-        super().__init__(f"{INTERFACE}.{call} refused: {code}"
+        self.call = call
+        super().__init__(f"{INTERFACE}.{call or 'call'} refused: {code}"
                          + (f": {detail}" if detail else ""))
 
 
@@ -157,10 +159,8 @@ def _field(plan, name):
 def owner_act(owner_source_id):
     """Whether a resume names the owner's act: a non-empty source id."""
     if not isinstance(owner_source_id, str) or not owner_source_id.strip():
-        raise PlanRefused(
-            "resume", PLAN_PAUSE_OWNER_ONLY,
-            "a pause ends only by the owner's act: the resume names the owner "
-            "channel's source id, and %r is not one" % (owner_source_id,))
+        raise PlanRefused("plan_pause_owner_only", "a pause ends only by the owner's act: the resume names the owner "
+            "channel's source id, and %r is not one" % (owner_source_id,), call="resume")
     return owner_source_id
 
 
@@ -179,8 +179,8 @@ def _event_id(verb, run_id, value):
 def _run(store, conn, run_id):
     row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
     if row is None:
-        raise PlanRefused(INTERFACE + ".run", PLAN_WATCH_REFUSED,
-                          "no run %r" % (run_id,))
+        raise PlanRefused("plan_watch_refused", "no run %r" % (run_id,),
+                          call="run")
     return dict(row)
 
 
@@ -217,27 +217,35 @@ def watch(adapter, store, conn, run_id, *, at=""):
     ticket_key = run["ticket_key"]
     published = verified_plan(conn, ticket_key)
     if published is None:
-        raise PlanRefused(
-            "watch", PLAN_WATCH_REFUSED,
-            "%r has no verified plan to watch: a run codes only a published "
+        raise PlanRefused("plan_watch_refused", "%r has no verified plan to watch: a run codes only a published "
             "plan (PLN-3), so there is nothing a change could be measured "
-            "against" % (ticket_key,))
+            "against" % (ticket_key,), call="watch")
 
     try:
         plan = adapter.read_plan(ticket_key)
     except ifc.InterfaceRefused as exc:
-        if exc.code == ifc.ADAPTER_REFUSED:
-            plan = None
-        elif exc.code == ifc.ADAPTER_UNKNOWN:
+        return Watch(UNREADABLE, run_id=run_id, ticket_key=ticket_key,
+                     digest_before=published["digest"],
+                     locator_before=published["locator"], read_at=at,
+                     run_state=run["state"],
+                     detail="the plan could not be read (%s: %s); the run "
+                            "goes on and the next tick reads again"
+                            % (exc.code, exc.detail or "no detail"))
+    if plan is not None:
+        locator = (getattr(plan, "locator", "") or "").strip()
+        digest = (getattr(plan, "digest", "") or "").strip()
+        if not locator and not digest:
+            plan = None            # the home holds no plan now: removed
+        elif not locator or not digest:
             return Watch(UNREADABLE, run_id=run_id, ticket_key=ticket_key,
                          digest_before=published["digest"],
                          locator_before=published["locator"], read_at=at,
                          run_state=run["state"],
-                         detail="the plan could not be read (%s: %s); the run "
-                                "goes on and the next tick reads again"
-                                % (ifc.ADAPTER_UNKNOWN, exc.detail or ""))
-        else:
-            raise
+                         detail="the plan home answered half a plan (locator "
+                                "%r, digest %r); that is not a change this "
+                                "tick can act on"
+                                % (getattr(plan, "locator", None),
+                                   getattr(plan, "digest", None)))
 
     reasons = material(published, plan)
     digest_now = _field(plan, "digest") if plan is not None else None
@@ -251,21 +259,23 @@ def watch(adapter, store, conn, run_id, *, at=""):
     if not reasons:
         return answer
 
-    if run["state"] != ACTIVE:
-        if run["state"] == PAUSED:
-            # the change was recorded when the run paused; a second tick with
-            # the same change names nothing new
-            answer.recorded = tuple(reasons) not in _reasons_recorded(conn, run_id)
-            return answer
-        raise PlanRefused(
-            "watch", PLAN_WATCH_REFUSED,
-            "the run is %s and cannot be paused; the plan changed and this "
-            "run is not one a pause applies to" % (run["state"],))
+    if run["state"] not in (ACTIVE, PAUSED):
+        raise PlanRefused("plan_watch_refused", "the run is %s and cannot be paused; the plan changed and this "
+            "run is not one a pause applies to" % (run["state"],), call="watch")
+    already = tuple(reasons) in _reasons_recorded(conn, run_id)
+    if run["state"] == PAUSED and already:
+        # the change was recorded when the run paused; a second tick with the
+        # same change names nothing new
+        return answer
 
-    store.advance_run(conn, run_id, PAUSED,
-                      store.current_revision(conn, "run", run_id), at=at,
-                      reason="the published plan changed: %s"
-                             % ", ".join(reasons))
+    if run["state"] == ACTIVE:
+        store.advance_run(conn, run_id, PAUSED,
+                          store.current_revision(conn, "run", run_id), at=at,
+                          reason="the published plan changed: %s"
+                                 % ", ".join(reasons))
+    # One event per change: also written for a run that is already paused with
+    # no record of why — a kill between the state and the event leaves exactly
+    # that, and the next tick finishes it rather than leaving it unrecorded.
     revision = store.current_revision(conn, ENTITY, run_id)
     event = ifc.Event(
         event_id=_event_id(MATERIAL, run_id, str(revision)),
@@ -295,10 +305,8 @@ def resume(store, conn, run_id, owner_source_id, *, at=""):
     at = _utc(at)
     run = _run(store, conn, run_id)
     if run["state"] != PAUSED:
-        raise PlanRefused(
-            "resume", PLAN_WATCH_REFUSED,
-            "the run is %s, not paused; there is no plan pause to end"
-            % (run["state"],))
+        raise PlanRefused("plan_watch_refused", "the run is %s, not paused; there is no plan pause to end"
+            % (run["state"],), call="resume")
     store.advance_run(conn, run_id, ACTIVE,
                       store.current_revision(conn, "run", run_id), at=at,
                       reason="the plan pause ended by the owner's act (%s)"
@@ -328,6 +336,13 @@ def _plan_row(row):
     if unknown:
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
                                    "unknown plan key: %s" % unknown)
+    for name in ("locator", "digest", "version"):
+        value = row.get(name)
+        if value is not None and not isinstance(value, str):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "classify", ifc.SCHEMA_REFUSED,
+                "plan.%s is text or absent, not a %s"
+                % (name, type(value).__name__))
     return row
 
 

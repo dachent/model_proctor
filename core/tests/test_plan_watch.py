@@ -68,20 +68,24 @@ def tearDownModule():
 
 
 class FakeTracker(object):
-    """The plan home as the tracker answers it now: a plan, none, or unreadable."""
+    """The plan home as the tracker answers it now: a plan, none, or a refusal.
 
-    def __init__(self, plan):
+    A home that holds no plan answers an empty `PlanView` (the lead's ruling);
+    a refusal means "not known" and is neither a change nor a pass.
+    """
+
+    def __init__(self, plan=None, raises=None):
         self.plan = plan
+        self.raises = raises
         self.reads = 0
 
     def read_plan(self, key):
         self.reads += 1
+        if self.raises is not None:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                       self.raises, "unreadable")
         if self.plan is None:
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_REFUSED, "no plan")
-        if self.plan == "unreadable":
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, "unreadable")
+            return ifc.PlanView(locator="", digest="", version="", body=None)
         return self.plan
 
 
@@ -116,9 +120,10 @@ class _Base(unittest.TestCase):
         return dict(self.conn.execute("SELECT * FROM runs WHERE id=?",
                                       (self.run_id,)).fetchone())
 
-    def watch(self, plan):
-        return plan_watch.watch(FakeTracker(plan), self.store, self.conn,
-                                self.run_id, at="2026-12-24T00:30:00")
+    def watch(self, plan=None, raises=None):
+        return plan_watch.watch(FakeTracker(plan, raises=raises), self.store,
+                                self.conn, self.run_id,
+                                at="2026-12-24T00:30:00")
 
     def events(self, kind="plan_watch"):
         return [dict(row) for row in self.conn.execute(
@@ -153,10 +158,18 @@ class Pause(_Base):
         self.assertEqual(self.run_row()["state"], "PAUSED")
 
     def test_a_removed_plan_pauses(self):
-        answer = self.watch(None)
+        answer = self.watch(None)          # the empty view: the home holds none
         self.assertEqual(answer.status, plan_watch.MATERIAL)
         self.assertIn("plan_removed", answer.reasons)
         self.assertEqual(self.run_row()["state"], "PAUSED")
+
+    def test_half_a_plan_is_not_a_change(self):
+        half = ifc.PlanView(locator="tracker:DEMO-1/comment/1", digest="",
+                            version="v1", body=None)
+        answer = self.watch(half)
+        self.assertEqual(answer.status, plan_watch.UNREADABLE)
+        self.assertIn("half a plan", answer.detail)
+        self.assertEqual(self.run_row()["state"], "ACTIVE")
 
     def test_the_run_is_not_paused_twice_for_the_same_change(self):
         moved = self.plan(body=APPROVED + "2. And a new step.\n")
@@ -168,6 +181,20 @@ class Pause(_Base):
         self.assertEqual(len(self.events()), 1)
         self.assertEqual(self.run_row()["state"], "PAUSED")
 
+    def test_a_pause_whose_event_was_lost_is_finished_by_the_next_tick(self):
+        # a kill between the run's state and the decision leaves exactly this:
+        # paused, with no record of why. The next tick writes the record, and
+        # does not leave the pause unrecorded.
+        self.store.advance_run(self.conn, self.run_id, "PAUSED", 2,
+                               at="2026-12-24T00:29:00")
+        self.assertEqual(self.events(), [])
+        answer = self.watch(self.plan(body=APPROVED + "2. And a new step.\n"))
+        self.assertEqual(answer.status, plan_watch.MATERIAL)
+        self.assertTrue(answer.recorded)
+        self.assertEqual(answer.run_state, "PAUSED")
+        (event,) = self.events()
+        self.assertTrue(json.loads(event["payload"])["owner_act_required"])
+
     def test_the_published_row_is_never_replaced_by_the_change(self):
         self.watch(self.plan(body=APPROVED + "2. And a new step.\n"))
         (row,) = self.conn.execute("SELECT * FROM plans").fetchall()
@@ -177,9 +204,17 @@ class Pause(_Base):
 
 class Watch(_Base):
     def test_an_unreadable_plan_does_not_pause_and_is_not_unchanged(self):
-        answer = self.watch("unreadable")
+        answer = self.watch(raises=ifc.ADAPTER_UNKNOWN)
         self.assertEqual(answer.status, plan_watch.UNREADABLE)
         self.assertIn("adapter_unknown", answer.detail)
+        self.assertEqual(self.run_row()["state"], "ACTIVE")
+        self.assertEqual(self.events(), [])
+
+    def test_a_refused_read_is_not_a_removed_plan(self):
+        # the lead's ruling: a refusal means "not known", never "the plan is
+        # gone", so nothing is paused on it
+        answer = self.watch(raises=ifc.ADAPTER_REFUSED)
+        self.assertEqual(answer.status, plan_watch.UNREADABLE)
         self.assertEqual(self.run_row()["state"], "ACTIVE")
         self.assertEqual(self.events(), [])
 
@@ -298,6 +333,42 @@ class Cli(unittest.TestCase):
 
     def test_an_unchanged_plan_answers_unchanged(self):
         done = self.run_cli("--watch", self.document())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["status"], plan_watch.UNCHANGED)
+
+    def test_a_document_of_the_wrong_shape_is_one_typed_refusal(self):
+        wrong = (["not", "an", "object"],
+                 {"published": [], "current": {}},
+                 {"published": {"locator": "x"}, "current": {}},
+                 {"published": {"locator": "x", "digest": "d" * 64},
+                  "current": "a plan"},
+                 {"published": {"locator": "x", "digest": 7}, "current": {}})
+        for document in wrong:
+            with self.assertRaises((ifc.InterfaceRefused,
+                                    plan_watch.PlanRefused)) as caught:
+                plan_watch.classify(document)
+            self.assertTrue(caught.exception.code)
+            with self.assertRaises((ifc.InterfaceRefused,
+                                    plan_watch.PlanRefused)) as caught:
+                plan_watch.classify(document, resume_act=True)
+            self.assertIn(caught.exception.code,
+                          (ifc.SCHEMA_REFUSED,
+                           plan_watch.PLAN_PAUSE_OWNER_ONLY))
+
+    def test_a_document_of_the_wrong_shape_exits_one_without_a_traceback(self):
+        done = self.run_cli("--watch", {"published": [],
+                                        "current": {"locator": "x"}})
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stderr.strip(), "",
+                         "a refusal, not a traceback: " + done.stderr)
+        self.assertTrue(json.loads(done.stdout)["code"])
+
+    def test_a_relative_path_runs_as_it_ships(self):
+        (self.tmp / "watch.json").write_text(json.dumps(self.document()),
+                                             encoding="utf-8")
+        done = subprocess.run([sys.executable, str(CLI), "--watch",
+                               "watch.json"], capture_output=True, text=True,
+                              timeout=120, cwd=str(self.tmp))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["status"], plan_watch.UNCHANGED)
 

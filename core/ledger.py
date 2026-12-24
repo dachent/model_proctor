@@ -1039,9 +1039,27 @@ class Ledger:
                               at if step == "VERIFIED" else None, plan_id))
             return made
 
-    def advance_plan(self, conn, plan_id, state, expected_revision, at=""):
+    def advance_plan(self, conn, plan_id, state, expected_revision, at="",
+                     locator=None):
+        """Move one plan to `state`; a locator is accepted only to PUBLISHED.
+
+        A plan row's locator is where the plan lives **now**. A drafted plan is
+        published somewhere the drafter did not know (a comment id the tracker
+        mints), and one plan is one row (`UNIQUE (ticket_key, digest)`), so the
+        step that publishes it is the one step that can set the locator — in
+        the same statement as the state, so no row is ever PUBLISHED at one
+        place and VERIFIED at another. `None` leaves the locator as it was; a
+        later step that carries one is refused (the lead's ruling of
+        2026-12-24: no UPDATE of `plans` outside this module).
+        """
         at = _clock(at)
         _check_int("advance_plan", "expected_revision", expected_revision)
+        if locator is not None:
+            _check_text("advance_plan", "locator", locator, required=True)
+            if state != "PUBLISHED":
+                _refuse("advance_plan", ifc.ILLEGAL_TRANSITION,
+                        f"a locator moves only on the step to PUBLISHED, not to "
+                        f"{state!r}: it is where the plan was published")
         with _Unit(conn):
             row = self._row(conn, "plans", "id", plan_id)
             if row is None:
@@ -1054,10 +1072,11 @@ class Ledger:
                 evidence_hash=row["digest"])
             published = at if state == "PUBLISHED" else row["published_at"]
             conn.execute("UPDATE plans SET state=?, published_at=?, "
-                         "verified_at=? WHERE id=?",
+                         "verified_at=?, locator=COALESCE(?, locator) "
+                         "WHERE id=?",
                          (state, published,
                           at if state == "VERIFIED" else row["verified_at"],
-                          plan_id))
+                          locator, plan_id))
             return made
 
     def plan_digest(self, conn, ticket_key):

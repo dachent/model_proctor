@@ -112,30 +112,46 @@ def plan(body=APPROVED, version="v1", locator="tracker:DEMO-1/comment/1",
 
 
 class FakeTracker(object):
-    """A plan home with versions: a stale read, a conflict, a kept old text."""
+    """A plan home with versions: a stale read, a conflict, a kept old text.
+
+    A home with no plan answers the lead's ruling with an empty `PlanView`
+    whose `version` is what a first publish takes as `expected_version`; a
+    refusal (`raises=`) means "not known" and nothing may be written over it.
+    """
 
     def __init__(self, held=None, version=None, keeps_old=False,
                  ignores_version=False, states_digest=None, renders=None,
-                 refused=False):
+                 raises=None, first_version="", fail_read_after_write=False):
         self.held = held
+        self.first_version = first_version
         self.version = version if version is not None else (
-            held.version if held is not None else "")
+            held.version if held is not None else first_version)
         self.keeps_old = keeps_old
         self.ignores_version = ignores_version
         self.states_digest = states_digest
         self.renders = renders
-        self.refused = refused
+        self.raises = raises
+        self.fail_read_after_write = fail_read_after_write
+        self.lost_replies = 1 if fail_read_after_write else 0
+        self._just_wrote = False
         self.writes = []
         self.stale_view = None
 
     def read_plan(self, key):
-        if self.refused or self.held is None:
+        if self.raises is not None:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_REFUSED,
-                                       "the home holds no plan")
+                                       self.raises, "refused")
+        if self._just_wrote and self.lost_replies:
+            self._just_wrote = False
+            self.lost_replies -= 1
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                       ifc.ADAPTER_UNKNOWN, "the reply was lost")
         if self.stale_view is not None:
             view, self.stale_view = self.stale_view, None
             return view
+        if self.held is None:
+            return ifc.PlanView(locator="", digest="",
+                                version=self.first_version, body=None)
         return self.held
 
     def publish_plan(self, key, incoming, expected_version, intent_key):
@@ -155,6 +171,7 @@ class FakeTracker(object):
             locator="tracker:%s/comment/9" % key,
             digest=self.states_digest or incoming.digest,
             version=self.version, body=rendered)
+        self._just_wrote = True
         return ifc.Delivery("written", key=intent_key, remote_id="c-9")
 
     def validate_delivery(self, key, expected):
@@ -230,6 +247,25 @@ class Publish(_Base):
                          plan_publish.PLAN_PUBLISH_REFUSED)
         self.assertIn("abc", caught.exception.detail)
         self.assertEqual(tracker.writes, [])
+
+    def test_the_first_publish_takes_the_version_the_empty_view_names(self):
+        tracker = FakeTracker(first_version="v7")
+        answer = self.publish(tracker)
+        self.assertEqual(answer.status, plan_publish.PUBLISHED)
+        write = tracker.writes[0]
+        self.assertEqual(write["expected_version"], "v7")
+        self.assertEqual(write["plan"].version, "v8")
+
+    def test_a_refused_read_is_not_published(self):
+        for code in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
+            tracker = FakeTracker(raises=code)
+            with self.assertRaises(plan_publish.PlanRefused) as caught:
+                self.publish(tracker)
+            self.assertEqual(caught.exception.code,
+                             plan_publish.PLAN_PUBLISH_REFUSED)
+            self.assertIn(code, caught.exception.detail)
+            self.assertEqual(tracker.writes, [])
+        self.assertEqual(self.rows(), [])
 
     def test_a_named_version_is_used(self):
         tracker = FakeTracker(held=plan(version="rev-7"), version="rev-7")
@@ -374,6 +410,32 @@ class Gate(_Base):
         self.assertEqual(caught.exception.code, gate_mod.GATE_UNWIRED)
 
 
+class Lost(_Base):
+    def test_a_lost_reply_is_one_plan_not_two(self):
+        tracker = FakeTracker(fail_read_after_write=True)
+        first = self.publish(tracker)
+        self.assertEqual(first.status, plan_publish.UNVERIFIED)
+        self.assertIn("could not be read back", first.detail)
+        self.assertEqual(self.rows(), [])
+        second = self.publish(tracker)
+        self.assertEqual(second.status, plan_publish.PUBLISHED)
+        self.assertEqual(len(self.rows()), 1,
+                         "the retry after a lost reply records one plan")
+
+    def test_an_empty_body_is_refused(self):
+        for body in ("", "   \n", None, 7):
+            with self.assertRaises(plan_publish.PlanRefused) as caught:
+                self.publish(FakeTracker(), body=body)
+            self.assertEqual(caught.exception.code,
+                             plan_publish.PLAN_PUBLISH_REFUSED)
+
+    def test_a_ticket_with_no_key_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            plan_publish.publish(self.gate, FakeTracker(), self.store, self.conn,
+                                 "  ", APPROVED, self.config)
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+
 class Policy(_Base):
     def test_a_surface_the_project_does_not_open_is_refused(self):
         config = project_config.validate(valid(surfaces=("comment",)))
@@ -426,6 +488,37 @@ class Cli(unittest.TestCase):
         report = json.loads(done.stdout)
         self.assertTrue(report["ok"])
         self.assertTrue(report["publishable"])
+
+    def test_a_document_of_the_wrong_shape_is_one_typed_refusal(self):
+        wrong = (["not", "an", "object"],
+                 {"config": [], "ticket": {"key": "DEMO-1"}},
+                 {"config": valid(), "ticket": "DEMO-1",
+                  "plan": {"body": APPROVED}},
+                 {"config": valid(), "ticket": {"key": "DEMO-1"}, "plan": []},
+                 {"config": valid(), "ticket": {"key": "DEMO-1"},
+                  "plan": {"body": 7}})
+        for document in wrong:
+            with self.assertRaises((ifc.InterfaceRefused,
+                                    plan_publish.PlanRefused)) as caught:
+                plan_publish.classify(document)
+            self.assertTrue(caught.exception.code)
+
+    def test_a_document_of_the_wrong_shape_exits_one_without_a_traceback(self):
+        done = self.run_cli({"config": [], "ticket": {"key": "DEMO-1"}})
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stderr.strip(), "",
+                         "a refusal, not a traceback: " + done.stderr)
+        self.assertTrue(json.loads(done.stdout)["code"])
+
+    def test_a_relative_path_runs_as_it_ships(self):
+        (self.tmp / "publish.json").write_text(json.dumps(self.document()),
+                                               encoding="utf-8")
+        done = subprocess.run([sys.executable, str(CLI), "--plan",
+                               "publish.json"], capture_output=True, text=True,
+                              timeout=120, cwd=str(self.tmp))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["version"], "v2",
+                         "the plan as it stands is v1, so this publish is v2")
 
 
 if __name__ == "__main__":

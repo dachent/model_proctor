@@ -32,9 +32,9 @@ planner lane drafted and nobody published — is not.
 Recording one plan, once: `plans` has `UNIQUE (ticket_key, digest)`, so a
 plan goes from the draft row to VERIFIED in place when the platform states the
 same digest, and a platform digest of its own supersedes the draft (new row).
-The plans row's locator follows the plan across that publish — the ledger's
-`advance_plan` moves state and times, not the locator, and one plan is one
-row.
+The plans row's locator follows the plan across that publish through
+`Ledger.advance_plan(..., locator=...)`, which takes a locator only on the step
+to PUBLISHED; nothing here updates `plans` itself.
 
 Stdlib only, Python 3.10.
 
@@ -85,11 +85,11 @@ VERSION = re.compile(r"v(\d+)\Z")
 class PlanRefused(RuntimeError):
     """A plan this module will not publish or count, with the reason found."""
 
-    def __init__(self, call, code, detail=None):
-        self.call = call
+    def __init__(self, code, detail=None, call=None):
         self.code = code
         self.detail = detail
-        super().__init__(f"{INTERFACE}.{call} refused: {code}"
+        self.call = call
+        super().__init__(f"{INTERFACE}.{call or 'call'} refused: {code}"
                          + (f": {detail}" if detail else ""))
 
 
@@ -132,23 +132,17 @@ class Publication(object):
 def publishable(config, body):
     """Whether this project may publish this plan text at all (before a write)."""
     if not isinstance(config, dict):
-        raise PlanRefused("publishable", PLAN_PUBLISH_REFUSED,
-                          "a validated project config is required (CFG-1)")
+        raise PlanRefused("plan_publish_refused", "a validated project config is required (CFG-1)", call="publishable")
     if not project_config.may_publish(config, SURFACE):
-        raise PlanRefused(
-            "publishable", PLAN_PUBLISH_REFUSED,
-            "the project's data_policy does not open the %r surface (STO-7); "
+        raise PlanRefused("plan_publish_refused", "the project's data_policy does not open the %r surface (STO-7); "
             "it opens %s" % (SURFACE,
-                             sorted(project_config.publish_surfaces(config))))
+                             sorted(project_config.publish_surfaces(config))), call="publishable")
     if not isinstance(body, str) or not body.strip():
-        raise PlanRefused("publishable", PLAN_PUBLISH_REFUSED,
-                          "there is no plan text to publish")
+        raise PlanRefused("plan_publish_refused", "there is no plan text to publish", call="publishable")
     hit = outbound_shape.shape_hit(body)
     if hit is not None:
-        raise PlanRefused(
-            "publishable", PLAN_PUBLISH_REFUSED,
-            "the plan carries a shape the project refuses to publish (%s); "
-            "nothing was written" % hit)
+        raise PlanRefused("plan_publish_refused", "the plan carries a shape the project refuses to publish (%s); "
+            "nothing was written" % hit, call="publishable")
     return True
 
 
@@ -163,10 +157,8 @@ def next_version(current):
         return "v1"
     match = VERSION.match(str(current))
     if match is None:
-        raise PlanRefused(
-            "next_version", PLAN_PUBLISH_REFUSED,
-            "the tracker's version %r is not one this module advances; name "
-            "the next one (version=)" % (current,))
+        raise PlanRefused("plan_publish_refused", "the tracker's version %r is not one this module advances; name "
+            "the next one (version=)" % (current,), call="next_version")
     return "v%d" % (int(match.group(1)) + 1)
 
 
@@ -187,18 +179,41 @@ def _event_id(ticket_key, digest, version):
     return "plan-publish-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
 
 
-def _read_or_none(tracker, ticket_key):
+def _read_home(tracker, ticket_key):
+    """The plan the home holds now: a `PlanView`, or None for none.
+
+    Ruling of 2026-12-24: `PlanView(locator="", digest="", version=<what a
+    first publish takes as expected_version>, body=None)` is the answer for a
+    home with no plan. Any refusal means "not known": a publish over a home
+    that could not be read would be a write on a guess, so it is refused.
+    """
     try:
-        return tracker.read_plan(ticket_key)
+        view = tracker.read_plan(ticket_key)
     except ifc.InterfaceRefused as exc:
-        if exc.code in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
-            return None
-        raise
+        raise PlanRefused("plan_publish_refused", "the plan home could not be read (%s: %s); nothing is published "
+            "over a home that did not answer"
+            % (exc.code, exc.detail or "no detail"), call="read_home") from None
+    if view is None:
+        raise PlanRefused("plan_publish_refused", "the adapter answered no PlanView at all", call="read_home")
+    locator = (view.locator or "").strip()
+    digest = (view.digest or "").strip()
+    if not locator and not digest:
+        return None, view.version
+    if not locator or not digest:
+        raise PlanRefused("plan_publish_refused", "the plan home answered half a plan (locator %r, digest %r); a "
+            "publish will not write over that" % (view.locator, view.digest), call="read_home")
+    return view, view.version
 
 
 def _record(store, conn, ticket_key, published_digest, locator, version,
             intent_key, at):
-    """One plan, one row: verified, or advanced to it. Returns (id, changed)."""
+    """One plan, one row: verified, or advanced to it. Returns (id, changed).
+
+    The row moves to where the plan was published through the ledger's own
+    `advance_plan(..., locator=...)`, accepted there only on the step to
+    PUBLISHED (the lead's ruling of 2026-12-24: no UPDATE of `plans` outside
+    `core/ledger.py`).
+    """
     same = conn.execute(
         "SELECT * FROM plans WHERE ticket_key=? AND digest=?",
         (ticket_key, published_digest)).fetchone()
@@ -213,18 +228,10 @@ def _record(store, conn, ticket_key, published_digest, locator, version,
             if state == "DRAFT":
                 store.advance_plan(conn, plan_id, "PUBLISHED",
                                    store.current_revision(conn, "plan", plan_id),
-                                   at=at)
+                                   at=at, locator=locator)
             store.advance_plan(conn, plan_id, "VERIFIED",
                                store.current_revision(conn, "plan", plan_id),
                                at=at)
-            changed = True
-        if same["locator"] != locator:
-            # the row's locator follows the plan to where it was published;
-            # `advance_plan` moves state and times, not the locator, and
-            # UNIQUE (ticket_key, digest) says one plan is one row
-            with store.unit(conn):
-                conn.execute("UPDATE plans SET locator=? WHERE id=?",
-                             (locator, plan_id))
             changed = True
     else:
         plan_id = _plan_id(ticket_key, published_digest)
@@ -250,8 +257,8 @@ def publish(gate, adapter, store, conn, ticket_key, body, config, *,
     publishable(config, body)
     at = _utc(at)
     tracker = gate.gated_tracker(adapter)
-    current = _read_or_none(tracker, ticket_key)
-    expected = current.version if current is not None else ""
+    current, first_version = _read_home(tracker, ticket_key)
+    expected = current.version if current is not None else (first_version or "")
     new_version = version or next_version(expected)
     digest = plan_home.digest_of(body)
     intent_key = intent_key or "bvh:publish-%s:%s" % (ticket_key, digest[:16])
@@ -262,19 +269,30 @@ def publish(gate, adapter, store, conn, ticket_key, body, config, *,
                                         intent_key)
     except ifc.InterfaceRefused as exc:
         if exc.code == ifc.VERSION_CONFLICT:
-            winner = _read_or_none(tracker, ticket_key)
+            try:
+                winner, _first = _read_home(tracker, ticket_key)
+                at_version = winner.version if winner is not None else "no plan"
+            except PlanRefused:
+                at_version = "unknown"
             return Publication(
                 CONFLICT, ticket_key=ticket_key, digest=digest,
                 version=new_version, body=body,
                 detail=("the tracker's version moved under this publish: "
                         "expected %r, it is at %r (%s); the text here is "
                         "unchanged and nothing was recorded"
-                        % (expected,
-                           winner.version if winner is not None else "unknown",
-                           exc.detail or ifc.VERSION_CONFLICT)))
+                        % (expected, at_version,
+                           exc.detail or "version_conflict")))
         raise
 
-    read_back = tracker.read_plan(ticket_key)
+    try:
+        read_back = tracker.read_plan(ticket_key)
+    except ifc.InterfaceRefused as exc:
+        return Publication(
+            UNVERIFIED, ticket_key=ticket_key, digest=digest,
+            version=new_version, body=body, delivery=delivery,
+            detail="the written plan could not be read back (%s: %s); nothing "
+                   "is recorded as published, and the next attempt reads it "
+                   "again" % (exc.code, exc.detail or "no detail"))
     try:
         tracker.validate_delivery(ticket_key, delivery)
     except ifc.InterfaceRefused as exc:
@@ -341,17 +359,13 @@ def require_published(conn, ticket_key, digest=None):
     """
     row = published(conn, ticket_key)
     if row is None:
-        raise PlanRefused(
-            "require_published", PLAN_PUBLISH_REFUSED,
-            "no verified plan for %r: a plan is published only after its "
+        raise PlanRefused("plan_publish_refused", "no verified plan for %r: a plan is published only after its "
             "read-back, and an unpublished plan is not dispatched (PLN-3)"
-            % (ticket_key,))
+            % (ticket_key,), call="require_published")
     if digest is not None and row["digest"] != digest:
-        raise PlanRefused(
-            "require_published", PLAN_PUBLISH_REFUSED,
-            "the verified plan's digest is not the one this dispatch is bound "
+        raise PlanRefused("plan_publish_refused", "the verified plan's digest is not the one this dispatch is bound "
             "to: the ledger holds %r, the dispatch asked for %r"
-            % (row["digest"], digest))
+            % (row["digest"], digest), call="require_published")
     return row
 
 
@@ -374,8 +388,7 @@ def classify(document):
                                    "ticket.key is required")
     row = document.get("plan")
     if not isinstance(row, dict):
-        raise PlanRefused("classify", PLAN_PUBLISH_REFUSED,
-                          "there is no plan text to publish")
+        raise PlanRefused("plan_publish_refused", "there is no plan text to publish", call="classify")
     unknown = sorted(set(row) - {"locator", "version", "body"})
     if unknown:
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,

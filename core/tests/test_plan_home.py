@@ -80,15 +80,21 @@ def exact_sha(text):
 
 
 class FakeTracker(object):
-    """A tracker with one plan home: a comment, a description, or nothing."""
+    """A tracker with one plan home: a comment, a description, or nothing.
+
+    A home that holds no plan answers the lead's ruling: an empty `PlanView`
+    (`locator=""`, `digest=""`, `version=<first publish's expected_version>`),
+    which is an answer and not a refusal.
+    """
 
     def __init__(self, plan=None, ticket="DEMO-1", comments=(), unknown=False,
-                 refused=False):
+                 raises=None, first_version=""):
         self.plan = plan
         self.ticket_key = ticket
         self.comments = list(comments)
         self.unknown = unknown
-        self.refused = refused
+        self.raises = raises
+        self.first_version = first_version
         self.calls = []
 
     def read_ticket(self, key):
@@ -104,10 +110,12 @@ class FakeTracker(object):
         if self.unknown:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
                                        ifc.ADAPTER_UNKNOWN, "unreadable")
-        if self.refused:
+        if self.raises is not None:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_REFUSED,
-                                       "the home holds no plan")
+                                       self.raises, "refused")
+        if self.plan is None:
+            return ifc.PlanView(locator="", digest="",
+                                version=self.first_version, body=None)
         return self.plan
 
     def read_comments(self, key):
@@ -122,7 +130,8 @@ class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="plnh-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.store = ledger_module.Ledger.create(self.tmp / "control.db")
+        self.db_path = self.tmp / "control.db"
+        self.store = ledger_module.Ledger.create(self.db_path)
         self.addCleanup(self.store.close)
         self.conn = self.store.connection()
         self.store.create_ticket(self.conn, "DEMO-1", "A fixture ticket",
@@ -179,7 +188,7 @@ class Read(_Base):
         self.assertNotIn(APPROVED, json.dumps(dict(row)))
 
     def test_a_missing_plan_is_a_draft_request(self):
-        tracker = FakeTracker(refused=True)
+        tracker = FakeTracker()          # the empty view: the home holds none
         answer = plan_home.existing_or_draft(tracker, self.store, self.conn,
                                              "DEMO-1", self.home)
         self.assertEqual(answer.status, plan_home.DRAFT)
@@ -193,11 +202,39 @@ class Read(_Base):
                          "plans.digest")
 
     def test_an_empty_plan_view_is_missing(self):
-        tracker = FakeTracker(plan=ifc.PlanView(locator="", digest="",
-                                                version="", body=None))
+        tracker = FakeTracker()
+        tracker.plan = None
+        tracker.first_version = "v4"
         answer = plan_home.existing_or_draft(tracker, self.store, self.conn,
                                              "DEMO-1", self.home)
         self.assertEqual(answer.status, plan_home.DRAFT)
+        self.assertEqual(self.rows(), [])
+
+    def test_a_refused_read_drafts_nothing(self):
+        # the lead's ruling: every refusal means "not known", and a plan that
+        # exists but could not be read is never drafted over
+        for code in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN,
+                     ifc.ADAPTER_REFUSED):
+            tracker = FakeTracker(raises=code)
+            with self.assertRaises(plan_home.PlanRefused) as caught:
+                plan_home.existing_or_draft(tracker, self.store, self.conn,
+                                            "DEMO-1", self.home)
+            self.assertEqual(caught.exception.code, plan_home.PLAN_UNKNOWN)
+            self.assertIn(code, caught.exception.detail)
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.events(), [])
+
+    def test_half_a_plan_is_refused(self):
+        for half in (ifc.PlanView(locator="tracker:DEMO-1/comment/1",
+                                  digest="", version="v1", body=None),
+                     ifc.PlanView(locator="", digest="d" * 64,
+                                  version="v1", body=None)):
+            tracker = FakeTracker(plan=half)
+            with self.assertRaises(plan_home.PlanRefused) as caught:
+                plan_home.existing_or_draft(tracker, self.store, self.conn,
+                                            "DEMO-1", self.home)
+            self.assertEqual(caught.exception.code, plan_home.PLAN_UNKNOWN)
+            self.assertIn("half a plan", caught.exception.detail)
         self.assertEqual(self.rows(), [])
 
     def test_an_unreadable_tracker_is_not_drafted(self):
@@ -300,6 +337,47 @@ class Usable(_Base):
         self.assertEqual(answer.author, OWNER)
 
 
+class Shapes(_Base):
+    def test_an_adapter_that_answers_nothing_is_refused(self):
+        class Nothing(FakeTracker):
+            def read_plan(self, key):
+                return None
+
+        with self.assertRaises(plan_home.PlanRefused) as caught:
+            plan_home.existing_or_draft(Nothing(), self.store, self.conn,
+                                        "DEMO-1", self.home)
+        self.assertEqual(caught.exception.code, plan_home.PLAN_UNKNOWN)
+        self.assertEqual(self.rows(), [])
+
+    def test_a_ticket_with_no_key_is_refused(self):
+        for key in (None, "", "   ", 7):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                plan_home.existing_or_draft(FakeTracker(), self.store,
+                                            self.conn, key, self.home)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_a_draft_of_a_ticket_with_no_key_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            plan_home.drafted(self.store, self.conn, None, APPROVED, self.home)
+        self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+
+class Restart(_Base):
+    def test_a_restart_records_nothing_new(self):
+        tracker = FakeTracker(plan=self.plan())
+        plan_home.existing_or_draft(tracker, self.store, self.conn, "DEMO-1",
+                                    self.home)
+        self.store.close()
+        again = ledger_module.Ledger.open(self.db_path)
+        self.addCleanup(again.close)
+        answer = plan_home.existing_or_draft(tracker, again, again.connection(),
+                                             "DEMO-1", self.home)
+        self.assertEqual(answer.status, plan_home.EXISTING)
+        self.assertFalse(answer.recorded)
+        rows = again.connection().execute("SELECT COUNT(*) FROM plans").fetchone()
+        self.assertEqual(rows[0], 1, "one plan, one row, after a restart")
+
+
 class Home(_Base):
     def test_an_unknown_home_is_refused(self):
         tracker = FakeTracker(plan=self.plan())
@@ -377,6 +455,40 @@ class Cli(unittest.TestCase):
         done = self.run_cli(document)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["status"], plan_home.DRAFT)
+
+    def test_a_document_of_the_wrong_shape_is_one_typed_refusal(self):
+        wrong = (["not", "an", "object"],
+                 {"home": [], "ticket": {"key": "DEMO-1"}},
+                 {"home": {"kind": "comment"}, "ticket": "DEMO-1"},
+                 {"home": {"kind": "comment"}, "ticket": {"key": "DEMO-1"},
+                  "plan": []},
+                 {"home": {"kind": "comment"}, "ticket": {"key": "DEMO-1"},
+                  "plan": {"locator": "x", "digest": "d" * 64, "body": 7}},
+                 {"home": {"kind": "comment"}, "ticket": {"key": "DEMO-1"},
+                  "plan": {"locator": "x", "digest": 7, "body": APPROVED}})
+        for document in wrong:
+            with self.assertRaises((ifc.InterfaceRefused,
+                                    plan_home.PlanRefused)) as caught:
+                plan_home.classify(document)
+            self.assertTrue(caught.exception.code)
+
+    def test_a_document_of_the_wrong_shape_exits_one_without_a_traceback(self):
+        done = self.run_cli({"home": {"kind": "comment"}, "ticket": "DEMO-1"})
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stderr.strip(), "",
+                         "a refusal, not a traceback: " + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["code"], ifc.SCHEMA_REFUSED)
+
+    def test_a_relative_path_runs_as_it_ships(self):
+        # the default clock, a relative path and the cwd a caller has, not a
+        # path this test wrote into the repository
+        (self.tmp / "plan.json").write_text(json.dumps(self.document(APPROVED)),
+                                            encoding="utf-8")
+        done = subprocess.run([sys.executable, str(CLI), "--plan", "plan.json"],
+                              capture_output=True, text=True, timeout=120,
+                              cwd=str(self.tmp))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["status"], plan_home.EXISTING)
 
 
 if __name__ == "__main__":

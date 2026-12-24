@@ -24,18 +24,19 @@ different handling:
   * **technical** — the tracker cannot be read, or the plan it returns has no
     locator or no digest: `plan_unknown`, never "no plan" and never a draft.
 
-A home with no plan (the adapter answers `ADAPTER_REFUSED`, or returns an
-empty `PlanView`) is the one answer that becomes a planner-lane request. The
-request names the field the council's round record binds — `plans.digest` —
-and the draft the planner returns is recorded DRAFT by `drafted()` with its
+A home with no plan is an answer, not a refusal: `read_plan` returns
+`PlanView(locator="", digest="", version=<what a first publish takes as
+`expected_version`>, body=None)` (the lead's ruling of 2026-12-24). That one
+answer becomes a planner-lane request; every refusal — `ADAPTER_REFUSED`,
+`ADAPTER_UNKNOWN`, a half-filled view — means "not known", so nothing is
+drafted and nothing is dispatched. A refusal can also mean "not allowed to
+read", and drafting over a plan that exists but could not be read is the fault
+PLN-2 forbids.
+
+The request names the field the council's round record binds — `plans.digest`
+— and the draft the planner returns is recorded DRAFT by `drafted()` with its
 own digest, so the round's artifact hash and the plan row's digest are the one
 value.
-
-Why `ADAPTER_REFUSED` means "no plan": the frozen `read_plan` returns a
-`PlanView`, not an optional, so a home that holds nothing has to say so. An
-adapter that is unreadable says `ADAPTER_UNKNOWN` and this module refuses;
-an adapter that read the home and found no plan says `ADAPTER_REFUSED`. An
-empty `PlanView` (no locator, no digest) is tolerated as the same answer.
 
 Stdlib only, Python 3.10.
 
@@ -95,11 +96,11 @@ CLARIFICATION = re.compile(
 class PlanRefused(RuntimeError):
     """A plan the harness will not use, with the code and what it found."""
 
-    def __init__(self, call, code, detail=None):
-        self.call = call
+    def __init__(self, code, detail=None, call=None):
         self.code = code
         self.detail = detail
-        super().__init__(f"{INTERFACE}.{call} refused: {code}"
+        self.call = call
+        super().__init__(f"{INTERFACE}.{call or 'call'} refused: {code}"
                          + (f": {detail}" if detail else ""))
 
 
@@ -124,26 +125,21 @@ def same_text(one, other):
 def check_home(home):
     """The project's plan home, or a refusal: the ticket is the only one."""
     if not isinstance(home, dict):
-        raise PlanRefused("check_home", PLAN_HOME_REFUSED,
-                          "plan_home is an object with a kind (CFG-1)")
+        raise PlanRefused("plan_home_refused", "plan_home is an object with a kind (CFG-1)", call="check_home")
     kind = home.get("kind")
     if kind not in project_config.PLAN_HOME_KINDS:
-        raise PlanRefused(
-            "check_home", PLAN_HOME_REFUSED,
-            "%r is not a plan home; the ticket is the only one: %s"
-            % (kind, list(project_config.PLAN_HOME_KINDS)))
+        raise PlanRefused("plan_home_refused", "%r is not a plan home; the ticket is the only one: %s"
+            % (kind, list(project_config.PLAN_HOME_KINDS)), call="check_home")
     authors = home.get("allowed_authors")
     if authors is None:
         authors = ()
     if isinstance(authors, str) or not isinstance(authors, (list, tuple)):
-        raise PlanRefused("check_home", PLAN_HOME_REFUSED,
-                          "allowed_authors is a list of author ids")
+        raise PlanRefused("plan_home_refused", "allowed_authors is a list of author ids", call="check_home")
     allowed = []
     for author in authors:
         if not isinstance(author, str) or not author.strip():
-            raise PlanRefused("check_home", PLAN_HOME_REFUSED,
-                              "allowed_authors holds author ids, not %r"
-                              % (author,))
+            raise PlanRefused("plan_home_refused", "allowed_authors holds author ids, not %r"
+                              % (author,), call="check_home")
         allowed.append(author)
     return {"kind": kind, "allowed_authors": tuple(allowed)}
 
@@ -164,34 +160,25 @@ def open_clarification(body):
 def actionable(plan, home=None, author=None):
     """The closed predicate (A02): or a typed refusal, never a silent pass."""
     if not isinstance(plan, ifc.PlanView):
-        raise PlanRefused("actionable", PLAN_UNKNOWN, "no PlanView was read")
+        raise PlanRefused("plan_unknown", "no PlanView was read", call="actionable")
     if not (plan.locator or "").strip():
-        raise PlanRefused("actionable", PLAN_UNKNOWN,
-                          "the tracker returned a plan with no locator")
+        raise PlanRefused("plan_unknown", "the tracker returned a plan with no locator", call="actionable")
     if not (plan.digest or "").strip():
-        raise PlanRefused("actionable", PLAN_UNKNOWN,
-                          "the tracker returned a plan with no digest")
+        raise PlanRefused("plan_unknown", "the tracker returned a plan with no digest", call="actionable")
     body = plan.body
     if body is not None:
         if not isinstance(body, str):
-            raise PlanRefused("actionable", PLAN_UNKNOWN,
-                              "the plan body is not text")
+            raise PlanRefused("plan_unknown", "the plan body is not text", call="actionable")
         if not jira_plan.is_approved_plan(body):
-            raise PlanRefused(
-                "actionable", PLAN_NOT_ACTIONABLE,
-                "the plan body carries no approved marker (PLN-2)")
+            raise PlanRefused("plan_not_actionable", "the plan body carries no approved marker (PLN-2)", call="actionable")
         marker = open_clarification(body)
         if marker is not None:
-            raise PlanRefused(
-                "actionable", PLAN_NOT_ACTIONABLE,
-                "the plan carries an open clarification: %s" % marker)
+            raise PlanRefused("plan_not_actionable", "the plan carries an open clarification: %s" % marker, call="actionable")
     allowed = (home or {}).get("allowed_authors") or ()
     if allowed and author is not None and author not in allowed:
-        raise PlanRefused(
-            "actionable", PLAN_NOT_ACTIONABLE,
-            "the plan's author %r is not one the home allows (%s): an "
+        raise PlanRefused("plan_not_actionable", "the plan's author %r is not one the home allows (%s): an "
             "owner-authored plan is used as-is, another is drafted (PLN-2)"
-            % (author, list(allowed)))
+            % (author, list(allowed)), call="actionable")
     return True
 
 
@@ -249,28 +236,38 @@ def _read_ticket(adapter, ticket_key):
         return adapter.read_ticket(ticket_key)
     except ifc.InterfaceRefused as exc:
         if exc.code == ifc.ADAPTER_UNKNOWN:
-            raise PlanRefused("read_ticket", PLAN_UNKNOWN,
-                              "the ticket cannot be read: %s"
-                              % (exc.detail or ifc.ADAPTER_UNKNOWN)) from None
+            raise PlanRefused("plan_unknown", "the ticket cannot be read: %s"
+                              % (exc.detail or "no detail"), call="read_ticket") from None
         raise
 
 
 def _read_plan(adapter, ticket_key):
-    """The plan the home holds, or None for a home that holds nothing."""
+    """The plan the home holds: a `PlanView`, or None for a home with none.
+
+    The lead's ruling of 2026-12-24: a home that was read and holds no plan is
+    an **answer**, `PlanView(locator="", digest="", version=<the version a
+    first publish takes as expected_version>, body=None)`. Every refusal —
+    `ADAPTER_REFUSED`, `ADAPTER_UNKNOWN` and anything else — means "not
+    known": no draft and no dispatch, because a refusal can also mean "not
+    allowed to read", and drafting over a plan that exists but could not be
+    read is the fault PLN-2 forbids. Half an answer (a digest without a
+    locator, or the reverse) is a fault of the same kind.
+    """
     try:
         plan = adapter.read_plan(ticket_key)
     except ifc.InterfaceRefused as exc:
-        if exc.code == ifc.ADAPTER_REFUSED:
-            return None
-        if exc.code == ifc.ADAPTER_UNKNOWN:
-            raise PlanRefused("read_plan", PLAN_UNKNOWN,
-                              "the plan home cannot be read: %s"
-                              % (exc.detail or ifc.ADAPTER_UNKNOWN)) from None
-        raise
+        raise PlanRefused("plan_unknown", "the plan home could not be read (%s: %s); a plan that exists but "
+            "cannot be read is never drafted over"
+            % (exc.code, exc.detail or "no detail"), call="read_plan") from None
     if plan is None:
+        raise PlanRefused("plan_unknown", "the adapter answered no PlanView at all", call="read_plan")
+    locator = (plan.locator or "").strip()
+    digest = (plan.digest or "").strip()
+    if not locator and not digest:
         return None
-    if not (plan.locator or "").strip() and not (plan.digest or "").strip():
-        return None
+    if not locator or not digest:
+        raise PlanRefused("plan_unknown", "the plan home answered half a plan (locator %r, digest %r); an "
+            "answer is both, or neither" % (plan.locator, plan.digest), call="read_plan")
     return plan
 
 
@@ -284,11 +281,8 @@ def _author(adapter, ticket_key, plan):
     try:
         comments = adapter.read_comments(ticket_key)
     except ifc.InterfaceRefused as exc:
-        if exc.code == ifc.ADAPTER_UNKNOWN:
-            raise PlanRefused("read_comments", PLAN_UNKNOWN,
-                              "the plan's comments cannot be read: %s"
-                              % (exc.detail or ifc.ADAPTER_UNKNOWN)) from None
-        raise
+        raise PlanRefused("plan_unknown", "the plan's comments cannot be read (%s: %s)"
+                          % (exc.code, exc.detail or "no detail"), call="read_comments") from None
     tail = plan.locator.rsplit("/", 1)[-1] if plan.locator else ""
     for comment in comments:
         if tail and comment.comment_id == tail:
@@ -448,6 +442,17 @@ def classify(document):
     if unknown:
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
                                    "unknown plan key: %s" % unknown)
+    for name in ("locator", "digest", "version", "author"):
+        value = row.get(name)
+        if value is not None and not isinstance(value, str):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "classify", ifc.SCHEMA_REFUSED,
+                "plan.%s is text or absent, not a %s"
+                % (name, type(value).__name__))
+    if row.get("body") is not None and not isinstance(row.get("body"), str):
+        raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
+                                   "plan.body is text or absent, not a %s"
+                                   % type(row["body"]).__name__)
     plan = ifc.PlanView(locator=row.get("locator") or "",
                         digest=row.get("digest") or "",
                         version=row.get("version") or "",
