@@ -32,6 +32,7 @@ Run: python -m unittest discover -s packages/arguspilot/tests -v
 import atexit
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,7 +52,18 @@ SPRINT = "s2"
 A_TREE = "a" * 40
 B_TREE = "b" * 40
 MANIFEST = "m" * 64
+#: Two owner sources in the form the authority register accepts (N4).
+OWNER_A = "jira:comment:4711"
+OWNER_B = "github:comment:90210"
 _SEEDED = {}
+
+
+def run_in(cwd, script, *args):
+    """The shipped module with no stand-in: default environment, this cwd."""
+    return subprocess.run(
+        [sys.executable,
+         str(ROOT / "packages" / "arguspilot" / script), *args],
+        cwd=str(cwd), capture_output=True, text=True, timeout=180)
 
 
 def seeded_store():
@@ -111,7 +123,7 @@ class Base(unittest.TestCase):
 
     def insert_verdict(self, verdict, manifest=MANIFEST, items=None,
                        declared=(), b_run=True, repeat=None, compared=None,
-                       verdict_id="V-X"):
+                       declared_raw=None, verdict_id="V-X"):
         """A verdict row built by hand, for the rows the writer refuses.
 
         `ab_items` and `ab_verdicts` rows are final once written, so a case that
@@ -141,7 +153,8 @@ class Base(unittest.TestCase):
             (verdict_id, SPRINT, "RUN-A2" if repeat else None,
              "RUN-B" if b_run else None, A_TREE, B_TREE if b_run else None,
              verdict, json.dumps(list(compared)),
-             json.dumps(list(declared)) if declared else None, NOW))
+             declared_raw if declared_raw is not None
+             else (json.dumps(list(declared)) if declared else None), NOW))
         for number, (path, result) in enumerate(items, 1):
             self.conn.execute(
                 "INSERT INTO ab_items(id, verdict_id, path, result) "
@@ -149,7 +162,7 @@ class Base(unittest.TestCase):
                 ("%s-I%d" % (verdict_id, number), verdict_id, path, result))
         return verdict_id
 
-    def insert_waiver(self, verdict_id, item, source="C-1", waiver_id=None):
+    def insert_waiver(self, verdict_id, item, source=OWNER_A, waiver_id=None):
         self.conn.execute(
             "INSERT INTO waivers(id, verdict_id, item, owner_source_id, text, "
             "created_at, transferable) VALUES(?, ?, ?, ?, 'the owner waived "
@@ -227,7 +240,7 @@ class Manifest(Base):
             a_tree_sha=A_TREE, verdict="NOT_MEASURED",
             compared_paths=("pkg/a.py",), b_run="RUN-B2", b_tree_sha=B_TREE,
             items=[("I-1", "pkg/a.py", "not_measured")],
-            waivers=[("pkg/a.py", "C-1", "the owner waived it")], at=NOW)
+            waivers=[("pkg/a.py", OWNER_A, "the owner waived it")], at=NOW)
         answer = closure_verdict.assess(self.conn, "V-2")
         self.assertFalse(answer.reportable)
         self.assertIn("manifest_missing", answer.codes)
@@ -244,17 +257,17 @@ class Fail(Base):
     def test_a_fail_with_the_owner_s_waiver_closes(self):
         verdict_id = self.record(
             verdict="FAIL", items=[("pkg/a.py", "changed")],
-            waivers=[("pkg/a.py", "C-1", "recorded as acceptable")])
+            waivers=[("pkg/a.py", OWNER_A, "recorded as acceptable")])
         answer = closure_verdict.assess(self.conn, verdict_id)
         self.assertTrue(answer.usable, answer.codes)
-        self.assertEqual(answer.items[0].waiver, "C-1")
+        self.assertEqual(answer.items[0].waiver, OWNER_A)
 
     def test_one_waiver_does_not_cover_a_second_item(self):
         verdict_id = self.record(
             verdict="FAIL",
             paths=("pkg/a.py", "pkg/b.py"),
             items=[("pkg/a.py", "changed"), ("pkg/b.py", "changed")],
-            waivers=[("pkg/a.py", "C-1", "acceptable")])
+            waivers=[("pkg/a.py", OWNER_A, "acceptable")])
         answer = closure_verdict.assess(self.conn, verdict_id)
         self.assertFalse(answer.usable)
         self.assertEqual(answer.codes, ["item_unwaived"])
@@ -273,7 +286,7 @@ class NotMeasured(Base):
     def test_a_waived_not_measured_item_closes(self):
         verdict_id = self.record(
             verdict="NOT_MEASURED", items=[("pkg/a.py", "not_measured")],
-            waivers=[("pkg/a.py", "C-2", "the owner accepts the gap")])
+            waivers=[("pkg/a.py", OWNER_B, "the owner accepts the gap")])
         answer = closure_verdict.assess(self.conn, verdict_id)
         self.assertTrue(answer.usable, answer.codes)
 
@@ -282,7 +295,7 @@ class Incomplete(Base):
     def test_incomplete_cannot_be_waived(self):
         verdict_id = self.record(
             verdict="INCOMPLETE", items=[("pkg/a.py", "changed")],
-            waivers=[("pkg/a.py", "C-1", "the owner waived it")])
+            waivers=[("pkg/a.py", OWNER_A, "the owner waived it")])
         answer = closure_verdict.assess(self.conn, verdict_id)
         self.assertFalse(answer.usable)
         self.assertEqual(answer.codes, ["incomplete_is_no_verdict"])
@@ -368,7 +381,7 @@ class Latest(Base):
             a_tree_sha=A_TREE, verdict="FAIL", compared_paths=("pkg/a.py",),
             b_run="RUN-B", b_tree_sha=B_TREE,
             items=[("I-9", "pkg/a.py", "changed")],
-            waivers=[("pkg/a.py", "C-1", "acceptable")],
+            waivers=[("pkg/a.py", OWNER_A, "acceptable")],
             at="2026-12-24T10:00:00")
         answer = closure_verdict.assess_sprint(self.conn, SPRINT)
         self.assertEqual(answer.verdict_id, "V-2")
@@ -436,3 +449,131 @@ class Ordinary(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Shapes(Base):
+    """Every wrong shape is one typed refusal, never a traceback."""
+
+    def test_a_string_is_not_a_list_of_items(self):
+        usable, reasons = closure_verdict.judge("PASS", "pkg/a.py", {}, [])
+        self.assertFalse(usable)
+        self.assertEqual([code for code, _detail in reasons], ["items_missing"])
+        self.assertIn("list of (path, result) pairs", reasons[0][1])
+
+    def test_a_number_is_not_a_waiver_mapping(self):
+        usable, reasons = closure_verdict.judge("FAIL", [("pkg/a.py", "changed")],
+                                               7, [])
+        self.assertFalse(usable)
+        self.assertEqual([code for code, _detail in reasons],
+                         ["waiver_not_owner"])
+
+    def test_a_number_is_not_a_verdict_id(self):
+        self.assertRefused("verdict_missing", closure_verdict.assess, self.conn,
+                           5)
+
+
+class Relative(Base):
+    """The shipped entry point with a relative path and nothing injected."""
+
+    def test_the_cli_reads_a_relative_path(self):
+        self.record()
+        done = run_in(self.dir, "closure_verdict.py", "--db", "control.db",
+                      "--sprint", SPRINT)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        body = json.loads(done.stdout)
+        self.assertTrue(body["usable"])
+        self.assertEqual(body["manifest"], MANIFEST)
+
+
+class Twice(Base):
+    def test_the_same_question_twice_gives_the_same_answer(self):
+        self.record(verdict="FAIL", items=[("pkg/a.py", "changed")])
+        first = closure_verdict.assess_sprint(self.conn, SPRINT)
+        second = closure_verdict.assess_sprint(self.conn, SPRINT)
+        self.assertEqual(first.as_dict(), second.as_dict())
+
+
+class IncompleteItems(Base):
+    """A compared path with no item is not measured, and needs its own waiver (B3)."""
+
+    def insert_partial(self, verdict, waiver_items=()):
+        self.insert_verdict(verdict, items=(("pkg/a.py", "changed"),),
+                            compared=("pkg/a.py", "pkg/b.py", "pkg/c.py"),
+                            repeat=False)
+        for path in waiver_items:
+            self.insert_waiver("V-X", path)
+        return "V-X"
+
+    def test_a_fail_whose_compared_path_has_no_item_names_it(self):
+        verdict_id = self.insert_partial("FAIL", waiver_items=("pkg/a.py",))
+        answer = closure_verdict.assess(self.conn, verdict_id)
+        self.assertFalse(answer.usable)
+        self.assertEqual(answer.codes, ["item_unwaived", "item_unwaived"])
+        named = " ".join(detail for _code, detail in answer.reasons)
+        self.assertIn("pkg/b.py", named)
+        self.assertIn("pkg/c.py", named)
+
+    def test_every_compared_path_waived_closes(self):
+        verdict_id = self.insert_partial(
+            "FAIL", waiver_items=("pkg/a.py", "pkg/b.py", "pkg/c.py"))
+        answer = closure_verdict.assess(self.conn, verdict_id)
+        self.assertTrue(answer.usable, answer.codes)
+
+    def test_a_not_measured_verdict_with_one_item_named(self):
+        verdict_id = self.insert_partial("NOT_MEASURED")
+        answer = closure_verdict.assess(self.conn, verdict_id)
+        named = " ".join(detail for _code, detail in answer.reasons)
+        for path in ("pkg/a.py", "pkg/b.py", "pkg/c.py"):
+            self.assertIn(path, named)
+
+
+class Declared(Base):
+    def test_a_declared_change_list_that_does_not_decode_is_undecodable(self):
+        self.insert_verdict("PASS", declared_raw="not json")
+        self.assertRefused("verdict_undecodable", closure_verdict.assess,
+                           self.conn, "V-X")
+
+
+class OwnerSource(Base):
+    """N4: the register decides what an owner source is."""
+
+    def test_a_word_like_governor_is_not_the_owner(self):
+        self.insert_verdict("FAIL", items=(("pkg/a.py", "changed"),),
+                            repeat=False)
+        self.insert_waiver("V-X", "pkg/a.py", source="governor")
+        answer = closure_verdict.assess(self.conn, "V-X")
+        self.assertFalse(answer.usable)
+        self.assertIn("waiver_not_owner", answer.codes)
+
+    def test_a_transcript_is_not_the_owner(self):
+        self.insert_verdict("FAIL", items=(("pkg/a.py", "changed"),),
+                            repeat=False)
+        self.insert_waiver("V-X", "pkg/a.py", source="transcript:7")
+        answer = closure_verdict.assess(self.conn, "V-X")
+        self.assertFalse(answer.usable)
+        self.assertIn("waiver_not_owner", answer.codes)
+
+    def test_a_store_id_is_not_the_owner(self):
+        self.insert_verdict("FAIL", items=(("pkg/a.py", "changed"),),
+                            repeat=False)
+        self.insert_waiver("V-X", "pkg/a.py", source="G-1")
+        answer = closure_verdict.assess(self.conn, "V-X")
+        self.assertFalse(answer.usable)
+        self.assertIn("waiver_not_owner", answer.codes)
+
+
+class Sequence(Base):
+    """N5: the last verdict is the last the log recorded, not the last clock."""
+
+    def test_a_later_verdict_with_an_earlier_clock_is_the_one_read(self):
+        self.record(verdict="FAIL", items=[("pkg/a.py", "changed")])
+        self.ledger.record_verdict(
+            self.conn, verdict_id="V-2", sprint=SPRINT, a_run="RUN-A",
+            a_tree_sha=A_TREE, verdict="FAIL", compared_paths=("pkg/a.py",),
+            b_run="RUN-B", b_tree_sha=B_TREE,
+            items=[("I-9", "pkg/a.py", "changed")],
+            waivers=[("pkg/a.py", OWNER_A, "acceptable")],
+            at="2020-01-01T00:00:00")
+        answer = closure_verdict.assess_sprint(self.conn, SPRINT)
+        self.assertEqual(answer.verdict_id, "V-2")
+        self.assertTrue(answer.usable, answer.codes)

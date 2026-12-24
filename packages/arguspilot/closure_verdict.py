@@ -48,6 +48,7 @@ for _path in (_CORE, _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import grant_register  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import state_schema as schema  # noqa: E402
 
@@ -156,18 +157,37 @@ def latest_verdict(conn, sprint):
     if not isinstance(sprint, str) or not sprint.strip():
         raise VerdictRefused("latest", "verdict_missing",
                              "a sprint is required to find its verdict")
-    return _row(conn, "SELECT * FROM ab_verdicts WHERE sprint=? "
-                      "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    # N5: the order is the event sequence, not a text clock a caller supplies.
+    # A row the log does not carry (a hand-written one) sorts last but is still
+    # read, so an altered store never hides a verdict.
+    return _row(conn, "SELECT v.* FROM ab_verdicts v LEFT JOIN events e "
+                      "ON e.entity_type='ab_verdict' AND e.entity_id=v.id AND "
+                      "e.kind='ab' WHERE v.sprint=? "
+                      "ORDER BY COALESCE(e.seq, 0) DESC, v.rowid DESC LIMIT 1",
                 (sprint,), "latest")
 
 
-def judge(verdict, items, waivers, declared):
+def judge(verdict, items, waivers, declared, compared=None):
     """F4's table, one place: (usable, [(code, detail)]).
 
     `items` is a list of (path, result); `waivers` maps a path to its owner
-    source id; `declared` is the list of declared changed paths.
+    source id; `declared` is the list of declared changed paths. A shape that is
+    not that is refused here, so no caller can hand in a bare string and have it
+    read as a list of paths.
     """
     reasons = []
+    if not isinstance(items, (list, tuple)) or \
+            any(not isinstance(one, (list, tuple)) or len(one) != 2
+                for one in items):
+        return False, [("items_missing",
+                        f"items is a list of (path, result) pairs, not "
+                        f"{type(items).__name__}")]
+    if waivers is not None and not isinstance(waivers, dict):
+        return False, [("waiver_not_owner",
+                        f"the waivers are a mapping of item to owner source, "
+                        f"not {type(waivers).__name__}")]
+    if not isinstance(declared, (list, tuple)):
+        declared = []
     if verdict in NEVER_CLOSING:
         return False, [("incomplete_is_no_verdict",
                         f"a {verdict} verdict is a lost run: it is recorded and "
@@ -209,9 +229,14 @@ def judge(verdict, items, waivers, declared):
                     f"waiver for exactly that item (AB-1)"))
                 continue
         return (not reasons), reasons
-    # FAIL and NOT_MEASURED: one waiver per item that is not `same`
-    changed = [(path, result) for path, result in items if result != UNCHANGED]
-    if not changed:
+    # FAIL and NOT_MEASURED: one waiver per compared path that is not `same`,
+    # and a compared path with no item at all **is** not measured (B3): the
+    # writer stores these verdicts without complete items on purpose
+    by_path = dict(items)
+    paths = list(compared) if compared is not None else [path for path, _r in items]
+    changed = [(path, by_path.get(path, "not_measured")) for path in paths
+               if by_path.get(path, "not_measured") != UNCHANGED]
+    if not changed and by_path:
         reasons.append(("items_all_same",
                         f"a {verdict} where every compared path is the same "
                         f"explains nothing it could close on"))
@@ -219,14 +244,19 @@ def judge(verdict, items, waivers, declared):
         if path not in waivers:
             reasons.append((
                 "item_unwaived",
-                f"{path!r} is {result}; a {verdict} closes only with the "
-                f"owner's waiver for exactly that item, never with a waiver "
-                f"elsewhere (AB-1, AUT-2)"))
+                f"{path!r} is {result} (a compared path with no item counts as "
+                f"not measured); a {verdict} closes only with the owner's waiver "
+                f"for exactly that item, never with a waiver elsewhere "
+                f"(AB-1, AUT-2)"))
     return (not reasons), reasons
 
 
 def _load(conn, verdict_id):
     """The verdict, its items, its waivers and the manifests of its arms."""
+    if not isinstance(verdict_id, str) or not verdict_id.strip():
+        raise VerdictRefused("assess", "verdict_missing",
+                             f"a verdict is named by its id, not "
+                             f"{type(verdict_id).__name__}")
     row = _row(conn, "SELECT * FROM ab_verdicts WHERE id=?",
                (verdict_id,), "assess")
     if row is None:
@@ -241,12 +271,18 @@ def _load(conn, verdict_id):
     if not isinstance(compared, list):
         raise VerdictRefused("assess", "verdict_undecodable",
                              f"{verdict_id!r} names no list of paths")
-    try:
-        declared = json.loads(row["declared_changes"] or "[]") or []
-    except (TypeError, ValueError):
-        declared = []
-    if not isinstance(declared, list):
-        declared = []
+    declared = []
+    if row["declared_changes"] is not None:
+        try:
+            declared = json.loads(row["declared_changes"])
+        except (TypeError, ValueError) as exc:
+            raise VerdictRefused(
+                "assess", "verdict_undecodable",
+                f"{verdict_id!r} does not name its declared changes: {exc}")                 from None
+        if not isinstance(declared, list):
+            raise VerdictRefused(
+                "assess", "verdict_undecodable",
+                f"{verdict_id!r} names no list of declared changes")
     item_rows = _rows(conn, "SELECT path, result FROM ab_items WHERE "
                             "verdict_id=? ORDER BY rowid", (verdict_id,),
                       "assess")
@@ -295,6 +331,18 @@ def assess(conn, verdict_id):
                             f"the waiver of {waiver_row['item']!r} carries no "
                             f"owner source, so it is nobody's act (AUT-2)"))
             continue
+        try:
+            # N4: the register's own reader decides what an owner source is —
+            # a tracker or PR comment id by the owner, never a transcript, a
+            # store id or a word like "governor"
+            grant_register.canonical_source(conn, "owner_comment", source)
+        except Exception as exc:
+            counts["failed"] += 1
+            reasons.append(("waiver_not_owner",
+                            f"the waiver of {waiver_row['item']!r} is sourced "
+                            f"{source!r}, which the register does not accept as "
+                            f"the owner's: {getattr(exc, 'detail', exc)}"))
+            continue
         waivers[waiver_row["item"]] = source
     if counts["failed"] or reasons:
         # the verdict cannot be read as a comparison: a phantom item or a
@@ -318,7 +366,8 @@ def assess(conn, verdict_id):
                           Item(path, result, path in declared, waivers.get(path))
                           for path, result in items),
                       reasons=tuple(reasons), counts=counts)
-    closing, closing_reasons = judge(row["verdict"], items, waivers, declared)
+    closing, closing_reasons = judge(row["verdict"], items, waivers, declared,
+                                     compared)
     reasons.extend(closing_reasons)
     return Answer(sprint=row["sprint"], verdict_id=verdict_id,
                   verdict=row["verdict"], usable=closing, reportable=True,
