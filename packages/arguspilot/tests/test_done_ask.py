@@ -614,6 +614,26 @@ class Cli(Base):
                          issued.record.record_hash)
 
 
+class OrdinarShapes(Base):
+    def test_a_wrong_shaped_scene_is_one_typed_refusal(self):
+        good = {"case": "close", "description": BODY,
+                "receipts": [{"id": "R-1", "acceptance_item": RULE}],
+                "verdict": dict(PASS), "residual": []}
+        for name, value in (("grant", "yes"), ("batch", 5),
+                            ("residual", "nope"), ("comments", 3),
+                            ("evidence", "an id")):
+            scene = dict(good)
+            scene[name] = value
+            with self.assertRaises(done_ask.DoneRefused) as caught:
+                done_ask.run_scene(scene)
+            self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID,
+                             str(caught.exception))
+            self.assertIn(name, caught.exception.detail)
+        with self.assertRaises(done_ask.DoneRefused) as caught:
+            done_ask.run_scene(["not an object"])
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+
+
 class Ordinary(Base):
     def test_the_normal_way(self):
         world = self.world()

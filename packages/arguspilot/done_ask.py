@@ -855,7 +855,19 @@ def scene_world(scene, path=None):
     if path is None:
         root = tempfile.mkdtemp(prefix="bvh-s6-p06-scene-")
         path = Path(root) / "control.db"
+    if not isinstance(scene, dict):
+        raise DoneRefused("scene", ifc.REQUEST_INVALID,
+                          "a scene is an object, not %r" % type(scene).__name__)
     scene = dict(scene)
+    for name, kind in (("grant", dict), ("comments", list), ("batch", list),
+                       ("residual", list), ("rows", list), ("evidence", dict)):
+        value = scene.get(name)
+        if value is not None and not isinstance(value, kind):
+            raise DoneRefused(
+                "scene", ifc.REQUEST_INVALID,
+                "the scene's %s is %s, not %r"
+                % (name, "an object" if kind is dict else "a list",
+                   type(value).__name__))
     comments = [{"id": SCENE_COMMENT, "author": {"accountId": SCENE_OWNER},
                  "created": "2026-12-20T09:00:00", "body": "yes, close it"}]
     comments.extend(scene.get("comments") or ())
@@ -1018,6 +1030,11 @@ def main(argv=None):
         print(json.dumps({"code": exc.code, "detail": exc.detail,
                           "counts": exc.counts}))
         return 1
+    except Exception as exc:                                  # noqa: BLE001
+        # a wrong shape is a refusal with a code, never a traceback
+        print(json.dumps({"code": "scene_invalid",
+                          "detail": "%s: %s" % (type(exc).__name__, exc)}))
+        return 2
     print(json.dumps(result, sort_keys=True))
     return 0
 

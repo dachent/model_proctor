@@ -461,6 +461,28 @@ class Cli(Base):
         self.assertEqual(body["counts"], {"found": 0, "read": 0, "failed": 0})
 
 
+class OrdinarShapes(Base):
+    def test_a_wrong_shaped_scene_is_one_typed_refusal(self):
+        good = {"case": "issue", "description": BODY,
+                "receipts": [{"id": "R-1", "acceptance_item": RULE}],
+                "verdict": dict(VERDICT), "residual": []}
+        bad = {"receipts": 5, "verdict": [1], "receipts2": None,
+               "findings": 7}
+        for name, value in (("receipts", 5), ("verdict", [1]),
+                            ("findings", 7), ("tickets", [1])):
+            scene = dict(good)
+            scene[name] = value
+            with self.assertRaises(closure_record.RecordRefused) as caught:
+                closure_record.run_scene(scene)
+            self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID,
+                             str(caught.exception))
+            self.assertIn(name, caught.exception.detail)
+        with self.assertRaises(closure_record.RecordRefused) as caught:
+            closure_record.run_scene(["not an object"])
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertEqual(bad["receipts2"], None)
+
+
 class Ordinary(Base):
     def test_the_normal_way(self):
         world = self.world()

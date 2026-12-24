@@ -786,10 +786,51 @@ def scene_world(scene, path=None):
     return world
 
 
+def _scene_shape(call, name, value, kind, *, required_fields=()):
+    """One scene field's shape, refused by name instead of crashing on it."""
+    if value is None:
+        return None
+    if kind is dict and not isinstance(value, dict):
+        raise RecordRefused(call, ifc.REQUEST_INVALID,
+                            "the scene's %s is an object, not %r"
+                            % (name, type(value).__name__))
+    if kind is list and not isinstance(value, list):
+        raise RecordRefused(call, ifc.REQUEST_INVALID,
+                            "the scene's %s is a list, not %r"
+                            % (name, type(value).__name__))
+    if kind is list and required_fields:
+        for number, one in enumerate(value, 1):
+            if not isinstance(one, dict):
+                raise RecordRefused(
+                    call, ifc.REQUEST_INVALID,
+                    "the scene's %s[%d] is an object, not %r"
+                    % (name, number, type(one).__name__))
+            missing = [field for field in required_fields
+                       if not isinstance(one.get(field), str)
+                       or not one.get(field).strip()]
+            if missing:
+                raise RecordRefused(
+                    call, ifc.REQUEST_INVALID,
+                    "the scene's %s[%d] has no %s (a non-empty string each)"
+                    % (name, number, missing))
+    return value
+
+
 def _build(conn, ledger, register, scene, path):
     import jira_adapter
     import selftest_gate
 
+    if not isinstance(scene, dict):
+        raise RecordRefused("scene", ifc.REQUEST_INVALID,
+                            "a scene is an object, not %r"
+                            % type(scene).__name__)
+    _scene_shape("scene", "tickets", scene.get("tickets"), dict)
+    _scene_shape("scene", "ruling", scene.get("ruling"), dict)
+    _scene_shape("scene", "findings", scene.get("findings"), list,
+                 required_fields=("id",))
+    _scene_shape("scene", "receipts", scene.get("receipts"), list,
+                 required_fields=("id", "acceptance_item"))
+    _scene_shape("scene", "verdict", scene.get("verdict"), dict)
     tickets = scene.get("tickets") or {SCENE_TICKET: {}}
     for key, row in tickets.items():
         row = row or {}
@@ -963,6 +1004,12 @@ def main(argv=None):
     except ifc.InterfaceRefused as exc:
         print(json.dumps({"code": exc.code, "detail": exc.detail}))
         return 1
+    except Exception as exc:                                  # noqa: BLE001
+        # a wrong shape is a refusal with a code, never a traceback; the class
+        # and the message are in the detail so nothing is hidden
+        print(json.dumps({"code": "scene_invalid",
+                          "detail": "%s: %s" % (type(exc).__name__, exc)}))
+        return 2
     print(json.dumps(result, sort_keys=True))
     return 0
 
