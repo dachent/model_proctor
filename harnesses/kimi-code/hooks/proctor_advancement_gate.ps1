@@ -21,6 +21,11 @@
       3. Enumerate "<loop root>/*/installed.json"; keep the state dirs whose
          session_id matches the payload's session_id. No match means this
          session is not proctored by a bound loop: allow.
+      3b. A store.json at the loop root (written by the import), or any
+         `*.imported` file without one, replaces step 3: ask `loopctl
+         advancement --state-root <root> --session <id>` once and block unless
+         the answer is exactly {"allowed": true}. Every rule behind it lives in
+         `loop_state.gate`; the hook judges nothing.
       4. For each matching state dir, ask
              python loopctl.py advancement --state-dir <dir>
          and read {"allowed": bool, "reason": str}. `loopctl advancement` is the
@@ -89,6 +94,21 @@ function Get-PythonExe {
     return $python
 }
 
+function Get-LoopctlPath {
+    # The installed layout keeps loopctl beside this hook; the repo keeps it
+    # under loop/; <tool-dir>/loop/ is the last candidate.
+    $loopctl = $env:MODEL_PROCTOR_LOOPCTL
+    if (-not [string]::IsNullOrWhiteSpace($loopctl)) { return $loopctl }
+    $beside = Join-Path $PSScriptRoot 'loopctl.py'
+    if (Test-Path -LiteralPath $beside) { return $beside }
+    $tools = Get-PathsValue 'tools'
+    if (-not [string]::IsNullOrWhiteSpace($tools)) {
+        $installed = Join-Path (Join-Path $tools 'loop') 'loopctl.py'
+        if (Test-Path -LiteralPath $installed) { return $installed }
+    }
+    return (Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py')
+}
+
 function Get-PathsScript {
     # core/paths.py is the one source of these roots (STO-1). Beside the hook
     # in the installed layout; the repo checkout keeps it under core/.
@@ -118,9 +138,18 @@ function Get-PathsValue {
 }
 
 function Block-Spawn {
-    param([string]$Why)
+    param([string]$Why, [string]$Hint)
     [Console]::Error.WriteLine("[proctor-advancement-gate] BLOCKED: $Why")
-    [Console]::Error.WriteLine('Advancement suppression (invariant I13): no new worker is spawned while a stop-severity finding is unresolved, or while this fire''s Job 0 has not landed (UNKNOWN/stale is never clear). Clear the finding with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, or fix the Job-0 run, then retry. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
+    if (-not [string]::IsNullOrWhiteSpace($Hint)) {
+        # every refusal names its own way out: a snapshot nobody ticks is not a
+        # stop to clear, and a broken spool file is not a finding either
+        [Console]::Error.WriteLine($Hint)
+    } elseif ($Why -match 'stops_unresolved') {
+        # only a stop finding says to clear a finding
+        [Console]::Error.WriteLine('A stop-severity finding is unresolved: the owner clears it with `python loopctl.py clear --state-dir <dir> --id <key> --reason "<why>"`, then retry.')
+    } else {
+        [Console]::Error.WriteLine('The advancement gate is blocked; the reason above names the rule. Set MODEL_PROCTOR_ADVANCEMENT_GATE=off only with an explicit owner decision.')
+    }
     exit 2
 }
 
@@ -172,6 +201,44 @@ try {
     $sessionId = [string]$payload.session_id
     if ([string]::IsNullOrWhiteSpace($sessionId)) { $sessionId = [string]$payload.sessionId }
 
+    # ---- a root that was moved, or has renamed files: one gate call ---------
+    # `store.json` is the mode; renamed files without it are already a refusal
+    # (review A.1, B3). The hook has no judgement of its own here: the answer
+    # must be exactly {"allowed": true} with exit 0, and anything else blocks.
+    $marker = Join-Path $root 'store.json'
+    $renamed = $false
+    try {
+        $renamed = $null -ne (Get-ChildItem -LiteralPath $root -Filter '*.imported' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+    } catch { $renamed = $true }
+    if ((Test-Path -LiteralPath $marker) -or $renamed) {
+        $bound = $true
+        if ([string]::IsNullOrWhiteSpace($sessionId)) {
+            Block-Spawn ("the loop root '" + $root + "' was moved to a store, so a session must name itself before a spawn can be judged bound or not. Fail closed at the gate.")
+        }
+        $loopctl = Get-LoopctlPath
+        $python = Get-PythonExe
+        $stdout = $null
+        $ok = $true
+        try {
+            $stdout = & $python $loopctl advancement --state-root $root --session $sessionId 2>$null
+            if ($LASTEXITCODE -ne 0) { $ok = $false }
+        } catch { $ok = $false }
+        if (-not $ok) {
+            Block-Spawn ("'" + $root + "' could not produce an advancement decision (" + $python + " " + $loopctl + "). A loop whose gate is unreadable does not get a spawn: fail closed at the gate.")
+        }
+        $decision = $null
+        try { $decision = ($stdout | Out-String) | ConvertFrom-Json } catch { $decision = $null }
+        if ($null -eq $decision -or $null -eq $decision.allowed) {
+            Block-Spawn ("the advancement decision from '" + $root + "' was unreadable (expected JSON with an 'allowed' field). Fail closed at the gate.")
+        }
+        if ($decision.allowed -ne $true) {
+            $hint = $null
+            if ($null -ne $decision.hint) { $hint = [string]$decision.hint }
+            Block-Spawn ("advancement is suppressed in '" + $root + "': " + [string]$decision.reason) -Hint $hint
+        }
+        exit 0
+    }
+
     $candidates = @()
     foreach ($dir in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
         $installed = Read-JsonFile (Join-Path $dir.FullName 'installed.json')
@@ -185,22 +252,7 @@ try {
     $bound = $true
 
     # ---- resolve loopctl.py and the interpreter ---------------------------
-    $loopctl = $env:MODEL_PROCTOR_LOOPCTL
-    if ([string]::IsNullOrWhiteSpace($loopctl)) {
-        $beside = Join-Path $PSScriptRoot 'loopctl.py'
-        if (Test-Path -LiteralPath $beside) {
-            $loopctl = $beside
-        } else {
-            $tools = Get-PathsValue 'tools'
-            if (-not [string]::IsNullOrWhiteSpace($tools)) {
-                $installed = Join-Path (Join-Path $tools 'loop') 'loopctl.py'
-                if (Test-Path -LiteralPath $installed) { $loopctl = $installed }
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($loopctl)) {
-            $loopctl = Join-Path (Join-Path $PSScriptRoot '..') 'loop/loopctl.py'
-        }
-    }
+    $loopctl = Get-LoopctlPath
     $python = Get-PythonExe
 
     foreach ($candidate in $candidates) {
@@ -221,7 +273,9 @@ try {
             Block-Spawn ("the advancement decision from '" + $candidate.Dir + "' was unreadable (expected JSON with an 'allowed' field). Fail closed at the gate.")
         }
         if ($decision.allowed -ne $true) {
-            Block-Spawn ("advancement is suppressed in '" + $candidate.Dir + "': " + [string]$decision.reason)
+            $hint = $null
+            if ($null -ne $decision.hint) { $hint = [string]$decision.hint }
+            Block-Spawn ("advancement is suppressed in '" + $candidate.Dir + "': " + [string]$decision.reason) -Hint $hint
         }
     }
 

@@ -204,6 +204,39 @@ _SPEC_KEYS = {
     "ledger", "template_version", "template_path",
 }
 
+#: The spec's numeric fields that reach an INTEGER column of the store or a
+#: number files mode reads as one. A value outside a SQLite INTEGER is nothing a
+#: store can hold, and a non-integral number is nothing files mode and the store
+#: agree on; a float that IS whole (180.0, 5e6, 10.0) is taken and stored as int.
+WHOLE_NUMBER_FIELDS = ("cadence_minutes", "fire_budget_s", "job0_max_age_ms",
+                       "job0_inline_max_bytes", "job0_inline_max_wires",
+                       "max_output_lines", "template_version")
+INTEGER_MAX = 2 ** 63 - 1
+
+
+def _whole_number(value):
+    """A whole number a store can hold: no bool, no text, in range (C3)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return 0 <= value <= INTEGER_MAX
+    if isinstance(value, float):
+        return value.is_integer() and 0 <= value <= INTEGER_MAX
+    return False
+
+
+def whole(spec):
+    """The spec with every whole float stored as the int it is (C3).
+
+    `LoopSpec` is frozen, so the ints are made once, here, before the document
+    is built: a store column of type INTEGER and a prompt that reads the number
+    never see 180.0 again.
+    """
+    changes = {name: int(getattr(spec, name)) for name in WHOLE_NUMBER_FIELDS
+               if isinstance(getattr(spec, name), float)
+               and _whole_number(getattr(spec, name))}
+    return replace(spec, **changes) if changes else spec
+
 
 def load_spec_dict(data):
     """Rebuild a spec from ``LoopSpec.to_json()`` (the installed.json form)."""
@@ -234,6 +267,17 @@ def load_spec(path):
 def validate_spec(spec, workspace=None):
     """Return a list of violations. Empty means the spec may be bound."""
     problems = []
+    # B2 (review r8): every numeric field the store writes is a whole number it
+    # can hold. The store would refuse a float or an out-of-range value later,
+    # after the files had already taken it — so the spec is refused here, by
+    # name, for the CLI and an in-process caller alike.
+    bad = set()
+    for name in WHOLE_NUMBER_FIELDS:
+        value = getattr(spec, name)
+        if not _whole_number(value):
+            bad.add(name)
+            problems.append(f"{name} {value!r} is not a whole number a store "
+                            f"can hold (0..{INTEGER_MAX})")
     if not str(spec.session_id or "").strip():
         problems.append("session_id is empty")
     if spec.template_version != TEMPLATE_VERSION:
@@ -254,7 +298,8 @@ def validate_spec(spec, workspace=None):
             f"job budgets sum to {spec.total_job_budget_s}s > fire budget "
             f"{spec.fire_budget_s}s")
     # Invariant 3: cadence must exceed the unit of work by 3x, or fires queue.
-    if spec.cadence_minutes * 60 < 3 * spec.fire_budget_s:
+    if "cadence_minutes" not in bad and "fire_budget_s" not in bad \
+            and spec.cadence_minutes * 60 < 3 * spec.fire_budget_s:
         problems.append(
             f"cadence {spec.cadence_minutes}min does not exceed 3x the "
             f"{spec.fire_budget_s}s fire budget")
@@ -263,10 +308,12 @@ def validate_spec(spec, workspace=None):
     for glob in spec.expanded_wire_globs():
         if not glob.endswith("wire.jsonl"):
             problems.append(f"wire glob does not name a wire: {glob}")
-    if not 1 <= spec.max_output_lines <= 12:
+    if "max_output_lines" not in bad and not 1 <= spec.max_output_lines <= 12:
         problems.append("max_output_lines must be 1..12; the prompt is "
                         "re-injected every fire")
-    if spec.job0_max_age_ms <= 0 or spec.job0_max_age_ms > spec.cadence_ms:
+    if "job0_max_age_ms" not in bad and "cadence_minutes" not in bad and (
+            spec.job0_max_age_ms <= 0
+            or spec.job0_max_age_ms > spec.cadence_ms):
         problems.append(
             f"job0_max_age_ms {spec.job0_max_age_ms} must be positive and "
             f"within one cadence ({spec.cadence_ms}ms): a Job-0 record older "

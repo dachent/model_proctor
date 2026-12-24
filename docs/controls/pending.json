@@ -3045,6 +3045,31 @@
       ]
     },
     {
+      "id": "ctl-loop-state-store-refusals",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "argument_missing",
+        "lock_held",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::ModeTest::test_a_root_without_a_marker_is_files_mode",
+      "reason": "plan 4.3 S7a: the governor's tick is the production caller of StateCommands with the loop's handlers; until it lands the handlers are a library whose store, argument, request and import-busy refusals have tests and no shipped entry point"
+    },
+    {
+      "id": "ctl-loop-clear-is-the-owners",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "policy_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::Job0AndGateTest::test_a_worker_or_the_governor_may_not_clear",
+      "reason": "plan 3.1/R20: one Windows login, so the role in the request and the path rule are the control, and a direct write is possible; the refusal runs only where a governor answers"
+    },
+    {
       "id": "ctl-ab-compare",
       "requirement": "AB-1",
       "module": "core/sprint_ab.py",
