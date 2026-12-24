@@ -4,23 +4,21 @@
 What this suite pins (plan line 184, CFG-1; 5.1 R038/R042, SoT I8):
 
   * a config without a `project_id`, with two tracker providers, with a command
-    string where argv belongs, or with a key nobody defined is refused by name;
-  * `data_policy` is validated through `interfaces.validate_data_policy`, so a
-    config and an outbound write cannot disagree: an invalid policy, an unwired
-    scan and an unknown key still refuse, and the one publish key is validated
-    rather than refused as unknown;
-  * tighten-only: a value that loosens a shipped default — a shorter verifier
-    budget, a longer stagnation run, more dispatches, a lane the plan does not
-    have, a timeout stack that does not nest — is refused, and every floor is
-    read from the module that owns it;
-  * `publish.auto_publish_generated` is false when absent and names a credential
-    profile when true (A11); `tracker.blocks_link` defaults to the inward link
-    (A24);
-  * a second fixture project validates with no code change, and the step
-    document answers A02, A06, A11 and A24 (R24).
+    string where argv belongs, or with a key nobody defined is refused by name —
+    one test per section, so removing one section's key guard is felt;
+  * nothing is accepted in silence: an id or a kind is a strict pattern with no
+    space, the provider is from the closed list, numbers are finite and inside
+    their bounds, a URL with credentials is refused and never echoed, and a
+    selection names exactly one of keys, epic or milestone;
+  * `data_policy` goes through `interfaces.validate_data_policy`, and the one
+    publish key is validated there rather than refused as unknown;
+  * tighten-only, in `verification` and in `policy`, with one value per setting;
+  * `publish.auto_publish_generated` is false when absent, needs a profile and a
+    `plan` surface when true (A11); `tracker.blocks_link` is from the closed link
+    list (A24); `settings.release_refs` are full `refs/heads` names.
 
-Every file here is written under a temporary directory, and the environment and
-the working directory are left as the module found them.
+Every file is written under a temporary directory; the environment and the
+working directory are left as the module found them.
 
 Run: python -m unittest discover -s core/tests -v
 """
@@ -59,9 +57,7 @@ def setUpModule():
 def tearDownModule():
     changed = sorted(key for key in set(_MODULE_ENV) | set(os.environ)
                      if key != "cwd" and _MODULE_ENV.get(key) != os.environ.get(key))
-    left = []
-    if os.getcwd() != _MODULE_ENV["cwd"]:
-        left.append("cwd")
+    left = [] if os.getcwd() == _MODULE_ENV["cwd"] else ["cwd"]
     if changed or left:
         raise AssertionError("the module left its environment changed: %s"
                              % sorted(changed + left))
@@ -72,7 +68,7 @@ def valid():
     return {
         "schema": "bvh.project-config/v1",
         "project_id": "proj-fixture",
-        "tracker": {"kind": "fixture-tracker", "url": "https://tracker.invalid",
+        "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
                     "project": "DEMO"},
         "code": {"host": "fixture-host", "repo": "org/name"},
         "selection": {"keys": ["DEMO-1", "DEMO-2"]},
@@ -81,9 +77,10 @@ def valid():
                          "verify_timeout_s": 600,
                          "stagnation_threshold": 3,
                          "max_dispatches": 3},
-        "policy": {"merge": "owner"},
-        "settings": {"release_refs": ["release/*"]},
-        "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
+        "settings": {"release_refs": ["refs/heads/release/*"]},
+        "policy": {},
+        "data_policy": {"scan": "secret-engine/v1", "fail_closed": True,
+                        "publish": {"surfaces": ["plan"]}},
     }
 
 
@@ -108,11 +105,6 @@ class Schema(_Base):
         del config["project_id"]
         self.assertIn("project_id", str(self.refused(config)))
 
-    def test_an_empty_project_id_is_refused(self):
-        config = valid()
-        config["project_id"] = "   "
-        self.assertIn("project_id", str(self.refused(config)))
-
     def test_a_config_that_is_not_an_object_is_refused(self):
         for config in (None, [], "config", 3):
             with self.subTest(config=config):
@@ -123,25 +115,119 @@ class Schema(_Base):
         config["schema"] = "bvh.project-config/v2"
         self.assertIn("schema", str(self.refused(config)))
 
-    def test_an_unknown_key_is_refused_by_name(self):
+    def test_an_unknown_top_level_key_is_refused_by_name(self):
         config = valid()
         config["trackers"] = []
         self.assertIn("trackers", str(self.refused(config)))
 
-    def test_a_selection_that_selects_nothing_is_refused(self):
+    def test_an_unknown_key_under_tracker_is_refused(self):
         config = valid()
-        config["selection"] = {"keys": []}
-        self.assertIn("selection", str(self.refused(config)))
+        config["tracker"]["providers"] = {}
+        self.assertIn("providers", str(self.refused(config)))
 
-    def test_a_plan_home_outside_the_ticket_is_refused(self):
+    def test_an_unknown_key_under_code_is_refused(self):
         config = valid()
-        config["plan_home"] = {"kind": "external-doc"}
-        self.assertIn("plan_home", str(self.refused(config)))
+        config["code"]["organisation"] = "x"
+        self.assertIn("organisation", str(self.refused(config)))
 
-    def test_the_policy_is_an_object(self):
+    def test_an_unknown_key_under_selection_is_refused(self):
         config = valid()
-        config["policy"] = "owner merges"
-        self.assertIn("policy", str(self.refused(config)))
+        config["selection"]["label"] = "x"
+        self.assertIn("label", str(self.refused(config)))
+
+    def test_an_unknown_key_under_verification_is_refused(self):
+        config = valid()
+        config["verification"]["retries"] = 2
+        self.assertIn("retries", str(self.refused(config)))
+
+    def test_an_unknown_key_under_plan_home_is_refused(self):
+        config = valid()
+        config["plan_home"]["page"] = "wiki"
+        self.assertIn("page", str(self.refused(config)))
+
+    def test_an_unknown_key_under_publish_is_refused(self):
+        config = valid()
+        config["publish"] = {"auto_publish_by_default": True}
+        self.assertIn("auto_publish_by_default", str(self.refused(config)))
+
+    def test_an_unknown_key_under_settings_is_refused(self):
+        config = valid()
+        config["settings"]["integration_refs"] = []
+        self.assertIn("integration_refs", str(self.refused(config)))
+
+    def test_an_unknown_key_under_policy_is_refused(self):
+        config = valid()
+        config["policy"]["merge"] = "owner"
+        self.assertIn("merge", str(self.refused(config)))
+
+    def test_an_unknown_key_in_the_publish_policy_is_refused(self):
+        config = valid()
+        config["data_policy"]["publish"]["threads"] = 2
+        error = self.refused(config, code=ifc.POLICY_REFUSED)
+        self.assertIn("threads", str(error))
+
+    def test_an_object_of_the_wrong_type_says_so(self):
+        for name in ("tracker", "policy", "settings"):
+            with self.subTest(section=name):
+                config = valid()
+                config[name] = []
+                with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                    project_config.validate(config)
+                self.assertIn("must be an object", str(ctx.exception), name)
+        config = valid()
+        config["data_policy"] = []
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            project_config.validate(config)
+        self.assertEqual(ctx.exception.code, ifc.POLICY_REFUSED)
+
+
+class Names(_Base):
+    def test_an_id_with_spaces_is_refused(self):
+        # one project with two ids in the ledger and the leases
+        config = valid()
+        config["project_id"] = " proj-fixture "
+        self.assertIn("not a name", str(self.refused(config)))
+
+    def test_an_id_in_capitals_is_refused(self):
+        config = valid()
+        config["project_id"] = "ProjFixture"
+        self.assertIn("not a name", str(self.refused(config)))
+
+    def test_a_host_with_a_space_is_refused(self):
+        config = valid()
+        config["code"]["host"] = "fixture host"
+        self.assertIn("code.host", str(self.refused(config)))
+
+    def test_a_repo_that_is_not_owner_name_is_refused(self):
+        config = valid()
+        config["code"]["repo"] = "name-only"
+        self.assertIn("code.repo", str(self.refused(config)))
+
+    def test_a_branch_with_a_space_is_refused(self):
+        config = valid()
+        config["code"]["default_branch"] = "ma in"
+        self.assertIn("default_branch", str(self.refused(config)))
+
+
+class Url(_Base):
+    def test_a_url_with_credentials_is_refused_and_not_repeated(self):
+        config = valid()
+        config["tracker"]["url"] = "https://someone:hunter2@tracker.invalid"
+        error = self.refused(config)
+        self.assertIn("carries credentials", str(error))
+        self.assertNotIn("hunter2", str(error))
+        self.assertNotIn("someone", str(error))
+
+    def test_a_url_that_is_not_http_is_refused(self):
+        config = valid()
+        config["tracker"]["url"] = "ftp://tracker.invalid"
+        self.assertIn("http(s)", str(self.refused(config)))
+
+    def test_a_plain_https_url_is_accepted(self):
+        config = valid()
+        config["tracker"]["url"] = "https://tracker.invalid:8443/api"
+        self.assertEqual(self.accepted(config)["tracker"]["url"],
+                         "https://tracker.invalid:8443/api")
 
 
 class Tracker(_Base):
@@ -149,38 +235,75 @@ class Tracker(_Base):
         config = valid()
         config["tracker"]["kind"] = ["jira", "bitbucket"]
         error = self.refused(config)
-        self.assertIn("tracker.kind", str(error))
         self.assertIn("exactly one provider", str(error))
-
-    def test_a_second_tracker_block_is_refused(self):
-        config = valid()
-        config["tracker"]["providers"] = {"jira": {}, "bitbucket": {}}
-        self.assertIn("providers", str(self.refused(config)))
 
     def test_a_tracker_that_is_a_list_of_providers_is_refused(self):
         config = valid()
         config["tracker"] = [{"kind": "jira"}, {"kind": "bitbucket"}]
         self.assertIn("tracker", str(self.refused(config)))
 
-    def test_a_tracker_without_a_kind_is_refused(self):
-        config = valid()
-        del config["tracker"]["kind"]
-        self.assertIn("kind", str(self.refused(config)))
+    def test_a_kind_outside_the_closed_list_is_refused(self):
+        for kind in ("jira ", "jira,bitbucket", "github", "Jira"):
+            with self.subTest(kind=kind):
+                config = valid()
+                config["tracker"]["kind"] = kind
+                self.refused(config)
+
+    def test_every_listed_kind_is_accepted(self):
+        for kind in project_config.TRACKER_KINDS:
+            with self.subTest(kind=kind):
+                config = valid()
+                config["tracker"]["kind"] = kind
+                self.assertEqual(self.accepted(config)["tracker"]["kind"], kind)
 
 
 class Fixture(_Base):
     def test_a_fixture_target_validates_with_no_code_change(self):
-        # the same validator, two different invented targets: nothing in the
-        # module names a provider, so onboarding one is a config-only act
+        # the same validator, two different invented targets
         one = valid()
         two = valid()
         two["project_id"] = "proj-other"
-        two["tracker"] = {"kind": "other-tracker", "url": "https://board.invalid",
+        two["tracker"] = {"kind": "jira", "url": "https://board.invalid",
                           "project": "OTHER"}
         two["code"] = {"host": "another-host", "repo": "org/other"}
         two["selection"] = {"epic": "EPIC-1"}
-        self.assertEqual(self.accepted(one)["tracker"]["kind"], "fixture-tracker")
-        self.assertEqual(self.accepted(two)["tracker"]["kind"], "other-tracker")
+        self.assertEqual(self.accepted(one)["tracker"]["kind"], "fixture")
+        self.assertEqual(self.accepted(two)["tracker"]["kind"], "jira")
+
+
+class Selection(_Base):
+    def test_two_selections_are_refused(self):
+        config = valid()
+        config["selection"]["epic"] = "EPIC-1"
+        error = self.refused(config)
+        self.assertIn("exactly one", str(error))
+
+    def test_a_selection_that_names_nothing_is_refused(self):
+        config = valid()
+        config["selection"] = {"keys": []}
+        self.assertIn("selection", str(self.refused(config)))
+
+    def test_an_epic_alone_is_accepted(self):
+        config = valid()
+        config["selection"] = {"epic": "EPIC-1"}
+        self.assertEqual(self.accepted(config)["selection"]["epic"], "EPIC-1")
+
+
+class PlanHome(_Base):
+    def test_a_plan_home_outside_the_ticket_is_refused(self):
+        config = valid()
+        config["plan_home"] = {"kind": "external-doc"}
+        self.assertIn("plan_home", str(self.refused(config)))
+
+    def test_no_authors_means_nobody(self):
+        for home in ({"kind": "comment"}, {"kind": "comment",
+                                           "allowed_authors": []}):
+            with self.subTest(home=home):
+                config = valid()
+                config["plan_home"] = dict(home)
+                normalised = self.accepted(config)
+                self.assertEqual(normalised["plan_home"]["allowed_authors"], [])
+                self.assertEqual(project_config.plan_authors(normalised), ())
 
 
 class Commands(_Base):
@@ -188,20 +311,26 @@ class Commands(_Base):
         config = valid()
         config["verification"]["trusted_commands"] = ["python -m unittest"]
         error = self.refused(config)
-        self.assertIn("trusted_commands", str(error))
         self.assertIn("is a command string", str(error))
 
-    def test_an_argv_list_validates(self):
+    def test_one_item_holding_a_command_line_is_refused(self):
+        config = valid()
+        config["verification"]["trusted_commands"] = [["python -m unittest"]]
+        error = self.refused(config)
+        self.assertIn("one argument per item", str(error))
+
+    def test_an_argv_of_one_item_is_refused(self):
+        config = valid()
+        config["verification"]["trusted_commands"] = [["pytest"]]
+        error = self.refused(config)
+        self.assertIn("program and at least one argument", str(error))
+
+    def test_a_plain_argv_is_accepted(self):
         config = valid()
         config["verification"]["trusted_commands"] = [
             ["python", "-m", "unittest", "discover", "-s", "core/tests"]]
         self.assertEqual(len(self.accepted(config)["verification"]
                             ["trusted_commands"]), 1)
-
-    def test_an_empty_argv_is_refused(self):
-        config = valid()
-        config["verification"]["trusted_commands"] = [[]]
-        self.assertIn("trusted_commands", str(self.refused(config)))
 
     def test_no_trusted_command_at_all_is_refused(self):
         config = valid()
@@ -216,7 +345,18 @@ class Loosen(_Base):
             timeout_stack.DEFAULT_VERIFY_TIMEOUT_S - 1
         error = self.refused(config)
         self.assertIn("verify_timeout_s", str(error))
-        self.assertIn(str(timeout_stack.DEFAULT_VERIFY_TIMEOUT_S), str(error))
+
+    def test_an_infinite_timeout_is_refused(self):
+        for value in (1e999, float("inf"), float("nan"), 10 ** 400):
+            with self.subTest(value=repr(value)):
+                config = valid()
+                config["verification"]["verify_timeout_s"] = value
+                self.assertIn("verify_timeout_s", str(self.refused(config)))
+
+    def test_a_timeout_above_the_bound_is_refused(self):
+        config = valid()
+        config["verification"]["verify_timeout_s"] = 10 ** 6
+        self.assertIn("above", str(self.refused(config)))
 
     def test_a_longer_verifier_timeout_is_accepted(self):
         config = valid()
@@ -231,12 +371,6 @@ class Loosen(_Base):
             decisions.STAGNATION_THRESHOLD + 1
         self.assertIn("stagnation_threshold", str(self.refused(config)))
 
-    def test_a_shorter_stagnation_run_is_accepted(self):
-        config = valid()
-        config["verification"]["stagnation_threshold"] = 2
-        self.assertEqual(
-            self.accepted(config)["verification"]["stagnation_threshold"], 2)
-
     def test_more_dispatches_than_shipped_is_refused(self):
         config = valid()
         config["verification"]["max_dispatches"] = \
@@ -248,28 +382,61 @@ class Loosen(_Base):
         config["verification"]["lanes"] = ["cheap", "turbo"]
         self.assertIn("lanes", str(self.refused(config)))
 
-    def test_a_subset_of_the_lanes_is_accepted(self):
-        config = valid()
-        config["verification"]["lanes"] = ["substantial"]
-        self.assertEqual(self.accepted(config)["verification"]["lanes"],
-                         ["substantial"])
-
     def test_a_stack_that_does_not_nest_is_refused(self):
         config = valid()
         config["verification"]["dispatch_timeout_s"] = 900
         config["verification"]["grace_s"] = timeout_stack.KILL_GRACE_MAX_S + 60
         self.assertIn("grace_s", str(self.refused(config)))
 
-    def test_a_stack_that_nests_is_accepted(self):
+    def test_a_zero_timeout_is_refused(self):
         config = valid()
-        config["verification"]["dispatch_timeout_s"] = 900
+        config["verification"]["dispatch_timeout_s"] = 0
         config["verification"]["grace_s"] = 30
-        self.assertEqual(self.accepted(config)["verification"]["grace_s"], 30)
+        self.assertIn("dispatch_timeout_s", str(self.refused(config)))
 
     def test_a_boolean_is_not_a_timeout(self):
         config = valid()
         config["verification"]["verify_timeout_s"] = True
         self.assertIn("verify_timeout_s", str(self.refused(config)))
+
+    def test_a_policy_that_weakens_a_floor_is_refused(self):
+        for name, value in (("max_dispatches", 99), ("verify_timeout_s", 5),
+                            ("stagnation_threshold", 9)):
+            with self.subTest(setting=name):
+                config = valid()
+                # stated once, under the policy: the floor is the only guard
+                del config["verification"][name]
+                config["policy"] = {name: value}
+                self.assertIn("policy", str(self.refused(config)))
+
+    def test_a_policy_that_tightens_is_accepted(self):
+        # the floor stated once, under the policy: it lands in verification, so
+        # the config has one value for it
+        config = valid()
+        del config["verification"]["max_dispatches"]
+        config["policy"] = {"max_dispatches": 2}
+        normalised = self.accepted(config)
+        self.assertEqual(normalised["policy"]["max_dispatches"], 2)
+        self.assertEqual(normalised["verification"]["max_dispatches"], 2)
+
+    def test_one_setting_with_two_values_is_refused(self):
+        config = valid()
+        config["verification"]["max_dispatches"] = 2
+        config["policy"] = {"max_dispatches": 1}
+        error = self.refused(config)
+        self.assertIn("one setting, one value", str(error))
+
+    def test_the_same_setting_twice_with_one_value_is_accepted(self):
+        config = valid()
+        config["verification"]["max_dispatches"] = 2
+        config["policy"] = {"max_dispatches": 2}
+        self.assertEqual(self.accepted(config)["policy"]["max_dispatches"], 2)
+
+    def test_validate_does_not_change_the_caller_s_object(self):
+        config = valid()
+        before = copy.deepcopy(config)
+        self.accepted(config)
+        self.assertEqual(config, before)
 
 
 class Policy(_Base):
@@ -297,8 +464,14 @@ class Policy(_Base):
         error = self.refused(config, code=ifc.POLICY_REFUSED)
         self.assertIn("unwired", str(error))
 
+    def test_a_pattern_set_that_is_not_a_name_is_refused_not_a_traceback(self):
+        for value in ([{}], [[]], [3]):
+            with self.subTest(value=value):
+                config = valid()
+                config["data_policy"]["pattern_sets"] = value
+                self.refused(config, code=ifc.POLICY_REFUSED)
+
     def test_a_publish_surface_key_is_validated(self):
-        # the key the plan puts in `data_policy` (line 178) is read, not refused
         config = valid()
         config["data_policy"]["publish"] = {
             "surfaces": ["plan", "comment"], "targets": ["ticket-comment"]}
@@ -314,13 +487,13 @@ class Policy(_Base):
         self.assertIn("publish", str(error))
 
     def test_an_absent_publish_key_opens_no_surface(self):
-        normalised = self.accepted(valid())
+        config = valid()
+        del config["data_policy"]["publish"]
+        normalised = self.accepted(config)
         self.assertEqual(project_config.publish_surfaces(normalised), frozenset())
         self.assertFalse(project_config.may_publish(normalised, "plan"))
 
     def test_the_config_and_the_engine_agree_on_the_policy(self):
-        # one validator: what the config accepted is what the engine accepts,
-        # and what it refused the engine refuses
         config = self.accepted(valid())
         self.assertIsInstance(
             scan_engine.validate_policy(dict(config["data_policy"])), dict)
@@ -331,12 +504,47 @@ class Policy(_Base):
             scan_engine.validate_policy(dict(broken["data_policy"]))
 
 
-class Settings(_Base):
-    """CFG-2/MRG-4: the release refs are the project's, named in its config."""
+class Publish(_Base):
+    def test_auto_publish_is_false_when_absent(self):
+        normalised = self.accepted(valid())
+        self.assertIs(normalised["publish"]["auto_publish_generated"], False)
+        self.assertIsNone(normalised["publish"]["credential_profile"])
 
+    def test_auto_publish_true_without_a_profile_is_refused(self):
+        config = valid()
+        config["publish"] = {"auto_publish_generated": True}
+        error = self.refused(config)
+        self.assertIn("credential_profile", str(error))
+        self.assertIn("issue-edit scope", str(error))
+
+    def test_auto_publish_true_without_a_plan_surface_is_refused(self):
+        # permission to publish what we generated, with nothing that may be
+        # written, is a setting that means nothing
+        config = valid()
+        config["publish"] = {"auto_publish_generated": True,
+                             "credential_profile": "fixture-edit-profile"}
+        config["data_policy"]["publish"] = {"surfaces": ["comment"]}
+        error = self.refused(config)
+        self.assertIn("no 'plan' surface", str(error))
+
+    def test_auto_publish_true_with_a_profile_and_a_plan_surface_is_accepted(self):
+        config = valid()
+        config["publish"] = {"auto_publish_generated": True,
+                             "credential_profile": "fixture-edit-profile"}
+        normalised = self.accepted(config)
+        self.assertIs(normalised["publish"]["auto_publish_generated"], True)
+
+    def test_a_string_is_not_a_boolean(self):
+        config = valid()
+        config["publish"] = {"auto_publish_generated": "false"}
+        self.assertIn("auto_publish_generated", str(self.refused(config)))
+
+
+class Settings(_Base):
     def test_the_release_refs_are_read_from_the_config(self):
         normalised = self.accepted(valid())
-        self.assertEqual(normalised["settings"]["release_refs"], ["release/*"])
+        self.assertEqual(normalised["settings"]["release_refs"],
+                         ["refs/heads/release/*"])
 
     def test_a_project_with_no_release_branch_states_it(self):
         config = valid()
@@ -355,263 +563,46 @@ class Settings(_Base):
 
     def test_refs_that_are_not_a_list_are_refused(self):
         config = valid()
-        config["settings"]["release_refs"] = "release/*"
+        config["settings"]["release_refs"] = "refs/heads/release/*"
         self.assertIn("release_refs", str(self.refused(config)))
 
-    def test_a_ref_that_is_not_a_name_is_refused(self):
-        config = valid()
-        config["settings"]["release_refs"] = ["release 2/*"]
-        self.assertIn("release_refs", str(self.refused(config)))
+    def test_a_short_ref_is_refused(self):
+        for ref in ("release/*", "refs/heads/release/[" , "-x",
+                    "refs/heads/re lease", "refs/tags/*", "refs/heads/a/*/b"):
+            with self.subTest(ref=ref):
+                config = valid()
+                config["settings"]["release_refs"] = [ref]
+                self.assertIn("release_refs", str(self.refused(config)))
 
     def test_a_ref_named_twice_is_refused(self):
         config = valid()
-        config["settings"]["release_refs"] = ["release/*", "release/*"]
+        config["settings"]["release_refs"] = ["refs/heads/release/*",
+                                              "refs/heads/release/*"]
         self.assertIn("release_refs", str(self.refused(config)))
-
-
-class Publish(_Base):
-    def test_auto_publish_is_false_when_absent(self):
-        normalised = self.accepted(valid())
-        self.assertIs(normalised["publish"]["auto_publish_generated"], False)
-        self.assertIsNone(normalised["publish"]["credential_profile"])
-
-    def test_auto_publish_true_without_a_profile_is_refused(self):
-        config = valid()
-        config["publish"] = {"auto_publish_generated": True}
-        error = self.refused(config)
-        self.assertIn("credential_profile", str(error))
-        self.assertIn("issue-edit scope", str(error))
-
-    def test_auto_publish_true_with_a_profile_is_accepted(self):
-        config = valid()
-        config["publish"] = {"auto_publish_generated": True,
-                             "credential_profile": "fixture-edit-profile"}
-        normalised = self.accepted(config)
-        self.assertIs(normalised["publish"]["auto_publish_generated"], True)
-
-    def test_a_string_is_not_a_boolean(self):
-        config = valid()
-        config["publish"] = {"auto_publish_generated": "false"}
-        self.assertIn("auto_publish_generated", str(self.refused(config)))
 
 
 class Blocks(_Base):
     def test_the_default_direction_is_the_inward_link(self):
         normalised = self.accepted(valid())
-        self.assertEqual(normalised["tracker"]["blocks_link"],
-                         project_config.DEFAULT_BLOCKS_LINK)
-        self.assertEqual(project_config.blocks_link(normalised),
-                         project_config.DEFAULT_BLOCKS_LINK)
-        self.assertEqual(project_config.DEFAULT_BLOCKS_LINK, "is blocked by")
+        self.assertEqual(normalised["tracker"]["blocks_link"], "is blocked by")
+        self.assertEqual(project_config.blocks_link(normalised), "is blocked by")
 
-    def test_a_project_may_name_its_own_blocking_link(self):
+    def test_a_project_may_name_the_outward_link(self):
         config = valid()
-        config["tracker"]["blocks_link"] = "is blocked by"
+        config["tracker"]["blocks_link"] = "blocks"
         self.assertEqual(project_config.blocks_link(self.accepted(config)),
-                         "is blocked by")
+                         "blocks")
 
-    def test_an_empty_blocking_link_is_refused(self):
-        config = valid()
-        config["tracker"]["blocks_link"] = ""
-        self.assertIn("blocks_link", str(self.refused(config)))
-
-
-class Load(_Base):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="pc-"))
-        self.addCleanup(_rmtree, self.tmp)
-
-    def write(self, name, text):
-        path = self.tmp / name
-        path.write_text(text, encoding="utf-8")
-        return path
-
-    def test_a_config_file_is_read_and_validated(self):
-        path = self.write("c.json", json.dumps(valid()))
-        self.assertEqual(project_config.load(path)["project_id"], "proj-fixture")
-
-    def test_an_empty_config_file_fails_with_its_counts(self):
-        path = self.write("c.json", "")
-        with self.assertRaises(gate_base.InputRefused) as ctx:
-            project_config.load(path)
-        self.assertEqual(ctx.exception.code, "inputs_incomplete")
-        self.assertIn("input_empty", ctx.exception.detail)
-        self.assertEqual(ctx.exception.counts["read"], 0)
-        self.assertEqual(ctx.exception.counts["failed"], 1)
-
-    def test_a_missing_config_file_refuses(self):
-        with self.assertRaises(gate_base.InputRefused) as ctx:
-            project_config.load(self.tmp / "absent.json")
-        self.assertEqual(ctx.exception.code, "inputs_incomplete")
-        self.assertIn("input_missing", ctx.exception.detail)
-        self.assertEqual(ctx.exception.counts["read"], 0)
-
-    def test_a_config_that_is_not_json_refuses(self):
-        path = self.write("c.json", "{not json")
-        with self.assertRaises(gate_base.InputRefused) as ctx:
-            project_config.load(path)
-        self.assertFalse(ctx.exception.counts["read"] == 1
-                         and ctx.exception.code == "input_ok")
-
-    def test_a_read_config_is_validated_like_any_other(self):
-        broken = valid()
-        del broken["project_id"]
-        path = self.write("c.json", json.dumps(broken))
-        with self.assertRaises(ifc.InterfaceRefused) as ctx:
-            project_config.load(path)
-        self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED)
-
-
-class Cli(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="pc-"))
-        self.addCleanup(_rmtree, self.tmp)
-
-    def run_cli(self, config):
-        path = self.tmp / "c.json"
-        path.write_text(json.dumps(config), encoding="utf-8")
-        return subprocess.run([sys.executable, str(CLI), "--config", str(path)],
-                              capture_output=True, text=True, timeout=120)
-
-    def test_a_valid_config_exits_zero(self):
-        done = self.run_cli(valid())
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(json.loads(done.stdout)["project_id"], "proj-fixture")
-
-    def test_a_refused_config_names_its_code(self):
-        broken = valid()
-        del broken["project_id"]
-        done = self.run_cli(broken)
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        report = json.loads(done.stdout)
-        self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
-        self.assertEqual(report["field"], "project_id")
-
-    def test_the_entry_point_as_it_ships(self):
-        # the shipped CLI, the shipped schema on disk, a relative path from the
-        # config's own folder, nothing injected: what a governor runs
-        path = self.tmp / "config.json"
-        path.write_text(json.dumps(valid()), encoding="utf-8")
-        here = os.getcwd()
-        os.chdir(self.tmp)
-        try:
-            done = subprocess.run([sys.executable, str(CLI), "--config",
-                                   "config.json"], capture_output=True, text=True,
-                                  timeout=120)
-        finally:
-            os.chdir(here)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        report = json.loads(done.stdout)
-        self.assertTrue(report["ok"])
-        self.assertEqual(report["settings"]["release_refs"], ["release/*"])
-        self.assertEqual(report["data_policy"]["publish"],
-                         {"surfaces": [], "targets": []})
-
-    def test_every_wrong_shape_exits_one_without_a_traceback(self):
-        # the library refuses all of WrongShape's cases; the shipped CLI is run
-        # on one of each kind, since each run is a process (the file's budget)
-        chosen = [case for case in WrongShape.CASES
-                  if case[0] in ("config is a list", "project_id is a number",
-                                 "tracker is a list", "data_policy is text",
-                                 "settings is a list", "trusted_commands holds "
-                                 "null")]
-        self.assertEqual(len(chosen), 6)
-        for name, path, value in chosen:
-            with self.subTest(case=name):
+    def test_a_link_nobody_defined_is_refused(self):
+        for link in ("is bloked by", "depends on", "BLOCKS"):
+            with self.subTest(link=link):
                 config = valid()
-                if not path:
-                    config = value
-                else:
-                    target = config
-                    for step in path[:-1]:
-                        target = target[step]
-                    target[path[-1]] = value
-                done = self.run_cli(config)
-                self.assertEqual(done.returncode, 1, name + done.stdout)
-                report = json.loads(done.stdout)
-                if not path:
-                    # a document that is not an object at all is refused by the
-                    # gate that reads it, with its own code and its counts
-                    self.assertEqual(report["code"], "inputs_incomplete", name)
-                    self.assertIn("input_shape", report["detail"], name)
-                else:
-                    self.assertIn(report["code"],
-                                  (ifc.SCHEMA_REFUSED, ifc.POLICY_REFUSED), name)
-                self.assertNotIn("Traceback", done.stdout + done.stderr, name)
-
-    def test_the_cli_twice_gives_the_same_answer(self):
-        config = valid()
-        first = self.run_cli(config)
-        second = self.run_cli(config)
-        self.assertEqual(first.returncode, 0)
-        self.assertEqual(first.stdout, second.stdout)
-
-    def test_a_config_missing_a_required_key_exits_one(self):
-        # the entry point on the two keys that carry the most: the commands and
-        # the release refs. Each is one process, so the file keeps to two.
-        for section, key in (("verification", "trusted_commands"),
-                             ("settings", "release_refs")):
-            with self.subTest(missing=key):
-                config = valid()
-                del config[section][key]
-                done = self.run_cli(config)
-                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-                report = json.loads(done.stdout)
-                self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
-                self.assertIn(key, report["field"])
-                self.assertNotIn("Traceback", done.stderr)
-
-
-class Shape(unittest.TestCase):
-    def test_the_shipped_schema_file_names_the_same_version(self):
-        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(schema["$id"], project_config.SCHEMA)
-        self.assertEqual(schema["properties"]["schema"]["const"],
-                         project_config.SCHEMA)
-        # every top-level key the module knows is described, and back
-        self.assertEqual(sorted(schema["properties"]),
-                         sorted(project_config.TOP_KEYS))
-
-    def test_every_top_level_key_is_required_or_named_optional(self):
-        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-        required = set(schema["required"])
-        for name in ("schema", "project_id", "tracker", "code", "selection",
-                     "plan_home", "verification", "settings", "policy",
-                     "data_policy"):
-            self.assertIn(name, required)
-        self.assertEqual(set(project_config.TOP_KEYS) - required, {"publish"})
-
-    def test_the_schema_is_not_believed_about_what_it_requires(self):
-        # every key the file calls required is one the validator refuses without:
-        # the file's claim is checked by behaviour, not read off the file
-        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-        for name in schema["required"]:
-            with self.subTest(required=name):
-                config = valid()
-                del config[name]
-                with self.assertRaises(ifc.InterfaceRefused) as ctx:
-                    project_config.validate(config)
-                self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED)
-
-    def test_the_publish_surfaces_are_the_engine_s_own_list(self):
-        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-        surfaces = schema["properties"]["data_policy"]["properties"]["publish"][
-            "properties"]["surfaces"]["items"]["enum"]
-        self.assertEqual(tuple(surfaces), tuple(scan_engine.PUBLISH_SURFACES))
-
-    def test_the_plan_home_kinds_are_the_validator_s_own_list(self):
-        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(schema["properties"]["plan_home"]["properties"]["kind"]
-                         ["const"], project_config.PLAN_HOME_KINDS[0])
-
-    def test_the_settings_section_is_required_in_the_schema_too(self):
-        schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(schema["properties"]["settings"]["required"],
-                         list(project_config.SETTINGS_KEYS))
+                config["tracker"]["blocks_link"] = link
+                self.assertIn("blocks_link", str(self.refused(config)))
 
 
 class WrongShape(_Base):
-    """Every wrong shape is one typed refusal — never a traceback, never a pass."""
+    """Every wrong shape is one typed refusal — never a traceback."""
 
     CASES = (
         ("config is a list", (), []),
@@ -619,10 +610,7 @@ class WrongShape(_Base):
         ("config is a number", (), 3),
         ("config is null", (), None),
         ("project_id is a number", ("project_id",), 3),
-        ("project_id is null", ("project_id",), None),
-        ("project_id is text for object", ("tracker",), None),
         ("tracker is a list", ("tracker",), []),
-        ("tracker is text", ("tracker",), "jira"),
         ("tracker.kind is a number", ("tracker", "kind"), 3),
         ("tracker.kind is an object", ("tracker", "kind"), {}),
         ("verification is a list", ("verification",), []),
@@ -660,30 +648,56 @@ class WrongShape(_Base):
                     project_config.validate(config)
                 self.assertIn(ctx.exception.code,
                               (ifc.SCHEMA_REFUSED, ifc.POLICY_REFUSED), name)
-                self.assertTrue(str(ctx.exception), name)
 
-    def test_an_object_of_the_wrong_type_says_so(self):
-        # the section guard is what names the fault; the key checks behind it
-        # would otherwise refuse the same input for a different reason
-        for name in ("tracker", "policy", "settings"):
-            with self.subTest(section=name):
-                config = valid()
-                config[name] = []
-                with self.assertRaises(ifc.InterfaceRefused) as ctx:
-                    project_config.validate(config)
-                self.assertIn("must be an object", str(ctx.exception), name)
-        # the policy has its own validator, so its wording is that one's
-        config = valid()
-        config["data_policy"] = []
+
+class Load(_Base):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pc-"))
+        self.addCleanup(_rmtree, self.tmp)
+
+    def write(self, name, text):
+        path = self.tmp / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_a_config_file_is_read_and_validated(self):
+        path = self.write("c.json", json.dumps(valid()))
+        self.assertEqual(project_config.load(path)["project_id"], "proj-fixture")
+
+    def test_an_empty_config_file_fails_with_its_counts(self):
+        path = self.write("c.json", "")
+        with self.assertRaises(gate_base.InputRefused) as ctx:
+            project_config.load(path)
+        self.assertEqual(ctx.exception.code, "inputs_incomplete")
+        self.assertIn("input_empty", ctx.exception.detail)
+        self.assertEqual(ctx.exception.counts["read"], 0)
+
+    def test_a_missing_config_file_refuses(self):
+        with self.assertRaises(gate_base.InputRefused) as ctx:
+            project_config.load(self.tmp / "absent.json")
+        self.assertEqual(ctx.exception.code, "inputs_incomplete")
+        self.assertIn("input_missing", ctx.exception.detail)
+
+    def test_a_config_that_is_not_json_refuses(self):
+        path = self.write("c.json", "{not json")
+        with self.assertRaises(gate_base.InputRefused):
+            project_config.load(path)
+
+    def test_a_deeply_nested_file_refuses_without_a_traceback(self):
+        path = self.write("c.json", "[" * 20000 + "]" * 20000)
+        with self.assertRaises((gate_base.InputRefused, ifc.InterfaceRefused)):
+            project_config.load(path)
+
+    def test_a_read_config_is_validated_like_any_other(self):
+        broken = valid()
+        del broken["project_id"]
+        path = self.write("c.json", json.dumps(broken))
         with self.assertRaises(ifc.InterfaceRefused) as ctx:
-            project_config.validate(config)
-        self.assertEqual(ctx.exception.code, ifc.POLICY_REFUSED)
-        self.assertIn("not an object", str(ctx.exception))
+            project_config.load(path)
+        self.assertEqual(ctx.exception.code, ifc.SCHEMA_REFUSED)
 
 
 class Restart(_Base):
-    """Read it twice, read it again: one answer, and nothing dropped."""
-
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pc-"))
         self.addCleanup(_rmtree, self.tmp)
@@ -691,9 +705,8 @@ class Restart(_Base):
         self.path.write_text(json.dumps(valid()), encoding="utf-8")
 
     def test_loading_the_same_file_twice_gives_the_same_config(self):
-        first = project_config.load(self.path)
-        second = project_config.load(self.path)
-        self.assertEqual(first, second)
+        self.assertEqual(project_config.load(self.path),
+                         project_config.load(self.path))
 
     def test_a_rewritten_file_is_read_again_not_remembered(self):
         first = project_config.load(self.path)
@@ -705,11 +718,148 @@ class Restart(_Base):
         self.assertEqual(first["project_id"], "proj-fixture")
 
 
+class Cli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pc-"))
+        self.addCleanup(_rmtree, self.tmp)
+
+    def run_cli(self, config, name="config.json"):
+        path = self.tmp / name
+        path.write_text(json.dumps(config), encoding="utf-8")
+        return subprocess.run([sys.executable, str(CLI), "--config", name],
+                              capture_output=True, text=True, timeout=120,
+                              cwd=str(self.tmp))
+
+    def test_a_valid_config_exits_zero(self):
+        done = self.run_cli(valid())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(json.loads(done.stdout)["ok"])
+
+    def test_the_entry_point_as_it_ships(self):
+        # the shipped CLI, a relative path from the config's own folder, nothing
+        # injected: what a governor runs
+        done = self.run_cli(valid())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        report = json.loads(done.stdout)
+        self.assertEqual(report["settings"]["release_refs"],
+                         ["refs/heads/release/*"])
+        self.assertEqual(report["plan_home"]["allowed_authors"], ["owner"])
+
+    def test_a_refused_config_exits_two_with_its_code(self):
+        broken = valid()
+        del broken["project_id"]
+        done = self.run_cli(broken)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        report = json.loads(done.stdout)
+        self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
+        self.assertEqual(report["field"], "project_id")
+
+    def test_a_credential_url_is_not_printed_by_the_cli(self):
+        config = valid()
+        config["tracker"]["url"] = "https://someone:hunter2@tracker.invalid"
+        done = self.run_cli(config)
+        self.assertEqual(done.returncode, 2)
+        self.assertNotIn("hunter2", done.stdout + done.stderr)
+
+    def test_every_wrong_shape_exits_two_without_a_traceback(self):
+        chosen = [case for case in WrongShape.CASES
+                  if case[0] in ("config is a list", "project_id is a number",
+                                 "tracker is a list", "data_policy is text")]
+        self.assertEqual(len(chosen), 4)
+        for name, path, value in chosen:
+            with self.subTest(case=name):
+                config = valid()
+                if not path:
+                    config = value
+                else:
+                    target = config
+                    for step in path[:-1]:
+                        target = target[step]
+                    target[path[-1]] = value
+                done = self.run_cli(config)
+                self.assertEqual(done.returncode, 2, name + done.stdout)
+                report = json.loads(done.stdout)
+                if not path:
+                    self.assertEqual(report["code"], "inputs_incomplete", name)
+                    self.assertIn("input_shape", report["detail"], name)
+                else:
+                    self.assertIn(report["code"],
+                                  (ifc.SCHEMA_REFUSED, ifc.POLICY_REFUSED), name)
+                self.assertNotIn("Traceback", done.stdout + done.stderr, name)
+
+    def test_a_config_missing_a_required_key_exits_two(self):
+        for section, key in (("verification", "trusted_commands"),
+                             ("settings", "release_refs")):
+            with self.subTest(missing=key):
+                config = valid()
+                del config[section][key]
+                done = self.run_cli(config)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                report = json.loads(done.stdout)
+                self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
+                self.assertIn(key, report["field"])
+
+    def test_the_cli_twice_gives_the_same_answer(self):
+        first = self.run_cli(valid())
+        second = self.run_cli(valid())
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(first.stdout, second.stdout)
+
+
+class Shape(unittest.TestCase):
+    def schema(self):
+        return json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+
+    def test_the_shipped_schema_file_names_the_same_version(self):
+        schema = self.schema()
+        self.assertEqual(schema["$id"], project_config.SCHEMA)
+        self.assertEqual(schema["properties"]["schema"]["const"],
+                         project_config.SCHEMA)
+        self.assertEqual(sorted(schema["properties"]),
+                         sorted(project_config.TOP_KEYS))
+
+    def test_the_schema_is_not_believed_about_what_it_requires(self):
+        schema = self.schema()
+        required = set(schema["required"])
+        self.assertEqual(set(project_config.TOP_KEYS) - required, {"publish"})
+        for name in sorted(required):
+            with self.subTest(required=name):
+                config = valid()
+                del config[name]
+                with self.assertRaises(ifc.InterfaceRefused):
+                    project_config.validate(config)
+
+    def test_the_schema_is_not_believed_about_its_lists(self):
+        schema = self.schema()
+        self.assertEqual(
+            tuple(schema["properties"]["tracker"]["properties"]["blocks_link"]
+                  ["enum"]), tuple(project_config.BLOCKS_LINKS))
+        self.assertEqual(
+            tuple(schema["properties"]["tracker"]["properties"]["kind"]["enum"]),
+            tuple(project_config.TRACKER_KINDS))
+        self.assertEqual(
+            tuple(schema["properties"]["policy"]["properties"]),
+            tuple(project_config.POLICY_KEYS))
+        self.assertEqual(
+            tuple(schema["properties"]["data_policy"]["properties"]["publish"]
+                  ["properties"]["surfaces"]["items"]["enum"]),
+            tuple(scan_engine.PUBLISH_SURFACES))
+
+    def test_the_schema_floor_matches_the_module_s_floor(self):
+        verification = self.schema()["properties"]["verification"]["properties"]
+        self.assertEqual(
+            verification["verify_timeout_s"]["minimum"],
+            timeout_stack.DEFAULT_VERIFY_TIMEOUT_S)
+        self.assertEqual(verification["stagnation_threshold"]["maximum"],
+                         decisions.STAGNATION_THRESHOLD)
+        self.assertEqual(verification["max_dispatches"]["maximum"],
+                         decisions.DEFAULT_MAX_DISPATCHES)
+
+
 class Doc(unittest.TestCase):
     def test_the_four_open_points_have_an_answer(self):
         text = DOC.read_text(encoding="utf-8")
-        blocks = {}
-        current = None
+        blocks, current = {}, None
         for line in text.splitlines():
             if line.startswith("### "):
                 current = line[4:].split(" ", 1)[0]

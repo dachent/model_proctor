@@ -4,31 +4,35 @@
 The shape is `contracts/project-config.schema.json` and this module is its
 validator. The repo is stdlib-only, so the schema file documents the shape to a
 reader and this module enforces it;
-`Shape::test_the_shipped_schema_file_names_the_same_version` keeps the two in
-step.
+`Shape::test_the_schema_is_not_believed_about_what_it_requires` keeps the two in
+step by behaviour.
 
-Three properties the step depends on:
+Four properties the step depends on:
 
   * **A new project is a config, not a code change** (CFG-1, R038/R042). The
-    module names no provider and no host: `tracker.kind` and `code.host` are
-    text, and two invented targets validate through the same call.
+    module names no host and no project: two invented targets validate through
+    the same call. The provider kind is the closed list the adapters have.
   * **Exactly one tracker** (CFG-1). A `kind` that is a list, a second provider
-    block, or a `tracker` that is itself a list is refused by name — "exactly one
-    `tracker.kind`" is a rule about shape, not about a provider vocabulary.
+    block, or a `tracker` that is itself a list is refused by name.
   * **Tighten-only.** A config may narrow what the shipped modules ship and may
-    never widen it: every floor below is read from the module that owns it
-    (`timeout_stack`, `decisions`), never repeated as a literal, so the two
-    cannot drift.
+    never widen it: every floor is read from the module that owns it
+    (`timeout_stack`, `decisions`), never repeated as a literal. A setting stated
+    in two places with two values is refused: a config that means two things is
+    not a config.
+  * **Nothing silently empty.** Number bounds are finite and stated; an id or a
+    kind is a strict pattern with no space; a URL carrying credentials is
+    refused and never echoed; `plan_home.allowed_authors` left out or empty means
+    **nobody** may edit the plan.
 
 `data_policy` is validated by `interfaces.validate_data_policy`, which is
 `scan_engine.validate_policy`: the config and an outbound write read the same
 object through the same call, so they cannot disagree (STO-7). The one key the
 plan puts there beyond the scan's own — what may be published and where (plan
-line 178) — is `publish`, and it is validated by that engine too.
+line 178) — is `publish`, and the engine validates it.
 
 Refusals are `interfaces.InterfaceRefused` with an existing code:
 `schema_refused` for the shape and `policy_refused` for the policy. No code is
-added to `interfaces.CODES` here (R-S2-3).
+added to `interfaces.CODES` (R-S2-3).
 
 Stdlib only, Python 3.10.
 
@@ -38,7 +42,9 @@ CLI:
 import argparse
 import copy
 import json
+import math
 import os
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,15 +78,24 @@ VERIFICATION_KEYS = ("trusted_commands", "verify_timeout_s",
                      "dispatch_timeout_s", "grace_s", "lanes")
 PUBLISH_KEYS = ("auto_publish_generated", "credential_profile")
 # CFG-2/MRG-4 (lead ruling 2026-12-24, point 1): the branches a project releases
-# from are named here, not passed as arguments. `release_refs` is required and
-# may be empty — a project states that it has none — and a ref the settings
-# preflight cannot read is UNKNOWN and refuses dispatch (S-PLN-D reads this).
+# from are named here, not passed as arguments.
 SETTINGS_KEYS = ("release_refs",)
 
-# A24: the link that means "this key must be complete first". The provider's
-# inward link is the default; a project whose board words it differently names
-# its own, and every adapter normalises into `TicketView.dependencies`.
-DEFAULT_BLOCKS_LINK = "is blocked by"
+# The providers the adapters have. A kind outside it is a project asking for an
+# adapter nobody wrote, which is refused here rather than discovered later.
+TRACKER_KINDS = ("jira", "bitbucket", "fixture")
+
+# An id or a host: lower case, no space, no glob. A name with a space makes one
+# project two ids in the ledger and the leases.
+NAME_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
+# A release ref: the full name, with at most one trailing star.
+REF_PATTERN = re.compile(r"^refs/heads/[A-Za-z0-9._/-]+\*?$")
+URL_PATTERN = re.compile(r"^(?P<scheme>https?)://(?P<host>[^/@\s:]+)(?::\d+)?"
+                         r"(?P<path>/[^\s@]*)?$")
+
+# A24: the two link names whose direction is known (the same closed list
+# readiness reads). The value names the link that means "must be complete first".
+BLOCKS_LINKS = ("is blocked by", "blocks")
 
 # The shipped floors, read from their owners. A config may only tighten them.
 FLOORS = {
@@ -88,6 +103,14 @@ FLOORS = {
     "stagnation_threshold": decisions.STAGNATION_THRESHOLD,
     "max_dispatches": decisions.DEFAULT_MAX_DISPATCHES,
 }
+# Finite bounds: a timeout of 1e999 is a verifier with no limit, and one of 0 is
+# a verifier that never runs.
+MAX_TIMEOUT_S = 86400.0
+MAX_DISPATCH_TIMEOUT_S = 86400.0
+MAX_GRACE_S = float(timeout_stack.KILL_GRACE_MAX_S)
+
+# `policy` restates the same floors; anything else there is a value nobody reads.
+POLICY_KEYS = ("verify_timeout_s", "stagnation_threshold", "max_dispatches")
 
 
 def _shape(call, detail):
@@ -98,6 +121,15 @@ def _shape(call, detail):
 def _text(value, where):
     if not isinstance(value, str) or not value.strip():
         _shape(where, "must be a non-empty string")
+    return value
+
+
+def _name(value, where):
+    """An id, a host or a kind: a strict pattern with no space."""
+    _text(value, where)
+    if not NAME_PATTERN.match(value):
+        _shape(where, "%r is not a name: lower case letters, digits, and "
+                      "'.', '-' or '_' between them" % (value,))
     return value
 
 
@@ -126,16 +158,31 @@ def _text_list(value, where, allow_empty=False):
     return value
 
 
-def _number(value, where):
-    # bool is an int subclass; True must not pass as a timeout.
+def _number(value, where, *, low=None, high=None):
+    """A finite number inside its bounds; never an infinity, never a NaN."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         _shape(where, "must be a number")
-    return float(value)
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        _shape(where, "%r is not a number a store can hold" % (value,))
+    if not math.isfinite(number):
+        _shape(where, "%r is not finite: a limit that is not a number is no "
+                      "limit" % (value,))
+    if low is not None and number < low:
+        _shape(where, "%r is below %r" % (value, low))
+    if high is not None and number > high:
+        _shape(where, "%r is above %r" % (value, high))
+    return number
 
 
-def _whole(value, where, minimum=1):
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        _shape(where, "must be a whole number >= %d" % minimum)
+def _whole(value, where, *, low=1, high=None):
+    if isinstance(value, bool) or not isinstance(value, int):
+        _shape(where, "must be a whole number")
+    if value < low:
+        _shape(where, "%r is below %r" % (value, low))
+    if high is not None and value > high:
+        _shape(where, "%r is above %r" % (value, high))
     return value
 
 
@@ -155,16 +202,36 @@ def _tracker(config):
     if isinstance(tracker["kind"], (list, tuple)):
         _shape("tracker.kind", "exactly one provider: got %r"
                % (list(tracker["kind"]),))
-    _text(tracker["kind"], "tracker.kind")
-    for name in ("url", "project"):
-        if name in tracker:
-            _text(tracker[name], "tracker." + name)
+    kind = _name(tracker["kind"], "tracker.kind")
+    if kind not in TRACKER_KINDS:
+        _shape("tracker.kind", "%r is not a provider the adapters have: %s"
+               % (kind, list(TRACKER_KINDS)))
+    if "url" in tracker:
+        _url(tracker["url"], "tracker.url")
+    if "project" in tracker:
+        _text(tracker["project"], "tracker.project")
     if "blocks_link" in tracker:
-        _text(tracker["blocks_link"], "tracker.blocks_link")
-        tracker["blocks_link"] = tracker["blocks_link"].strip()
+        link = _text(tracker["blocks_link"], "tracker.blocks_link")
+        if link not in BLOCKS_LINKS:
+            _shape("tracker.blocks_link", "%r is not a known link: %s"
+                   % (link, list(BLOCKS_LINKS)))
+        tracker["blocks_link"] = link
     else:
-        tracker["blocks_link"] = DEFAULT_BLOCKS_LINK
+        tracker["blocks_link"] = BLOCKS_LINKS[0]
     return tracker
+
+
+def _url(value, where):
+    """An http(s) URL with no credentials. The refusal never repeats the value."""
+    _text(value, where)
+    if "@" in value:
+        # a URL with user:password in it is a credential in a config file; the
+        # refusal says so and never prints it
+        _shape(where, "carries credentials (user@host): refused, and not "
+                      "repeated here")
+    if not URL_PATTERN.match(value):
+        _shape(where, "must be an http(s) URL with a host and no credentials")
+    return value
 
 
 def _code(config):
@@ -172,24 +239,33 @@ def _code(config):
     _keys(code, CODE_KEYS, "code")
     if "host" not in code:
         _shape("code.host", "required (CFG-1)")
-    _text(code["host"], "code.host")
-    for name in ("repo", "default_branch"):
-        if name in code:
-            _text(code[name], "code." + name)
+    _name(code["host"], "code.host")
+    if "repo" in code:
+        repo = _text(code["repo"], "code.repo")
+        if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", repo):
+            _shape("code.repo", "%r is not owner/name" % (repo,))
+    if "default_branch" in code:
+        branch = _text(code["default_branch"], "code.default_branch")
+        if any(char.isspace() for char in branch):
+            _shape("code.default_branch", "a branch name carries no space")
     return code
 
 
 def _selection(config):
     selection = _section(config, "selection")
     _keys(selection, SELECTION_KEYS, "selection")
-    if "keys" in selection:
-        _text_list(selection["keys"], "selection.keys", allow_empty=True)
+    named = [name for name in SELECTION_KEYS
+             if selection.get(name) not in (None, "", [])]
+    if len(named) != 1:
+        # union or intersection is stated nowhere, so two of them is two
+        # readings of one config
+        _shape("selection", "names exactly one of %s, got %s"
+               % (list(SELECTION_KEYS), named or "none"))
+    if "keys" in selection and selection["keys"] not in (None, ""):
+        _text_list(selection["keys"], "selection.keys")
     for name in ("epic", "milestone"):
-        if name in selection and selection[name] is not None:
+        if selection.get(name) is not None:
             _text(selection[name], "selection." + name)
-    if not (selection.get("keys") or selection.get("epic")
-            or selection.get("milestone")):
-        _shape("selection", "names nothing: keys, epic or milestone")
     return selection
 
 
@@ -202,9 +278,35 @@ def _plan_home(config):
         _shape("plan_home.kind", "%r is not a plan home; the ticket is the only "
                                  "one: %s" % (home["kind"],
                                               list(PLAN_HOME_KINDS)))
-    if "allowed_authors" in home:
-        _text_list(home["allowed_authors"], "plan_home.allowed_authors")
+    authors = home.get("allowed_authors")
+    if authors is None:
+        authors = []
+    else:
+        _text_list(authors, "plan_home.allowed_authors", allow_empty=True)
+    # absent or empty is nobody: the plan is the owner's, and a project that
+    # names no author has none — stated here so P4 reads one meaning
+    home["allowed_authors"] = list(authors)
     return home
+
+
+def _floors(values, where):
+    """The tighten-only floors, one validator for `verification` and `policy`."""
+    floors = {}
+    floor = FLOORS["verify_timeout_s"]
+    timeout = _number(values.get("verify_timeout_s", floor),
+                      where + ".verify_timeout_s", low=floor,
+                      high=MAX_TIMEOUT_S)
+    floors["verify_timeout_s"] = timeout
+    threshold = _whole(values.get("stagnation_threshold",
+                                 FLOORS["stagnation_threshold"]),
+                       where + ".stagnation_threshold", low=1,
+                       high=FLOORS["stagnation_threshold"])
+    floors["stagnation_threshold"] = threshold
+    dispatches = _whole(values.get("max_dispatches", FLOORS["max_dispatches"]),
+                        where + ".max_dispatches", low=1,
+                        high=FLOORS["max_dispatches"])
+    floors["max_dispatches"] = dispatches
+    return floors
 
 
 def _verification(config):
@@ -227,34 +329,15 @@ def _verification(config):
             if not isinstance(part, str) or not part.strip():
                 _shape("verification.trusted_commands",
                        "argv entries must be non-empty strings")
-
-    floor = FLOORS["verify_timeout_s"]
-    timeout = verification.get("verify_timeout_s", floor)
-    _number(timeout, "verification.verify_timeout_s")
-    if float(timeout) < floor:
-        _shape("verification.verify_timeout_s",
-               "%r is below the shipped floor %r: a config may raise the "
-               "verifier budget, never lower it" % (timeout, floor))
-    verification["verify_timeout_s"] = timeout
-
-    threshold = verification.get("stagnation_threshold",
-                                 FLOORS["stagnation_threshold"])
-    _whole(threshold, "verification.stagnation_threshold")
-    if threshold > FLOORS["stagnation_threshold"]:
-        _shape("verification.stagnation_threshold",
-               "%r waits longer than the shipped %r: a config may switch "
-               "sooner, never later"
-               % (threshold, FLOORS["stagnation_threshold"]))
-    verification["stagnation_threshold"] = threshold
-
-    dispatches = verification.get("max_dispatches", FLOORS["max_dispatches"])
-    _whole(dispatches, "verification.max_dispatches")
-    if dispatches > FLOORS["max_dispatches"]:
-        _shape("verification.max_dispatches",
-               "%r is more than the shipped %r"
-               % (dispatches, FLOORS["max_dispatches"]))
-    verification["max_dispatches"] = dispatches
-
+            if any(char.isspace() for char in part):
+                # "python -m unittest" in one item is a command line wearing
+                # argv's clothes
+                _shape("verification.trusted_commands",
+                       "%r holds a space: one argument per item" % (part,))
+        if len(argv) < 2:
+            _shape("verification.trusted_commands",
+                   "an argv needs a program and at least one argument")
+    verification.update(_floors(verification, "verification"))
     if "lanes" in verification:
         lanes = verification["lanes"]
         _text_list(lanes, "verification.lanes")
@@ -263,17 +346,16 @@ def _verification(config):
             _shape("verification.lanes",
                    "%s is not a lane of the plan (%s)"
                    % (unknown, list(decisions.LANES)))
-
-    # A config that sizes a dispatch must size a stack that nests
-    # (timeout_stack is the one timeout authority).
     sized = [name for name in ("dispatch_timeout_s", "grace_s")
              if name in verification]
     if sized and len(sized) != 2:
         _shape("verification", "dispatch_timeout_s and grace_s go together")
     if sized:
         timeout_s = _number(verification["dispatch_timeout_s"],
-                            "verification.dispatch_timeout_s")
-        grace_s = _number(verification["grace_s"], "verification.grace_s")
+                            "verification.dispatch_timeout_s", low=0.001,
+                            high=MAX_DISPATCH_TIMEOUT_S)
+        grace_s = _number(verification["grace_s"], "verification.grace_s",
+                          low=0.001, high=MAX_GRACE_S)
         violations = timeout_stack.validate_stack(
             timeout_stack.stack_layers(timeout_s, grace_s))
         if violations:
@@ -297,15 +379,13 @@ def _publish(config):
                "must be a boolean, not %r" % (auto,))
     profile = publish.get("credential_profile")
     if auto:
-        # A11: the appearance of permission is not permission — the profile
-        # that holds the issue-edit scope is named, or nothing is published.
         if profile is None:
             _shape("publish.credential_profile",
                    "required when auto_publish_generated is true: the profile "
                    "that holds the issue-edit scope")
-        _text(profile, "publish.credential_profile")
+        _name(profile, "publish.credential_profile")
     elif profile is not None:
-        _text(profile, "publish.credential_profile")
+        _name(profile, "publish.credential_profile")
     publish["auto_publish_generated"] = auto
     publish.setdefault("credential_profile", None)
     return publish
@@ -321,14 +401,13 @@ def _settings(config):
                "states that the project has none)")
     refs = settings["release_refs"]
     if not isinstance(refs, list):
-        _shape("settings.release_refs", "must be a list of ref names or patterns")
+        _shape("settings.release_refs", "must be a list of ref names")
     for ref in refs:
-        if not isinstance(ref, str) or not ref.strip():
-            _shape("settings.release_refs", "%r is not a ref name" % (ref,))
-        if any(char.isspace() for char in ref) or ref != ref.strip():
-            # a ref name carries no space: a pattern with one matches nothing and
-            # would leave a branch unread in silence
-            _shape("settings.release_refs", "%r is not a ref name or pattern"
+        if not isinstance(ref, str) or not REF_PATTERN.match(ref):
+            # a short name, a glob with a bracket or a star in the middle would
+            # leave a branch unread in silence
+            _shape("settings.release_refs",
+                   "%r is not refs/heads/<name> with at most one trailing *"
                    % (ref,))
     if len(set(refs)) != len(refs):
         _shape("settings.release_refs", "a ref is named twice")
@@ -336,30 +415,64 @@ def _settings(config):
     return settings
 
 
+def _policy(config, verification, stated_verification=None):
+    """A policy that weakens a floor is refused; one that says nothing is empty.
+
+    A floor stated under `policy` is the project's value for the same setting: it
+    lands in `verification`, and a value stated in both places must agree — one
+    setting with two values is two configs.
+    """
+    policy = _section(config, "policy")
+    _keys(policy, POLICY_KEYS, "policy")
+    stated = (config.get("verification") or {}) \
+        if stated_verification is None else stated_verification
+    floors = _floors(policy, "policy")
+    for name in POLICY_KEYS:
+        if name not in policy:
+            continue
+        value = floors[name]
+        if name in stated and stated[name] != value:
+            _shape("policy." + name,
+                   "%r here and %r under verification: one setting, one value"
+                   % (value, stated[name]))
+        verification[name] = value
+    return policy
+
+
 def validate(config):
     """Validate one project config and return it with the defaults filled in."""
-    config = _object(config, "config")
+    config = copy.deepcopy(_object(config, "config"))
     _keys(config, TOP_KEYS, "config")
     if config.get("schema") != SCHEMA:
         _shape("schema", "must be %r, got %r" % (SCHEMA, config.get("schema")))
     if "project_id" not in config:
         _shape("project_id", "required (CFG-1)")
-    project_id = _text(config["project_id"], "project_id")
+    project_id = _name(config["project_id"], "project_id")
 
     tracker = _tracker(config)
     code = _code(config)
     selection = _selection(config)
     plan_home = _plan_home(config)
+    # what the file stated, before the defaults are filled in: a policy value is
+    # compared with what the project wrote, not with a floor it never named
+    stated_verification = copy.deepcopy(config.get("verification") or {})
     verification = _verification(config)
     publish = _publish(config)
     settings = _settings(config)
-    policy = _section(config, "policy")
+    policy = _policy(config, verification, stated_verification)
 
     if "data_policy" not in config:
         _shape("data_policy", "required (CFG-1, STO-7)")
     # One validator, not two: the config and an outbound write read the same
     # object through the same call (STO-7).
     data_policy = ifc.validate_data_policy(copy.deepcopy(config["data_policy"]))
+    if publish["auto_publish_generated"] and \
+            "plan" not in data_policy["publish"]["surfaces"]:
+        # permission to publish what we generated, with no surface that may be
+        # written, is a setting that means nothing
+        _shape("publish.auto_publish_generated",
+               "the data_policy opens no 'plan' surface, so nothing could be "
+               "published")
 
     normalised = copy.deepcopy(config)
     normalised.update({"schema": SCHEMA, "project_id": project_id,
@@ -373,17 +486,20 @@ def validate(config):
 def load(path, is_windows=None):
     """Read one config file through `gate_base` and validate it.
 
-    An empty, missing or unreadable file is `gate_base.InputRefused` with its
-    counts (CTL-2): a config that cannot be read never reads as an empty
-    project.
+    An empty, missing, unreadable or too deeply nested file is a refusal with its
+    counts (CTL-2): a config that cannot be read never reads as an empty project.
     """
-    return validate(gate_base.read_json_file(path, name="config",
-                                             is_windows=is_windows))
+    try:
+        document = gate_base.read_json_file(path, name="config",
+                                           is_windows=is_windows)
+    except RecursionError:
+        _shape("config", "the file nests too deeply to read")
+    return validate(document)
 
 
 def blocks_link(config):
     """A24: the link that means "must be complete first"."""
-    return config["tracker"].get("blocks_link") or DEFAULT_BLOCKS_LINK
+    return config["tracker"].get("blocks_link") or BLOCKS_LINKS[0]
 
 
 def publish_surfaces(config):
@@ -396,6 +512,11 @@ def may_publish(config, surface):
     return surface in publish_surfaces(config)
 
 
+def plan_authors(config):
+    """PLN-1: who may author the plan. Absent or empty is nobody."""
+    return tuple(config["plan_home"].get("allowed_authors") or ())
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Validate one project config (CFG-1).")
@@ -406,11 +527,11 @@ def main(argv=None):
     except gate_base.InputRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code, "detail": str(exc),
                           "counts": exc.counts}, indent=2))
-        return 1
+        return 2
     except ifc.InterfaceRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code,
                           "field": exc.call, "detail": exc.detail}, indent=2))
-        return 1
+        return 2
     report = dict(config)
     report["ok"] = True
     print(json.dumps(report, indent=2, sort_keys=True))

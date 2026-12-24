@@ -116,38 +116,44 @@ where"; an unknown key is still `unknown_key`, and the key is validated in
 means nothing beyond what the scan already permits: no surface is opened by
 omission.
 
-## P3 — TRK-1: readiness from the graph
+## P3 — TRK-1: the board, judged
 
-`core/readiness.py::ready(adapter, query)` reads `TrackerAdapter.list_ready` to
-every page, builds the graph from `TicketView.dependencies` (already normalised
-by A24), and answers with one object:
+The adapter offers the **board**: every ticket of the selection that is not
+finished, with its state and its links, the members of a cycle included. This
+module alone judges it (lead ruling 2026-12-24, points 1-3, and the first
+review's scenes):
 
-- **READY** with `ready`, the eligible tickets in one deterministic order
-  (dependencies first, then key), so the governor dispatches the same ticket
-  twice in a row only when the board says so;
-- **BLOCKED** with the reason named, when no ticket is ready — never `[]`, which
-  reads as "nothing to do" and escalates as if all were well (D4);
-- **BLOCKED** when a page could not be read (403/404 is `adapter_unknown`, not
-  "empty") or when paging could not be shown complete: a page repeated, a page
-  with nothing new on it, or more pages than the bound is
-  `pagination_unverified`, because a part of the board is never reported as the
-  board.
+- **ready** = the ticket's own state lets work begin or go on, *and* every
+  blocker is complete. Everything else is in `blocked`, one entry per ticket,
+  with the reason and the blocker named;
+- a blocker on no page is read with `read_ticket`; one that cannot be read leaves
+  its dependent `blocker_unknown`. **Complete** = the tracker says done and, where
+  our ledger knows the blocker, its ledger state is DONE too (`not_landed`
+  otherwise);
+- a **cycle** blocks its members and whatever hangs on them, each named with the
+  cycle, and the rest of the board stays ready — one event records it all;
+- **EMPTY** is an honest empty board (exit 0); **BLOCKED** is work that exists and
+  cannot start (exit 3), never `[]` that reads as "nothing to do" (D4);
+- keys are compared exactly: a ticket whose links are unusable is `unreadable`,
+  one whose own key is unusable stops the scan.
 
-Paging is the lead's ruling of 2026-12-24: `page` from 1 and `page_size` in the
-query the frozen signature already takes (no new interface field), and the read
-goes on until an **empty** page. A short page is not the end — a server may cap
-a page below what was asked — and a ticket seen on two pages counts once.
+`scan()` is the read and nothing else: it runs outside every transaction, reads
+until two reads in a row agree in keys, states and links (at most three; else
+`board_moving`), then reads the off-board blockers. Any fault of the read — a
+403, a timeout, a page that is not a page, paging that cannot be shown complete
+— is BLOCKED with its page and reason, recorded. `judge()` is pure, and the
+scan's digest is the hash of what was read.
 
-A cycle among the returned tickets is refused (`schema_refused`, the cycle named
-by its keys) — a cyclic graph is a refused input, not an order. The record of a
-BLOCKED answer is one `decision` event, written through
+The record is one `decision` event written through
 `state_commands.StateCommands.apply` with a `StateRequest` for the module's own
-handler verb `readiness_scan`, so the escalation GOV-1 acts on is a ledger row,
-not a print.
+handler verb `readiness_scan`: **the command carries the finished read**, the
+handler re-derives its digest and refuses a mismatch, reads our ledger's ticket
+states inside its own unit, and does no network work — so a second scan meets no
+lock, which two processes prove. A24's `tracker.blocks_link` is read from the
+config and a board in both directions between one pair is a cycle of two.
 
-Readiness is exercised against a local fake adapter in this lane's tests until
-S-PLN-A's `core/tests/fakes/` lands; the fake here serves two pages, a 403 page
-and a cycle, and it is named as a local stand-in in the report.
+The adapter in this lane's tests is a local fake: S-PLN-A's `core/tests/fakes/`
+is not on this branch, and the report says so.
 
 ## Files
 
