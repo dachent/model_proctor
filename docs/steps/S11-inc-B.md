@@ -41,20 +41,24 @@ Each rule sits in one place in the code: say it there, not twice.
    and ids it changed (merge against its first parent), and a row must be true
    for its own step — an `added` id absent before the step, a `dropped` one gone
    after it, a `changed` one the step changed, and `renamed a b` only when `a` is
-   gone and `b` is new (one `from` per `to`, both sides unique). A row that is not
-   true for its step is `declared_change_missing`; the net result is never a
-   second chance for it. Then the net decides what else is needed: an undeclared
-   step change counts only when its item differs between base and head, and what
-   two steps cancel out needs nothing — no row is ever added up with another, so
-   a step may lose what an earlier one added and no later row can declare what an
-   earlier one changed. A file that was dropped and re-added is the last word on
-   that path: an id the re-added file no longer brings is lost there. Skips are
-   seen only in the results: `newly_skipped` needs that its step changed that
-   file (or the test was skipped before this sprint), and a skip a later step
-   ends is still true for the step that made it; `added` and `newly_skipped` on
-   one id stand side by side. `declare` writes no row this rule would refuse, and
-   it reads test ids with `ast` the way unittest collects them (a base imported
-   from another module of the suite is followed; a class inside a string is not
+   gone and `b` is new (one `from` and one `to` within that step; two parallel
+   PRs that drop one test leave the second's row false — merge the base and run
+   `declare` again). A row that is not true for its step is
+   `declared_change_missing`. Whatever a step changed and no true row of that
+   step covers is undeclared, always: a later step undoing or renaming it changes
+   nothing, so a test renamed and then lost stays lost, and a file moved and then
+   deleted stays undeclared. Only the results (pass, fail, skip) and the outputs
+   are net, A to B, through the true renames of the steps in merge order: a test
+   still skipped that gets another name needs no `newly_skipped` row — its result
+   is compared under the old name. Skips are seen only in the results:
+   `newly_skipped` needs that its step changed that file (or the test was skipped
+   before this sprint), and `added` and `newly_skipped` on one id stand side by
+   side. A row is judged against every step that names its PR (a PR merged inside
+   another's branch is carried by the outer merge too). `declare` builds its rows
+   from `step_facts`, so it names what a changed mixin module brings or takes,
+   and it reads test ids with `ast` the way unittest collects them (`test*` and
+   `testX`, `runTest` for a case that has no test method, a base imported from
+   any module of the tree, source folders too; a class inside a string is not
    one; a file that is not Python has no ids). A declaration file is late if
    anything touched it after its PR's merge, whether or not it existed at the
    base.

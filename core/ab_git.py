@@ -139,12 +139,18 @@ class Objects:
             elif key not in out:
                 wanted.append(key)
         if wanted:
-            out.update(self._round(wanted))
+            for start in range(0, len(wanted), 100):
+                out.update(self._round(wanted[start:start + 100]))
         return out
 
     def _round(self, wanted: Sequence[str]) -> Dict[str, Any]:
         if self._process is None:
             self._start()
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = threading.Timer(BATCH_TIMEOUT_S, self._kill)
+        self._timer.daemon = True
+        self._timer.start()
         out: Dict[str, Any] = {}
         try:
             self._process.stdin.write(b"".join(
