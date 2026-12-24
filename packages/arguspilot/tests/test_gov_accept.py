@@ -172,7 +172,7 @@ class Recover(GovCase):
         governor = self.governor()
         fake = self.host(governor)
         fake.lose_create_reply = True
-        fake.delay_listings = 40           # the look-up inside the call misses
+        fake.delay_listings = 6            # the look-up inside the call misses
         first = self.tick(governor)
         self.assertEqual(first.dispatch["started"], [])
         self.assertEqual(len(governor.leases().held_slots()), 1,

@@ -751,12 +751,17 @@ def _bind(governor, target, stamp, model=None, plan=None):
             "SELECT * FROM leases WHERE id=?",
             (open_intent["lease_id"],)).fetchone()
         if lease is not None and lease["state"] == "held":
+            # W2: an open intent is settled by a look-up, never by a create;
+            # an unknown answer keeps everything and starts nothing
             binding = None
+            slot_row = governor.store().connection().execute(
+                "SELECT id FROM slot_leases WHERE session_id=? AND state='held'",
+                (open_intent["slot_key"],)).fetchone()
             try:
-                binding = governor.host.bind(target.lane,
-                                             open_intent["lease_id"],
-                                             open_intent["slot_key"],
-                                             model=model)
+                binding = governor.host.reconcile(
+                    open_intent["lease_id"], lane=target.lane,
+                    slot_key=open_intent["slot_key"],
+                    slot_id=slot_row["id"] if slot_row is not None else None)
             except Exception as exc:           # noqa: BLE001 - one refusal
                 return {"target": target.key, "state": "unresolved",
                         "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
