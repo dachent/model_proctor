@@ -34,7 +34,6 @@ LATE = "2026-12-24T10:00:00+00:00"   # the governor's zoned spelling
 class Base(GovCase):
     def setUp(self):
         super().setUp()
-        self.conn = self.store()
         self.store_ledger = ledger_module.Ledger(conn=self.conn)
         self.register = grant_register.AuthorityRegister(
             self.store_ledger, clock=lambda: NOW)
@@ -59,7 +58,7 @@ class Release(Base):
         self.assertEqual([row["key"] for row in held], ["PROJ-1"])
 
         body = hold_eval.evaluate(self.register,
-                                  {"now": LATE,
+                                  {"now": NOW,
                                    "ticket_status": {"PROJ-1": "DONE"}})
         self.assertEqual([row["hold_id"] for row in body["released"]],
                          [hold.hold_id], body)
@@ -74,7 +73,7 @@ class Release(Base):
         hold = self.hold("PROJ-1", (ifc.HoldPredicate("ticket_status",
                                                       ticket_key="PROJ-1",
                                                       ticket_state="DONE"),))
-        body = hold_eval.evaluate(self.register, {"now": LATE,
+        body = hold_eval.evaluate(self.register, {"now": NOW,
                                                   "ticket_status":
                                                       {"PROJ-1": "CODING"}})
         self.assertEqual(body["released"], [])

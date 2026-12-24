@@ -223,8 +223,15 @@ class GovCase(unittest.TestCase):
         return governor
 
     def tick(self, governor=None):
+        """One tick; a governor this call made does not outlive it."""
+        mine = governor is None
         governor = governor or self.governor()
-        return governor.run_tick()
+        try:
+            return governor.run_tick()
+        finally:
+            if mine:
+                governor.close()
+                self._made = None
 
     def tracker(self, governor):
         return governor._raw_tracker

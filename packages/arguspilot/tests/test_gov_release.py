@@ -25,7 +25,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import gov_kit  # noqa: E402
-from gov_kit import Clock  # noqa: E402
+
 
 import release  # noqa: E402  (gov_kit put gov/ on the path)
 import interfaces as ifc  # noqa: E402
@@ -86,16 +86,14 @@ class Compare(Base):
 
     def test_one_comparison_time_is_recorded(self):
         """Red when the duration is not measured: `elapsed_ns` would be 0."""
-        clock = Clock("2026-12-24T12:00:00+00:00")
-        result = self.compare(at=clock())
+        result = self.compare(at="2026-12-24T12:00:00+00:00")
         self.assertTrue(result.ok, result)
         self.assertEqual(result.counts,
                          {"found": 2, "read": 2, "failed": 0})
         self.assertGreater(result.elapsed_ns, 0,
                            "a comparison with no measured duration is not one")
-        self.assertEqual(result.at, clock())
-        self.assertTrue(result.at.endswith("+00:00"),
-                        "the comparison's time is zoned UTC: %r" % result.at)
+        self.assertEqual(result.at, "2026-12-24T12:00:00Z",
+                         "one clock, in the stores' form")
         self.assertEqual(result.changed, ())
         self.assertEqual(result.missing, ())
 

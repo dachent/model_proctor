@@ -210,7 +210,8 @@ def release_idle(leases, read_activity, keep=()):
 def _activity(value):
     """The adapter's `Activity`, or a mapping, as one small dict; else None."""
     if isinstance(value, dict):
-        return {"state": str(value.get("state") or "").strip().lower(),
+        state = value.get("activity", value.get("state"))
+        return {"state": str(state or "").strip().lower(),
                 "queued": bool(value.get("queued"))}
     state = getattr(value, "activity", None)
     if state is None:
