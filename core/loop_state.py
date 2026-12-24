@@ -2277,36 +2277,53 @@ class _Importer:
         self._marker = marker
         self._h = LoopHandlers()
 
-    def _repeats(self, plan):
-        """The loops this run only renames — the one place that decides (N1).
+    #: what the crossing does with one loop of the plan (`_cases`)
+    CROSS, FACTS, REPEAT, FILES = "cross", "facts", "repeat", "files"
 
-        A marker at the start means store mode: a loop whose every source was
-        imported before is a pure rename repeat, and only renames. With no
-        marker the files are the truth: nothing is a repeat, and every loop
-        source is applied again, identical bytes or not, each with its own new
-        event (C1 rule 1) — so `_refuse_busy` must guard it too (D1).
+    def _cases(self, plan):
+        """Which case each loop of the plan is in — the one place that decides.
+
+        With no marker the files are the truth and every source is applied
+        again ("files", C1 rule 1). With a marker: `installed.json` or
+        `last_run.json` fresh means the loop is crossed ("cross" — both are
+        applied, busy check and guard included); only `delivered.jsonl` or
+        `owner-inbox.jsonl` fresh means just those rows are applied ("facts" —
+        the binding and the run are not touched); nothing fresh means rename
+        only ("repeat", N1). `_refuse_busy`, the apply loop and `_same_answer`
+        all read this.
         """
-        if self._marker is None:
-            return set()
         groups = {}
         for source in plan:
             if source.entity_type == "loop":
                 groups.setdefault(source.entity_id, []).append(source)
-        return {loop_id for loop_id, sources in groups.items()
-                if not any(self._fresh(source) for source in sources)}
+        cases = {}
+        for loop_id, sources in groups.items():
+            if self._marker is None:
+                cases[loop_id] = self.FILES
+                continue
+            fresh = {source.kind for source in sources if self._fresh(source)}
+            if fresh & {"installed", "job0"}:
+                cases[loop_id] = self.CROSS
+            elif fresh:
+                cases[loop_id] = self.FACTS
+            else:
+                cases[loop_id] = self.REPEAT
+        return cases
 
     def write_all(self, plan):
-        repeats = self._repeats(plan)
-        self._refuse_busy(plan, repeats)    # A1/D1: before any row exists
-        fresh = set()               # (loop, kind) pairs applied by this run
+        cases = self._cases(plan)
+        self._refuse_busy(plan, cases)      # A1/D1: before any row exists
         for source in plan:
+            case = (cases.get(source.entity_id)
+                    if source.entity_type == "loop" else None)
+            if case == self.REPEAT:
+                continue                # a pure rename repeat writes nothing
+            if case == self.FACTS and source.kind in ("installed", "job0"):
+                continue                # E1: the binding and the run stand
             if source.entity_type == "loop":
-                if source.entity_id in repeats:
-                    continue            # a pure rename repeat writes nothing
                 self._event(source, unique=True)
             elif not self._event(source):
                 continue                # a journal keeps its duplicate rule
-            fresh.add((source.entity_id, source.kind))
             if source.kind == "installed":
                 unnamed = self._h.import_installed(
                     self._conn, source.entity_id, source.document,
@@ -2338,23 +2355,22 @@ class _Importer:
                 "UPDATE loop_state SET revision=?, updated_at=? WHERE loop_id=?",
                 (current, utc_now(), loop_id))
             self._h._gate(self._conn, loop_id)
-            if loop_id in repeats:
-                continue                # N1: a pure rename repeat asks nothing
-            if loop_id in directories:
+            if cases.get(loop_id) in (self.CROSS, self.FILES) \
+                    and loop_id in directories:
                 self._same_answer(loop_id, Path(directories[loop_id]))
 
-    def _refuse_busy(self, plan, repeats):
-        """A1, D1: an import that applies anything for a loop refuses while
-        that loop's queue is unfinished.
+    def _refuse_busy(self, plan, cases):
+        """A1, D1: an import that applies a binding or a run for a loop refuses
+        while that loop's queue is unfinished.
 
         A bind that was claimed before its file went away (or one still
         waiting) would be applied by the next tick over the rows this import
         writes, and the session the files name would come out `not_bound`. So
         the crossing waits until the loop's own folder holds nothing
         unfinished — a request file, a live reserve, or a row with no final
-        answer — exactly as `_at_work` refuses a busy root, and for every loop
-        of the plan that is not a pure rename repeat, whatever its files. A
-        repeat brings nothing and asks nothing (N1).
+        answer — exactly as `_at_work` refuses a busy root. A repeat brings
+        nothing (N1) and a facts-only crossing touches neither the binding nor
+        the run (E1), so neither waits.
         """
         entries, error = _spool_entries(self._store.spool,
                                         _rows_from(self._conn))
@@ -2367,7 +2383,8 @@ class _Importer:
             return
         for loop_id in sorted({source.entity_id for source in plan
                                if source.entity_type == "loop"
-                               and source.entity_id not in repeats}):
+                               and cases.get(source.entity_id)
+                               in (self.CROSS, self.FILES)}):
             folder = sid_for(loop_id)
             mine = [one for one in waiting
                     if one["sid"] == folder
@@ -2800,6 +2817,7 @@ def _import_job0(self, conn, loop_id, run, current, state_dir=None):
     row = self._row(conn, loop_id)
     if row is not None and row["finished_at"] is not None:
         incoming = columns.get("finished_at")
+        verdict = run.get("verdict")
         if not isinstance(incoming, (int, float)) \
                 or isinstance(incoming, bool) \
                 or incoming < int(row["finished_at"]):
@@ -2810,6 +2828,19 @@ def _import_job0(self, conn, loop_id, run, current, state_dir=None):
                     f"{loop_id}: the store holds a run finished at "
                     f"{row['finished_at']}, and this last_run.json is older "
                     f"({incoming!r}); an import never turns a newer run back")
+        if int(incoming) == int(row["finished_at"]) and (
+                verdict != row["job0_verdict"]
+                or sorted(keys) != sorted(_as_list(row["stop_keys"]))):
+            # E2: the same stamp is the same run — only when it says the same
+            # thing. A different verdict or other stop keys at the same
+            # millisecond would overwrite a run the store has already judged.
+            _refuse("import", ifc.REQUEST_INVALID,
+                    f"{loop_id}: the store holds a run finished at "
+                    f"{row['finished_at']} saying {row['job0_verdict']!r} with "
+                    f"stop keys {_as_list(row['stop_keys'])!r}; this "
+                    f"last_run.json has the same stamp and says {verdict!r} "
+                    f"with {keys!r} — the same stamp is the same run, or the "
+                    f"import refuses")
     finished = columns.get("finished_at")
     if isinstance(finished, (int, float)) and not isinstance(finished, bool):
         columns["finished_at"] = int(min(finished, now_ms()))

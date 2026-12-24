@@ -3105,6 +3105,66 @@ class Reimport(_Sources, _Rules):
             "FROM loop_state").fetchone()), before)
         self.assertTrue((self.state_dir / "installed.json.imported").is_file())
 
+    def test_e1_a_new_finding_never_reapplies_the_binding(self):
+        """E1: with a marker, one new line in delivered.jsonl or
+        owner-inbox.jsonl applies just that row — the binding and the run the
+        store holds are not touched."""
+        for name, row in (("delivered.jsonl",
+                           {"kind": "pending", "key": "N", "first_seen": 5}),
+                          ("owner-inbox.jsonl",
+                           {"kind": "stop", "key": "N", "at": 5})):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write_sources()
+                self.write_run(keys=("K",))
+                ledger_module.Ledger.create(self.state / "control.db").close()
+                commands = self.commands(self.store())
+                loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db",
+                                        rename=False)
+                commands.take()
+                self.assertEqual(self.stored("session-loop"),
+                                 (False, "stops_unresolved:1:K"))
+                self.put(commands, "loop_bind", self.bind_payload("session-b"),
+                         300)
+                commands.take()
+                self.assertEqual(self.stored("session-b"),
+                                 (False, "stops_unresolved:1:K"))
+                with open(self.state_dir / name, "a",
+                          encoding="utf-8") as raw:
+                    raw.write(json.dumps(row) + "\n")
+                report = loop_state.import_files(
+                    self.loop_root, state_dirs=[self.state_dir],
+                    db=self.state / "control.db", commands=commands)
+                self.assertTrue(report["imported"], report)
+                self.assertEqual(self.stored("session-b"),
+                                 (False, "stops_unresolved:1:K"))
+                self.assertEqual(self.stored("session-loop"),
+                                 (True, "not_bound"))
+                names = sorted(one.name for one in self.state_dir.rglob("*")
+                               if one.is_file())
+                self.assertIn(name + ".imported", names)
+
+    def test_e1_a_renamed_installed_and_one_new_finding_pass(self):
+        """E1: only a new delivered file beside a renamed binding crosses as
+        facts, so the import passes and the gate answers as before."""
+        self.write_sources()
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                                db=self.state / "control.db")
+        before = loop_state.gate(store=self.state / "control.db",
+                                 session="session-loop")
+        (self.state_dir / "delivered.jsonl").write_text(
+            json.dumps({"kind": "pending", "key": "N", "first_seen": 5}) + "\n",
+            encoding="utf-8")
+        report = loop_state.import_files(self.loop_root,
+                                        state_dirs=[self.state_dir],
+                                        db=self.state / "control.db")
+        self.assertTrue(report["imported"], report)
+        self.assertEqual(loop_state.gate(store=self.state / "control.db",
+                                         session="session-loop"), before)
+
     def test_a_clear_in_the_store_never_lets_a_returning_stop_open(self):
         """The owner's clear through the store, then scene a: the files block
         again, and the crossing may refuse but never pass it open."""
@@ -3197,6 +3257,69 @@ class Reimport(_Sources, _Rules):
                                 commands=commands)
         self.assertEqual(self.stored("session-loop"),
                          (False, "stops_unresolved:1:KK"))
+
+
+class EqualStamp(ImportTest):
+    """E2: at an equal stamp only the same record is applied again; a run that
+    says something else at the same millisecond is refused by name."""
+
+    def imported(self):
+        """Dir a imported once, its board published; the row as it stands."""
+        self.write_sources()
+        ledger_module.Ledger.create(self.state / "control.db").close()
+        loop_state.import_files(self.loop_root, state_dirs=[self.state_dir],
+                               db=self.state / "control.db")
+        return dict(self.conn().execute(
+            "SELECT session_id, job0_verdict, stop_keys, finished_at "
+            "FROM loop_state").fetchone())
+
+    def put_back(self, run=None):
+        """A fresh installed.json (a new bound_at) and last_run.json beside it,
+        with the delivered file put back unchanged."""
+        document = json.loads((self.state_dir / "installed.json.imported")
+                              .read_text(encoding="utf-8"))
+        document["bound_at"] = NOW_AT + 7
+        (self.state_dir / "installed.json").write_text(json.dumps(document),
+                                                       encoding="utf-8")
+        delivered = (self.state_dir / "delivered.jsonl.imported")
+        if delivered.is_file():
+            (self.state_dir / "delivered.jsonl").write_text(
+                delivered.read_text(encoding="utf-8"), encoding="utf-8")
+        (self.state_dir / "job0").mkdir(exist_ok=True)
+        body = run if run is not None else json.loads(
+            (self.state_dir / "job0/last_run.json.imported")
+            .read_text(encoding="utf-8"))
+        (self.state_dir / "job0" / "last_run.json").write_text(
+            json.dumps(body), encoding="utf-8")
+
+    def import_again(self):
+        return loop_state.import_files(self.loop_root,
+                                       state_dirs=[self.state_dir],
+                                       db=self.state / "control.db")
+
+    def test_an_equal_stamp_with_the_same_record_is_applied(self):
+        before = self.imported()
+        self.put_back()
+        report = self.import_again()
+        self.assertTrue(report["imported"], report)
+        after = dict(self.conn().execute(
+            "SELECT session_id, job0_verdict, stop_keys, finished_at "
+            "FROM loop_state").fetchone())
+        self.assertEqual(after, before)
+
+    def test_an_equal_stamp_with_another_record_is_refused(self):
+        before = self.imported()
+        other = json.loads((self.state_dir / "job0/last_run.json.imported")
+                           .read_text(encoding="utf-8"))
+        other.update({"verdict": "NOMINAL", "stops": 0, "stop_keys": []})
+        self.put_back(other)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.import_again()
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("same stamp", str(caught.exception))
+        self.assertEqual(dict(self.conn().execute(
+            "SELECT session_id, job0_verdict, stop_keys, finished_at "
+            "FROM loop_state").fetchone()), before)
 
 
 class BoardRow(_Sources, _Rules):
