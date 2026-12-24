@@ -180,13 +180,28 @@ class World:
             pass
         shutil.rmtree(self.directory, ignore_errors=True)
 
+    def record(self, ticket):
+        """The ticket's current record, through the gate's own reader."""
+        return self.done.record(ticket)
+
+    def set_answer(self, body, ticket=TICKET, comment_id="1001", author=OWNER):
+        """The owner's comment on the ticket: its body is the answer (or is not)."""
+        comments = self.tracker.comments.setdefault(ticket, [])
+        comments[:] = [one for one in comments
+                       if one.comment_id != comment_id]
+        comments.append(ifc.Comment(comment_id, author, "2026-12-20T09:00:00",
+                                    body=body, key=ticket))
+
     def issue(self, ticket=TICKET, **overrides):
         values = dict(landed_commit=COMMIT, landed_tree=TREE,
                       ruling_id=self.base["ruling_id"], sprint="s2",
                       residual=closure_record.scene_residual([]),
                       at=closure_record.SCENE_NOW)
         values.update(overrides)
-        return self.records.issue(ticket, **values)
+        issued = self.records.issue(ticket, **values)
+        self.set_answer(done_ask.done_line(ticket, issued.record.record_hash),
+                        ticket=ticket)
+        return issued
 
     def do_close(self, ticket=TICKET, **overrides):
         values = dict(source_id=SOURCE, ruling_id=self.base["ruling_id"],
@@ -318,6 +333,9 @@ class Grant(Base):
                                       "ticket": SECOND}])
         world.issue(TICKET)
         world.issue(SECOND)
+        world.set_answer(done_ask.done_line(
+            SECOND, world.record(SECOND).record_hash),
+            ticket=SECOND, comment_id="1002")
         first = world.do_close(TICKET)
         self.assertTrue(first.confirmed, first.as_dict())
         self.assertIsNotNone(world.register.grant("G-1").consumed_at)
@@ -376,11 +394,15 @@ class Own(Base):
 
 
 class Answer(Base):
-    def test_a_done_before_the_owner_s_comment_is_refused(self):
+    def test_a_comment_that_is_not_the_owner_s_line_is_refused(self):
+        # no comment at all on the ticket: there is no answer to read
         world = self.world(comments=False)
         world.issue()
-        refused = self.assertRefused("source_not_found", world.do_close)
-        self.assertIn("does not carry it", refused.detail)
+        world.set_answer(done_ask.done_line(
+            TICKET, world.record(TICKET).record_hash))
+        world.tracker.comments[TICKET] = []
+        refused = self.assertRefused(done_ask.ANSWER_NOT_GIVEN, world.do_close)
+        self.assertIn("no owner answer", refused.detail)
         self.assertEqual(world.tracker.keys, {})
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
@@ -436,7 +458,7 @@ class Ask(Base):
         again = world.done.ask([TICKET, SECOND])
         self.assertTrue(again.delivered, again.as_dict())
         asks = [one for one in world.tracker.comments[TICKET]
-                if first.record.record_hash in (one.body or "")]
+                if (one.body or "").startswith("comment: %s" % TICKET)]
         self.assertEqual(len(asks), 1)
 
     def test_a_batch_with_one_unrecorded_ticket_writes_nothing(self):
@@ -459,6 +481,67 @@ class Doubt(Base):
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
         self.assertIsNone(world.register.grant("G-1").consumed_at)
+
+
+class Answers(Base):
+    """The owner's one exact line, and every other text (the lead's ruling)."""
+
+    def test_a_no_is_no_answer(self):
+        world = self.world()
+        issued = world.issue()
+        world.set_answer("No, do not close.")
+        self.assertRefused(done_ask.ANSWER_NOT_GIVEN, world.do_close)
+        world.set_answer("")
+        self.assertRefused(done_ask.ANSWER_NOT_GIVEN, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+        # the exact line is the twin that closes
+        world.set_answer(done_ask.done_line(TICKET,
+                                           issued.record.record_hash))
+        self.assertTrue(world.do_close().confirmed)
+
+    def test_a_quoted_line_is_no_answer(self):
+        world = self.world()
+        issued = world.issue()
+        line = done_ask.done_line(TICKET, issued.record.record_hash)
+        for quoted in ('"%s"' % line, "> %s" % line,
+                       "The ask said: %s" % line,
+                       "`%s`" % line):
+            with self.subTest(body=quoted):
+                world.set_answer(quoted)
+                self.assertRefused(done_ask.ANSWER_NOT_GIVEN, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_another_ticket_s_line_is_refused(self):
+        world = self.world()
+        world.issue()
+        world.set_answer("DONE PROJ-8 %s" % ("f" * 64))
+        self.assertRefused(done_ask.ANSWER_WRONG_TICKET, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_an_old_record_s_line_is_refused(self):
+        world = self.world()
+        first = world.issue()
+        # another record supersedes it: the earlier line is an answer to an ask
+        # that is no longer current
+        second = world.issue(landed_commit="4" * 40)
+        self.assertNotEqual(first.record.record_hash,
+                            second.record.record_hash)
+        world.set_answer(done_ask.done_line(TICKET,
+                                           first.record.record_hash))
+        self.assertRefused(done_ask.ANSWER_OLD_RECORD, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_the_same_line_used_twice_closes_once(self):
+        world = self.world()
+        issued = world.issue()
+        line = done_ask.done_line(TICKET, issued.record.record_hash)
+        world.set_answer(line)
+        self.assertTrue(world.do_close().confirmed)
+        written = len(world.tracker.keys)
+        # the same line again: the ticket is already DONE, nothing is written
+        self.assertRefused(done_ask.TICKET_NOT_READY, world.do_close,
+                           intent_key="bvh:s6-done:PROJ-7:again")
+        self.assertEqual(len(world.tracker.keys), written)
 
 
 class Shapes(Base):

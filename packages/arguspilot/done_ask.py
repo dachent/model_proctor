@@ -90,10 +90,15 @@ DONE_WITHOUT_PR = "done_without_pr"
 ASK_NOT_DELIVERED = "ask_not_delivered"
 TICKET_NOT_READY = "ticket_not_ready"
 
+ANSWER_NOT_GIVEN = "answer_not_given"
+ANSWER_WRONG_TICKET = "answer_wrong_ticket"
+ANSWER_OLD_RECORD = "answer_old_record"
+
 CODES = (BATCH_REFUSED, RECORD_UNISSUED, RECORD_STALE, VERDICT_NOT_USABLE,
          FINDINGS_UNREADABLE, RESIDUAL_NOT_GIVEN, RESIDUAL_UNREADABLE,
          RESIDUAL_UNOWNED, CLOSE_AT_OWN_MERGE, DONE_WITHOUT_PR,
-         ASK_NOT_DELIVERED, TICKET_NOT_READY)
+         ASK_NOT_DELIVERED, TICKET_NOT_READY, ANSWER_NOT_GIVEN,
+         ANSWER_WRONG_TICKET, ANSWER_OLD_RECORD)
 REFUSALS = set(ifc.CODES) | set(CODES) | set(transition_wrapper.REFUSALS)
 #: Codes the stores and the register raise, which travel unchanged.
 STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
@@ -240,12 +245,58 @@ def done_key(ticket, record_hash):
                                 (record_hash or "")[:12])
 
 
+def done_line(ticket, record_hash):
+    """The one line the owner answers with: `DONE <KEY> <record hash>`.
+
+    Exact, one line, in the owner's own comment: any other text is no approval,
+    and `No, do not close` least of all. The hash binds the answer to the record
+    it was asked about, so a new record needs a new line.
+    """
+    return "DONE %s %s" % (ticket, record_hash or "")
+
+
+def answer_lines(body):
+    """Every `DONE <KEY> <hash>` line of one comment, stripped, in order."""
+    out = []
+    for line in str(body or "").replace("\r\n", "\n").split("\n"):
+        stripped = line.strip()
+        if not stripped.upper().startswith("DONE "):
+            continue
+        parts = stripped.split()
+        if len(parts) == 3 and parts[0].upper() == "DONE":
+            out.append((parts[1], parts[2]))
+    return out
+
+
+def read_answer(body, ticket, record_hash):
+    """(ok, code): is this comment exactly the answer for this record?
+
+    The line is exact: three tokens, the ticket and the record's hash. A quoted
+    line (`"DONE …"` or `> DONE …`) is not the line — it never parses — so a
+    quotation of the ask approves nothing. A line for another ticket and a line
+    carrying another record's hash are named apart, and a comment with no such
+    line (a question, a `No, do not close`, an empty one) is `answer_not_given`.
+    """
+    lines = answer_lines(body)
+    if not lines:
+        return False, ANSWER_NOT_GIVEN
+    other_ticket = [one for one in lines if one[0] != ticket]
+    if other_ticket and not [one for one in lines if one[0] == ticket]:
+        return False, ANSWER_WRONG_TICKET
+    mine = [one for one in lines if one[0] == ticket]
+    if not mine:
+        return False, ANSWER_WRONG_TICKET
+    if not any(hash_value == record_hash for _key, hash_value in mine):
+        return False, ANSWER_OLD_RECORD
+    return True, None
+
+
 def ask_body(ticket, record, verdict, items):
     """One ask, posted as the adapter's `comment` note: kind, ticket, then text.
 
     The first token is the object's kind (P01's `kind_of_body`), which is how
     `lookup_by_key` can answer what the object is; the record hash is on its own
-    line so the ask names what it asks for.
+    line, and the last line is the exact line to answer with.
     """
     lines = ["record: %s" % (record.record_hash if record else "-"),
              "verdict: %s" % (verdict.verdict if verdict else "-"),
@@ -253,9 +304,10 @@ def ask_body(ticket, record, verdict, items):
     for one in items or ():
         lines.append("- %s" % one)
     lines.extend(["",
-                  "This ask is for Done on %s only. Answer on this ticket, from "
-                  "the owner account, and the harness closes on that comment."
-                  % ticket])
+                  "This ask is for Done on %s only. Answer in your own comment "
+                  "on this ticket, with exactly this line and nothing else:"
+                  % ticket,
+                  done_line(ticket, record.record_hash if record else "")])
     return jira_adapter.comment_note(ticket, "\n" + "\n".join(lines))
 
 
@@ -380,6 +432,42 @@ class DoneGate:
                 "the record was issued for a verdict that has moved (CLO-1 R11)"
                 % (record.verdict_id, latest["id"] if latest else None))
         return answer
+
+    # -- the owner's answer ------------------------------------------------
+    def _answer(self, ticket, source_id, record_hash):
+        """The act is the owner's one exact line, bound to this record's hash.
+
+        `DONE <KEY> <record hash>`, one line, in the comment the source names
+        and by the owner's own account (P01's wrapper checks the author). Any
+        other text is no approval; a line for another ticket, a line carrying
+        another record's hash and a quoted or absent line are named apart. A new
+        record needs a new line, because the hash is part of it.
+        """
+        comment_id = str(source_id).rsplit(":", 1)[-1]
+        comments = self._adapter.read_comments(ticket)
+        matches = [one for one in comments if one.comment_id == comment_id]
+        if not matches:
+            raise DoneRefused(
+                "close", ANSWER_NOT_GIVEN,
+                "%s is not on %s: there is no owner answer to read (AUT-2)"
+                % (source_id, ticket))
+        ok, code = read_answer(matches[0].body, ticket, record_hash)
+        if ok:
+            return matches[0]
+        if code == ANSWER_WRONG_TICKET:
+            raise DoneRefused(
+                "close", code,
+                "the answer on %s names another ticket: one Done is one "
+                "ticket's line" % (ticket,))
+        if code == ANSWER_OLD_RECORD:
+            raise DoneRefused(
+                "close", code,
+                "the answer names another record's hash, so it is an answer to "
+                "an earlier ask: a new record needs a new line (CLO-1 R11)")
+        raise DoneRefused(
+            "close", ANSWER_NOT_GIVEN,
+            "the comment %s carries no `DONE %s %s` line of its own: any other "
+            "text is no approval" % (source_id, ticket, record_hash))
 
     def _findings(self, ticket, call):
         reading = self._records._store.findings(self._conn, ticket)
@@ -605,6 +693,7 @@ class DoneGate:
         if not current:
             raise DoneRefused("close", RECORD_STALE,
                               "%s: the record is not current" % why)
+        self._answer(ticket, source, record.record_hash)
         self._findings(ticket, "close")
         self._residuals(ticket, residual, git, "close", residual_options)
         state = self._ledger.current_state(self._conn, "ticket", ticket)
@@ -828,13 +917,32 @@ def run_scene(scene):
             return {"case": case, "issued": _scene_issue(world, scene).as_dict()}
         if case == "replay":
             return dict(case=case, **replay_close(scene.get("rows") or ()))
-        if scene.get("record", True):
-            _scene_issue(world, scene)
+        issued = None
+        if case != "ask" and scene.get("record", True):
+            issued = _scene_issue(world, scene)
         if case == "ask":
+            if scene.get("record", True):
+                _scene_issue(world, scene)
             tickets = scene.get("batch") or [scene.get("ticket")
                                             or SCENE_TICKET]
             return {"case": case, "ask": world["done"].ask(tickets).as_dict()}
         if case == "close":
+            ticket = (scene.get("batch") or [scene.get("ticket")
+                                            or SCENE_TICKET])[0]
+            answer = scene.get("answer")
+            if answer is None and issued is not None:
+                answer = done_line(ticket, issued.record.record_hash)
+            if answer is not None:
+                comments = world["transport"].scene.setdefault("comments", [])
+                row = {"id": SCENE_COMMENT,
+                       "author": {"accountId": scene.get("answer_by")
+                                  or SCENE_OWNER},
+                       "created": "2026-12-20T09:00:00", "body": answer}
+                if scene.get("answer_comment"):
+                    row["id"] = scene["answer_comment"]
+                comments[:] = [one for one in comments
+                               if str(one.get("id")) != str(row["id"])]
+                comments.append(row)
             closed = world["done"].close(
                 scene.get("batch") or [scene.get("ticket") or SCENE_TICKET],
                 scene.get("source") or "jira:comment:%s" % SCENE_COMMENT,
