@@ -434,10 +434,29 @@ def main(argv=None):
     if args.command == "remove":
         previous = None
         if args.state:
-            previous = json.loads(args.state.read_text(encoding="utf-8"))
-        print(json.dumps({"removed": remove_lock(args.release, args.principal, previous)},
-                         indent=2))
-        return 0
+            # `set` writes the whole record (release, acl_applied, previous, ...);
+            # `remove` needs the `previous` map inside it. A bare map (an older
+            # hand-written state) is still accepted. Without this the CLI passed
+            # the record as the map, matched no path, and removed the merged ACE
+            # without putting a pre-existing deny back (CARRY:18).
+            try:
+                body = json.loads(args.state.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                print(json.dumps({"error": "state_unreadable",
+                                  "detail": "%s: %s" % (type(exc).__name__, exc)},
+                                 indent=2))
+                return 1
+            previous = (body.get("previous")
+                        if isinstance(body, dict) and "previous" in body else body)
+            if previous is not None and not isinstance(previous, dict):
+                print(json.dumps({"error": "state_shape",
+                                  "detail": "the state names no `previous` map "
+                                            "(it is %r)" % (type(previous).__name__,)},
+                                 indent=2))
+                return 1
+        rows = remove_lock(args.release, args.principal, previous)
+        print(json.dumps({"removed": rows}, indent=2))
+        return 1 if any(row.get("error") for row in rows) else 0
     record = set_lock(args.release, args.principal)
     print(json.dumps(record, indent=2))
     if record.get("error") or not record["acl_applied"]:

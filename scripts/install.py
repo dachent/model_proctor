@@ -243,10 +243,30 @@ def harden_acl(path, principal):
         yield f"agents.json ACL hardened (Admins:F, {principal}:R)"
 
 
+def _governor():
+    """`packages/arguspilot/gov/install_release.py` -- the governor's own installer (S7a).
+
+    Loaded by path: the governor's installer is not a flat-install file, and this
+    script stays the one entry point for both installs (ruling R-S2-4: the
+    installer goes here or into the governor's package, and no new file lands in
+    `scripts/`).
+    """
+    import importlib.util
+    path = ROOT / "packages" / "arguspilot" / "gov" / "install_release.py"
+    if not path.is_file():
+        raise SystemExit(f"install.py: no governor installer at {path} "
+                         "(the flat install carries no governor release)")
+    spec = importlib.util.spec_from_file_location("_governor_install", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def main(argv=()):
     """Install. `argv` holds the flag list only (see `__main__`); the default
     keeps `main()` callers — the test suites — from inheriting unittest's own
     argv."""
+    argv = list(argv)
     parser = argparse.ArgumentParser(
         prog="install.py",
         description="Install the model-proctor harness into C:\\Tools\\model-proctor.")
@@ -261,7 +281,31 @@ def main(argv=()):
     parser.add_argument(
         "--skills-dir", type=Path, default=None,
         help="install skills here instead of %%USERPROFILE%%\\.kimi-code\\skills")
+    parser.add_argument(
+        "--governor-release", default=None, metavar="REVISION",
+        help="export, lock and authorize one governor release from this revision "
+             "(the governor's own install; only --gov-root is written)")
+    parser.add_argument(
+        "--gov-root", type=Path, default=None,
+        help="with --governor-release: the governor root to install under")
+    parser.add_argument(
+        "--repo-root", type=Path, default=None,
+        help="with --governor-release: the checkout the release is cut from")
+    parser.add_argument(
+        "--principal", default=None,
+        help="with --governor-release: the login the release is locked against")
     args = parser.parse_args(list(argv))
+    if args.governor_release:
+        if args.gov_root is None:
+            parser.error("--governor-release needs --gov-root")
+        governor = _governor()
+        forwarded = ["--governor-release", args.governor_release,
+                     "--gov-root", str(args.gov_root)]
+        if args.repo_root is not None:
+            forwarded += ["--repo-root", str(args.repo_root)]
+        if args.principal is not None:
+            forwarded += ["--principal", args.principal]
+        return governor.main(forwarded)
     tool_dir = args.tool_dir or TOOL_DIR
     skills_dir = args.skills_dir or Path(_paths().get("skills"))
 
