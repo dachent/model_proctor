@@ -107,6 +107,25 @@ def _items(record, result) -> List[List[Any]]:
     return out
 
 
+def _waivers_ok(record, waivers) -> Dict[str, str]:
+    """Every waiver needs an owner source, and that is answered before anything.
+
+    The compare checks the same list (`ab._waivers`, `ab._owner_source`) but only
+    once it reaches its item table: a verdict that stops earlier -- a red test in
+    B, a stale A -- would reach the store with a waiver nobody owns, and the store
+    would write it. So the store asks first, with the compare's own answer and its
+    own code, and writes nothing when the answer is no.
+    """
+    named = dict(waivers) if waivers is not None else ab._waivers(
+        (record or {}).get("spec"))
+    for item in sorted(named):
+        if not ab._owner_source(named[item]):
+            raise ab.AbRefused("invalid_waiver",
+                               "a waiver needs an owner source id, and %r names %r"
+                               % (item, named[item]))
+    return named
+
+
 def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
           waivers: Optional[Dict[str, str]] = None, at: str = "") -> Dict[str, Any]:
     """Run the compare and write every attempt, then the verdict, or nothing."""
@@ -117,6 +136,7 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
     if sprint != named:
         raise ab.AbRefused("verdict_differs",
                            "the store names sprint %r, the record %r" % (sprint, named))
+    waivers = _waivers_ok(record, waivers)
     result = ab.compare(record, waivers=waivers)
     if not _storable(result):
         raise ab.AbRefused(result.reason,
