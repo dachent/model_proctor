@@ -388,13 +388,17 @@ class Load(_Base):
         path = self.write("c.json", "")
         with self.assertRaises(gate_base.InputRefused) as ctx:
             project_config.load(path)
-        self.assertEqual(ctx.exception.code, "input_empty")
+        self.assertEqual(ctx.exception.code, "inputs_incomplete")
+        self.assertIn("input_empty", ctx.exception.detail)
         self.assertEqual(ctx.exception.counts["read"], 0)
+        self.assertEqual(ctx.exception.counts["failed"], 1)
 
     def test_a_missing_config_file_refuses(self):
         with self.assertRaises(gate_base.InputRefused) as ctx:
             project_config.load(self.tmp / "absent.json")
-        self.assertEqual(ctx.exception.code, "input_missing")
+        self.assertEqual(ctx.exception.code, "inputs_incomplete")
+        self.assertIn("input_missing", ctx.exception.detail)
+        self.assertEqual(ctx.exception.counts["read"], 0)
 
     def test_a_config_that_is_not_json_refuses(self):
         path = self.write("c.json", "{not json")
@@ -435,7 +439,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         report = json.loads(done.stdout)
         self.assertEqual(report["code"], ifc.SCHEMA_REFUSED)
-        self.assertIn("project_id", report["detail"])
+        self.assertEqual(report["field"], "project_id")
 
 
 class Shape(unittest.TestCase):
