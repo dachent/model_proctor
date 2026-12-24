@@ -20,8 +20,10 @@ session question carries the same fact as `pending:loop_bind`).
 
 The steps are: bind, rebind (one session onto a second dir), a second session
 (one dir onto another session), `job0` with NOMINAL, ESCALATED (with stops),
-LOCKED, UNKNOWN and DRIFT, `clear`, `notify`, time forward, and a tick — or no
-tick, so several commands pile up in one tick and some ticks come late.
+LOCKED, UNKNOWN and DRIFT, `clear`, `notify`, a bind the store must refuse
+(the same value through loopctl on both sides), an old loopctl copy's write
+followed by an import, time forward, and a tick — or no tick, so several
+commands pile up in one tick and some ticks come late.
 
 One failure may be injected per sequence, by name, always on side B and always
 through B's own code, never by editing a file it reads:
@@ -38,15 +40,11 @@ through B's own code, never by editing a file it reads:
 
 At the end the failures are over: the queue is ticked until a tick takes
 nothing (at most ten), equality of answer and reason is demanded there, then
-two clean runs a second apart on every bound dir, and equality again. Two
-differences stay, each named by state and reason family and never by seed:
-
-  a run whose own stamp lies in the future — the store clamps it to the moment
-  its request was written and the files take the stamp as written, so the store
-  reads it older by exactly the lie; and
-  a stranded bind row whose loop the board has never named — the row keeps no
-  payload, so the store cannot tell whose bind it is, while the files applied
-  it at once.
+two clean runs a second apart on every bound dir, and equality again. One
+difference stays, named by state and reason family and never by seed: a run
+whose own stamp lies in the future — the store clamps it to the moment its
+request was written and the files take the stamp as written, so the store
+reads it older by exactly the lie.
 
 The suite runs a fixed list (one sequence per failure, three without); the
 wider sweep is the script's own mode, one sequence per process at a time:
@@ -54,6 +52,7 @@ wider sweep is the script's own mode, one sequence per process at a time:
     TWIN_SEQUENCES=250 TWIN_FAILURES=1 python test_twin.py 11
 """
 import json
+import hashlib
 import os
 import random
 import shutil
@@ -232,9 +231,17 @@ def _draw(rng, bound):
         return {"kind": "clear", "dir": name,
                 "key": rng.choice(["K1", "K2", "K3"]),
                 "reason": "owner reviewed"}
-    if roll < 0.88:
+    if roll < 0.86:
         return {"kind": "notify", "session": rng.choice(SESSIONS)}
-    if roll < 0.94:
+    if roll < 0.90:
+        return {"kind": "bad_bind", "dir": rng.choice(DIRS),
+                "session": rng.choice(SESSIONS)}
+    if roll < 0.93:
+        return {"kind": "old_write", "dir": rng.choice(DIRS),
+                "session": rng.choice(SESSIONS),
+                "max_age": rng.choice([600_000, 30_000]),
+                "keys": list(rng.choice([["K1"], ["K1", "K2"], ["K3"]]))}
+    if roll < 0.96:
         return {"kind": "forward", "ms": rng.choice([1_000, 60_000, 650_000])}
     return {"kind": "tick"}
 
@@ -253,12 +260,101 @@ def _run_record(clock, step):
             "journal": None, "summary_sha256": "d" * 64}
 
 
+def _quiet(side):
+    """Tick until a tick takes nothing (at most eight); True when it is empty."""
+    if side.mode() != loop_state.MODE_CONTROL:
+        return True
+    for _attempt in range(8):
+        answers, named = side.commands().take()
+        if not answers and not named:
+            return True
+    return False
+
+
+def _stored_run(side, name):
+    """The store's own Job-0 record for one dir, as its board carries it."""
+    try:
+        snapshot = state_service.read_snapshot(side._store().state_root)
+        loops = (((snapshot.payload or {}).get("parts") or {})
+                 .get("loop") or {}).get("loops") or {}
+        entry = loops.get(loop_state.loop_id_of(side.dirs[name])) or {}
+        return entry.get("job0") or {}
+    except Exception:
+        return {}
+
+
+def _old_tool_write(side, name, session, max_age, run, clock):
+    """What a files-mode loopctl copy writes: installed.json and last_run.json.
+
+    The same files the old tool writes beside a store: its own binding document
+    and a run record. Nothing else is touched, and no mode is asked.
+    """
+    state_dir = side.dirs[name]
+    spec = loop_spec.LoopSpec(session_id=session, state_dir=str(state_dir),
+                              job0_max_age_ms=max_age)
+    prompt = loop_spec.render_prompt(spec)
+    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    document = loopctl._bind_document(spec, state_dir, None, clock.ms, prompt,
+                                      digest)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "installed.json").write_text(json.dumps(document),
+                                              encoding="utf-8")
+    (state_dir / "job0").mkdir(parents=True, exist_ok=True)
+    (state_dir / "job0" / "last_run.json").write_text(json.dumps(run),
+                                                      encoding="utf-8")
+
+
+def _old_write(a, b, step, clock):
+    """The old tool's write on both sides, then B's import of it (B1).
+
+    A files-mode root is written at once; a store-mode root takes the same
+    files through `loopctl import --state-dir`, which must accept them. The
+    step is applied only where the two sides already answer alike for the
+    session and no request is waiting: a busy root is a different question, and
+    the twin has covered it in the steps before.
+    """
+    session = step["session"]
+    if not _quiet(b):
+        return
+    before = (a.gate(session=session), b.gate(session=session))
+    if before[0] != before[1]:
+        return
+    clock.ms += 1_000
+    stored = _stored_run(b, step["dir"]).get("finished_at")
+    stamp = clock.ms
+    if isinstance(stored, int) and not isinstance(stored, bool) \
+            and stored >= stamp:
+        stamp = stored + 1_000            # a clock set back still writes later
+    run = {"finished_at": stamp, "verdict": "ESCALATED", "reason": "twin",
+           "stops": len(step["keys"]), "stop_keys": list(step["keys"]),
+           "findings": len(step["keys"]), "wires": [], "wire_bytes": 0}
+    for side in (a, b):
+        _old_tool_write(side, step["dir"], session, step["max_age"], run, clock)
+    if b.mode() == loop_state.MODE_CONTROL:
+        try:
+            loopctl.import_files(state_root=str(b.root),
+                                 state_dirs=[str(b.dirs[step["dir"]])])
+        except SystemExit as exc:
+            raise AssertionError("the import refused a quiet old write: %s"
+                                 % exc)
+    b.tick()
+
+
 def _apply(step, a, b, clock):
     """The same step on both sides; a tick is B's alone (A has none)."""
     kind = step["kind"]
     if kind in ("bind", "rebind", "second"):
         for side in (a, b):
             side.bind(step["dir"], step["session"], step["max_age"])
+    elif kind == "bad_bind":
+        # B2's value: both sides must refuse it before anything is written
+        for side in (a, b):
+            try:
+                side.bind(step["dir"], step["session"], 500_000.5)
+            except SystemExit:
+                pass
+    elif kind == "old_write":
+        _old_write(a, b, step, clock)
     elif kind == "job0":
         run = _run_record(clock, step)
         for side in (a, b):
@@ -453,7 +549,6 @@ class FileAway(Failure):
         super().__init__(a, b, clock, variant)
         self.path = None
         self.hold = None
-        self.session = None
         self.stage = 0
 
     def post(self, step=None):
@@ -465,9 +560,6 @@ class FileAway(Failure):
             def wrapper(request, revision, digest):
                 if state["armed"] and request.verb in loop_state.HANDLER_VERBS:
                     state["armed"] = False
-                    if request.verb == "loop_bind":
-                        document = (request.payload or {}).get("installed") or {}
-                        self.session = document.get("session_id")
                     path = (self.b.spool_root / request.sid /
                             ("req-%s.json" % request.request_id))
                     if path.is_file():
@@ -698,48 +790,6 @@ def _same(bound_session, asked):
     return str(bound_session).casefold() == str(asked).casefold()
 
 
-def _stranded_bind(out, kind, name, left, right, side):
-    """The second named exception: the session whose own bind is the stranded one.
-
-    A bind claimed and then away keeps no payload, so the store cannot tell
-    whose it is; when the asker already has another loop, the gate answers with
-    that loop's words while the files hold the stranded binding too. It is
-    excused only for that exact session — the twin drew its bind and recorded
-    it — only where the loop the board does not name is the one that row was
-    writing (a rebind of a loop the board names is no exception: with H1 the
-    gate blocks it), and only when the files are blocked and the store is open
-    with ok's words. Never for `not_bound`: an unbound session is a pass, and a
-    pass is where a looser store would hide.
-    """
-    if kind != "session" or left[0]:
-        return False
-    wanted = out.get("stranded_session")
-    if not wanted or not _same(wanted, name):
-        return False
-    if not (right[0] and str(right[1]).startswith("ok")):
-        return False
-    return _unknown_loop_stranded(side)
-
-
-def _unknown_loop_stranded(side):
-    """True when a bind row is stranded in a folder no loop of the board owns."""
-    try:
-        rows, _why = loop_state._store_rows(side.db)
-        stranded = {row[4] for row in (rows or {}).values()
-                    if row[0] == "received" and row[3] == "loop_bind"}
-        if not stranded:
-            return False
-        snapshot = state_service.read_snapshot(side._store().state_root)
-        loop_part = ((snapshot.payload or {}).get("parts") or {}).get(
-            "loop") or {}
-        known = {loop_state.sid_for(str(entry.get("loop_id") or key))
-                 for key, entry in (loop_part.get("loops") or {}).items()
-                 if isinstance(entry, dict)}
-        return bool(stranded - known)
-    except Exception:
-        return False
-
-
 def _seed(base):
     files_root, store_root = base / "files", base / "store"
     files = {name: files_root / name for name in DIRS}
@@ -756,9 +806,9 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
     steps = STEPS if steps is None else steps
     out = {"seed": seed, "failure": failure, "compared": 0,
            "files_questions": 0, "not_files": [], "differences": 0,
-           "allowed": 0, "unknown": 0, "clamped": 0, "stranded": 0,
+           "allowed": 0, "unknown": 0, "clamped": 0,
            "found": [],
-           "allowed_found": [], "clamped_found": [], "stranded_found": [],
+           "allowed_found": [], "clamped_found": [],
            "log": []}
     #: dirs whose last written run claims a finish later than its write
     future = set()
@@ -827,14 +877,6 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                     # reads it older than the files do — by the lie, no more.
                     out["clamped"] += 1
                     out["clamped_found"].append(item)
-                    continue
-                if _stranded_bind(out, kind, name, left, right, b):
-                    # the second named exception: a stranded bind row whose
-                    # loop the board has never named. The row keeps no payload,
-                    # so the store cannot tie it to this session; the files,
-                    # which applied the bind at once, can.
-                    out["stranded"] += 1
-                    out["stranded_found"].append(item)
                     continue
                 if final:
                     # the end demands equality of answer AND reason, after the
@@ -934,13 +976,10 @@ def run_sequence(seed, failure=None, steps=None, tmp=None):
                         future.add(step["dir"])
                     else:
                         future.discard(step["dir"])
+                if step["kind"] == "old_write":
+                    future.add(step["dir"])
                 if active is not None:
                     active.post(step)
-                if (isinstance(active, FileAway) and active.session
-                        and not out.get("stranded_session")):
-                    # the twin drew this bind: it knows the session the store
-                    # cannot read from the row (H2b)
-                    out["stranded_session"] = active.session
                 out["log"].append(str(step))
                 compare()
                 if active is not None and active.done:
@@ -997,7 +1036,7 @@ def _run(cmd, env, inp=None):
 class TwinTest(unittest.TestCase):
     def test_the_fixed_list_answers_the_same_at_the_end(self):
         compared = files = allowed = unknown = differences = 0
-        clamped = stranded = 0
+        clamped = 0
         found = []
         started = time.monotonic()
         for seed, failure in FIXED:
@@ -1007,16 +1046,15 @@ class TwinTest(unittest.TestCase):
             allowed += out["allowed"]
             unknown += out["unknown"]
             clamped += out["clamped"]
-            stranded += out["stranded"]
             differences += out["differences"]
             found.extend(out["found"])
             self.assertEqual(out["not_files"], [],
                              "a gate question left files mode")
             self.assertEqual(differences, 0, out["found"][:3])
         print("twin fixed: %d sequences, %d comparisons (%d in files mode), "
-              "%d differences (%d allowed, %d unknown, %d clamped, %d stranded), %.1f s"
+              "%d differences (%d allowed, %d unknown, %d clamped), %.1f s"
               % (len(FIXED), compared, files, differences, allowed, unknown,
-                 clamped, stranded, time.monotonic() - started))
+                 clamped, time.monotonic() - started))
         self.assertEqual(found, [], found[:3])
         self.assertEqual(files, compared)
 
