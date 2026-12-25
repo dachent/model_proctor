@@ -35,7 +35,7 @@ class Outputs(unittest.TestCase):
                 (REPO_ROOT / "docs" / "ab" / "manifest.json").read_text(
                     encoding="utf-8"))
             written = sorted(path.relative_to(scratch).as_posix()
-                             for path in Path(scratch).rglob("*.json"))
+                             for path in (Path(scratch) / "replay").glob("*.json"))
             self.assertEqual(written, sorted(manifest["outputs"]))
             self.assertEqual(len(documents), 4)
             for document in documents:
@@ -52,7 +52,8 @@ class Outputs(unittest.TestCase):
                     self.assertGreater(case["rows"], 5)
                     self.assertRegex(case["sha256"], "^[0-9a-f]{64}$")
                 on_disk = json.loads(
-                    (Path(scratch) / document["path"]).read_text(encoding="utf-8"))
+                    (Path(scratch) / replay_outputs.OUTPUT_PATHS[
+                        document["family"]]).read_text(encoding="utf-8"))
                 self.assertEqual(on_disk, document)
 
     # Red: a verdict that leaned on a sidecar names no file, and a sidecar that is
@@ -117,7 +118,7 @@ class Families(unittest.TestCase):
         for document in documents:
             family = document["family"]
             self.assertEqual(document["verdict"], "not_measured", family)
-            self.assertIsNone(document["detector"])
+            self.assertIn("no detector", document["reason"])
             self.assertEqual(document["owner_step"], STEPS[family])
             self.assertEqual(document["reason"], shipped_reason(family))
             self.assertIn(STEPS[family], document["reason"])
@@ -154,7 +155,6 @@ class Families(unittest.TestCase):
         # the runner's own word: a case nobody has an expectation for is not a
         # pass, and a family whose cases are all not_measured is INCOMPLETE
         self.assertEqual(document["verdict"], "INCOMPLETE")
-        self.assertEqual(document["detector"], "detectors:fires")
         self.assertEqual(document["owner_step"], "S6")
         case = {one["case_id"]: one for one in document["cases"]}["R3-unit"]
         self.assertEqual(case["status"], "not_measured")
@@ -204,9 +204,10 @@ class OneRun(unittest.TestCase):
             second = replay_outputs.produce(corpus, out, families=["R1"])
             self.assertEqual([path.name for path in (out / "replay").iterdir()],
                              ["r1.json"])
-            self.assertNotEqual(second[0]["run_id"], first["run_id"])
+            self.assertEqual(len(second), 1)
             self.assertEqual(sorted(path.name for path in out.iterdir()),
-                             ["replay"], "a staged folder was left behind")
+                             ["replay", "run.json"],
+                             "a staged folder was left behind")
 
     def test_a_refused_run_leaves_no_file_of_the_run_before(self):
         with tempfile.TemporaryDirectory(prefix="replay-run-") as scratch:
@@ -223,14 +224,27 @@ class OneRun(unittest.TestCase):
             self.assertFalse((out / "replay").exists(),
                              "a file of the run before survived a refusal")
 
-    def test_every_file_names_its_run_and_its_corpus(self):
+    # Red: a run id (or a time, or a path) inside the file an arm is compared by
+    # makes two runs of one tree unable to agree.
+    def test_two_runs_on_one_tree_are_byte_equal_and_run_json_names_them(self):
         with tempfile.TemporaryDirectory(prefix="replay-run-") as scratch:
-            documents = replay_outputs.produce(CORPUS, Path(scratch) / "out")
-        runs = {document["run_id"] for document in documents}
-        self.assertEqual(len(runs), 1, runs)
-        self.assertRegex(runs.pop(), "^[0-9a-f]{16}$")
-        digests = {document["corpus_sha256"] for document in documents}
-        self.assertEqual(len(digests), 1, digests)
+            first = replay_outputs.produce(CORPUS, Path(scratch) / "a")
+            second = replay_outputs.produce(CORPUS, Path(scratch) / "b")
+            for family in replay_outputs.FAMILIES:
+                one = (Path(scratch) / "a" / replay_outputs.OUTPUT_PATHS[family])
+                two = (Path(scratch) / "b" / replay_outputs.OUTPUT_PATHS[family])
+                self.assertEqual(one.read_bytes(), two.read_bytes(), family)
+            run = json.loads((Path(scratch) / "a" / "run.json").read_text(
+                encoding="utf-8"))
+            other = json.loads((Path(scratch) / "b" / "run.json").read_text(
+                encoding="utf-8"))
+        self.assertRegex(run["run_id"], "^[0-9a-f]{16}$")
+        self.assertNotEqual(run["run_id"], other["run_id"])
+        self.assertEqual(sorted(run["outputs"]),
+                         sorted(replay_outputs.OUTPUT_PATHS.values()))
+        for relative, digest in run["outputs"].items():
+            self.assertRegex(digest, "^[0-9a-f]{64}$")
+        digests = {document["corpus_sha256"] for document in first + second}
         self.assertEqual(digests.pop(), replay_outputs.corpus_digest(CORPUS))
 
 
@@ -252,19 +266,21 @@ class Notes(unittest.TestCase):
 
     # Red: a detector that ends the process takes the run with it -- exit 0 and
     # no files at all.
-    def test_a_detector_that_ends_the_process_is_that_family_s_fail(self):
+    def test_a_detector_that_ends_the_run_is_refused_by_code(self):
         with tempfile.TemporaryDirectory(prefix="replay-note-") as scratch:
             corpus = _corpus.write(Path(scratch) / "corpus",
                                    expectations=_corpus.expectations())
-            documents = replay_outputs.produce(
-                corpus, Path(scratch) / "out",
-                detectors={"R4": "detectors:ends"}, detector_dirs=[str(FIXTURES)])
-        by_family = {document["family"]: document for document in documents}
-        self.assertEqual(by_family["R4"]["verdict"], "FAIL")
-        self.assertTrue(by_family["R4"]["cases"])
-        for case in by_family["R4"]["cases"]:
-            self.assertIn("ended the run", case["detail"])
-        self.assertEqual(replay_outputs.exit_code(documents), 1)
+            out = Path(scratch) / "out"
+            for label, code in (("detectors:ends", "detector_ended"),
+                                ("detectors_dying:fires", "detector_failed")):
+                with self.subTest(label):
+                    with self.assertRaises(replay_outputs.OutputsRefused) as caught:
+                        replay_outputs.produce(corpus, out,
+                                               detectors={"R4": label},
+                                               detector_dirs=[str(FIXTURES)])
+                    self.assertEqual(caught.exception.code, code)
+                    self.assertFalse((out / "replay").exists(),
+                                     "a refused run left a folder")
 
     # Red: a green job beside a family that failed, because produce exits 0.
     def test_a_file_that_says_fail_makes_the_command_exit_one(self):
@@ -347,7 +363,7 @@ class Refusals(unittest.TestCase):
                                        detectors={"R1": "detectors:fires"},
                                        detector_dirs=[str(FIXTURES)])
             self.assertEqual(caught.exception.code, "expectations_unreadable")
-            self.assertFalse((root / "out").exists())
+            self.assertFalse((root / "out" / "replay").exists())
 
 
 class Command(unittest.TestCase):
@@ -363,7 +379,8 @@ class Command(unittest.TestCase):
                 env=dict(os.environ, PYTHONIOENCODING="utf-8"))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             written = sorted(path.relative_to(Path(scratch) / "out").as_posix()
-                             for path in (Path(scratch) / "out").rglob("*.json"))
+                             for path in (Path(scratch) / "out" / "replay"
+                                          ).glob("*.json"))
             manifest = json.loads(
                 (REPO_ROOT / "docs" / "ab" / "manifest.json").read_text(
                     encoding="utf-8"))
@@ -379,15 +396,16 @@ class Command(unittest.TestCase):
             good = run_module("replay_outputs.py", "produce",
                               "--corpus", str(CORPUS), "--out", str(out))
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-            self.assertEqual(
-                sorted(json.loads(good.stdout)),
-                ["R1", "R12", "R3", "R4"])
+            printed = json.loads(good.stdout)
+            self.assertEqual(sorted(printed), ["R1", "R12", "R3", "R4", "run_id"])
+            self.assertRegex(printed["run_id"], "^[0-9a-f]{16}$")
             self.assertTrue((out / "replay" / "r3.json").is_file())
             bad = run_module("replay_outputs.py", "produce",
                              "--corpus", str(Path(scratch) / "nowhere"),
                              "--out", str(Path(scratch) / "other"))
             self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
             self.assertEqual(json.loads(bad.stdout)["code"], "corpus_missing")
+            self.assertTrue((out / "run.json").is_file())
 
 
 if __name__ == "__main__":

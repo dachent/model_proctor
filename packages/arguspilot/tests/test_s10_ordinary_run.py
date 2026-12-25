@@ -73,7 +73,7 @@ class OrdinaryRun(unittest.TestCase):
             # the four files, at the paths the manifest names, by what is in them
             named = json.loads(MANIFEST.read_text(encoding="utf-8"))["outputs"]
             written = sorted(path.relative_to(out).as_posix()
-                             for path in out.rglob("*.json"))
+                             for path in (out / "replay").glob("*.json"))
             self.assertEqual(written, sorted(named))
             digest = replay_outputs.corpus_digest(CORPUS)
             steps = {"r1": "S2", "r3": "S6", "r4": "S7a", "r12": "S7a"}
@@ -87,6 +87,7 @@ class OrdinaryRun(unittest.TestCase):
                 self.assertIn("no detector", document["reason"], path)
                 self.assertEqual(document["cases"][0]["status"], "not_measured")
                 self.assertNotIn('"text"', (out / path).read_text(encoding="utf-8"))
+            self.assertTrue((out / "run.json").is_file())
 
             # the lease is back, and nothing is waiting for a page
             store = lease_store.LeaseStore(database)
