@@ -207,11 +207,28 @@ in its own letters, is `ticket_unknown`.
 **Ownership.** The ticket being closed owns nothing; a residual is owned only by
 another ticket that exists and is not `DONE`. One refusal per unowned residual.
 
+**The landed commit is required** (`landed_commit`, 40 lower-case hex, checked
+before any read): a close is certified at the commit it landed (L3). Every run
+read must carry that sha; a run of another tree is a failed source, never an
+answer (L4). A moment is UTC with `Z` and is parsed; anything else is unknown and
+heals nothing (L5).
+
 **The branch.** The local head is `refs/heads/<the ledger's branch>`, never the
-worktree's HEAD. `complete` means that head is contained in the landed commit. The
-objects are fetched first, bounded to that branch and the remote's head, and a git
-that cannot answer is `cannot tell` — a **failed** source with its reason, never
-"not contained".
+worktree's HEAD. **With a landed commit the only pass is: the landed commit
+contains the local head, and the remote head of that branch too when the branch
+still exists** (L1) — a pushed branch the landed commit does not contain is
+unpushed work. The landed commit itself is fetched first and then, if the remote
+refuses it, every head (L2); a missing branch is an answer, not an error, so the
+every-day merge (into `main` or `integration/s2`, branch kept or deleted) passes in
+a worktree that was never fetched. A git that cannot answer is `cannot tell` — a
+**failed** source with its reason, never "not contained". Git runs with
+`GIT_TERMINAL_PROMPT=0` and the clean environment of `core/ab_git`, so a remote that
+wants a password cannot hang the close (L7).
+
+**The caller's own writes.** `own_intents` names exact intent ids the caller is
+settling in its own unit; they come back as `Result.settling` — `(intent_id, kind,
+state)` — and are not residuals. An id that is not an open write **of this ticket**
+is refused `intent_not_open`: settling another ticket's write would hide it.
 
 **The two network reads.** `read_branch` and `read_runs` are handed in:
 **P06 calls `check()` inside its own unit, makes both reads before that unit,
@@ -219,8 +236,9 @@ hands them in, and reads them again after it.** Without them this function makes
 the reads itself (once each) and a read that cannot answer is a failed source.
 
 ```python
-check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
-      read_branch=None, read_runs=None, landed_commit=None, run_repo=None)
+check(conn, ticket, path, landed_commit, repo=None, host=None, claims=(),
+      evidence=(), read_branch=None, read_runs=None, run_repo=None,
+      own_intents=())
 ```
 `repo` is the worktree path git reads; `run_repo` is the `owner/name` the code
 host names a repository by — two arguments for two things. The exact signature for
