@@ -58,7 +58,7 @@ class Language(unittest.TestCase):
 
     def test_short_german_with_two_function_words_halts(self):
         verdict = standing_rules.check_turn(
-            "Fertig. Alle Tests sind gruen. Alle Tests sind grün.")
+            "Fertig. Alle Tests sind gruen.")
         self.assertTrue(verdict["halt"])
         self.assertEqual(verdict["language"], "de")
 
