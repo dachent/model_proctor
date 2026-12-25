@@ -37,7 +37,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
-_REPO = _HERE.parents[1]
+_REPO = _HERE.parents[2]
 _CORE_TESTS = _REPO / "core" / "tests"
 for _path in (_REPO / "core", _CORE_TESTS, _HERE):
     if str(_path) not in sys.path:

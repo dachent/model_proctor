@@ -4,7 +4,7 @@
 One case is one short run of the **shipped** governor as a real process of its
 own: `python -B <release>/packages/arguspilot/gov/tick.py --config <config>`
 (the release definition's own command), over a state root built for the case,
-with the strict fake host as its own server process (`hostserver.py`) and, for
+with the strict fake host as its own server process (`host_server.py`) and, for
 the write-volume case, a held reader as its own process (`holder.py`). Nothing
 here builds a `Governor` in this process; this process is the operator: it
 writes the configs, starts the processes, ends a reader, restores a backup,
@@ -56,7 +56,7 @@ REPO = _PKG.parents[1]
 CORE = REPO / "core"
 GOV = _PKG / "gov"
 TICK = GOV / "tick.py"
-HOST_SERVER = _HERE / "hostserver.py"
+HOST_SERVER = _HERE / "host_server.py"
 HOLDER = _HERE / "holder.py"
 PYTHON = sys.executable
 REVISION = "0" * 40
@@ -98,7 +98,7 @@ def release_files():
     out.extend(sorted(_PKG.glob("*.py")))
     out.append(_PKG / "host_api_table.json")
     out.extend(sorted(GOV.glob("*.py")))
-    out.extend([_TESTS / "fake_host.py", _TESTS / "file_doubles.py"])
+    out.extend([_TESTS / "fake_host.py", _TESTS / "durable_tracker.py"])
     return [one for one in out if one.is_file()]
 
 
@@ -189,10 +189,9 @@ class Root:
         if over.get("backup_interval") is not None:
             body["backup_interval_seconds"] = int(over["backup_interval"])
         if over.get("fake_state", True):
-            body["fake_state"] = str(self.fake_state)
+            body["fake_tracker"] = str(self.fake_state)
         if over.get("host", True):
-            body["host_instances"] = str(self.host_root / "instances")
-            body["host_token"] = str(self.host_root / "host.token")
+            body["fake_host"] = str(self.host_root)
         self.config.write_text(json.dumps(body, indent=1), encoding="utf-8")
         return body
 
@@ -238,57 +237,46 @@ def target(key, lane, ticket, repo="s7b3/one", base="integration/s1"):
 
 
 class Host:
-    """The strict fake host as its own server process."""
+    """The strict fake host as its own server process (the join's one script)."""
 
     def __init__(self, root, wait=60.0):
         self.root = Path(root)
-        (self.root / "control").mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(parents=True, exist_ok=True)
         self.proc = subprocess.Popen(
-            [PYTHON, "-B", str(HOST_SERVER), "--root", str(self.root)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [PYTHON, "-B", str(HOST_SERVER), "--instances", str(self.root),
+             "--server-id", "srv-smoke"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            stderr=subprocess.PIPE,
             env=child_env(Path(str(self.root) + "-tmp")))
-        deadline = time.monotonic() + wait
-        record = self.root / "instances" / "srv-smoke.json"
-        while time.monotonic() < deadline:
-            if record.exists():
-                body = json.loads(record.read_text(encoding="utf-8"))
-                self.port = body["port"]
-                self.pid = body["pid"]
-                return
-            if self.proc.poll() is not None:
-                break
-            time.sleep(0.02)
-        raise RuntimeError("the host server did not publish its record: %r"
-                           % (self.proc.stderr.read()[-800:]
-                              if self.proc.poll() is not None else "",))
+        ready = json.loads(self.proc.stdout.readline())
+        if not ready.get("ready"):
+            raise RuntimeError("the host server did not publish its record: %r"
+                               % (ready,))
+        self.port = ready["port"]
+        self.pid = ready["pid"]
 
     def call(self, op, **body):
-        """One operation, answered by its own ack file."""
-        name = "%s-%s" % (op, int(time.time() * 1000000))
-        entry = self.root / "control" / ("%s.json" % name)
-        entry.write_text(json.dumps(dict(body, op=op)), encoding="utf-8")
-        ack = Path(str(entry) + ".ack")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            if ack.exists():
-                try:
-                    return json.loads(ack.read_text(encoding="utf-8"))
-                except ValueError:
-                    pass
-            time.sleep(0.01)
-        raise RuntimeError("the host did not answer %r" % (op,))
+        """One control call; `snapshot` and `finish` are the arms' two."""
+        if op == "snapshot":
+            ask = {"call": "state"}
+        elif op == "finish":
+            ask = {"call": "finish", "session": body.get("sid"),
+                   "outcome": body.get("outcome")}
+        else:
+            ask = dict(body, call=op)
+        self.proc.stdin.write(json.dumps(ask) + "\n")
+        self.proc.stdin.flush()
+        return json.loads(self.proc.stdout.readline())
 
     def state(self):
-        """A snapshot asked for now: the file is written on ops and on request."""
-        self.call("snapshot")
-        return json.loads((self.root / "state.json").read_text(
-            encoding="utf-8"))
+        """A snapshot asked for now: sessions, route counts and prompts."""
+        return self.call("snapshot")
 
     def stop(self):
         if self.proc.poll() is None:
             try:
                 self.call("stop")
-            except RuntimeError:
+            except (OSError, ValueError):
                 pass
             try:
                 self.proc.wait(timeout=10)
@@ -430,8 +418,8 @@ def ticks_done(conn):
 
 def page_comments(state_path, ticket, code=None):
     """The comments on `ticket` that carry a page key (optionally one code)."""
-    import file_doubles
-    tracker = file_doubles.FileTracker(state_path)
+    import durable_tracker
+    tracker = durable_tracker.JsonTracker(state_path)
     out = []
     for comment in tracker.read_comments(ticket):
         body = comment.body or ""
@@ -625,7 +613,7 @@ def accept(root):
     """The owner's way out of a restore: an anchor post, then the acceptance."""
     import anchor
     import adapters
-    family = adapters.build("fake", config={"fake_state": str(root.fake_state)})
+    family = adapters.build("fake", config={"fake_tracker": str(root.fake_state)})
     store = _ledger(root)
     try:
         # the fake tracker writes every comment as one account; the anchor
@@ -791,7 +779,7 @@ def case_b2(base, seed):
         # two lanes finish their work: the ticket goes DONE through the
         # tracker's own transitions and their turns end on the host
         import adapters
-        family = adapters.build("fake", config={"fake_state": str(root.fake_state)})
+        family = adapters.build("fake", config={"fake_tracker": str(root.fake_state)})
         try:
             measured["done"] = []
             # two of the lanes the tick started — the two whose names sort

@@ -64,6 +64,24 @@ def state(host):
     return rows
 
 
+def routes(host):
+    """The host's own route counts: how many calls of each kind it served."""
+    counts = {}
+    for one in host.requests:
+        name = one.get("route")
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def snapshot(host):
+    """The whole answer one call gives: sessions, route counts, prompts, requests."""
+    return {"ok": True, "sessions": state(host), "routes": routes(host),
+            "prompts": len(getattr(host, "prompts_sent", ()) or ()),
+            "requests": list(host.requests),
+            "invalid_answers": list(host.invalid_answers)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="host_server")
     parser.add_argument("--instances", required=True)
@@ -89,16 +107,17 @@ def main(argv=None):
         if call == "stop":
             print(json.dumps({"ok": True}), flush=True)
             break
-        if call == "state":
-            print(json.dumps({"ok": True, "sessions": state(host)}), flush=True)
+        if call in ("state", "snapshot"):
+            print(json.dumps(snapshot(host)), flush=True)
             continue
         if call == "finish":
-            sid = body.get("session")
+            sid = body.get("session") or body.get("sid")
             turn = host.finish(sid, body.get("outcome") or "completed",
                                error=body.get("error"),
                                end_reason=body.get("end_reason"))
-            print(json.dumps({"ok": turn is not None, "turn": turn,
-                              "sessions": state(host)}), flush=True)
+            print(json.dumps({"ok": turn is not None, "ended": turn is not None,
+                              "turn": turn, "sessions": state(host)}),
+                  flush=True)
             continue
         if call == "age":
             sid = body.get("session")

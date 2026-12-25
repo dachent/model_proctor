@@ -456,8 +456,6 @@ class Governor:
         report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
         seen.extend(report.dispatch.pop("_conditions", []))
-        seen.extend(report.conditions_seen)
-        seen.extend(self._conditions_seen)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
@@ -468,6 +466,9 @@ class Governor:
         report.wal = self._wal(report)
         if report.wal.get("entity"):
             seen.append(report.wal["entity"])
+        # K1: the conditions these last stages opened are kept for this tick too
+        seen.extend(report.conditions_seen)
+        seen.extend(self._conditions_seen)
         report.tick = self._tick_number()
         closed = pages.clear_conditions(self._store(), self._store().connection(),
                                         set(seen), at=report.at)
@@ -631,19 +632,64 @@ class Governor:
 
     # -- S7b-3: the hour's backup and the log's ceiling ---------------------
     def _backup(self, report):
-        """The hour's backup (S7b): taken when due, named when it cannot be."""
+        """The hour's backup (S7b): taken when due, named when it cannot be.
+
+        M2: a refused folder is not only a line in the record. When the newest
+        good backup (or, with none, the store's first tick) is older than two
+        intervals, the tick pages once through the condition path; the next
+        backup taken stops calling the page and the condition closes.
+        """
         import backups
+        import dispatch
         try:
-            return backups.hour(self._store(), self._store().connection(),
+            body = backups.hour(self._store(), self._store().connection(),
                                 self.backups_folder, self.backup_interval,
                                 at=report.at)
         except Exception as exc:                  # noqa: BLE001 - one named fault
             return {"state": backups.REFUSED, "at": report.at,
                     "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                     "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        if body.get("state") == backups.REFUSED:
+            age = self._evidence_age(report.at)
+            body["evidence_age_seconds"] = age
+            if age is not None and self.backup_interval and \
+                    age > 2 * self.backup_interval:
+                body["page"] = dispatch.page_condition(
+                    self, report, "backup_stale",
+                    [("interval", self.backup_interval)],
+                    "No backup has been taken for %d s (two intervals are %d s) "
+                    "and this tick's backup was refused (%s). The condition "
+                    "closes with the next backup taken."
+                    % (age, 2 * self.backup_interval, body.get("code")),
+                    report.at)
+        return body
+
+    def _evidence_age(self, at):
+        """Seconds since the newest good backup, or the store's first tick."""
+        import backups
+        import host_log
+        conn = self._store().connection()
+        newest = backups.last(conn)
+        stamp = newest["at"] if newest is not None else None
+        if not stamp:
+            row = conn.execute(
+                "SELECT MIN(at) AS at FROM events WHERE entity_type='tick'"
+            ).fetchone()
+            stamp = row["at"] if row is not None else None
+        now = host_log.parse_time(clock.now(at))
+        then = host_log.parse_time(stamp or "")
+        if now is None or then is None:
+            return None
+        return int((now - then).total_seconds())
 
     def _wal(self, report):
-        """The log against its ceiling (S7b): cut, or held and paged once."""
+        """The log against its ceiling (S7b): cut, held, or named and paged.
+
+        M2: an answer of `refused` pages through the condition path, once per
+        ceiling; a readable answer stops calling it and the condition closes.
+        M1: the ceiling is always a number — the configuration's, or the default
+        the record names.
+        """
         import dispatch
         import wal as wal_module
         try:
@@ -651,11 +697,17 @@ class Governor:
                                     at=report.at,
                                     holders=wal_module.open_readers())
         except Exception as exc:                  # noqa: BLE001 - one named fault
-            return {"state": wal_module.REFUSED, "bytes": None,
+            body = {"state": wal_module.REFUSED, "bytes": None,
                     "ceiling": self.wal_ceiling,
                     "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                     "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        body["ceiling_source"] = wal_module.ceiling_source(self.config)
         body["read_bound_seconds"] = self.read_bound
+        if body.get("state") == wal_module.REFUSED:
+            body["page"] = dispatch.page_condition(
+                self, report, wal_module.UNREADABLE_CODE,
+                [("ceiling", self.wal_ceiling)],
+                wal_module.UNREADABLE_TEXT % (body.get("code"),), report.at)
         if body.get("state") in (wal_module.HELD, wal_module.OVER):
             # one condition for one ceiling: no size, no count, no path in the key
             digest = pages.digest_of([("ceiling", body["ceiling"])])
@@ -754,6 +806,12 @@ class Governor:
                    "hold": {key: report.hold.get(key)
                             for key in ("evaluated", "released", "still_held")},
                    "cap": report.cap.get("state"),
+                   "backup": {key: report.backup.get(key) for key in
+                              ("state", "interval_seconds", "path", "code",
+                               "evidence_age_seconds")},
+                   "wal": {key: report.wal.get(key) for key in
+                           ("state", "bytes", "ceiling", "ceiling_source",
+                            "cut", "code")},
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
                    "sessions": len(report.sessions),
@@ -1270,14 +1328,20 @@ def _activity_of(host, session_id):
 
 
 def _holder_line(holders):
-    """Who holds the log, where this process can say: a pid, or that nobody can."""
+    """Who holds the log, where this process can say: a pid, or that nobody can.
+
+    M4: the seconds are how long the reader has been open, not the bound it was
+    given.
+    """
     names = [one for one in (holders or ()) if one.get("pid")]
     if not names:
         return (" The holder is outside this process: Windows names no process "
                 "holding a file, so it cannot be named here.")
+    now = time.time()
     return " The holder is " + ", ".join(
-        "pid %s (%s, open %ss)" % (one["pid"], one.get("what") or "a read",
-                                   one.get("bound_seconds"))
+        "pid %s (%s, open %.1fs)" % (
+            one["pid"], one.get("what") or "a read",
+            max(0.0, now - float(one.get("opened_at") or now)))
         for one in names) + "."
 
 

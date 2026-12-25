@@ -145,9 +145,23 @@ def _one(conn, sql, args=()):
     return conn.execute(sql, args).fetchone()
 
 
-def _status_rows(root, db, now, spool_root=None):
+def _wal_module():
+    """The governor's `wal` module, wherever this tree puts it (M3's caller)."""
+    try:
+        import wal as module
+        return module
+    except ImportError:
+        import importlib.util
+        path = Path(__file__).resolve().parent / "gov" / "wal.py"
+        spec = importlib.util.spec_from_file_location("_arguspilot_wal", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+def _status_body(conn, now):
+    """The store's rows, read inside one bounded transaction (`wal.reader`)."""
     rows = []
-    conn = _open(db)
     try:
         tick = _one(conn, "SELECT at, entity_id, payload FROM events "
                           "WHERE entity_type='tick' ORDER BY seq DESC LIMIT 1")
@@ -222,9 +236,31 @@ def _status_rows(root, db, now, spool_root=None):
             rows.append(_row("code_host_429", "code-host 429 replies (last "
                              "hour)", OK, value=replies["n"]))
     except sqlite3.Error as exc:
-        conn.close()
         raise ViewRefused("status", "store_unreadable", str(exc)) from None
-    conn.close()
+    return rows
+
+
+def _status_rows(root, db, now, spool_root=None):
+    """The status rows: one bounded read of the store, then the files beside it.
+
+    M3: the store is read through `wal.reader`, one snapshot inside one
+    transaction, which is interrupted at its bound. A reading that ran past the
+    bound is a void reading, and a void reading is an unreadable status for
+    every source, never half a status.
+    """
+    rows = []
+    conn = _open(db)
+    wal_module = _wal_module()
+    try:
+        with wal_module.reader(conn, "status",
+                               wal_module.DEFAULT_READ_BOUND_SECONDS) as read:
+            rows = read(lambda open_conn: _status_body(open_conn, now))
+    except Exception as exc:                   # noqa: BLE001 - one unreadable status
+        if isinstance(exc, (wal_module.ReadingVoid, sqlite3.Error)):
+            raise ViewRefused("status", "store_unreadable", str(exc)) from None
+        raise
+    finally:
+        conn.close()
     spool = Path(spool_root) if spool_root else Path(root) / "spool"
     if spool.is_dir():
         stamps = []

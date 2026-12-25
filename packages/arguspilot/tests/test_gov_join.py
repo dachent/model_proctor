@@ -379,10 +379,170 @@ class K5Throttle(GovCase):
                          "the beat read the whole issue to learn it was fresh")
 
 
+class M1Ceiling(GovCase):
+    """M1: a governor always has a ceiling, and the record names the default."""
+
+    def test_a_governor_without_the_key_has_the_default_ceiling(self):
+        import wal
+        governor = self.governor()
+        report = self.tick(governor)
+        self.assertIn(report.wal.get("state"),
+                      (wal.UNDER, wal.HELD, wal.OVER), report.wal)
+        self.assertEqual(report.wal.get("ceiling"),
+                         wal.DEFAULT_CEILING_BYTES)
+        self.assertEqual(report.wal.get("ceiling_source"), "default")
+        record = json.loads(gov_kit.events(self.conn, "tick")[-1]["payload"])
+        self.assertEqual(record["wal"]["ceiling"], wal.DEFAULT_CEILING_BYTES)
+        self.assertEqual(record["wal"]["ceiling_source"], "default")
+
+    def test_the_config_s_ceiling_is_named_as_its_own(self):
+        import wal
+        governor = self.governor(wal_ceiling_bytes=64 * 1024 ** 2)
+        report = self.tick(governor)
+        self.assertEqual(report.wal.get("ceiling"), 64 * 1024 ** 2)
+        self.assertEqual(report.wal.get("ceiling_source"), "config")
+        self.assertNotEqual(report.wal.get("ceiling"),
+                            wal.DEFAULT_CEILING_BYTES)
+
+
+class M2Page(GovCase):
+    """M2: a refused backup or an unreadable log pages, once per condition."""
+
+    def _at(self, minutes):
+        from datetime import datetime, timedelta, timezone
+        moment = datetime(2026, 12, 25, 10, 0, 0, tzinfo=timezone.utc) + \
+            timedelta(minutes=minutes)
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_a_refused_backup_pages_when_none_was_taken_for_two_intervals(self):
+        blocker = self.roots.tmp / "not-a-folder"
+        blocker.write_text("a file, not a folder", encoding="utf-8")
+        governor = self.governor(backups=str(blocker / "backups"),
+                                 backup_interval_seconds=3600)
+        governor._clock.set(self._at(0))
+        first = governor.run_tick()
+        self.assertEqual(first.backup["state"], "refused", first.backup)
+        self.assertFalse(first.backup.get("page"), first.backup)
+        governor._clock.set(self._at(121))
+        second = governor.run_tick()
+        self.assertTrue(second.backup.get("page"), second.backup)
+        self.assertEqual(second.backup["page"]["code"], "backup_stale")
+        governor._clock.set(self._at(122))
+        third = governor.run_tick()
+        pages = [one for one in governor._raw_tracker.comments.get(TICKET, ())
+                 if "backup_stale" in str(one.key or "")]
+        self.assertEqual(len(pages), 1,
+                         "the refused backup paged %d times" % len(pages))
+        self.assertEqual(third.backup["page"]["comment_id"],
+                         second.backup["page"]["comment_id"], third.backup)
+
+    def test_the_condition_closes_with_the_next_backup_taken(self):
+        good = self.roots.tmp / "backups"
+        good.mkdir(parents=True, exist_ok=True)
+        blocker = self.roots.tmp / "not-a-folder"
+        blocker.write_text("a file, not a folder", encoding="utf-8")
+        bad = self.governor(backups=str(blocker / "backups"),
+                            backup_interval_seconds=3600)
+        bad._clock.set(self._at(0))
+        bad.run_tick()
+        bad._clock.set(self._at(121))
+        bad.run_tick()
+        self.assertTrue([one for one in
+                         bad._raw_tracker.comments.get(TICKET, ())
+                         if "backup_stale" in str(one.key or "")])
+        bad.close()
+        good_governor = self.governor(backups=str(good),
+                                      backup_interval_seconds=3600)
+        good_governor._clock.set(self._at(122))
+        taken = good_governor.run_tick()
+        self.assertEqual(taken.backup["state"], "taken", taken.backup)
+        closed = [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='page_condition' AND "
+            "json_extract(payload, '$.state')='closed'")]
+        self.assertTrue(closed, "the backup condition did not close")
+
+    def test_a_refused_wal_answer_pages_once(self):
+        import wal
+        governor = self.governor()
+        real = wal.check
+
+        def refuse(*args, **kwargs):
+            raise RuntimeError("the checkpoint cannot be taken")
+
+        wal.check = refuse
+        try:
+            first = self.tick(governor)
+            second = self.tick(governor)
+        finally:
+            wal.check = real
+        self.assertEqual(first.wal["state"], "refused", first.wal)
+        self.assertTrue(first.wal.get("page"), first.wal)
+        self.assertEqual(second.wal["page"]["comment_id"],
+                         first.wal["page"]["comment_id"], second.wal)
+        pages = [one for one in governor._raw_tracker.comments.get(TICKET, ())
+                 if "wal_unreadable" in str(one.key or "")]
+        self.assertEqual(len(pages), 1)
+
+
+class M3Reader(GovCase):
+    """M3: the bound interrupts the statement, and a void read is no status."""
+
+    def test_a_statement_past_its_bound_is_interrupted(self):
+        import wal
+        governor = self.governor()
+        self.tick(governor)
+        slow = ("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c "
+                "WHERE x < 20000000) SELECT count(*) FROM c")
+        started = time.perf_counter()
+        with self.assertRaises(wal.ReadingVoid):
+            with wal.reader(self.conn, "slow", 0.25) as read:
+                read(lambda one: one.execute(slow).fetchone())
+        spent = time.perf_counter() - started
+        self.assertLess(spent, 1.5,
+                        "the statement ran past its bound (%.2fs); the bound "
+                        "does not interrupt it" % spent)
+
+    def test_a_void_reading_is_an_unreadable_status_not_half(self):
+        import views
+        import wal
+        governor = self.governor()
+        self.tick(governor)
+        real = wal.reader
+
+        def void(*args, **kwargs):
+            raise wal.ReadingVoid("status", 5)
+
+        wal.reader = void
+        try:
+            answer = views.status(str(self.roots.state),
+                                  db_path=str(self.roots.db))
+        finally:
+            wal.reader = real
+        self.assertTrue(answer["rows"], answer)
+        self.assertTrue(all(one["state"] == views.UNREADABLE
+                            for one in answer["rows"]),
+                        "a void reading left %d readable row(s): %s"
+                        % (len([one for one in answer["rows"]
+                                if one["state"] != views.UNREADABLE]),
+                           answer["rows"][:2]))
+
+
+class M4HolderLine(unittest.TestCase):
+    """M4: the line says how long the reader has been open, not its bound."""
+
+    def test_the_line_prints_the_time_open(self):
+        import tick as tick_module
+        line = tick_module._holder_line([
+            {"pid": 4242, "what": "status", "opened_at": time.time() - 3.0,
+             "bound_seconds": 5}])
+        self.assertIn("open 3", line)
+        self.assertNotIn("open 5", line)
+
+
 class J4ConfigReaders(unittest.TestCase):
     """J4: the optional keys and the code's readers are one list."""
 
-    def _names(self, path):
+    def _names(self, path, loose=False):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         found = set()
 
@@ -396,7 +556,7 @@ class J4ConfigReaders(unittest.TestCase):
                 continue
             function = node.func
             if isinstance(function, ast.Attribute) and function.attr == "get" \
-                    and is_config(function.value) and node.args:
+                    and (loose or is_config(function.value)) and node.args:
                 first = node.args[0]
                 if isinstance(first, ast.Constant) and isinstance(first.value,
                                                                  str):
@@ -419,6 +579,8 @@ class J4ConfigReaders(unittest.TestCase):
         readers = set()
         for name in ("tick.py", "adapters.py", "dispatch.py"):
             readers |= self._names(_GOV / name)
+        for name in ("backups.py", "wal.py"):
+            readers |= self._names(_GOV / name, loose=True)
         self.assertFalse(readers - known,
                          "the code reads config keys the list does not name: %s"
                          % sorted(readers - known))

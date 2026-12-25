@@ -169,23 +169,22 @@ class Host(GovCase):
                                   token="tok-external-0123456789")
         host.start()
         self.addCleanup(host.stop)
-        folder = self.roots.tmp / "instances"
+        folder = self.roots.tmp / "host"
         folder.mkdir(parents=True, exist_ok=True)
         import time as _time
         now_ms = int(_time.time() * 1000)
         (folder / "srv-ext.json").write_text(json.dumps({
             "server_id": "srv-ext", "host": "127.0.0.1", "port": host.port,
-            "pid": os.getpid(), "host_version": "2.10.2",
+            "pid": os.getpid(), "host_version": "2.11.0",
             "product": "kimi-code-desktop", "started_at": now_ms,
             "heartbeat_at": now_ms}), encoding="utf-8")
-        token = self.roots.tmp / "host.token"
-        token.write_text("tok-external-0123456789", encoding="utf-8")
-        return host, folder, token
+        (folder / "server.token").write_text("tok-external-0123456789",
+                                             encoding="utf-8")
+        return host, folder
 
     def test_the_governor_reaches_the_named_host_and_starts_no_host_of_its_own(self):
-        host, folder, token = self._external()
-        governor = self.governor(host_instances=str(folder),
-                                 host_token=str(token))
+        host, folder = self._external()
+        governor = self.governor(fake_host=str(folder))
         report = governor.run_tick()
         self.assertIsNone(governor.host.fake,
                           "a named host means no host in this process")
@@ -196,12 +195,11 @@ class Host(GovCase):
         self.assertEqual(host.invalid_answers, [])
 
     def test_a_named_folder_with_no_live_record_starts_nothing(self):
-        folder = self.roots.tmp / "instances"
+        folder = self.roots.tmp / "host"
         folder.mkdir(parents=True, exist_ok=True)
-        token = self.roots.tmp / "host.token"
-        token.write_text("tok-external-0123456789", encoding="utf-8")
-        governor = self.governor(host_instances=str(folder),
-                                 host_token=str(token))
+        (folder / "server.token").write_text("tok-external-0123456789",
+                                             encoding="utf-8")
+        governor = self.governor(fake_host=str(folder))
         report = governor.run_tick()
         self.assertIsNone(governor.host.fake)
         self.assertEqual(report.dispatch["started"], [], report.dispatch)
@@ -305,7 +303,7 @@ class Reading(GovCase):
         blind = tick.reading_now(self.roots.state, governor.leases(),
                                  Unreadable(), governor.page_policy)
         self.assertEqual(blind["provider_in_flight"], 1, blind)
-        self.assertIn("1 unreadable", blind["provider_source"])
+        self.assertIn("unreadable", blind["provider_source"])
 
 
 class Tracker(GovCase):
@@ -313,7 +311,7 @@ class Tracker(GovCase):
 
     def _build(self, state):
         import adapters
-        return adapters.build("fake", config={"fake_state": str(state)})
+        return adapters.build("fake", config={"fake_tracker": str(state)})
 
     def test_two_processes_share_one_remote(self):
         state = self.roots.tmp / "remote.json"

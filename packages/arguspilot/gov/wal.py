@@ -47,6 +47,9 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
 import interfaces as ifc  # noqa: E402
 
 CONFIG_KEY = "wal_ceiling_bytes"
+#: M1: a governor always has a ceiling. The key absent is this one (the figure
+#: S7b-3's c1 arm ran with), and the tick record names it as the default.
+DEFAULT_CEILING_BYTES = 512 * 1024 ** 2
 #: The bound one shipped read of the store may hold its read transaction for
 #: (`wal.reader`), and the configuration's key for it.
 READ_BOUND_KEY = "wal_read_bound_seconds"
@@ -62,6 +65,11 @@ PAGE_TEXT = ("The governor's write-ahead log is above the ceiling its "
              "configuration sets and a reader is holding it open, so it cannot "
              "be cut. End that reader; the next tick truncates the log and this "
              "condition closes.")
+#: M2: an answer of `refused` pages too, once per ceiling.
+UNREADABLE_CODE = "wal_unreadable"
+UNREADABLE_TEXT = ("The governor's write-ahead log could not be read or "
+                   "bounded (%s), so nothing bounds it until a tick can. The "
+                   "condition closes with the next readable answer.")
 
 
 class ReadingVoid(RuntimeError):
@@ -89,7 +97,7 @@ class WalRefused(RuntimeError):
 
 def read_bound_of(config):
     """The read bound in seconds, the default when the configuration names none."""
-    value = (config or {}).get(READ_BOUND_KEY)
+    value = (config or {}).get("wal_read_bound_seconds")
     if value is None:
         return DEFAULT_READ_BOUND_SECONDS
     if isinstance(value, bool) \
@@ -119,31 +127,62 @@ def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
     The consumer's work runs inside one callback, inside one read transaction:
     `with wal.reader(store, "status", bound) as read: rows = read(fn)`. Before
     the transaction opens its pid is recorded, and the transaction is rolled
-    back on the way out however the callback ends. A callback that ran past the
-    bound is **refused** (`ReadingVoid`): its numbers are void, and the log is
-    not held past the bound. Nothing hands the connection out, so a consumer
-    cannot keep the transaction open after it returns.
+    back on the way out however the callback ends. `store` is a store object
+    (anything with `connection()`) or an open connection.
+
+    The bound is **enforced while the statement runs**: a SQLite progress
+    handler interrupts a statement that passes it, the transaction is rolled
+    back, and the reading is `ReadingVoid`. A callback that spends its time
+    outside SQL cannot be interrupted at the instant it passes the bound, so its
+    transaction is rolled back on the way out and its numbers are void too —
+    the log is never held past the bound by a call this one made.
     """
     if isinstance(bound_seconds, bool) \
             or not isinstance(bound_seconds, (int, float)) \
             or not bound_seconds > 0:
         raise WalRefused("reader", ifc.ARGUMENT_MISSING,
                          "a bound is a positive number of seconds")
-    conn = store.connection()
+    conn = store.connection() if hasattr(store, "connection") else store
+    if not hasattr(conn, "execute"):
+        raise WalRefused("reader", ifc.ARGUMENT_MISSING,
+                         "a store or an open connection")
     entry = {"what": what, "pid": os.getpid(), "opened_at": time.time(),
              "bound_seconds": bound_seconds}
     started = time.monotonic()
 
     @contextlib.contextmanager
     def one_read():
+        import sqlite3
+        deadline = started + float(bound_seconds)
+        state = {"timed_out": False}
+
+        def progress():
+            if time.monotonic() > deadline:
+                state["timed_out"] = True
+                return 1                       # SQLite aborts the statement
+            return 0
+
         _OPEN_READERS.append(entry)
         try:
+            conn.set_progress_handler(progress, 1000)
             conn.execute("BEGIN")
             try:
                 yield conn
+            except sqlite3.OperationalError as exc:
+                if state["timed_out"] or "interrupt" in str(exc).lower():
+                    raise ReadingVoid(what, bound_seconds) from None
+                raise
             finally:
-                conn.execute("ROLLBACK")
+                conn.set_progress_handler(None, 0)
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
         finally:
+            try:
+                conn.set_progress_handler(None, 0)
+            except sqlite3.Error:
+                pass
             for index, one in enumerate(_OPEN_READERS):
                 if one is entry:
                     _OPEN_READERS.pop(index)
@@ -162,10 +201,10 @@ def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
 
 
 def ceiling_of(config):
-    """The ceiling in bytes, or None when the configuration names none."""
-    value = (config or {}).get(CONFIG_KEY)
+    """The ceiling in bytes: the default when the configuration names none (M1)."""
+    value = (config or {}).get("wal_ceiling_bytes")
     if value is None:
-        return None
+        return DEFAULT_CEILING_BYTES
     if isinstance(value, bool) or not isinstance(value, int):
         raise WalRefused("ceiling", ifc.REQUEST_INVALID,
                          "%s is a whole number of bytes, not %r"
@@ -174,6 +213,11 @@ def ceiling_of(config):
         raise WalRefused("ceiling", ifc.REQUEST_INVALID,
                          "%s is positive (%r)" % (CONFIG_KEY, value))
     return value
+
+
+def ceiling_source(config):
+    """Where the ceiling came from: the configuration, or M1's default."""
+    return "default" if (config or {}).get(CONFIG_KEY) is None else "config"
 
 
 def path_of(db_path):
