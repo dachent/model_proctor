@@ -384,6 +384,72 @@ class Drift(_Store):
         rows = self.ledger.events(settings_preflight.ENTITY, PROJECT)
         self.assertEqual(rows[-1].payload["baseline"], {})
 
+    def unreadable_entry(self, ledger, project=PROJECT):
+        """One event of this kind whose payload carries no baseline."""
+        ledger.append(
+            ledger.connection(),
+            ifc.Event(event_id="foreign-%d" % len(
+                ledger.events(settings_preflight.ENTITY, project)),
+                      kind="decision",
+                      entity_type=settings_preflight.ENTITY,
+                      entity_id=project, at="2026-12-24T00:00:09",
+                      payload={"ok": False, "note": "a foreign writer"}),
+            ledger.current_revision(ledger.connection(),
+                                    settings_preflight.ENTITY, project))
+        return ledger.events(settings_preflight.ENTITY, project)[-1].event_id
+
+    def entry_accept(self, event_id):
+        return self.real_grant("baseline:" + event_id, "2031-01-01T00:00:00")
+
+    def grants_for(self, scopes):
+        """One register holding every scope, each an owner's own act."""
+        root = Path(tempfile.mkdtemp(prefix="spfm-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        store = ledger_module.Ledger.create(root / "control.db")
+        self.addCleanup(store.close)
+        register = grant_register.AuthorityRegister(store)
+        for number, scope in enumerate(scopes):
+            grant_id = "grant-%d" % number
+            register.record_grant(ifc.Grant(
+                grant_id=grant_id, scope=scope, state="pending",
+                source_id="github:comment:%d" % (9100 + number),
+                source_kind="owner_comment", expires_at="2031-01-01T00:00:00"))
+            register.activate_grant(grant_id)
+        return register
+
+    def test_the_entry_accept_judges_against_the_last_readable_baseline(self):
+        # E1: the accept frees only the unreadable ENTRY; the run is judged
+        # against the newest readable baseline before it, so a drift is refused
+        host, tracker = complete()
+        first = self.run_preflight(host, tracker)
+        self.assertTrue(first.ok, first.as_dict())
+        freed = self.unreadable_entry(self.ledger)
+        host.settings[MAIN]["owner_only_merge"] = ("present", "everyone")
+        refusal = self.refused(host, tracker, grants=self.entry_accept(freed))
+        self.assertEqual([(one.setting, one.reason)
+                          for one in refusal.report.refused],
+                         [("owner_only_merge", "drifted")])
+        self.assertEqual(refusal.report.refused[0].detail["was"], "owner")
+
+    def test_with_no_readable_baseline_the_accept_names_the_list(self):
+        # E1: no readable baseline at all — the settings now in force are listed
+        # and the accept must name that list's digest
+        host, tracker = complete()
+        freed = self.unreadable_entry(self.ledger)
+        refusal = self.refused(host, tracker, grants=self.entry_accept(freed))
+        self.assertEqual(refusal.report.refused[0].setting, "in force")
+        detail = refusal.report.refused[0].detail
+        self.assertTrue(detail.get("in_force"))
+        self.assertIn("baseline:", detail["accept_scope"])
+        self.assertIn(settings_preflight.value_digest(
+            "in force", detail["in_force_text"]), detail["accept_scope"])
+        # both acts: the entry freed, and the list accepted
+        both = self.grants_for(["baseline:" + freed, detail["accept_scope"]])
+        report = self.run_preflight(host, tracker, grants=both)
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertEqual(sorted(report.baseline), sorted(
+            [MAIN, INTEGRATION, RELEASE, ""]))
+
     def test_a_ref_left_out_keeps_its_baseline(self):
         # ruling B1: a ref not read this run keeps its entry, so leaving it out
         # cannot reset what was accepted

@@ -632,6 +632,37 @@ def verify(adapter, expected, *, key, field=FIELD):
                     one.expires_at, text, mark)
 
 
+def _fields_of(text):
+    """The fields a signed text carries, shape-checked, without the key (E2).
+
+    `use()` holds a `Verified`, whose mark says `verify()` checked the signature
+    already; what it must not do is believe the object's own fields, which
+    `dataclasses.replace()` can move while the text stays the signed one.
+    """
+    _text("use", "text", text)
+    if len(text) > TEXT_LIMIT:
+        _refuse("use", ifc.GRANT_MISSING,
+                "the Verified's text is over %d characters: not an assignment"
+                % TEXT_LIMIT)
+    try:
+        body = json.loads(text)
+    except ValueError:
+        _refuse("use", ifc.GRANT_MISSING,
+                "the Verified's text is not an assignment: not JSON")
+    except RecursionError:
+        _refuse("use", ifc.GRANT_MISSING,
+                "the Verified's text nests too deeply to read")
+    if not isinstance(body, dict) or not isinstance(body.get("signature"), str):
+        _refuse("use", ifc.GRANT_MISSING,
+                "the Verified's text carries no signature: not an assignment")
+    for name in ("assignment_id", "ticket_key", "lane", "run_id", "locator",
+                 "digest", "nonce", "issued_at", "expires_at"):
+        if not isinstance(body.get(name), str) or not body[name].strip():
+            _refuse("use", ifc.GRANT_MISSING,
+                    "the Verified's text has no %s: not an assignment" % name)
+    return body
+
+
 def use(ledger, conn, verified, *, project_id, run_id, ticket_key, lane, at,
         now=None):
     """Spend one **verified** assignment, in the unit that starts the run (D3).
@@ -652,18 +683,29 @@ def use(ledger, conn, verified, *, project_id, run_id, ticket_key, lane, at,
     _text("use", "ticket_key", ticket_key)
     _text("use", "lane", lane)
     _text("use", "at", at)
+    # what is compared is the SIGNED text, never the object's fields: a
+    # dataclasses.replace() carries the mark along with it (E2)
+    signed = _fields_of(verified.text)
     for name, want in (("ticket_key", ticket_key), ("run_id", run_id),
                        ("lane", lane)):
-        if getattr(verified, name) != want:
+        if signed.get(name) != want:
             _refuse("use", ifc.GRANT_MISSING,
-                    "%s verified for %s %r, not %r: that is another start"
-                    % (verified.assignment_id, name, getattr(verified, name),
-                       want))
+                    "%s was signed for %s %r, not %r: that is another start"
+                    % (verified.assignment_id, name, signed.get(name), want))
+    if signed.get("assignment_id") != verified.assignment_id:
+        _refuse("use", ifc.GRANT_MISSING,
+                "the Verified names %s and its text says %r: the two are not "
+                "one assignment" % (verified.assignment_id,
+                                    signed.get("assignment_id")))
+    if signed.get("expires_at") != verified.expires_at:
+        _refuse("use", ifc.GRANT_MISSING,
+                "the Verified's expiry is not the signed one for %s"
+                % verified.assignment_id)
     moment = _finite("use", "now", now if now is not None else time.time())
-    if moment >= parse_time(verified.expires_at):
+    if moment >= parse_time(signed["expires_at"]):
         _refuse("use", ifc.GRANT_EXPIRED,
                 "%s expired at %s before the run started"
-                % (verified.assignment_id, verified.expires_at))
+                % (verified.assignment_id, signed["expires_at"]))
     one = Assignment(assignment_id=verified.assignment_id, request_id="",
                      ticket_key=verified.ticket_key, lane=verified.lane,
                      run_id=verified.run_id, locator=verified.locator,

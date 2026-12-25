@@ -37,6 +37,7 @@ import tempfile
 import unittest
 import warnings
 from collections import namedtuple
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -578,6 +579,24 @@ class Use(_Store):
             with self.assertRaises(ifc.InterfaceRefused) as caught:
                 self.used(value)
             self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        self.assertEqual(self.ledger.events(assignment.USE_ENTITY,
+                                            one.assignment_id), [])
+
+    def test_a_verified_whose_fields_were_replaced_is_refused(self):
+        # E2: use() believes the SIGNED text, not the object's fields, so
+        # dataclasses.replace() cannot carry a mark to another run
+        one, checked = self.checked()
+        for over in ({"run_id": "r9"}, {"ticket_key": "PROJ-2"},
+                     {"lane": "s1/other"}):
+            moved = replace(checked, **over)
+            fields = dict(project_id="proj-fixture", run_id=RUN,
+                          ticket_key=TICKET, lane=LANE,
+                          at="2026-12-24T00:00:00", now=NOW + 30)
+            fields.update({name: value for name, value in over.items()})
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                self.used(moved, **fields)
+            self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+            self.assertIn("another start", str(caught.exception))
         self.assertEqual(self.ledger.events(assignment.USE_ENTITY,
                                             one.assignment_id), [])
 

@@ -3200,6 +3200,40 @@
         "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
         "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
       }
+    },
+    {
+      "id": "ctl-pln-4-assignment-refusals",
+      "requirement": "PLN-4",
+      "module": "core/assignment.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "argument_missing",
+        "adapter_unknown",
+        "adapter_refused",
+        "policy_refused",
+        "schema_refused",
+        "grant_missing",
+        "grant_expired",
+        "version_conflict",
+        "duplicate_event"
+      ],
+      "acceptance_test": "core/tests/test_assignment.py::Use::test_a_verified_that_nobody_made_is_refused",
+      "reason": "plan 4.3 S-PLN (PLN-4): the field write, the verification and the one use refuse these codes through core/assignment.py; the module's live control covers the replay and the overwrite, and these codes are the rest of its refusals"
+    },
+    {
+      "id": "ctl-cfg-2-preflight-refusals",
+      "requirement": "CFG-2",
+      "module": "core/settings_preflight.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "argument_missing",
+        "schema_refused",
+        "policy_refused",
+        "adapter_unknown",
+        "stale_revision"
+      ],
+      "acceptance_test": "core/tests/test_settings_preflight.py::Mandatory::test_absent",
+      "reason": "plan 4.3 S-PLN (CFG-2): the preflight refuses these codes through core/settings_preflight.py; the live control covers the missing setting on a release ref, and these are the rest of its refusals"
     }
   ]
 }

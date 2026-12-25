@@ -729,12 +729,19 @@ def _optional(one_reads, declared, observed):
 # -- the baseline event --------------------------------------------------------
 
 def baseline_of(store, project_id, grants=None):
-    """The last verdict's baseline and its event id, read before any read.
+    """The baseline to judge against, the last event's id, and how it was found.
 
-    A ledger with no event of this kind for the project is a first read, and only
-    that is (rulings B3, D4). An entry that cannot be read is refused with the
-    event named — and one owner act frees it: an accept whose scope is
-    `baseline:<event id>` starts a new baseline, so nothing is stuck for ever.
+    `state` is one of:
+
+      * `first` — the ledger holds no event of this kind for the project (B3/D4);
+      * `readable` — the last entry's baseline was read;
+      * `freed` — the last entry cannot be read and an owner's accept for
+        `baseline:<event id>` freed it; the baseline is then the **newest readable
+        baseline before it**, so a drift that happened meanwhile is still refused
+        (E1);
+      * `freed-nothing` — the entry was freed and there is no readable baseline
+        before it: the caller lists the settings now in force and the owner must
+        accept that list's digest.
     """
     _text("baseline_of", "project_id", project_id)
     try:
@@ -746,29 +753,52 @@ def baseline_of(store, project_id, grants=None):
                 "the baseline cannot be read (%s): a store that will not answer "
                 "is not a first read" % type(exc).__name__)
     if not rows:
-        return {}, ""
+        return {}, "", "first"
     last = rows[-1]
-    payload = getattr(last, "payload", None)
-    if not isinstance(payload, dict):
+    kept = _readable_baseline(last)
+    if kept is not None:
+        return kept, last.event_id, "readable"
+    if not _baseline_accepted(grants, last.event_id):
         _refuse("baseline_of", ifc.SCHEMA_REFUSED,
-                "the last verdict's payload is not an object: the baseline "
-                "cannot be read")
-    readable = isinstance(payload, dict) and isinstance(
-        payload.get("baseline"), dict)
-    if readable:
-        try:
-            return _baseline(payload["baseline"]), last.event_id
-        except ifc.InterfaceRefused:
-            readable = False
-    if _baseline_accepted(grants, last.event_id):
-        # one owner act starts a new baseline; the unreadable entry stays in the
-        # ledger as what it was
-        return {}, last.event_id
-    _refuse("baseline_of", ifc.SCHEMA_REFUSED,
-            "the last verdict (%s) carries no baseline a reader can use: an "
-            "entry that cannot be read is not a first read. An owner's accept "
-            "for the scope %r starts a new one" % (last.event_id,
-                                                   "baseline:" + last.event_id))
+                "the last verdict (%s) carries no baseline a reader can use: an "
+                "entry that cannot be read is not a first read. An owner's "
+                "accept for the scope %r frees it"
+                % (last.event_id, "baseline:" + last.event_id))
+    for older in reversed(rows[:-1]):
+        kept = _readable_baseline(older)
+        if kept is not None:
+            # the entry is freed, and the drift since this baseline still counts
+            return kept, last.event_id, "freed"
+    return {}, last.event_id, "freed-nothing"
+
+
+def _readable_baseline(event):
+    """One event's baseline, or None when the entry cannot be read."""
+    payload = getattr(event, "payload", None)
+    if not isinstance(payload, dict) or not isinstance(payload.get("baseline"),
+                                                      dict):
+        return None
+    try:
+        return _baseline(payload["baseline"])
+    except ifc.InterfaceRefused:
+        return None
+
+
+def _scope_taken(grants, scope):
+    """Is there a live owner act for this exact scope?"""
+    if grants is None:
+        return False
+    try:
+        return grants.require_grant(scope) is not None
+    except ifc.InterfaceRefused:
+        return False
+    except Exception:                                 # noqa: BLE001
+        return False
+
+
+def reported_refs(one_reads):
+    """The refs a report would name, without reading anything again."""
+    return tuple((one.kind, one.ref) for one in one_reads)
 
 
 def _baseline_accepted(grants, event_id):
@@ -783,6 +813,17 @@ def _baseline_accepted(grants, event_id):
         return False
 
 
+def in_force(read):
+    """The settings now in force, as one canonical text and its digest (E1).
+
+    The owner reads the list and accepts its digest: with no readable baseline
+    before it, nothing else can say what the project's settings are.
+    """
+    text = json.dumps(_plain(read), sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True)
+    return text, value_digest("in force", text)
+
+
 def record(store, report, *, at, request_id=""):
     """One unit: the baseline is re-compared, then the verdict is written.
 
@@ -794,8 +835,8 @@ def record(store, report, *, at, request_id=""):
     _text("record", "at", at)
     conn = store.connection()
     with store.unit(conn):
-        current, last_id = baseline_of(store, report.project_id,
-                                       report.grants_of_run)
+        current, last_id, _found = baseline_of(store, report.project_id,
+                                               report.grants_of_run)
         if _plain(current) != _plain(report.baseline_of_run):
             _refuse("record", ifc.STALE_REVISION,
                     "the baseline moved while the settings were read (%s): this "
@@ -836,9 +877,36 @@ def refuse_or_run(store, host, tracker, config, *, integration=(),
     validated = project_config.validate(config)
     project = validated["project_id"]
     done = declared_done(validated)
-    kept, event_id = baseline_of(store, project, grants)
+    kept, event_id, found = baseline_of(store, project, grants)
     refs = governed_refs(validated, integration=integration)
     one_reads = reads(host, tracker, refs, tries=tries, wait=wait, sleep=sleep)
+    if found == "freed-nothing":
+        # no readable baseline before the freed entry: the settings in force are
+        # listed, and the owner's accept must name that list's digest (E1)
+        current = _plain({one.ref: {view.name: [view.state, view.value]
+                                    for view in one.settings}
+                          for one in one_reads if not one.error})
+        text, digest = in_force(current)
+        scope = "baseline:" + digest
+        if not _scope_taken(grants, scope):
+            why = Refusal(
+                "in force", "unreadable", "", "project", state="unreadable",
+                detail={"why": "no readable baseline stands before the freed "
+                               "entry (%s) and the settings now in force are not "
+                               "accepted" % event_id,
+                        "in_force": current, "in_force_text": text,
+                        "accept_scope": scope})
+            blocked = _carried(
+                Report(False, project, (why,), (), (), {"unreadable": 1},
+                       {}, {}, {}, reported_refs(one_reads)), kept, grants)
+            refusal = ifc.InterfaceRefused(
+                INTERFACE, "refuse_or_run", ifc.POLICY_REFUSED,
+                "no readable baseline stands before the freed entry (%s); the "
+                "settings now in force are %s. An owner's accept for the scope "
+                "%r makes them the baseline"
+                % (event_id, json.dumps(current, sort_keys=True), scope))
+            refusal.report = blocked
+            raise refusal
     report = judge(one_reads, not_wanted=not_wanted, baseline=kept,
                    grants=grants, project_id=project, done=done)
     report = _carried(report, kept, grants)
