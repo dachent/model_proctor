@@ -1,0 +1,197 @@
+"""The bar's reason vocabulary: one code per refusal, closed and checked.
+
+A refusal is a record, not an exception: the evaluator returns every reason it
+found and keeps going (one bad item never hides the others), so a caller can
+count reasons across a suite and see *why* rather than only that. An unknown
+code raises, so a typo can never reach a record.
+
+The governor's reason lives beside the host's answer, never inside it
+(`approval.outcome`): the host says mergeable or not; the bar says which of its
+checks refused, and the two are asserted apart in the suite.
+"""
+from typing import NamedTuple
+
+#: Every reason the bar can record, with the one sentence each stands for. The
+#: sentence is the meaning: two causes never share a code. The `kind` groups
+#: them for counting: a `read` problem means the evidence was not there, a
+#: `rule` problem means the host's own rule was not met, a `write` problem means
+#: an act was refused or undone.
+MEANINGS = {
+    # -- what the host did not answer (the evidence) ----------------------
+    "adapter_unknown": (
+        "read", "the host did not answer, or answered something this bar "
+                "cannot read; that is never a pass"),
+    "run_missing": ("read", "no run of this head exists"),
+    "run_other_head": ("read", "the run names another commit than the head"),
+    "run_unreadable": ("read", "the run's jobs or state could not be read"),
+    "run_ambiguous": ("read", "more than one run of the head and no host order "
+                              "to pick between them"),
+    "run_earlier_red": ("rule", "an earlier run of this same head is red: a "
+                                "later green one does not erase it (CTL-5)"),
+    "job_missing": ("rule", "the run does not name a job the required-job "
+                            "inventory demands"),
+    "job_not_success": ("rule", "a job the inventory demands is skipped, "
+                                "cancelled, neutral or failed"),
+    "inventory_missing": ("read", "the base branch states no required-job "
+                                  "manifest; an absent list is not 'none required'"),
+    "inventory_unreadable": ("read", "the required-job manifest could not be "
+                                     "read or validated"),
+    "inventory_empty": ("read", "the required-job manifest names no job"),
+    "inventory_item": ("read", "one entry of the manifest is malformed; the "
+                               "others were read and the entry is named"),
+    # -- the host's own rule ---------------------------------------------
+    "approval_missing": ("rule", "the rule the repo states is not met by the "
+                                 "approvals on the head"),
+    "approval_of_another_head": ("rule", "an approval was given at another "
+                                         "commit than this head"),
+    "approval_agent": ("rule", "the approval the rule counts was given by the "
+                               "agent profile, which the rule does not count"),
+    "rule_unread": ("rule", "the repo's approval rule could not be read; no "
+                            "count is assumed in its place"),
+    "base_moved": ("rule", "the base moved and this head no longer contains it"),
+    "head_moved": ("rule", "the head moved between the read and the approval"),
+    "tree_not_tested": ("rule", "the tree the merge would make is not the tree "
+                                "that was evaluated (MRG-3)"),
+    "paths_unruled": ("rule", "the diff reaches a T3 path without a ruling id"),
+    "tier_unruled": ("rule", "the declared tier is under the tier the diff "
+                             "reaches"),
+    "receipt_missing": ("rule", "an acceptance receipt the bar requires is "
+                                "absent or does not validate"),
+    "grant_expired": ("rule", "the approval relied on a grant that has expired"),
+    "smart_commit": ("rule", "the head or its message carries smart-commit or "
+                             "skip syntax"),
+    "pipeline_edit": ("rule", "the diff edits the required pipeline or a script "
+                              "a required job calls"),
+    "forged_status": ("rule", "a check with the governor's name was posted by "
+                              "another app or account"),
+    "verdict_missing": ("rule", "an admission PR carries no sprint A/B verdict"),
+    "verdict_stale": ("rule", "the head moved after the verdict was read"),
+    "source_not_registered": ("rule", "the source is not the registered sprint "
+                                      "branch"),
+    "merge_tree_differs": ("rule", "the merge result's tree is not the tested "
+                                   "tree"),
+    "outside_train_merge": ("write", "a PR merged outside the train is missing "
+                                      "from the batch record"),
+    "regenerated_in_governor": ("write", "the regeneration command ran inside "
+                                         "the governor process"),
+    # -- settings (CFG-2, MRG-4) ----------------------------------------
+    "setting_absent": ("rule", "a mandatory setting is absent"),
+    "setting_not_wanted": ("rule", "a mandatory setting is stated as not wanted"),
+    "setting_unknown": ("read", "a mandatory setting could not be read"),
+    "setting_drifted": ("rule", "a mandatory setting differs from the one the "
+                                "project was onboarded with"),
+    "setting_optional": ("read", "an optional setting is stated as not wanted: "
+                                 "reported with its observed state, not enforced"),
+    "rate_limited": ("read", "the host answered 429; the read is retried after "
+                             "its back-off"),
+    # -- writes and the pre-push ----------------------------------------
+    "merge_main_refused": ("write", "the harness never merges into `main`"),
+    "merge_refused": ("write", "the host refused the merge"),
+    "approval_refused": ("write", "the host refused the approval"),
+    "approval_revoked": ("write", "the approval was withdrawn at this head"),
+    "push_in_window": ("write", "a push landed between the evaluation and the "
+                                "approval, so no approval stands"),
+    "manifest_missing": ("read", "the pre-push manifest is absent"),
+    "environment_failure": ("read", "the tool version differs from the "
+                                    "manifest's: an environment failure, not a "
+                                    "code finding"),
+    "lease_held": ("write", "a full run holds the suite lease; the push goes "
+                            "through without taking it"),
+    "check_refused": ("write", "the host refused the check"),
+}
+
+CODES = tuple(MEANINGS)
+KINDS = ("read", "rule", "write")
+
+
+class Reason(NamedTuple):
+    """One refusal: the code, what it is about, and the detail the record keeps."""
+
+    code: str
+    subject: str = ""
+    detail: str = ""
+
+    @property
+    def kind(self):
+        return MEANINGS[self.code][0]
+
+    @property
+    def sentence(self):
+        return MEANINGS[self.code][1]
+
+    def as_dict(self):
+        return {"code": self.code, "kind": self.kind, "subject": self.subject,
+                "detail": self.detail}
+
+    def text(self):
+        tail = (": " + self.detail) if self.detail else ""
+        return "%s (%s)%s" % (self.code, self.subject or "the head", tail)
+
+
+def make(code, subject="", detail=""):
+    """One reason; an unknown code raises here, before it reaches a record."""
+    if code not in MEANINGS:
+        raise ValueError("%r is not a bar reason; known: %s"
+                         % (code, ", ".join(CODES)))
+    subject = "" if subject is None else str(subject)
+    detail = "" if detail is None else str(detail)
+    return Reason(code, subject[:200], detail[:600])
+
+
+def of(prefix):
+    """Every code whose name starts with `prefix`, for a test that counts sides."""
+    return tuple(code for code in CODES if code.startswith(prefix))
+
+
+class BarRefused(RuntimeError):
+    """The entry point refused its own input (argv, config), before any read."""
+
+    def __init__(self, call, code, detail=None):
+        self.call = call
+        self.code = code
+        self.detail = detail or ""
+        super().__init__("%s refused (%s): %s" % (call, code, self.detail))
+
+
+class ReasonLog:
+    """The reasons of one evaluation, in the order they were found.
+
+    `add` keeps the order and drops an exact duplicate, so one fact found twice
+    (two runs of one head, both missing the job) is one entry per run and not a
+    repeated line. Nothing here reads or writes a council row.
+    """
+
+    def __init__(self):
+        self.reasons = []
+
+    def add(self, code, subject="", detail=""):
+        one = make(code, subject, detail)
+        if one not in self.reasons:
+            self.reasons.append(one)
+        return one
+
+    def extend(self, reasons):
+        for one in reasons:
+            self.add(one.code, one.subject, one.detail)
+        return self
+
+    def codes(self):
+        return [one.code for one in self.reasons]
+
+    def counts(self):
+        out = {}
+        for one in self.reasons:
+            out[one.code] = out.get(one.code, 0) + 1
+        return out
+
+    def clear(self):
+        self.reasons = []
+
+    def __len__(self):
+        return len(self.reasons)
+
+    def __iter__(self):
+        return iter(self.reasons)
+
+    def as_list(self):
+        return [one.as_dict() for one in self.reasons]

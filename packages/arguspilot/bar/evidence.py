@@ -1,0 +1,247 @@
+"""One read of the host at a head: everything the verdict is allowed to decide from.
+
+The rule of the bar is that it decides from what it read and from nothing else:
+no cache, no earlier tick, no model, no council row. `read()` performs that read
+once and names each part, so a reason points at the field it came from and a
+caller can print the evidence beside the verdict.
+
+Nothing here decides anything. A field the host did not answer is `None` and
+carries its reason; the evaluator turns that into a refusal rather than a pass.
+One failed read does not stop the others (lesson 3): every part is attempted and
+every failure is named.
+"""
+import os
+import sys
+from typing import NamedTuple
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(_HERE))
+_CORE = os.path.join(_REPO, "core")
+if _CORE not in sys.path:
+    sys.path.insert(0, _CORE)
+
+import interfaces as ifc  # noqa: E402
+import refusal  # noqa: E402
+
+INTERFACE = "Evidence"
+#: The intent-key prefix a governor approval carries, so the bar can tell which
+#: head an approval was given at when the host states no per-approval commit.
+APPROVE_KEY = "bvh:bar-approve:"
+
+
+class Approval(NamedTuple):
+    author_id: str
+    head_sha: str = ""
+
+    def as_dict(self):
+        return {"author_id": self.author_id, "head_sha": self.head_sha}
+
+
+class RuleRead(NamedTuple):
+    """What the repo says its rule is, at this base ref, as the host states it."""
+
+    ref: str
+    checks: tuple = ()
+    settings: tuple = ()
+    state: str = "unknown"
+
+    def setting(self, name):
+        for one in self.settings:
+            if one.name == name:
+                return one
+        return None
+
+    def required_count(self):
+        """The count the repo's rule asks for, read from the platform's words.
+
+        `None` when no setting states one: the bar then decides on
+        `approval_missing` against the approvals present and no count at all,
+        rather than inventing one (MRG-1: the count is the project's).
+        """
+        for one in self.settings:
+            if one.name not in ("required_approvals", "required_approvals_count"):
+                continue
+            if one.state != "present" or not one.value:
+                continue
+            digits = "".join(ch for ch in one.value if ch.isdigit())
+            if digits:
+                return int(digits)
+        return None
+
+    def as_dict(self):
+        return {"ref": self.ref, "state": self.state,
+                "checks": list(self.checks),
+                "settings": [{"name": one.name, "state": one.state,
+                              "value": one.value} for one in self.settings]}
+
+
+class Read(NamedTuple):
+    """What the bar read, with the reason each missing part is missing."""
+
+    pr: object
+    run: object = None
+    runs: tuple = ()
+    approvals: tuple = ()
+    rule: object = None
+    comments: tuple = ()
+    trees: tuple = ()
+    reasons: tuple = ()
+    source: str = ""
+
+    @property
+    def head(self):
+        return getattr(self.pr, "head_sha", "") if self.pr is not None else ""
+
+    @property
+    def base_ref(self):
+        return getattr(self.pr, "base_ref", "") if self.pr is not None else ""
+
+    @property
+    def base_sha(self):
+        return getattr(self.pr, "base_sha", "") if self.pr is not None else ""
+
+    def tree_of(self, rev):
+        for one_rev, tree in self.trees:
+            if one_rev == rev:
+                return tree
+        return None
+
+    def as_dict(self):
+        pr = self.pr
+        return {
+            "source": self.source,
+            "pr": None if pr is None else {
+                "number": pr.number, "repo": pr.repo, "head_ref": pr.head_ref,
+                "head_sha": pr.head_sha, "base_ref": pr.base_ref,
+                "base_sha": pr.base_sha, "author_id": pr.author_id,
+                "state": pr.state, "mergeable": pr.mergeable,
+                "merge_sha": pr.merge_sha, "approvals": list(pr.approvals),
+                "checks": list(pr.checks)},
+            "run": None if self.run is None else {
+                "run_id": self.run.run_id, "sha": self.run.sha,
+                "status": self.run.status, "jobs": list(self.run.jobs),
+                "started_at": self.run.started_at},
+            "runs": [{"run_id": one.run_id, "sha": one.sha, "status": one.status,
+                      "started_at": one.started_at} for one in self.runs],
+            "approvals": [one.as_dict() for one in self.approvals],
+            "rule": None if self.rule is None else self.rule.as_dict(),
+            "comments": [{"comment_id": one.comment_id,
+                          "author_id": one.author_id, "at": one.at}
+                         for one in self.comments],
+            "trees": [list(pair) for pair in self.trees],
+            "reasons": [one.as_dict() for one in self.reasons],
+        }
+
+
+def _later(left, right):
+    """True when `left` is a later host time; a time the host does not state is
+    not ordered at all (MRG-1: refuse rather than guess)."""
+    if not left or not right:
+        return False
+    return left > right
+
+
+def choose(runs):
+    """The run the verdict reads: the latest of the head, or the ambiguity.
+
+    Returns `(run, reason, earlier)`. Two runs of one head with no host time to
+    order them is `run_ambiguous`; the earlier red runs of the same head come
+    back with the chosen one so CTL-5 is decided on the read, not on history.
+    """
+    runs = [one for one in (runs or ()) if one is not None]
+    if not runs:
+        return None, refusal.make("run_missing", "the head",
+                                  "no run of the head"), ()
+    if len(runs) == 1:
+        return runs[0], None, ()
+    if any(one.started_at is None for one in runs):
+        return None, refusal.make(
+            "run_ambiguous", "the head",
+            "%d runs, and one states no start time to order them by"
+            % len(runs)), ()
+    ordered = sorted(runs, key=lambda one: one.started_at)
+    chosen = ordered[-1]
+    earlier = tuple(one for one in ordered[:-1]
+                    if str(one.status).lower() not in ("success", "green"))
+    return chosen, None, earlier
+
+
+def read(host, number, *, trees=("head", "base"), source=""):
+    """One read of PR `number`: every part attempted, every failure named."""
+    log = []
+    pr = None
+    try:
+        pr = host.pr_state(number)
+    except ifc.InterfaceRefused as exc:
+        log.append(refusal.make("adapter_unknown", "PR %s" % (number,),
+                                "pr_state: %s" % exc.code))
+    if pr is None:
+        return Read(None, reasons=tuple(log), source=source)
+
+    runs, run, earlier = (), None, ()
+    try:
+        runs = tuple(host.runs_for_commit(pr.repo, pr.head_sha) or ())
+    except ifc.InterfaceRefused as exc:
+        log.append(refusal.make("run_unreadable", pr.head_sha,
+                                "runs_for_commit: %s" % exc.code))
+    run, why, earlier = choose(runs)
+    if why is not None:
+        log.append(why)
+
+    answered = []
+    for one in runs:
+        try:
+            answered.append(host.read_run(one.run_id))
+        except ifc.InterfaceRefused as exc:
+            log.append(refusal.make("run_unreadable", one.run_id,
+                                    "read_run: %s" % exc.code))
+            answered.append(one)
+    for one in answered:
+        if run is not None and one.run_id == run.run_id:
+            run = one
+    if run is not None and run.sha and run.sha != pr.head_sha:
+        log.append(refusal.make("run_other_head", run.run_id,
+                                "the run names %s, the head is %s"
+                                % (run.sha[:12], pr.head_sha[:12])))
+
+    approvals = tuple(Approval(str(one), "") for one in (pr.approvals or ()))
+
+    rule = None
+    try:
+        checks = tuple(host.required_checks(pr.base_ref) or ())
+        settings = tuple(host.read_settings(pr.base_ref) or ())
+        rule = RuleRead(pr.base_ref, checks, settings, "read")
+    except ifc.InterfaceRefused as exc:
+        log.append(refusal.make("rule_unread", pr.base_ref,
+                                "the rule at %s: %s" % (pr.base_ref, exc.code)))
+        rule = RuleRead(pr.base_ref, (), (), "unknown")
+
+    comments = ()
+    try:
+        comments = tuple(host.read_pr_comments(number) or ())
+    except ifc.InterfaceRefused as exc:
+        log.append(refusal.make("adapter_unknown", "PR %s comments" % (number,),
+                                "read_pr_comments: %s" % exc.code))
+
+    pairs = []
+    for rev in trees:
+        if rev == "head":
+            rev = pr.head_sha
+        elif rev == "base":
+            rev = pr.base_sha or pr.base_ref
+        if not rev:
+            continue
+        try:
+            pairs.append((rev, host.tree_of(rev)))
+        except ifc.InterfaceRefused as exc:
+            log.append(refusal.make("adapter_unknown", rev,
+                                    "tree_of: %s" % exc.code))
+    if pr.merge_sha:
+        try:
+            pairs.append((pr.merge_sha, host.tree_of(pr.merge_sha)))
+        except ifc.InterfaceRefused as exc:
+            log.append(refusal.make("adapter_unknown", pr.merge_sha,
+                                    "tree_of: %s" % exc.code))
+
+    return Read(pr, run, tuple(answered), approvals, rule, comments,
+                tuple(pairs), tuple(log), source)
