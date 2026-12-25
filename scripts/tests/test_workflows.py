@@ -29,6 +29,9 @@ SPRINT_MANIFEST = "scripts/check_sprint_manifest.py"
 AB_SPEC = "packages/arguspilot/ab_spec.py"
 GATE = "packages/arguspilot/ab_verdict.py gate"
 
+#: Arm A is one push and two runs: one workflow file each (W4).
+ARM_A = (("ab-arm-a.yml", "reference"), ("ab-arm-a-repeat.yml", "repeat"))
+
 
 def read(path):
     """{job: [(name, body_lines)]} for one workflow file, from its text alone."""
@@ -134,10 +137,49 @@ class ProducerBeforeJoin(unittest.TestCase):
         self.check("ci.yml", "suites",
                    "One report for arm B, when this tree carries the sprint's manifest")
 
-    def test_both_jobs_of_arm_a_join_over_the_four_outputs(self):
-        for job in ("reference", "repeat"):
-            self.check("ab-arm-a.yml", job, "One report for this arm",
-                       base_corpus=True)
+    def test_each_arm_a_run_joins_over_the_four_outputs(self):
+        for workflow, job in ARM_A:
+            self.check(workflow, job, "One report for this arm", base_corpus=True)
+
+
+class TwoRunsFromOnePush(unittest.TestCase):
+    """W4: the repeat is its own run, so the compare's three runs are three runs.
+
+    Sprint 1's compare said NOT_MEASURED `repeat_is_reference`: one push started
+    one workflow file, and its two jobs wrote one `run_id` and one attempt, so
+    the repeat was the reference under another name. The host makes one run per
+    workflow file per push, so the arm is two files -- one push, two runs, two
+    run ids, no button and no wider permission.
+    """
+
+    def test_one_push_starts_two_runs_and_neither_is_the_other(self):
+        names, jobs = [], []
+        for workflow, job in ARM_A:
+            text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+            self.assertIn('branches: ["ab/arm-a/**"]', text,
+                          "%s does not start on an ab/arm-a push" % workflow)
+            self.assertIn("contents: read", text,
+                          "%s asks for more than read" % workflow)
+            title = [line for line in text.splitlines() if line.startswith("name:")]
+            self.assertTrue(title, "%s has no workflow name" % workflow)
+            names.append(title[0])
+            found = read(WORKFLOWS / workflow)
+            self.assertEqual(len(found), 1,
+                             "%s holds %s jobs: one run is one file, one job"
+                             % (workflow, sorted(found)))
+            jobs.append(job)
+            self.assertIn(job, found)
+        self.assertEqual(len(set(names)), 2, "the two runs are one workflow: %s" % names)
+        self.assertEqual(len(set(jobs)), 2, jobs)
+
+    def test_the_two_reports_name_their_own_host_run(self):
+        for workflow, job in ARM_A:
+            _name, body = step(workflow, job, "One report for this arm")
+            text = "\n".join(body)
+            self.assertIn("--run-id ${{ github.run_id }}", text,
+                          "%s does not name the host's own run" % workflow)
+            self.assertIn("--attempt ${{ github.run_attempt }}", text,
+                          "%s does not name the host's own attempt" % workflow)
 
 
 class SprintGateBeforeB(unittest.TestCase):
