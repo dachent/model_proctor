@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""gov/tick.py: the session-end pair, one governor per root, the ordinary way.
+
+The rows this file keeps (the schema refusal and the release stop are the
+driver's, `test_gov_accept.py`): `capture(final=True)` before `close_session`
+and one close only, the two-process lock, and one real spool request answered
+through the shipped path.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_tick.py" -v
+"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import gov_kit  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import adapter_doubles  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import state_schema  # noqa: E402
+import tick  # noqa: E402
+
+LOG = ('{"type": "context.append_message", "message": {"role": "user", '
+       '"id": "m-1", "content": "an owner message"}}\n')
+
+
+class Session(GovCase):
+    """The session-end pair: capture first, then one close, one earlier folder."""
+
+    def _session(self, sid):
+        log = self.roots.tmp / sid / "wire.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(LOG, encoding="utf-8")
+        trace = log.parent / "trace.db"
+        state_schema.open_trace(trace, create=True).close()
+        self.conn.execute("INSERT INTO sessions(sid, name, state) VALUES(?, ?, "
+                          "'active')", (sid, ">> s7a/lane-a"))
+        self.conn.commit()
+        folder = Path(self.roots.state) / "ended"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ("%s.json" % sid)).write_text(json.dumps(
+            {"sid": sid, "log": str(log), "trace": str(trace)}), encoding="utf-8")
+        return log, trace
+
+    def test_capture_final_comes_before_the_close(self):
+        """Red when the close runs first: the comparison then mismatches."""
+        sid = "sess-1"
+        self._session(sid)
+        report = self.tick(self.governor())
+        closed = report.sessions[0]
+        self.assertEqual(closed["state"], "closed", closed)
+        self.assertEqual(closed["comparison"]["match"], True, closed)
+        self.assertTrue(gov_kit.plain(closed["copy"]["path"]).startswith(
+            gov_kit.plain(self.roots.custody) + os.sep), closed["copy"])
+        self.assertTrue(closed["at"].endswith("Z"))
+        row = self.conn.execute("SELECT * FROM session_counts WHERE sid=?",
+                                (sid,)).fetchone()
+        self.assertEqual(row["mismatch"], 0)
+
+    def test_a_second_close_is_not_run(self):
+        """Red without the check: the next tick would close the session twice."""
+        sid = "sess-2"
+        self._session(sid)
+        governor = self.governor()
+        first = self.tick(governor)
+        self.assertEqual(first.sessions[0]["state"], "closed")
+        again = governor.end_session(sid, first.sessions[0]["log"],
+                                     first.sessions[0]["trace"])
+        self.assertEqual(again["state"], "already_closed")
+        rows = self.conn.execute("SELECT COUNT(*) FROM session_counts WHERE "
+                                 "sid=?", (sid,)).fetchone()[0]
+        self.assertEqual(rows, 1)
+
+
+class Lock(GovCase):
+    """B5: a second process on one root is refused, another root is not."""
+
+    CHILD = (
+        "import sys, json\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "sys.path.insert(0, sys.argv[2])\n"
+        "import tick\n"
+        "try:\n"
+        "    tick.Governor(json.loads(sys.argv[3]))\n"
+        "    print('started', flush=True)\n"
+        "except tick.GovRefused as exc:\n"
+        "    print('refused ' + exc.code, flush=True)\n")
+
+    def test_a_second_process_is_refused_and_another_root_is_not(self):
+        self.governor()
+        script = self.roots.tmp / "second.py"
+        script.write_text(self.CHILD, encoding="utf-8")
+        env = dict(os.environ)
+        env.pop("PYTHONPYCACHEPREFIX", None)
+        child = subprocess.run(
+            [sys.executable, "-X", "utf8", str(script), str(gov_kit.PKG),
+             str(gov_kit.GOV), json.dumps(self.roots.config())],
+            capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(child.stdout.strip(), "refused lease_held",
+                         child.stderr[-500:])
+        other = gov_kit.Roots()
+        self.addCleanup(other.close)
+        conn = other.migrated_store()
+        self.addCleanup(conn.close)
+        second = tick.Governor(other.config())
+        self.addCleanup(second.close)
+        self.assertEqual(second.run_tick().schema["state"], "opened")
+
+
+class Normal(GovCase):
+    """The ordinary way: one real request, the board, the record."""
+
+    def test_the_ordinary_way_end_to_end(self):
+        import ledger as ledger_module
+        import state_service
+        ledger_module.Ledger(conn=self.conn).create_ticket(
+            self.conn, adapter_doubles.TICKET, "the seeded ticket", at="")
+        request = ifc.StateRequest(
+            request_id="req-1", sid="sess-lead", verb="reconcile",
+            register_revision=0, payload={"ticket_key": adapter_doubles.TICKET})
+        state_service.write_request(self.roots.spool, request)
+        report = self.tick(self.governor())
+        self.assertEqual(report.spool["answers"], 1, report.spool["named"])
+        answer = state_service.read_answer(self.roots.spool, "sess-lead", "req-1")
+        self.assertTrue(answer.ok, answer)
+        board = json.loads((Path(self.roots.state) / "snapshot.json")
+                           .read_text(encoding="utf-8"))
+        self.assertEqual(board["tick"], report.tick)
+        self.assertIn(adapter_doubles.TICKET, board["payload"]["tickets"])
+        self.assertEqual(len(gov_kit.events(self.conn, "tick")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
