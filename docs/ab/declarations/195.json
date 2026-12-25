@@ -1312,6 +1312,10 @@
     "kind": "added"
   },
   {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::LastRuns.test_a_failed_run_of_the_same_second_is_never_hidden",
+    "kind": "added"
+  },
+  {
     "test": "packages/arguspilot/tests/test_ab_spec.py::LastRuns.test_a_report_that_cannot_be_read_is_a_named_project",
     "kind": "added"
   },

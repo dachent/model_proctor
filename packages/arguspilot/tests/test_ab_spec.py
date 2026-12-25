@@ -524,6 +524,16 @@ class LastRuns(unittest.TestCase):
         decision = ab_spec.pre_sprint("orchard", [good, earlier_bad])
         self.assertTrue(decision.ok, decision.detail())
 
+    def test_a_failed_run_of_the_same_second_is_never_hidden(self):
+        # PR 195's red: the start is in whole seconds, and on a fast runner a good
+        # and a failed run tie; the argument's order must not decide.
+        good = self._report("8701", started="2026-12-01T00:00:00Z")
+        bad = self._report("8702", result="fail",
+                           started="2026-12-01T00:00:00Z")
+        for paths in ([good, bad], [bad, good]):
+            decision = ab_spec.pre_sprint("orchard", paths)
+            self.assertFalse(decision.ok)
+            self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
 
     def test_the_reports_the_shipped_producer_writes_are_ordered_by_their_start(self):
         # ruling of review 2 (Q1): a report made by `run_report`, no field by hand.
