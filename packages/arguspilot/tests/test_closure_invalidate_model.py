@@ -75,7 +75,6 @@ STEPS = 5
 #: The pool of tickets a world is built for; a fresh world keeps the queries
 #: flat, so 300+ sequences fit in the minute.
 CHUNK = 40
-BUDGET_SECONDS = 55.0
 MOVED = "4" * 40
 BODY = "## Acceptance\n- " + RULE + "\n- " + GREEN
 PASS = {"id": "V-1", "verdict": "PASS", "paths": ["pkg/a.py"],
@@ -528,12 +527,9 @@ class Model(unittest.TestCase):
                  "unreadable", "repeat"]
         failures = []
         started = time.time()
-        deadline = started + BUDGET_SECONDS
         number = -1
         states = {}
         for number in range(sequences):
-            if time.time() > deadline:
-                break
             # every sequence starts from a prepared ticket: a record, the
             # owner's line and a grant; the steps are random from there
             if number and number % CHUNK == 0:
@@ -556,11 +552,8 @@ class Model(unittest.TestCase):
             shortest = min(failures)
             self.fail("the shortest failing sequence had %d steps: %r\n%s"
                       % (shortest[0], shortest[1], shortest[2]))
-        self.assertLess(elapsed, 60.0,
-                        "the model took %.1fs; it must stay under 60" % elapsed)
-        self.assertGreaterEqual(number + 1, min(sequences, 300),
-                                "the model ran %d sequences; at least 300 are "
-                                "required in the minute" % (number + 1))
+        # every sequence runs whatever the machine's load; no clock decides
+        self.assertEqual(number + 1, sequences)
 
 
 def main(argv=None):

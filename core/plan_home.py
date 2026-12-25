@@ -304,18 +304,18 @@ def our_prefixes(conn, ticket):
 
 
 def our_digests(conn, ticket, body=None):
-    """The digests this ledger holds as a draft of ours or a publish of ours."""
+    """The digests this ledger holds as a draft or a read-back of ours.
+
+    J5: the body-hash leg is gone. The writer hashes the text *plus its key
+    line*, so a body's own hash never matched an intent's `body_hash`; the
+    intent key's digest prefix (`our_prefixes`) covers that case and is what
+    `whose()` reads.
+    """
     out = set()
     for row in conn.execute(
             "SELECT digest FROM plans WHERE ticket_key=? AND digest_source IN "
             "('drafted', 'read_back', 'harness')", (ticket,)).fetchall():
         out.add(row[0])
-    keys = [row[0] for row in conn.execute(
-        "SELECT body_hash FROM remote_write_intents WHERE kind='plan_publish' "
-        "AND ticket_key=?", (ticket,)).fetchall()]
-    if body is not None and isinstance(body, str):
-        if hashlib.sha256(body.encode("utf-8")).hexdigest() in set(keys):
-            out.add(digest_of(body))
     return out
 
 
