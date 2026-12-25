@@ -356,6 +356,71 @@ class Current(Base):
         self.assertIn("was not read", why)
 
 
+class Mutants(Base):
+    """One named test per mutant of review 1 that lands in this module (C8)."""
+
+    def test_a_receipt_of_another_ticket_binds_nothing(self):
+        """Mutant: the receipts of another ticket bind (no ticket filter)."""
+        world = self.world(tickets={TICKET: {}, "PROJ-8": {}},
+                           receipts=[{"id": "R-1", "acceptance_item": RULE,
+                                      "ticket": "PROJ-8"},
+                                     {"id": "R-2", "acceptance_item": GREEN,
+                                      "ticket": "PROJ-8"}])
+        refused = self.assertRefused(closure_record.ITEM_UNBOUND, world.issue)
+        self.assertIn(RULE, refused.detail)
+        self.assertIsNone(world.store.current(world.conn, TICKET))
+
+    def test_a_receipt_row_that_does_not_describe_itself_binds_nothing(self):
+        """Mutant: the receipt is not validated before it binds."""
+        world = self.world()
+        # a row the store never wrote: its own evidence hash no longer describes
+        # it, and a receipt that does not describe itself is evidence of nothing
+        world.conn.execute(
+            "INSERT INTO receipts SELECT 'R-0', ticket_key, run_id, "
+            "acceptance_item || ' ', assignment_id, provider_kind, provider_id, "
+            "origin, input_hash, artifact_hash, tree_hash, observed_tree_hash, "
+            "terminal_status, verified_tree, usage_id, usage_state, issued_by, "
+            "issued_at, 'not the hash of this row' FROM receipts WHERE id='R-2'")
+        world.conn.commit()
+        refused = self.assertRefused(closure_record.RECEIPTS_UNREADABLE,
+                                     world.issue)
+        self.assertIn("does not verify", refused.detail)
+        self.assertIsNone(world.store.current(world.conn, TICKET))
+
+    def test_the_owner_s_rule_is_in_the_acceptance_hash(self):
+        """Mutant: the owner's rule left out of the acceptance hash."""
+        body = "## Acceptance\n- " + GREEN
+        world = self.world(description=body,
+                           receipts=[{"id": "R-1", "acceptance_item": RULE},
+                                     {"id": "R-2", "acceptance_item": GREEN}])
+        issued = world.issue()
+        # the text the record covers is the section and the owner's words
+        # appended, hashed as one text: not the section alone
+        self.assertEqual(
+            issued.record.acceptance_text_hash,
+            closure_store.item_text_hash("- " + GREEN + "\n" + RULE))
+        self.assertEqual([one["item"] for one in issued.record.items],
+                         [closure_record.VERBATIM_ITEM, "A2"])
+
+    def test_an_unusable_verdict_is_not_current(self):
+        """Mutant: is_current accepts a verdict that does not close."""
+        world = self.world(verdict={"id": "V-1", "verdict": "FAIL",
+                                    "paths": ["pkg/a.py"],
+                                    "items": [["pkg/a.py", "changed"]],
+                                    "a_tree": "a" * 40, "b_tree": "b" * 40})
+        text = closure_record.acceptance_text(BODY, RULE)
+        world.store.issue_record(world.conn, TICKET, text, COMMIT, 0,
+                                 verdict_id="V-1",
+                                 items=[("A1", RULE, "R-1", "art")],
+                                 at=closure_record.SCENE_NOW)
+        record = world.store.current(world.conn, TICKET)
+        verdict = closure_verdict.assess(world.conn, "V-1")
+        self.assertFalse(verdict.usable)
+        ok, why = closure_record.is_current(record, BODY, verdict, RULE)
+        self.assertFalse(ok)
+        self.assertIn("no longer closes", why)
+
+
 class Field:
     """A tracker whose field write is the closure record's own field, with a version."""
 
