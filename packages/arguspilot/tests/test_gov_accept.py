@@ -341,14 +341,24 @@ class Conditions(GovCase):
         self.assertEqual(len(comments), 2, [one.body for one in comments])
 
     def test_a_spilled_line_is_moved_aside_and_named(self):
+        """X3: a claim without a comment id is kept; a line that is not JSON goes.
+
+        A line naming a key and a ticket is a condition **claimed** before its
+        comment went out — what the store that cannot be read writes — so it
+        stays in the file until its delivery is known. Only a line that cannot
+        be read at all is moved aside.
+        """
         path = pages.spill_path(self.roots.state)
         path.write_text('{"key": "k", "ticket": "PROJ-1"}\nnot json\n',
                         encoding="utf-8")
         report = self.tick(self.governor())
-        self.assertEqual(len(report.moved_aside), 2, report.moved_aside)
+        self.assertEqual(len(report.moved_aside), 1, report.moved_aside)
         for one in report.moved_aside:
             self.assertTrue(Path(one["path"]).is_file())
+        self.assertEqual(report.drain.get("pending"), 1, report.drain)
         self.assertIn("moved_aside", report.drain)
+        left = path.read_text(encoding="utf-8")
+        self.assertIn('"key": "k"', left, "the claim is still in the file")
 
 
 class ReleaseStop(GovCase):

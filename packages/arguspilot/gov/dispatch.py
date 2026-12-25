@@ -877,7 +877,7 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
     ok, bound = _guarded("bind_run %s" % target.key, _bind_run, governor,
                          binding, target, plan=plan, at=stamp)
     read_back = _model_read_back(governor, binding.session_id, model)
-    sent = _first_prompt(governor, binding.session_id, slot_key, lease_id, stamp)
+    sent = _first_prompt(governor, target.lane, binding.session_id, stamp)
     one = {"target": target.key, "state": "started", "plan": plan,
            "run": bound if ok else bound.as_dict(),
            "lane": target.lane, "session_id": binding.session_id,
@@ -910,22 +910,75 @@ def _model_read_back(governor, sid, model):
     return {"state": "same" if named == model else "other", "model": named}
 
 
-def _first_prompt(governor, sid, slot_key, lease_id, at=None):
-    """The start's own prompt: a new session is told why it exists, once.
+def first_prompt_id(sid):
+    """The start's own prompt id for a session: one id per session, for ever.
 
-    The prompt id is the start's, so a lost reply is looked up by that id and
-    the text is never sent twice; the slot is the one the start took.
+    It is derived from the session itself and not from the lease, so a lane
+    adopted after a lost reply, or prompted again after a crash, carries the
+    same id: the host answers 40927 for it and the text is never sent twice.
     """
+    return prompt_id_for("start-%s" % str(sid))
+
+
+def _first_prompt(governor, lane, sid, at=None):
+    """The start's own prompt: a new session is told why it exists, once."""
     if sid is None or governor.host is None:
         return None
-    prompt_id = prompt_id_for("start-%s" % str(lease_id or slot_key))
+    prompt_id = first_prompt_id(sid)
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
                         START_TEXT, prompt_id)
     if not ok:
         return {"state": "refused", "code": sent.code, "detail": sent.detail}
     state = getattr(sent, "state", "unknown")
+    if state in ("done", "unknown"):
+        # an unknown reply is recorded too: the id makes the retry the same
+        # prompt, and "never prompted" must not read true after it went
+        _note_prompt(governor, lane, sid, prompt_id, "start", at)
     return {"state": state, "prompt_id": prompt_id,
             "detail": getattr(sent, "detail", "")}
+
+
+def _note_prompt(governor, lane, sid, prompt_id, kind, at=None):
+    """One prompt, recorded: the fact a lane's first prompt is asked of (X1)."""
+    conn = governor.store().connection()
+    body = {"sid": sid, "prompt_id": prompt_id, "kind": kind,
+            "at": clock.now(at)}
+    revision = governor.store().current_revision(conn, "prompt", lane)
+    try:
+        governor.store().append(conn, ifc.Event(
+            event_id="prompt:%s:%s" % (lane, prompt_id), kind="note",
+            entity_type="prompt", entity_id=lane, at=clock.now(at),
+            payload=body), revision)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise
+    return body
+
+
+def prompted(conn, lane, sid):
+    """Has any prompt been recorded for this session of this lane? (X1)"""
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='prompt' AND entity_id=?", (lane,)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) and body.get("sid") == sid:
+            return True
+    return False
+
+
+def first_reason(governor, lane, sid, at=None):
+    """A lane that has never been prompted owes its first prompt (X1)."""
+    conn = governor.store().connection()
+    if prompted(conn, lane, sid):
+        return None
+    reasons.record(governor.store(), conn, lane, "new_input",
+                   "first:%s" % sid,
+                   "The lane has not been told why it exists yet.",
+                   at=at, detail="the first prompt",
+                   prompt_id=first_prompt_id(sid))
+    return "first:%s" % sid
 
 
 def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
@@ -938,6 +991,11 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     if not ok:
         return {"target": target.key, "state": "refused", "code": waiting.code,
                 "detail": "the reasons cannot be read: %s" % waiting.detail}
+    if not waiting:
+        # a lane that has never had its first prompt is due, whatever else is
+        # quiet here (X1): the reason carries the start's own prompt id
+        first_reason(governor, target.lane, view.session_id, at=stamp)
+        waiting = reasons.pending(governor.store().connection(), target.lane)
     if not waiting:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "reason_id": None,
@@ -984,7 +1042,7 @@ def _wake(governor, target, view, reason, stamp, model=None):
     else:
         slot_key = "%s/%s" % (target.lane, view.session_id)
     lease_id = lease["id"] if lease is not None else ""
-    prompt_id = prompt_id_for(reason["reason_id"])
+    prompt_id = reason.get("prompt_id") or prompt_id_for(reason["reason_id"])
     record = {"target": target.key, "state": "woken", "lane": target.lane,
               "session_id": view.session_id, "reason_id": reason["reason_id"],
               "reason": reason.get("kind"), "prompt_id": prompt_id}
@@ -1008,6 +1066,8 @@ def _wake(governor, target, view, reason, stamp, model=None):
     if state == "done":
         _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
                    stamp)
+        _note_prompt(governor, target.lane, view.session_id, prompt_id,
+                     "wake", stamp)
         reasons.consume(governor.store(), conn, target.lane,
                         reason["reason_id"], prompt_id, at=stamp)
         record["delivery"] = getattr(sent, "detail", "")

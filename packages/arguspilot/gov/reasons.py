@@ -93,8 +93,14 @@ def _append(store, conn, entity, lane, event_id, kind, payload, at):
     return payload
 
 
-def record(store, conn, lane, kind, reason_id, text, *, at=None, detail=""):
-    """Record one reason; the same reason twice is the same record, not a new one."""
+def record(store, conn, lane, kind, reason_id, text, *, at=None, detail="",
+           prompt_id=None):
+    """Record one reason; the same reason twice is the same record, not a new one.
+
+    `prompt_id` names the prompt this reason must be woken with when it is not
+    the reason's own id — the first prompt of a lane carries the start's id
+    (X1), so a lost reply under it is the same prompt and never a second one.
+    """
     lane = _text(lane, "record", "lane")
     reason_id = _text(reason_id, "record", "reason id")
     if kind not in KINDS:
@@ -104,6 +110,8 @@ def record(store, conn, lane, kind, reason_id, text, *, at=None, detail=""):
     body = {"reason_id": reason_id, "kind": kind,
             "text": str(text or ""), "state": PENDING, "at": stamp,
             "detail": str(detail or "")}
+    if prompt_id:
+        body["prompt_id"] = str(prompt_id)
     return _append(store, conn, ENTITY, lane,
                    "reason:%s:%s" % (lane, reason_id), "note", body, at)
 
